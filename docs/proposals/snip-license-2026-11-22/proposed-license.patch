@@ -1,0 +1,101 @@
+# DRAFT FOR REVIEW ONLY. NOT EFFECTIVE LICENSE TERMS.
+# This patch is an unadopted proposal; current root LICENSE remains authoritative.
+# Only the owner may decide to apply and publish final license terms.
+
+--- a/LICENSE
++++ b/LICENSE
+@@ -1,22 +1,19 @@
+-"Commons Clause" License Condition v1.0
+-
+-The Software is provided to you by the Licensor under the License, as defined
+-below, subject to the following condition.
+-
+-Without limiting other conditions in the License, the grant of rights under the
+-License will not include, and the License does not grant to you, the right to
+-Sell the Software.
+-
+-For purposes of the foregoing, "Sell" means practicing any or all of the rights
+-granted to you under the License to provide to third parties, for a fee or other
+-consideration (including without limitation fees for hosting or consulting/
+-support services related to the Software), a product or service whose value
+-derives, entirely or substantially, from the functionality of the Software. Any
+-license notice or attribution required by the License must also include this
+-Commons Clause License Condition notice.
++Snip Source-Available License Condition v1.0
++
++Snip is provided under the Apache License, Version 2.0, reproduced below,
++subject to this additional condition. This is a custom source-available
++condition, not the Commons Clause or an unmodified Apache-2.0 license.
++
++You may use, modify, and self-host Snip, including for internal business use and paid client work. You may not sell, license for a fee, bundle into a paid product, or offer paid hosted access to Snip unless your version adds substantial new functionality that materially changes what users can do. Rebranding, visual changes, repackaging, or hosting alone do not qualify. This restriction does not apply to charging for work you create using Snip.
++
++You may charge for ordinary setup or support of a free, self-hosted copy of Snip. This permission does not allow charges for access to Snip or for repackaging Snip as a paid product, including charges described as setup or support that are in fact charges for access or repackaging.
++
++Any license notice or attribution required by the Apache License must also
++include this Snip Source-Available License Condition notice. Third-party
++material retains its own terms; see THIRD_PARTY_NOTICES.md.
+
+ Software: Snip
+-License: Apache License, Version 2.0
++License: Apache License, Version 2.0, subject to the condition above
+ Licensor: Max Chen
+
+ Copyright 2026 Max Chen
+--- a/NOTICE
++++ b/NOTICE
+@@ -1,8 +1,8 @@
+ Snip
+ Copyright 2026 Max Chen
+
+-Licensed under the Apache License, Version 2.0, with the Commons Clause
+-License Condition v1.0. See LICENSE.
++Licensed under the Apache License, Version 2.0, subject to the
++Snip Source-Available License Condition v1.0. See LICENSE.
+
+ This product includes third-party material that is not covered by Snip's
+ license. See THIRD_PARTY_NOTICES.md.
+--- a/README.md
++++ b/README.md
+@@ -331,4 +331,12 @@
+
+ ## License
+
+-Snip is source-available under the [Apache License 2.0 with the Commons Clause](LICENSE). You can use, self-host, modify and fork it for free, including at work. You can't sell it: no paid product, hosted service or paid support whose value comes mainly from Snip. Third-party material keeps its own license; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
++Snip is source-available under the [Apache License 2.0 subject to the Snip Source-Available License Condition v1.0](LICENSE), a custom condition rather than the standard Commons Clause.
++
++You may use, modify, and self-host Snip, including for internal business use and paid client work. You may not sell, license for a fee, bundle into a paid product, or offer paid hosted access to Snip unless your version adds substantial new functionality that materially changes what users can do. Rebranding, visual changes, repackaging, or hosting alone do not qualify. This restriction does not apply to charging for work you create using Snip.
++
++You may charge for ordinary setup or support of a free, self-hosted copy of Snip. This permission does not allow charges for access to Snip or for repackaging Snip as a paid product, including charges described as setup or support that are in fact charges for access or repackaging.
++
++We want professional design tools to be accessible to everyone, including people who earn a living with them. If you charge for a product built on Snip, add meaningful new capabilities rather than reselling the same tool.
++
++Third-party material keeps its own license; see [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The complete terms are in [LICENSE](LICENSE).
+--- a/CONTRIBUTING.md
++++ b/CONTRIBUTING.md
+@@ -32,4 +32,4 @@
+
+ ## License
+
+-Snip is source-available under the [Apache License 2.0 with the Commons Clause](LICENSE). By contributing, you agree your contributions are covered by the CLA and are distributed under that license.
++Snip is source-available under the [Apache License 2.0 subject to the Snip Source-Available License Condition v1.0](LICENSE). By contributing, you agree your contributions are covered by the CLA and are distributed under that license.
+--- a/THIRD_PARTY_NOTICES.md
++++ b/THIRD_PARTY_NOTICES.md
+@@ -1,6 +1,6 @@
+ # Third-party notices
+
+-Snip includes the following third-party material. Each keeps its own license; Snip's license (Apache 2.0 + Commons Clause) does not apply to it.
++Snip includes the following third-party material. Each keeps its own license; Snip's license (see LICENSE) does not apply to it.
+
+ ## Example screenshots
+
+--- a/web/src/components/landing-page.tsx
++++ b/web/src/components/landing-page.tsx
+@@ -481,7 +481,7 @@
+         <a href="/guide" className="transition-colors hover:text-foreground">Setup guide</a>
+         <a href="/llms.txt" className="font-mono transition-colors hover:text-foreground">llms.txt</a>
+         {PUBLIC_SITE && <a href={REPO_URL} className="transition-colors hover:text-foreground">GitHub</a>}
+-        <a href={`${REPO_URL}/blob/main/LICENSE`} className="transition-colors hover:text-foreground">Source-available (Apache 2.0 + Commons Clause)</a>
++        <a href={`${REPO_URL}/blob/main/LICENSE`} className="transition-colors hover:text-foreground">Source-available (Apache 2.0 + Snip custom condition)</a>
+         <span>Runs locally, or on your own Cloudflare account.</span>
+       </nav>
+       <p className="w-full text-2xs text-muted-foreground">
