@@ -4,7 +4,7 @@ import { Logo } from "@/components/brand"
 import { notify } from "@/components/notify"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { claudeCodeCommand, codexCommand, codexToml, isLocalOrigin, mcpJsonConfig, mcpUrl, opencodeJson } from "@/lib/mcp"
+import { PLUGIN_MCP_URL, claudeCodeCommand, claudePluginCommands, codexCommand, codexPluginCommands, codexToml, isLocalOrigin, mcpJsonConfig, mcpUrl, opencodeJson } from "@/lib/mcp"
 import { cn, copyToClipboard } from "@/lib/utils"
 
 // Pattern from MCP connect screens on Mobbin (Descript, Cursor, Perplexity): the server URL up
@@ -79,6 +79,8 @@ const kbd = "rounded bg-fill-2 px-1 py-px font-mono text-[0.85em]"
 export function ConnectMcpDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o: boolean) => void }) {
   const url = mcpUrl()
   const local = isLocalOrigin()
+  // The plugin's server address is fixed, so offer it only in the library it connects to.
+  const pluginFits = url === PLUGIN_MCP_URL
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -152,6 +154,12 @@ export function ConnectMcpDialog({ open, onOpenChange }: { open: boolean; onOpen
                 ]}
               </Steps>
             </ClientSection>
+            {pluginFits && (
+              <ClientSection title="Or install the Claude Code plugin" note="adds a Snip skill">
+                <span className="text-sm leading-[1.5]">Run these in your terminal. They connect this library ({PLUGIN_MCP_URL}) and teach Claude when to use each Snip tool:</span>
+                <Code text={claudePluginCommands} label="Claude Code plugin commands" />
+              </ClientSection>
+            )}
             <ClientSection title="Claude.ai and Claude Desktop" note="set up separately">
               <Steps>
                 {[
@@ -165,7 +173,7 @@ export function ConnectMcpDialog({ open, onOpenChange }: { open: boolean; onOpen
             </ClientSection>
           </TabsContent>
 
-          <TabsContent value="codex">
+          <TabsContent value="codex" className="flex flex-col gap-5">
             <Steps>
               {[
                 <>
@@ -184,6 +192,12 @@ export function ConnectMcpDialog({ open, onOpenChange }: { open: boolean; onOpen
                 </>,
               ]}
             </Steps>
+            {pluginFits && (
+              <ClientSection title="Or install the Codex plugin" note="adds a Snip skill">
+                <span className="text-sm leading-[1.5]">Instead of step 1, run these. They connect this library ({PLUGIN_MCP_URL}) and teach Codex when to use each Snip tool. Then sign in as in step 3:</span>
+                <Code text={codexPluginCommands} label="Codex plugin commands" />
+              </ClientSection>
+            )}
           </TabsContent>
 
           <TabsContent value="opencode">
