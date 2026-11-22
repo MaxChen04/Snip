@@ -325,10 +325,10 @@ export const HomeTile = memo(function HomeTile({
   const shared = {
     "aria-label": name,
     "aria-description": warning || undefined,
-    style: { left: x, top: y, width: w, height: h },
+    style: { left: x, top: y, width: w, height: h, cursor: galleryKey ? "inherit" : undefined },
     className: cn(
       HOME_FACE,
-      galleryKey && "group cursor-inherit active:scale-100",
+      galleryKey && "group active:scale-100",
       moving && "z-30 [translate:var(--drag-at)] shadow-dialog",
       checked && "ring-2 ring-ink-12 ring-offset-2 ring-offset-background",
       dim && "opacity-35",
@@ -348,8 +348,7 @@ export const HomeTile = memo(function HomeTile({
       data-no-pan={galleryKey ? undefined : ""}
       data-moving={moving || undefined}
       onClick={(event) => {
-        if (!galleryKey) onOpen(item)
-        else if (!event.detail) onGallerySelect?.(galleryKey, event.shiftKey || event.metaKey)
+        if (!galleryKey || !event.detail) onOpen(item)
       }}
       onKeyDown={(event) => {
         if (!galleryKey || event.defaultPrevented) return

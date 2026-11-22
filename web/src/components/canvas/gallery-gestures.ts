@@ -10,7 +10,7 @@ export interface GalleryGestures {
   viewKey: string
   enabled?: boolean
   onToolChange(tool: GalleryTool): void
-  hit(world: Point, zoom: number, previous: GalleryHit): GalleryHit
+  hitGroup(world: Point, zoom: number, lingering: boolean): boolean
   onSelect(id: string | null, toggle: boolean): void
   onInspect(id: string): void
   onMoveStart(hit: NonNullable<GalleryHit>): void
@@ -133,9 +133,6 @@ export function attachGalleryGestures(
   let edgeTime = 0
   let suppressClick = false
   let clickTimer = 0
-  let lastClick: string | null = null
-  let lastTap: { id: string; point: Point; at: number } | null = null
-  let inspect: string | null = null
 
   const enabled = () => getConfig().enabled !== false
   const owns = () => press !== null || touches.size > 0
@@ -146,12 +143,21 @@ export function attachGalleryGestures(
     return { x: p.x - r.left, y: p.y - r.top }
   }
   const at = (p: Point) => camera.screenToWorld(p.x, p.y)
-  const setHit = (p: Point, previous: GalleryHit) => {
-    const { hit: lookup, canMove } = getConfig()
-    const found = lookup(at(p), camera.getView().zoom, canMove ? previous : null)
-    if (!canMove && found?.kind === "group") return null
-    if (!canMove && found?.kind === "rim") return { kind: "tile" as const, id: found.id }
-    return found
+  const setHit = (p: Point, previous: GalleryHit): GalleryHit => {
+    const { hitGroup, canMove } = getConfig()
+    const target = el.ownerDocument.elementFromPoint(p.x, p.y)
+    if (!target || !el.contains(target) || within(target, noPan)) return null
+    const tile = target.closest<HTMLElement>(TILE)
+    const id = tile?.dataset.galleryTile
+    if (tile && id) {
+      const r = tile.getBoundingClientRect()
+      const depth = Math.min(p.x - r.left, r.right - p.x, p.y - r.top, r.bottom - p.y)
+      const linger = previous?.kind === "rim" && previous.id === id
+      const band = Math.min(linger ? 10 : 7, Math.min(r.width, r.height) / (linger ? 3 : 4))
+      return { kind: canMove && depth >= 0 && depth <= band ? "rim" : "tile", id }
+    }
+    if (!canMove) return null
+    return hitGroup(at(p), camera.getView().zoom, previous?.kind === "group") ? { kind: "group" } : null
   }
 
   const cursor = () => {
@@ -265,15 +271,6 @@ export function attachGalleryGestures(
     e.preventDefault()
     e.stopPropagation()
   }
-  const onDoubleClick = (e: MouseEvent) => {
-    if (!enabled() || !inspect || tool() !== "arrow" || owns() || e.shiftKey || e.metaKey || e.ctrlKey || e.altKey) return
-    const id = inspect
-    inspect = lastClick = null
-    e.preventDefault()
-    e.stopPropagation()
-    getConfig().onInspect(id)
-  }
-
   const clearPress = () => {
     clearTimeout(prime)
     stopEdge()
@@ -295,7 +292,6 @@ export function attachGalleryGestures(
       touches.set(e.pointerId, p)
       el.setPointerCapture(e.pointerId)
       if (press?.touch && touches.size === 2) {
-        lastTap = null
         const view = camera.getView()
         const ended = clearPress()!
         if (ended.action === "move") getConfig().onMoveEnd(false)
@@ -308,14 +304,13 @@ export function attachGalleryGestures(
     cancelAnimationFrame(settle)
     clearWheel()
     camera.stop()
-    inspect = null
     const touch = e.pointerType === "touch"
     const hand = tool() === "hand"
     const tile = (e.target as Element).closest<HTMLElement>(TILE)
-    const found = touch
+    const found = hand ? null : touch
       ? tile?.dataset.galleryTile ? { kind: "tile" as const, id: tile.dataset.galleryTile } : null
-      : hand ? null : setHit(p, hit)
-    const action = touch ? "touch" : hand ? "pan" : !found ? "marquee" : found.kind === "tile" ? "tile" : "move"
+      : setHit(p, hit)
+    const action = hand ? "pan" : touch ? "touch" : !found ? "marquee" : found.kind === "tile" ? "tile" : "move"
     press = {
       id: e.pointerId, touch, start: p, last: p, view: camera.getView(), world: at(p), hit: found,
       action, stage: "armed", samples: [], toggle: e.shiftKey || e.metaKey,
@@ -399,19 +394,13 @@ export function attachGalleryGestures(
     if (g.stage !== "dragging") {
       if (g.stage === "primed") cfg.onMoveEnd(false)
       const id = g.hit && g.hit.kind !== "group" ? g.hit.id : null
-      if (g.action !== "pan" && g.hit?.kind !== "group") cfg.onSelect(id, id !== null && g.toggle)
-      inspect = g.plain && !g.touch && id === lastClick ? id : null
-      lastClick = g.plain && !g.touch ? id : null
       camera.release()
-      if (g.touch && id && g.action === "touch") {
-        const next = { id, point: point(e), at: performance.now() }
-        const double = lastTap?.id === id && next.at - lastTap.at <= 320 && distance(next.point, lastTap.point) <= 24
-        lastTap = double ? null : next
-        if (double) cfg.onInspect(id)
-      } else lastTap = null
+      if (g.stage !== "primed" && g.action !== "pan" && g.hit?.kind !== "group") {
+        if (!id) cfg.onSelect(null, false)
+        else if (g.toggle) cfg.onSelect(id, true)
+        else if (g.plain && g.hit?.kind === "tile") cfg.onInspect(id)
+      }
     } else {
-      lastClick = null
-      lastTap = null
       if (g.action === "move") {
         cfg.onMoveEnd(true)
         clearWheel()
@@ -440,8 +429,6 @@ export function attachGalleryGestures(
     const canceled = clearPress()
     const restore = pinch?.view ?? canceled?.view
     pinch = null
-    lastClick = inspect = null
-    lastTap = null
     if (canceled?.action === "move" && canceled.stage !== "armed") previousConfig.onMoveEnd(false)
     if (restore) camera.restore(restore)
     else if (hadWheel) camera.release()
@@ -496,9 +483,9 @@ export function attachGalleryGestures(
   const listeners = {
     pointerdown: onDown, pointermove: onMove, pointerup: onUp, pointercancel: onCancel, lostpointercapture: onCancel,
     pointerleave: onLeave, gesturestart: onGesture, gesturechange: onGesture, gestureend: onGesture,
-    wheel: onWheel, contextmenu: onContext, click: onClick, dblclick: onDoubleClick,
+    wheel: onWheel, contextmenu: onContext, click: onClick,
   } satisfies Partial<{ [K in keyof HTMLElementEventMap]: (e: HTMLElementEventMap[K]) => void }> & Record<string, (e: never) => void>
-  for (const [name, fn] of Object.entries(listeners)) el.addEventListener(name, fn as EventListener, { passive: false, capture: name === "click" || name === "dblclick" })
+  for (const [name, fn] of Object.entries(listeners)) el.addEventListener(name, fn as EventListener, { passive: false, capture: name === "click" })
   window.addEventListener("keydown", onKey, true)
   window.addEventListener("keyup", onKeyUp, true)
   window.addEventListener("blur", onBlur)
@@ -520,7 +507,7 @@ export function attachGalleryGestures(
       clearTimeout(clickTimer)
       cancelAnimationFrame(settle)
       stopEdge()
-      for (const [name, fn] of Object.entries(listeners)) el.removeEventListener(name, fn as EventListener, name === "click" || name === "dblclick")
+      for (const [name, fn] of Object.entries(listeners)) el.removeEventListener(name, fn as EventListener, name === "click")
       window.removeEventListener("keydown", onKey, true)
       window.removeEventListener("keyup", onKeyUp, true)
       window.removeEventListener("blur", onBlur)

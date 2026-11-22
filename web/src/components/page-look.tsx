@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useId, useMemo, useRef, useState } from "react"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { fileUrl, type Page } from "@/lib/api"
 import { readPref, writePref } from "@/lib/prefs"
@@ -94,7 +94,8 @@ export function usePageLook(page: Page | undefined, desktop: boolean) {
 export type PageLook = ReturnType<typeof usePageLook>
 
 /** The Light/Dark toggle (when the page has another scheme) and the Static/Live toggle (when sections move). */
-export function LookToggles({ look }: { look: PageLook }) {
+export function LookToggles({ look, liveUnavailable }: { look: PageLook; liveUnavailable?: string }) {
+  const liveReason = useId()
   return (
     <>
       {look.scheme && (
@@ -106,15 +107,18 @@ export function LookToggles({ look }: { look: PageLook }) {
           ))}
         </ToggleGroup>
       )}
-      {look.live && (
-        <ToggleGroup variant="outline" size="sm" value={[look.live.value]} onValueChange={(v) => v[0] && look.live!.onChange(v[0] as string)}>
-          <ToggleGroupItem value="static" aria-label="Static screenshot" title="Static screenshot">
-            Static
-          </ToggleGroupItem>
-          <ToggleGroupItem value="live" aria-label="Live: play sections that move" title="Play sections that move, as recorded">
-            Live
-          </ToggleGroupItem>
-        </ToggleGroup>
+      {(look.live || liveUnavailable) && (
+        <div className="flex min-w-0 flex-col gap-1">
+          <ToggleGroup variant="outline" size="sm" value={[look.live?.value ?? "static"]} onValueChange={(v) => v[0] && look.live?.onChange(v[0] as string)}>
+            <ToggleGroupItem value="static" aria-label="Static screenshot" title="Static screenshot">
+              Static
+            </ToggleGroupItem>
+            <ToggleGroupItem value="live" aria-label="Live: play sections that move" aria-describedby={liveUnavailable ? liveReason : undefined} disabled={!look.live} title="Play sections that move, as recorded">
+              Live
+            </ToggleGroupItem>
+          </ToggleGroup>
+          {liveUnavailable && <p id={liveReason} className="text-xs text-ink-11 max-md:text-[15px]">{liveUnavailable}</p>}
+        </div>
       )}
     </>
   )

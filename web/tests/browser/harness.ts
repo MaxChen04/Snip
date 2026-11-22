@@ -216,9 +216,10 @@ export async function startApp() {
       /** Install Playwright's fake clock before the page loads (time still flows; use page.clock.fastForward to jump). */
       clock?: boolean
       viewport?: { width: number; height: number }
+      hasTouch?: boolean
     } = {},
   ) {
-    const context = await browser.newContext({ viewport: opts.viewport ?? { width: 1280, height: 800 }, serviceWorkers: "block" })
+    const context = await browser.newContext({ viewport: opts.viewport ?? { width: 1280, height: 800 }, hasTouch: opts.hasTouch, serviceWorkers: "block" })
     const page = await context.newPage()
     contexts.push(page)
     const state: State = {

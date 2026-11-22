@@ -35,7 +35,7 @@ test("one group move persists, Escape cancels the next drag, and undo and redo w
   const t = await home()
   const { page } = t
   const before = await Promise.all([at(page, "a"), at(page, "b")])
-  await tile(page, "a").click()
+  await tile(page, "a").click({ modifiers: ["Shift"] })
   await tile(page, "b").press("Shift+Space")
   assert.equal(await tile(page, "a").getAttribute("aria-pressed"), "true")
   assert.equal(await tile(page, "b").getAttribute("aria-pressed"), "true")
@@ -90,7 +90,7 @@ test("a stale move yields to the other window's layout, and compact pages do not
     t.state.libraryPositions = { version: previous.version + 1, positions: previous.positions.map((p) => p.id === "a" ? other : p) }
     return { status: 409, json: { error: "The library layout changed" } }
   })
-  await tile(page, "a").click()
+  await tile(page, "a").click({ modifiers: ["Shift"] })
   await page.keyboard.press("Alt+ArrowRight")
   await page.getByText("The layout changed in another window.", { exact: false }).waitFor()
   await until("the other window's position is displayed", async () => (await at(page, "a"))[0] === other.x)
