@@ -101,14 +101,19 @@ const body = (req: IncomingMessage) => new Promise<Buffer>((resolve) => {
   req.on("data", (c: Buffer) => chunks.push(c)).on("end", () => resolve(Buffer.concat(chunks)))
 })
 await writeFile(LOG, "")
-/** What the model reads from a tools/call: the text blocks (one is the JSON result) and a placeholder per image. */
-function visibleChars(text: string) {
+/**
+ * What the model reads from a response: for a tool result its text blocks (one is the JSON result) and a placeholder per
+ * image, for a JSON-RPC error its message. An error is a tool error (isError) or a protocol error (error), which a client
+ * raises instead of showing a result.
+ */
+function scoreResponse(text: string) {
   const line = text.split("\n").find((l) => l.startsWith("data: "))
   try {
-    const result = JSON.parse(line ? line.slice(6) : text).result as { content?: { type: string; text?: string }[] } | undefined
-    return (result?.content ?? []).reduce((n, c) => n + (c.type === "text" ? c.text!.length : 40), 0)
+    const msg = JSON.parse(line ? line.slice(6) : text) as { result?: { isError?: boolean; content?: { type: string; text?: string }[] }; error?: { message?: string } }
+    if (msg.error) return { visibleChars: (msg.error.message ?? "").length, isError: true }
+    return { visibleChars: (msg.result?.content ?? []).reduce((n, c) => n + (c.type === "text" ? c.text!.length : 40), 0), isError: msg.result?.isError === true }
   } catch {
-    return text.length
+    return { visibleChars: text.length, isError: true }
   }
 }
 
@@ -133,7 +138,7 @@ const server = createServer(async (req, res) => {
   )
   const text = await response.text()
   if (msg?.method)
-    await appendFile(LOG, JSON.stringify({ at: new Date().toISOString(), method: msg.method, name: msg.params?.name, args: msg.params?.arguments, bytes: text.length, visibleChars: visibleChars(text), isError: /"isError":true/.test(text) }) + "\n")
+    await appendFile(LOG, JSON.stringify({ at: new Date().toISOString(), method: msg.method, name: msg.params?.name, args: msg.params?.arguments, bytes: text.length, ...scoreResponse(text) }) + "\n")
   res.writeHead(response.status, Object.fromEntries(response.headers))
   res.end(text)
 })

@@ -11,6 +11,7 @@ import { capturedScheme, resolveSelection, type CopiedSelection } from "../share
 import { searchPages, searchReferences, searchTerms, type SearchMatch } from "./search"
 import { packStyles, stylePartsKey, type CapturedStyles, type StyleElement, type StyleIndexEntry, type StyleRules, type StylesSummary } from "../shared/style-parts"
 import { bounded, decodeCursor, encodeCursor } from "./mcp-bounds"
+import { enclosingElement, findInHtml } from "./html-find"
 import {
   TASKS_EXTENSION, WAIT_DEFAULT_SECONDS, WAIT_MAX_SECONDS, WAIT_STEP_MS,
   clientDeclaresTasks, isOver, parseTaskId, supersededTaskFields, taskFields, taskStatus,
@@ -122,44 +123,6 @@ function tokenSummary(t: DesignTokens | null, perGroup = 6) {
 
 /** Ids come from one capture: a recapture replaces them. A copied prompt carries what resolve_selection needs to find them again. */
 const GONE_HINT = "If it came from a copied Snip prompt, the website was probably recaptured since: call resolve_selection with the prompt's Selection."
-
-const BLOCK_TAGS = ["section", "article", "header", "footer", "main", "aside", "nav", "figure", "form", "li", "div"]
-
-/**
- * The smallest block element around a position in an HTML snapshot: its start and end offsets and tag. A landmark
- * (section, article, header...) wins over a div when both enclose the text. Looks at the 8 nearest openings of each tag
- * and 200,000 characters past the text; falls back to the next 8,000 characters from the nearest tag.
- */
-function enclosingElement(html: string, at: number): { start: number; end: number; tag: string | null } {
-  const lower = html.toLowerCase()
-  const limit = at + 200_000
-  const closeOf = (tag: string, from: number) => {
-    const re = new RegExp(`<(/?)${tag}\\b[^>]*>`, "g")
-    re.lastIndex = from
-    let depth = 0
-    for (let m = re.exec(lower); m && m.index < limit; m = re.exec(lower)) {
-      depth += m[1] ? -1 : 1
-      if (depth === 0) return m.index + m[0].length
-    }
-    return -1
-  }
-  let best: { start: number; end: number; tag: string } | null = null
-  for (const tag of BLOCK_TAGS) {
-    let start = lower.lastIndexOf(`<${tag}`, at)
-    for (let tries = 0; start >= 0 && tries < 8; tries++) {
-      const next = lower[start + tag.length + 1]
-      const end = next && /[\s>/]/.test(next) ? closeOf(tag, start) : -1
-      if (end > at) {
-        if (!best || (tag !== "div" && best.tag === "div") || (start > best.start && (tag === "div") === (best.tag === "div"))) best = { start, end, tag }
-        break
-      }
-      start = start > 0 ? lower.lastIndexOf(`<${tag}`, start - 1) : -1
-    }
-  }
-  if (best) return best
-  const start = Math.max(0, lower.lastIndexOf("<", at))
-  return { start, end: Math.min(html.length, start + 8_000), tag: null }
-}
 
 const PAGE_CLIP_PX = 15_990 // capture clips full-page screenshots near 16,000 physical px
 
@@ -546,8 +509,8 @@ Signed file URLs expire after 24 hours.`,
         scheme: z.enum(["light", "dark"]).optional().describe("Show the desktop screenshot or section in this color scheme, when otherScheme says the page has it. Default: the scheme it was captured in"),
         include_styles: z.boolean().optional().describe("Deprecated: adds a style summary. Use get_page_styles."),
         include_html: z.boolean().optional().describe("Add the page's HTML snapshot, in chunks. Without html_find, chunks start at the top of the document"),
-        html_find: z.string().min(1).optional().describe("With include_html: return only the element (section, article, header, footer...) containing this text, e.g. a section label like \"Loved by teams\""),
-        html_offset: z.number().int().min(0).optional().describe("Character offset to continue the HTML from. With html_find: where to start searching, e.g. html.found.nextSearchFrom for the next match"),
+        html_find: z.string().min(1).optional().describe("With include_html: return only the smallest element (section, article, header, footer, div...) containing this visible text, e.g. a section label like \"Loved by teams\". Case-insensitive; matches across inline tags and entities"),
+        html_offset: z.number().int().min(0).optional().describe("Character offset to continue the HTML from (html.nextOffset). With html_find: where to start searching, e.g. html.found.nextSearchFrom for the next match"),
       }),
       annotations: READ,
     },
@@ -605,18 +568,19 @@ Signed file URLs expire after 24 hours.`,
         const body = p.snapshotKey ? await readText(env.FILES, p.snapshotKey) : null
         if (body === null) data.html = { included: false, reason: p.snapshotKey ? "file missing from storage" : "not captured" }
         else if (html_find) {
-          const at = body.toLowerCase().indexOf(html_find.toLowerCase(), html_offset)
-          if (at < 0) data.html = { included: false, totalChars: body.length, reason: `"${html_find}" does not appear in the HTML snapshot${html_offset ? ` after offset ${html_offset}` : ""}. Try a shorter phrase from the section's text, or include_html without html_find to read the document in chunks.` }
+          const hit = findInHtml(body, html_find, html_offset)
+          if (!hit) data.html = { included: false, totalChars: body.length, reason: `"${html_find}" does not appear in the HTML snapshot${html_offset ? ` after offset ${html_offset}` : ""}. Try a shorter phrase from the section's text, or include_html without html_find to read the document in chunks.` }
           else {
-            const el = enclosingElement(body, at)
-            const end = Math.min(el.end, el.start + LIMITS.htmlChars)
+            const el = enclosingElement(body, hit.at, hit.end, LIMITS.htmlChars)
+            const more = !el.tag && el.end < body.length
             data.html = {
               included: true,
               offset: el.start,
               totalChars: body.length,
-              nextOffset: end < el.end ? end : null,
-              found: { text: html_find, at, element: el.tag, nextSearchFrom: at + html_find.length },
-              content: body.slice(el.start, end),
+              nextOffset: more ? el.end : null,
+              found: { text: html_find, at: hit.at, element: el.tag, nextSearchFrom: hit.end },
+              ...(el.tag ? {} : { note: `No element around the match fits in ${LIMITS.htmlChars} characters, so this is the document from the nearest tag.${more ? " To read on, call again without html_find and with html_offset nextOffset." : ""}` }),
+              content: body.slice(el.start, el.end),
             }
           }
         } else {
@@ -1165,7 +1129,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     {
       title: "Add a design reference",
       description:
-        "Queue a website for capture. mode 'single' captures just this page; 'crawl' follows same-domain links up to max_pages. Capture runs in the background on the user's machine. With MCP Tasks the call becomes a task that finishes with page thumbnails and a gallery link. Otherwise the result includes worker status and referenceId; call wait_for_capture(referenceId) right away and again until done is true (pollAfterSeconds is only for get_capture_status).",
+        "Queue a website for capture. mode 'single' captures just this page; 'crawl' follows same-domain links up to max_pages. Capture runs in the background on the user's machine. With MCP Tasks the call becomes a task that finishes with page thumbnails and a gallery link. Otherwise the result is the reference (its id is the reference_id) with worker status and next; call wait_for_capture(reference_id: id) right away and again until done is true (pollAfterSeconds is only for get_capture_status).",
       inputSchema: z.object({
         url: z.string().describe("Full http(s) URL of the page to capture, e.g. https://linear.app/pricing"),
         mode: z.enum(["single", "crawl"]).optional().describe("single (default): just this page. crawl: this page and same-domain pages it links to, up to max_pages"),
@@ -1241,7 +1205,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     "set_collection_membership",
     {
       title: "Add or remove a website from a collection",
-      description: "Add a whole website (reference) to a collection, a board in the Snip app (member=true), or remove it (member=false). Every page of the website shows on the board. To put individual pages on a board, use set_page_collection_membership.",
+      description: "Add a whole website (reference) to a collection, a board in the Snip app (member=true), or remove it (member=false). The website shows on the board as one tile. To put individual pages on the board as their own tiles, use set_page_collection_membership.",
       inputSchema: z.object({ reference_id: z.string().describe("From search_references"), collection_id: z.string().describe("From list_collections or create_collection"), member: z.boolean() }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },

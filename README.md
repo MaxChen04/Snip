@@ -181,11 +181,11 @@ OpenCode (`~/.config/opencode/opencode.json` or a project `opencode.json`; note 
 { "mcp": { "snip": { "type": "remote", "url": "http://localhost:5173/mcp" } } }
 ```
 
-**Or install the Snip plugin** (Snip on this Mac). It connects the same server at `http://localhost:5173/mcp` and adds a `snip` skill that tells the agent which tool answers which request. The marketplace is this repository.
+**Or install the Snip plugin** (stable Snip on this Mac; not Snip Dev, which serves its library on port 5273). It connects the same server at `http://localhost:5173/mcp` and adds a `snip` skill that tells the agent which tool answers which request. The marketplace is this repository.
 
 ```bash
-# Claude Code, inside a session
-/plugin install snip --marketplace MaxChen04/Snip
+# Claude Code
+claude plugin install snip --marketplace MaxChen04/Snip
 # Codex
 codex plugin marketplace add MaxChen04/Snip
 codex plugin add snip@snip
