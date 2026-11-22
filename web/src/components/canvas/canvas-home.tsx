@@ -299,7 +299,7 @@ export function Zoom({ canvas, sink, tool, onToolChange, movable }: {
               aria-label={name === "arrow" ? "Arrow" : "Hand"}
               aria-pressed={tool === name}
               aria-keyshortcuts={name === "arrow" ? "V" : "H"}
-              title={name === "arrow" ? movable ? "Arrow (V) · Select or drag a tile edge" : "Arrow (V) · Select tiles" : "Hand (H) · Pan"}
+              title={name === "arrow" ? movable ? "Arrow (V) · Open a tile or drag its edge" : "Arrow (V) · Open a tile or select with Shift" : "Hand (H) · Pan"}
               className="press grid size-8 place-items-center rounded-full text-ink-11 hover:bg-ink-3 hover:text-foreground aria-pressed:bg-ink-4 aria-pressed:text-foreground max-sm:size-11"
               onClick={() => onToolChange?.(name)}
             >

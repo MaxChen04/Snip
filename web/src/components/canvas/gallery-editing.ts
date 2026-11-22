@@ -132,20 +132,7 @@ export function useGalleryEditing(
       for (const t of tiles) if (touches(rect, t)) next.add(t.key)
       changeSelection(next)
     },
-    hit: (point, zoom, prior) => {
-      const band = 7 / zoom
-      const linger = 3 / zoom
-      const tile = tiles.find((t) => edge(point, t) >= 0)
-      if (tile) {
-        const extra = prior?.kind === "rim" && prior.id === tile.key ? linger : 0
-        if (canMove && edge(point, tile) <= Math.min(band + extra, Math.min(tile.w, tile.h) / (extra ? 3 : 4))) {
-          return { kind: "rim", id: tile.key }
-        }
-        return { kind: "tile", id: tile.key }
-      }
-      if (canMove && groupBounds && Math.abs(edge(point, groupBounds)) <= band + (prior?.kind === "group" ? linger : 0)) return { kind: "group" }
-      return null
-    },
+    hitGroup: (point, zoom, lingering) => !!groupBounds && Math.abs(edge(point, groupBounds)) <= (lingering ? 10 : 7) / zoom,
   }
   return { gallery, field, moving, selected, selectedTiles, select, nudge }
 }

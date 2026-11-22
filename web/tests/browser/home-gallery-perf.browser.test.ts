@@ -600,7 +600,7 @@ test("1000 items: panning at 100% and zooming out stay light", { timeout: 240_00
 
 // The tile is two elements now, with its hover chip a sibling: the chip must still follow hover and focus, survive the
 // pointer moving onto it, and the tile must still open, in tab order.
-test("a home tile shows its source on hover and focus, opens on double-click, and tabs newest first", { timeout: 60_000 }, async () => {
+test("a home tile shows its source on hover and focus, opens on one click, and tabs newest first", { timeout: 60_000 }, async () => {
   const t = await gallery(40)
   const { page } = t
   await t.goto("/")
@@ -637,10 +637,8 @@ test("a home tile shows its source on hover and focus, opens on double-click, an
   // Focus panned the canvas to Section 3.
   const section = page.getByRole("button", { name: "Section 3 · delta.test", exact: true })
   await section.click()
-  assert.equal(await section.getAttribute("aria-pressed"), "true", "a single click selects")
-  assert.equal(new URL(page.url()).searchParams.get("open"), null)
-  await section.dblclick()
   await until("the inspector opens", async () => new URL(page.url()).searchParams.get("open") === "section:p3:0")
+  assert.equal(await page.locator('[data-gallery-tile="section:p3:0"]').getAttribute("aria-pressed"), "false", "opening does not select the tile")
   assert.deepEqual(t.consoleErrors, [])
 })
 
@@ -658,7 +656,7 @@ test("a home tile draws a section's thumbnail where there is one, the full crop 
   assert.equal(await src("Section 1 · beta.test"), "/files/pages/p1/section-0-thumb.jpg", "a stored thumbnail is what the tile draws")
   assert.equal(await src("Section 2 · gamma.test"), "/files/pages/p2/section-0.jpg", "without one, the crop")
 
-  await page.getByRole("button", { name: "Section 1 · beta.test", exact: true }).dblclick()
+  await page.getByRole("button", { name: "Section 1 · beta.test", exact: true }).click()
   await until("the inspector opens", async () => new URL(page.url()).searchParams.get("open") === "section:p1:0")
   const still = page.getByRole("img", { name: "Section 1", exact: true })
   await still.waitFor()
@@ -677,7 +675,7 @@ test("on the Websites filter a tile opens the inspector like every other tile, a
   const tile = page.getByRole("button", { name: "Site 0", exact: true })
   await tile.waitFor()
   assert.equal(await tile.evaluate((el) => el.children.length), 1, "a tile holds only its image")
-  await tile.dblclick()
+  await tile.click()
   await until("the inspector opens", async () => new URL(page.url()).searchParams.get("open") === "website:w0")
   assert.equal(new URL(page.url()).pathname, "/", "the canvas stays")
 

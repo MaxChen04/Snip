@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
+import { createRequire } from "node:module"
 import type { Page } from "playwright"
 import { savedPage, sleep, startApp, until, type App } from "./harness.ts"
 
@@ -20,7 +21,7 @@ const frame = (page: Page) => page.evaluate(() => new Promise<void>((done) => re
 const wheel = (page: Page, x: number, y: number, ctrl = false, clientX = 700, clientY = 240) => page.locator(selector).dispatchEvent(
   "wheel", { deltaX: x, deltaY: y, deltaMode: 0, ctrlKey: ctrl, clientX, clientY, bubbles: true, cancelable: true },
 )
-const tile = (page: Page) => page.getByRole("button", { name: "Gesture sample", exact: true })
+const tile = (page: Page) => page.locator('[data-gallery-tile="page:page1"]')
 const lift = (page: Page) => tile(page).getAttribute("data-moving")
 const showEvidence = async (page: Page, filename: string) => {
   if (process.env.SNIP_GESTURE_RENDERS) await page.screenshot({ path: process.env.SNIP_GESTURE_RENDERS + "/" + filename })
@@ -41,11 +42,65 @@ async function gallery(compact = false) {
   return t
 }
 
-test("Arrow selects and inspects, Space temporarily pans, and Escape rolls an active pan back", { timeout: 30_000 }, async () => {
+test("the cursor follows the painted rim, not a tile's old coordinates during reflow", async () => {
   const t = await gallery()
   const { page } = t
   const target = tile(page)
+  await target.evaluate((el) => { (el as HTMLElement).style.translate = "117px 0" })
+  const box = (await target.boundingBox())!
+  const y = box.y + box.height / 2
+  const cursorAt = async (x: number) => {
+    await page.mouse.move(x, y)
+    return target.evaluate((el) => getComputedStyle(el).cursor)
+  }
+  assert.equal(await cursorAt(box.x + box.width / 2), "default", "the painted interior is not a grab surface")
+  assert.equal(await cursorAt(box.x + 4), "grab")
+  assert.equal(await cursorAt(box.x + 9), "grab", "the rim has 3px of exit hysteresis")
+  assert.equal(await cursorAt(box.x + 12), "default")
+  assert.equal(await cursorAt(box.x + 9), "default", "the entry band is only 7px")
   await target.click()
+  await until("the displayed tile opens on a single click", () => new URL(page.url()).searchParams.has("open"))
+  assert.equal(await target.getAttribute("aria-pressed"), "false")
+  assert.deepEqual(t.consoleErrors, [])
+  await page.context().close()
+})
+
+for (const mac of [false, true]) {
+  test(`Arrow keeps the center of large and shallow tiles out of the rim with ${mac ? "Mac window" : "web"} styles`, async () => {
+    const t = await gallery()
+    const { page } = t
+    if (mac) {
+      const { installWindowChrome } = createRequire(import.meta.url)("../../../desktop/window-chrome.cjs")
+      let css = ""
+      installWindowChrome({
+        webContents: {
+          on: (_event: string, run: () => void) => run(),
+          insertCSS: async (style: string) => { css = style },
+        },
+      }, "darwin")
+      await page.addStyleTag({ content: css })
+    }
+    await page.emulateMedia({ colorScheme: mac ? "dark" : "light", reducedMotion: "reduce" })
+    const target = tile(page)
+    for (const [height, resize] of [[150, "0"], [60, "-"], [60, "-"], [60, "="]] as const) {
+      await target.evaluate((node, h) => { (node as HTMLElement).style.height = h + "px" }, height)
+      await page.locator(selector).press(resize)
+      await frame(page)
+      const r = (await target.boundingBox())!
+      for (const [depth, cursor] of [[r.height / 2, "default"], [2, "grab"], [r.height / 2, "default"]] as const) {
+        await page.mouse.move(r.x + r.width / 2, r.y + depth)
+        assert.equal(await target.evaluate((node) => getComputedStyle(node).cursor), cursor)
+      }
+    }
+    await page.context().close()
+  })
+}
+
+test("Arrow modifiers select, Space temporarily pans, and one interior click opens without changing selection", { timeout: 30_000 }, async () => {
+  const t = await gallery()
+  const { page } = t
+  const target = tile(page)
+  await target.click({ modifiers: ["Shift"] })
   assert.equal(await target.getAttribute("aria-pressed"), "true")
   assert.equal(await target.evaluate((button) => button === document.activeElement && !button.matches(":focus-visible")), true)
   assert.equal(new URL(page.url()).searchParams.has("open"), false)
@@ -53,6 +108,18 @@ test("Arrow selects and inspects, Space temporarily pans, and Escape rolls an ac
   const box = (await target.boundingBox())!
   const x = box.x + box.width / 2
   const y = box.y + box.height / 2
+  await page.mouse.move(x, y)
+  await page.mouse.down()
+  await page.mouse.move(x + 18, y + 8)
+  await page.mouse.up()
+  assert.deepEqual(await camera(page), before, "an interior drag leaves the camera and tile in place")
+  assert.equal(new URL(page.url()).searchParams.has("open"), false)
+  assert.equal(await lift(page), null)
+  assert.equal(t.count("PUT", "/api/library-positions"), 0)
+  await page.keyboard.press("h")
+  await target.click()
+  assert.equal(new URL(page.url()).searchParams.has("open"), false, "Hand click does nothing")
+  await page.keyboard.press("v")
   await page.mouse.move(x, y)
   await page.keyboard.down("Space")
   assert.equal(await page.locator(selector).getAttribute("data-gallery-cursor"), "grab")
@@ -65,13 +132,15 @@ test("Arrow selects and inspects, Space temporarily pans, and Escape rolls an ac
   assert.deepEqual(await camera(page), before)
   await page.mouse.up()
   assert.equal(await target.getAttribute("aria-pressed"), "true")
-  await target.dblclick()
-  await until("double click opens the inspector", () => new URL(page.url()).searchParams.has("open"))
+  await target.click()
+  await until("one click opens the inspector", () => new URL(page.url()).searchParams.has("open"))
+  assert.equal(await target.getAttribute("aria-pressed"), "true", "opening preserves an existing explicit selection")
+  assert.notEqual(await target.evaluate((el) => getComputedStyle(el).cursor), "grab", "an open inspector cannot leave a grab cursor across the whole gallery")
   assert.deepEqual(t.consoleErrors, [])
   await page.context().close()
 })
 
-test("touch tap selects, then a second finger cancels a primed tile and drains after pinch", { timeout: 30_000 }, async () => {
+test("a second finger cancels a primed tile and drains after pinch", { timeout: 30_000 }, async () => {
   const t = await gallery()
   const { page } = t
   const target = tile(page)
@@ -81,9 +150,6 @@ test("touch tap selects, then a second finger cancels a primed tile and drains a
   const cdp = await page.context().newCDPSession(page)
   const touch = (type: "touchStart" | "touchEnd" | "touchMove", ...touchPoints: Array<typeof first>) =>
     cdp.send("Input.dispatchTouchEvent", { type, touchPoints })
-  await touch("touchStart", first)
-  await touch("touchEnd")
-  assert.equal(await target.getAttribute("aria-pressed"), "true")
   await touch("touchStart", first)
   await until("long press primes the tile", () => lift(page))
   await touch("touchStart", first, second)
@@ -99,7 +165,7 @@ test("touch tap selects, then a second finger cancels a primed tile and drains a
   await touch("touchEnd")
   await frame(page)
   assert.deepEqual(await camera(page), settled)
-  assert.equal(await target.getAttribute("aria-pressed"), "true")
+  assert.equal(await target.getAttribute("aria-pressed"), "false")
   assert.deepEqual(t.consoleErrors, [])
   await page.context().close()
 })
@@ -127,7 +193,7 @@ test("Hand pans even when a touch has held a tile past the Arrow hold threshold"
 test("keyboard focus uses the shared token while pointer selection keeps only its white stroke", async () => {
   const t = await gallery()
   const target = tile(t.page)
-  await target.click()
+  await target.click({ modifiers: ["Shift"] })
   assert.equal(await target.getAttribute("aria-pressed"), "true")
   assert.equal(await target.evaluate((el) => el.matches(":focus-visible")), false)
   assert.equal(await target.evaluate((el) => getComputedStyle(el).outlineStyle), "none")
@@ -162,7 +228,7 @@ test("F changes the camera immediately, with and without a selection", async () 
     const matrix = new DOMMatrix((el.firstElementChild as HTMLElement).style.transform)
     return { x: matrix.e, y: matrix.f, k: matrix.a }
   })
-  await target.click()
+  await target.click({ modifiers: ["Shift"] })
   assert.equal((await frameWithKey()).k, 2, "selected tile is framed before the next animation frame")
   await page.keyboard.press("Escape")
   assert.deepEqual(await frameWithKey(), initial, "no selection restores the same camera as Recenter immediately")
@@ -171,22 +237,17 @@ test("F changes the camera immediately, with and without a selection", async () 
 })
 
 for (const compact of [false, true]) {
-  test(`a touch-only double tap opens the inspector in ${compact ? "compact Pages" : "All saves"}`, async () => {
+  test(`a single touch tap opens the inspector in ${compact ? "compact Pages" : "All saves"}`, async () => {
     const t = await gallery(compact)
     const { page } = t
     const target = tile(page)
     const box = (await target.boundingBox())!
     const finger = { x: box.x + box.width / 2, y: box.y + box.height / 2, id: 1 }
     const cdp = await page.context().newCDPSession(page)
-    for (let i = 0; i < 2; i++) {
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [finger] })
-      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
-      if (i === 0) {
-        assert.equal(await target.getAttribute("aria-pressed"), "true")
-        assert.equal(new URL(page.url()).searchParams.has("open"), false)
-      }
-    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [finger] })
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] })
     await until("the inspector opens without a keyboard", () => new URL(page.url()).searchParams.has("open"))
+    assert.equal(await target.getAttribute("aria-pressed"), "false")
     assert.deepEqual(t.consoleErrors, [])
     await page.context().close()
   })
