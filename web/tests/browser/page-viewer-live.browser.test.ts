@@ -45,7 +45,7 @@ for (const via of ["All saves", "site scope", "board", "legacy link"] as const) 
     await viewer.getByRole("button", { name: "Mobile", exact: true }).click()
     assert.equal(await live.isVisible(), true, "Mobile shows why the viewer is static")
     assert.equal(await live.isDisabled(), true)
-    assert.equal(await live.getAttribute("aria-description"), "Live playback is available in Desktop view.")
+    assert.equal(await viewer.getByText("Live playback is available in Desktop view.", { exact: true }).isVisible(), true)
     await viewer.getByRole("button", { name: "Desktop", exact: true }).click()
     assert.equal(await live.isEnabled(), true)
 
@@ -54,9 +54,34 @@ for (const via of ["All saves", "site scope", "board", "legacy link"] as const) 
       await openViewer()
       await staticMode.waitFor()
       assert.equal(await live.isDisabled(), true)
-      assert.equal(await live.getAttribute("aria-description"), "No live clips were recorded for this page.")
+      assert.equal(await viewer.getByText("No live clips were recorded for this page.", { exact: true }).isVisible(), true)
       assert.equal(await viewer.locator("video").count(), 0)
     }
     assert.deepEqual(t.consoleErrors, [])
   })
 }
+
+test("a phone can see why Mobile preview disables Live without hovering", async (test) => {
+  const t = await app.session({ viewport: { width: 390, height: 844 }, hasTouch: true })
+  const { page } = t
+  test.after(() => page.context().close())
+  const motion = savedPage({
+    title: "Orbit Studio", mobileKey: "mobile.png", mobileThumbKey: "mobile-thumb.png",
+    sections: [{ kind: "hero", label: "Orbit", y: 0, height: 400, key: "hero.png", live: { key: "orbit.webm", height: 400, durationMs: 1000 } }],
+  })
+  t.on("GET", /^\/api\//, mockLibrary(oneSite(reference({ pageCount: 1 }), [motion])))
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await t.goto("/?open=page:page1")
+  assert.equal(await page.evaluate(() => matchMedia("(pointer: coarse)").matches), true)
+  await page.getByRole("button", { name: "Full page" }).tap()
+  const viewer = page.getByRole("dialog").last()
+  await viewer.getByRole("button", { name: "Mobile", exact: true }).tap()
+  const live = viewer.getByRole("button", { name: "Live: play sections that move" })
+  const reason = viewer.getByText("Live playback is available in Desktop view.", { exact: true })
+  assert.equal(await live.isDisabled(), true)
+  assert.equal(await reason.isVisible(), true)
+  assert.equal(await live.getAttribute("aria-describedby"), await reason.getAttribute("id"))
+  await viewer.getByRole("button", { name: "Desktop", exact: true }).tap()
+  assert.equal(await reason.count(), 0)
+  assert.equal(await live.isEnabled(), true)
+})
