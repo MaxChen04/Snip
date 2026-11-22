@@ -5,14 +5,13 @@ import { SPRING } from "@/lib/spring"
 type Field = { place: string; tiles: readonly Placement[]; nodes: HTMLElement[] }
 const SPRING_TILE_LIMIT = 80
 
-export function useGalleryReflow(place: string, tiles: readonly Placement[] | null, field: RefObject<HTMLDivElement | null>) {
+export function useGalleryReflow(place: string, tiles: readonly Placement[], stageRef: RefObject<HTMLDivElement | null>) {
   const prior = useRef<Field | null>(null)
   const cleanup = useRef<(() => void) | undefined>(undefined)
   useLayoutEffect(() => {
-    if (!tiles || !field.current) return
-    const el = field.current
-    const stage = el.querySelector<HTMLElement>("[data-gallery-stage]")
-    if (!stage) return
+    const stage = stageRef.current
+    const el = stage?.parentElement
+    if (!stage || !el) return
     const nodes = Array.from(stage.querySelectorAll<HTMLElement>("[data-gallery-tile]"))
     const old = prior.current
     prior.current = { place, tiles, nodes }
@@ -74,6 +73,6 @@ export function useGalleryReflow(place: string, tiles: readonly Placement[] | nu
       effects.push(outgoing.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 150, easing: "ease-out", fill: "forwards" }))
     }
     track(effects, () => outgoing.remove())
-  }, [place, tiles, field])
+  })
   useLayoutEffect(() => () => cleanup.current?.(), [])
 }

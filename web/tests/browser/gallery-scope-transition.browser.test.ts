@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
-import { gate, startApp, until, type App } from "./harness.ts"
-import { crawlStep, library, mockLibrary } from "./site-library.ts"
+import { gate, image, reference, savedPage, startApp, until, type App } from "./harness.ts"
+import { crawlStep, library, mockLibrary, oneSite } from "./site-library.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -126,4 +126,47 @@ test("leaving a directly loaded site finishes laying out All saves and enables t
   await page.getByRole("button", { name: "Moodboard 1", exact: true }).waitFor({ timeout: 5000 })
   await until("library positions seed after the plaza is measured", () => session.count("POST", "/api/library-positions/seed") > 0)
   assert.deepEqual(session.consoleErrors, [])
+})
+
+test("the departure fade uses the tiles that the camera just panned into view", async (t) => {
+  const near = savedPage()
+  const middle = image({ id: "middle", createdAt: "2025-12-30T00:00:00.000Z" })
+  const far = image({ id: "far", thumbKey: "uploads/far/thumb.png", createdAt: "2025-12-30T00:00:00.000Z" })
+  const lib = oneSite(reference({ pageCount: 1 }), [near])
+  lib.images.push(middle, far)
+  const session = await app.session({
+    viewport: { width: 960, height: 720 },
+    state: { libraryPositions: { version: 1, positions: [
+      { kind: "page", id: near.id, x: 0, y: -420 },
+      { kind: "image", id: middle.id, x: 660, y: -220 },
+      { kind: "image", id: far.id, x: 1320, y: -160 },
+    ] } },
+  })
+  const { page } = session
+  t.after(() => page.context().close())
+  session.on("GET", /^\/api\//, mockLibrary(lib))
+  await session.goto("/")
+  await page.locator('[data-gallery-tile="page:page1"]').waitFor()
+  const tile = page.locator('[data-gallery-tile="image:far"]')
+  assert.equal(await tile.count(), 0, "the virtualized tile is not in the initial snapshot")
+  await page.getByRole("region", { name: /^All saves\. Drag/ }).focus()
+  for (let i = 0; i < 22; i++) await page.keyboard.press("ArrowRight")
+  await tile.waitFor()
+  await until("the panned-in image is decoded", () => tile.locator("img").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
+
+  const capture = await tile.locator("img").evaluateHandle((img: HTMLImageElement) => {
+    const parent = img.closest("[data-gallery-stage]")!.parentElement!
+    let copied = false
+    const observer = new MutationObserver(() => {
+      copied ||= Array.from(parent.querySelectorAll<HTMLImageElement>(":scope > [inert] img")).some((copy) => copy.src === img.src)
+    })
+    observer.observe(parent, { childList: true })
+    return () => {
+      observer.disconnect()
+      return copied
+    }
+  })
+  await page.getByRole("toolbar", { name: "Filter saves" }).getByRole("button", { name: /^Pages/ }).click()
+  await tile.waitFor({ state: "detached" })
+  assert.ok(await capture.evaluate((finish) => finish()), "the panned-in thumbnail should fade out in place")
 })

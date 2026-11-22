@@ -219,6 +219,7 @@ const Field = memo(function Field({
   // `mounted` is the set of keys the last commit put on the canvas.
   const cache = useMemo(() => ({ elements: new Map<string, ReactElement>(), mounted: new Set<string>() }), [layout, items, onOpen, scoped, pick, pending, selected, moving, onGallerySelect])
   const [, nextFrame] = useState(0)
+  const stage = useRef<HTMLDivElement>(null)
   const mounted = useRef<ReadonlySet<string> | null>(null)
   const [retained, setRetained] = useState<{ place: string; keys: ReadonlySet<string> | null }>({ place, keys: null })
   if (retained.place !== place) {
@@ -270,7 +271,8 @@ const Field = memo(function Field({
     const frame = requestAnimationFrame(() => nextFrame((n) => n + 1))
     return () => cancelAnimationFrame(frame)
   })
-  return tiles
+  useGalleryReflow(place, layout.tiles, stage)
+  return <div ref={stage} data-gallery-stage>{tiles}</div>
 })
 
 // Slots around the plaza: skeletons while loading, dashed placeholders when there's nothing to show yet.
@@ -678,9 +680,7 @@ export function CanvasHome({ login }: { login: string }) {
       <>
         {plaza}
         <div ref={field} className="peer group/field">
-          <div data-gallery-stage>
-            {items && showingTiles && <Field place={place} layout={layout} items={items} rect={rect} onOpen={tileOpen} scoped={!!site} pick={pickState} pending={pending} selected={selected} moving={moving} onGallerySelect={keyboardSelect} />}
-          </div>
+          {items && showingTiles && <Field place={place} layout={layout} items={items} rect={rect} onOpen={tileOpen} scoped={!!site} pick={pickState} pending={pending} selected={selected} moving={moving} onGallerySelect={keyboardSelect} />}
           {moving.map((t) => (
             <div key={t.key} aria-hidden style={at(t)} className="pointer-events-none absolute hidden [translate:var(--landing-at)] rounded-md bg-ink-8/30 group-data-collision/field:block" />
           ))}
@@ -702,7 +702,6 @@ export function CanvasHome({ login }: { login: string }) {
     if (!canvasPlace) presented.current = null
     else if (ready) presented.current = scene
   })
-  useGalleryReflow(place, ready && items ? galleryTiles : null, field)
   useLayoutEffect(() => {
     if (!canvasPlace) {
       setPositioned(null)
