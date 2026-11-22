@@ -800,6 +800,7 @@ export function CanvasHome({ login }: { login: string }) {
       )}
 
       {holding && <span role="status" aria-label="Loading" className="sr-only">Loading…</span>}
+      {holding && free && plazaH === null && <div className="invisible" inert>{plaza}</div>}
       {site && !detail && !holding ? (
         // Until the site itself has loaded, every view (canvas, grid, Tokens) shows its state: loading, failed or gone.
         <div className="absolute inset-0 grid place-items-center px-4 text-center">

@@ -108,3 +108,22 @@ for (const via of ["inspector", "hover chip", "Pages dock"] as const) {
     assert.deepEqual(session.consoleErrors, [])
   })
 }
+
+test("leaving a directly loaded site finishes laying out All saves and enables the gallery", async (t) => {
+  const session = await app.session()
+  const { page } = session
+  t.after(() => page.context().close())
+  const lib = library()
+  crawlStep(lib, "stop")
+  session.on("GET", /^\/api\//, mockLibrary(lib))
+
+  await session.goto("/?site=ando")
+  await page.getByRole("button", { name: "Ando · journal", exact: true }).waitFor()
+  assert.equal(session.count("GET", "/api/library-positions"), 0)
+  await page.getByRole("button", { name: "Back to All saves" }).click()
+  await page.waitForURL((url) => !url.search)
+  await page.getByRole("region", { name: /^All saves\. Drag/ }).waitFor({ timeout: 3000 })
+  await page.getByRole("button", { name: "Moodboard 1", exact: true }).waitFor({ timeout: 5000 })
+  await until("library positions seed after the plaza is measured", () => session.count("POST", "/api/library-positions/seed") > 0)
+  assert.deepEqual(session.consoleErrors, [])
+})
