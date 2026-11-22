@@ -8,26 +8,33 @@ const BLOCK_TAGS = ["section", "article", "header", "footer", "main", "aside", "
 /** Tags that run inside a line of text: crossing them joins words, crossing any other tag separates them. */
 const INLINE = new Set(["a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "font", "i", "img", "kbd", "label", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr"])
 /** Elements whose content is not rendered text. */
-const RAW = new Set(["script", "style", "noscript", "template", "textarea", "title", "svg"])
+const RAW = new Set(["script", "style", "noscript", "template", "title", "desc"])
 const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", ndash: "–", mdash: "—", hellip: "…" }
 
 const TAG = /<(\/?)([a-zA-Z][\w:-]*)(?:[^>"']|"[^"]*"|'[^']*')*>/y
 const ENTITY = /&(#\d{1,7}|#x[0-9a-fA-F]{1,6}|[a-zA-Z]{2,8});/y
 
-/** The page's visible text, lowercased, with each character's start and end offset in the HTML. */
+/** Curly quotes compare as straight ones, so a typed phrase finds typeset text. */
+const QUOTES: Record<string, string> = { "’": "'", "‘": "'", "”": '"', "“": '"' }
+
+/** One code point folded the same way for the page and the phrase: lowercased on its own, so context can't change it, and a final sigma as a plain one. */
+const fold = (c: string) => QUOTES[c] ?? (c === "ς" ? "σ" : c.toLowerCase())
+
+/** The page's visible text, folded, with the start and end offset in the HTML of every UTF-16 unit it holds. */
 function visibleText(html: string) {
-  const chars: string[] = []
-  const from = new Uint32Array(html.length + 1)
-  const to = new Uint32Array(html.length + 1)
+  const units: string[] = []
+  const from: number[] = []
+  const to: number[] = []
   const push = (c: string, start: number, end: number) => {
     if (/\s/.test(c)) {
-      if (!chars.length || chars[chars.length - 1] === " ") return
+      if (!units.length || units[units.length - 1] === " ") return
       c = " "
     }
-    for (const lower of c.toLowerCase()) {
-      from[chars.length] = start
-      to[chars.length] = end
-      chars.push(lower)
+    const folded = fold(c)
+    for (let k = 0; k < folded.length; k++) {
+      from.push(start)
+      to.push(end)
+      units.push(folded[k]!)
     }
   }
   let i = 0
@@ -67,7 +74,7 @@ function visibleText(html: string) {
     push(c, i, i + c.length)
     i += c.length
   }
-  return { text: chars.join(""), from, to, length: chars.length }
+  return { text: units.join(""), from, to, length: units.length }
 }
 
 /**
@@ -76,7 +83,7 @@ function visibleText(html: string) {
  * inside an attribute, a script or across a block boundary. Offsets are into the HTML. null when it does not occur.
  */
 export function findInHtml(html: string, phrase: string, from = 0): { at: number; end: number } | null {
-  const needle = phrase.trim().replace(/\s+/g, " ").toLowerCase()
+  const needle = [...phrase.trim().replace(/\s+/g, " ")].map(fold).join("")
   if (!needle) return null
   const v = visibleText(html)
   let start = 0

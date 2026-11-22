@@ -63,3 +63,23 @@ test("a match longer than one chunk is reported, not passed off as complete", ()
   assert.equal(el.tag, null)
   assert.ok(hit.end > el.end, "the caller can see the match runs past what is returned")
 })
+
+test("offsets stay right after emoji and inside them, and the next search moves on", () => {
+  const html = "<section><h2>🚀 Launch</h2></section><section><h2>X 🎉 marks</h2></section>"
+  const x = findInHtml(html, "X 🎉 marks")!
+  assert.equal(html.slice(x.at, x.end), "X 🎉 marks")
+  const launch = findInHtml(html, "launch")!
+  assert.equal(html.slice(launch.at, launch.end), "Launch")
+  assert.equal(findInHtml(html, "x", x.end), null, "searching from nextSearchFrom does not find the same X")
+})
+
+test("typed phrases find typeset text: curly quotes, a final sigma, SVG labels and textarea values", () => {
+  assert.ok(findInHtml("<section><h2>Don’t miss</h2></section>", "Don't miss"))
+  assert.ok(findInHtml("<section><h2>“Fast”</h2></section>", '"fast"'))
+  for (const q of ["ΟΡΟΣ", "ορος", "οροσ"]) assert.ok(findInHtml("<section><h2>ΟΡΟΣ</h2></section>", q), q)
+  assert.ok(findInHtml("<section><h2>όρος</h2></section>", "ΌΡΟΣ"))
+  const svg = '<section><svg><title>chart</title><desc>notes</desc><text x="10" y="20">Quarterly revenue</text></svg></section>'
+  assert.equal(pick(svg, "Quarterly revenue").el.tag, "section")
+  assert.equal(findInHtml(svg, "chart"), null, "an SVG title is not rendered")
+  assert.ok(findInHtml("<form><textarea>Tell us more</textarea></form>", "tell us more"))
+})
