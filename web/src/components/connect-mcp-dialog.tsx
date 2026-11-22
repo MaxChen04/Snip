@@ -4,7 +4,7 @@ import { Logo } from "@/components/brand"
 import { notify } from "@/components/notify"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { PLUGIN_MCP_URL, claudeCodeCommand, claudePluginCommand, codexCommand, codexPluginCommands, codexToml, isLocalOrigin, mcpJsonConfig, mcpUrl, opencodeJson } from "@/lib/mcp"
+import { PLUGIN_MCP_URL, claudeCodeCommand, claudePluginCommands, codexCommand, codexPluginCommands, codexToml, isLocalOrigin, mcpJsonConfig, mcpUrl, opencodeJson } from "@/lib/mcp"
 import { cn, copyToClipboard } from "@/lib/utils"
 
 // Pattern from MCP connect screens on Mobbin (Descript, Cursor, Perplexity): the server URL up
@@ -156,8 +156,8 @@ export function ConnectMcpDialog({ open, onOpenChange }: { open: boolean; onOpen
             </ClientSection>
             {pluginFits && (
               <ClientSection title="Or install the Claude Code plugin" note="adds a Snip skill">
-                <span className="text-sm leading-[1.5]">Run this in your terminal. It connects this library ({PLUGIN_MCP_URL}) and teaches Claude when to use each Snip tool:</span>
-                <Code text={claudePluginCommand} label="Claude Code plugin command" />
+                <span className="text-sm leading-[1.5]">Run these in your terminal. They connect this library ({PLUGIN_MCP_URL}) and teach Claude when to use each Snip tool:</span>
+                <Code text={claudePluginCommands} label="Claude Code plugin commands" />
               </ClientSection>
             )}
             <ClientSection title="Claude.ai and Claude Desktop" note="set up separately">

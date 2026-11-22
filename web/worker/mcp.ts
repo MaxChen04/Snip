@@ -573,13 +573,15 @@ Signed file URLs expire after 24 hours.`,
           else {
             const el = enclosingElement(body, hit.at, hit.end, LIMITS.htmlChars)
             const more = !el.tag && el.end < body.length
+            const cut = hit.end > el.end
             data.html = {
               included: true,
+              ...(cut ? { matchTruncated: true } : {}),
               offset: el.start,
               totalChars: body.length,
               nextOffset: more ? el.end : null,
               found: { text: html_find, at: hit.at, element: el.tag, nextSearchFrom: hit.end },
-              ...(el.tag ? {} : { note: `No element around the match fits in ${LIMITS.htmlChars} characters, so this is the document from the nearest tag.${more ? " To read on, call again without html_find and with html_offset nextOffset." : ""}` }),
+              ...(el.tag ? {} : { note: `${cut ? `The match itself spans ${hit.end - hit.at} characters of HTML (an inline asset sits inside it), more than one chunk, so it is cut short here.` : `No element around the match fits in ${LIMITS.htmlChars} characters, so this is the document from the nearest tag.`}${more ? " To read on, call again without html_find and with html_offset nextOffset." : ""}` }),
               content: body.slice(el.start, el.end),
             }
           }

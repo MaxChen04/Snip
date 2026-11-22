@@ -1,41 +1,96 @@
-// Finding a phrase in a stored HTML snapshot and the element around it, for get_page html_find.
-// Offsets are always into the original string: nothing here lowercases or rewrites the HTML, because case folding can
-// change a string's length (İ becomes two code units) and would shift every offset after it.
+// Finding a phrase of visible text in a stored HTML snapshot and the element around it, for get_page html_find.
+// The search runs over the page's text as a browser would render it (tags, attributes, comments, scripts and styles
+// removed, entities decoded, block boundaries and whitespace as one space), and every offset maps back into the
+// original string: nothing here rewrites the HTML, because even case folding can change a string's length.
 
 const BLOCK_TAGS = ["section", "article", "header", "footer", "main", "aside", "nav", "figure", "form", "li", "div"]
 
-/** How a character of the phrase may be written in serialized HTML. */
-const ENTITIES: Record<string, string> = {
-  "&": "(?:&|&amp;|&#0*38;|&#x0*26;)",
-  "<": "(?:&lt;|&#0*60;|&#x0*3c;)",
-  ">": "(?:>|&gt;|&#0*62;|&#x0*3e;)",
-  '"': '(?:"|&quot;|&#0*34;|&#x0*22;)',
-  "'": "(?:'|&apos;|&#0*39;|&#x0*27;|’)",
+/** Tags that run inside a line of text: crossing them joins words, crossing any other tag separates them. */
+const INLINE = new Set(["a", "abbr", "b", "bdi", "bdo", "cite", "code", "data", "dfn", "em", "font", "i", "img", "kbd", "label", "mark", "q", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr"])
+/** Elements whose content is not rendered text. */
+const RAW = new Set(["script", "style", "noscript", "template", "textarea", "title", "svg"])
+const NAMED: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", rsquo: "’", lsquo: "‘", rdquo: "”", ldquo: "“", ndash: "–", mdash: "—", hellip: "…" }
+
+const TAG = /<(\/?)([a-zA-Z][\w:-]*)(?:[^>"']|"[^"]*"|'[^']*')*>/y
+const ENTITY = /&(#\d{1,7}|#x[0-9a-fA-F]{1,6}|[a-zA-Z]{2,8});/y
+
+/** The page's visible text, lowercased, with each character's start and end offset in the HTML. */
+function visibleText(html: string) {
+  const chars: string[] = []
+  const from = new Uint32Array(html.length + 1)
+  const to = new Uint32Array(html.length + 1)
+  const push = (c: string, start: number, end: number) => {
+    if (/\s/.test(c)) {
+      if (!chars.length || chars[chars.length - 1] === " ") return
+      c = " "
+    }
+    for (const lower of c.toLowerCase()) {
+      from[chars.length] = start
+      to[chars.length] = end
+      chars.push(lower)
+    }
+  }
+  let i = 0
+  while (i < html.length) {
+    const ch = html[i]!
+    if (ch === "<") {
+      if (html.startsWith("<!--", i)) {
+        const close = html.indexOf("-->", i + 4)
+        i = close < 0 ? html.length : close + 3
+        continue
+      }
+      TAG.lastIndex = i
+      const tag = TAG.exec(html)
+      if (tag) {
+        const name = tag[2]!.toLowerCase()
+        i = TAG.lastIndex
+        if (!tag[1] && RAW.has(name)) {
+          const close = new RegExp("</" + name + "\\s*>", "gi")
+          close.lastIndex = i
+          i = close.exec(html)?.index ?? html.length
+        } else if (!INLINE.has(name)) push(" ", tag.index, tag.index)
+        continue
+      }
+    } else if (ch === "&") {
+      ENTITY.lastIndex = i
+      const e = ENTITY.exec(html)
+      const name = e?.[1]
+      const decoded = !name ? null : name[0] === "#" ? String.fromCodePoint(Number.parseInt(name[1] === "x" || name[1] === "X" ? name.slice(2) : name.slice(1), name[1] === "x" || name[1] === "X" ? 16 : 10) || 32) : (NAMED[name.toLowerCase()] ?? null)
+      if (decoded !== null) {
+        push(decoded, i, ENTITY.lastIndex)
+        i = ENTITY.lastIndex
+        continue
+      }
+    }
+    const code = html.codePointAt(i)!
+    const c = String.fromCodePoint(code)
+    push(c, i, i + c.length)
+    i += c.length
+  }
+  return { text: chars.join(""), from, to, length: chars.length }
 }
-/** Between words: whitespace, non-breaking spaces and inline tags, as rendered text would collapse them. */
-const GAP = "(?:\\s|&nbsp;|&#0*160;|<[^>]*>)+"
-/** Inside a word: tags only, e.g. a letter wrapped in a span. */
-const TAGS = "(?:<[^>]*>)*"
 
 /**
- * Where a phrase of rendered text (a section label, a sentence) occurs in the HTML, at or after from: matched
- * case-insensitively, across inline tags and character entities. null when it does not occur.
+ * Where a phrase of visible text (a section label, a sentence) occurs in the HTML, starting at or after offset from:
+ * matched case-insensitively against the rendered text, so it is found across inline tags and entities and never
+ * inside an attribute, a script or across a block boundary. Offsets are into the HTML. null when it does not occur.
  */
 export function findInHtml(html: string, phrase: string, from = 0): { at: number; end: number } | null {
-  const words = phrase.trim().split(/\s+/).filter(Boolean)
-  if (!words.length) return null
-  const word = (w: string) => [...w].map((c) => ENTITIES[c] ?? c.replace(/[.*+?^$()|[\]{}\\/]/g, "\\$&")).join(TAGS)
-  const re = new RegExp(words.map(word).join(GAP), "giu")
-  re.lastIndex = from
-  const m = re.exec(html)
-  return m ? { at: m.index, end: m.index + m[0].length } : null
+  const needle = phrase.trim().replace(/\s+/g, " ").toLowerCase()
+  if (!needle) return null
+  const v = visibleText(html)
+  let start = 0
+  while (start < v.length && v.from[start]! < from) start++
+  const idx = v.text.indexOf(needle, start)
+  if (idx < 0) return null
+  return { at: v.from[idx]!, end: v.to[idx + needle.length - 1]! }
 }
 
 /**
  * The smallest block element that holds html[at, end) and fits in maxChars, with its start and end offsets and tag.
  * A landmark (section, article, header...) wins over a div when both qualify. Looks at the 8 nearest openings of each
  * tag before the match and at most 200,000 characters past it. When no element fits, returns maxChars of the document
- * from the nearest tag before the match (tag null), so the match is always in what is returned.
+ * from the nearest tag before the match (tag null), which holds the whole match unless the match itself is longer.
  */
 export function enclosingElement(html: string, at: number, end: number, maxChars: number): { start: number; end: number; tag: string | null } {
   const limit = end + 200_000

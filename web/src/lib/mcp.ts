@@ -31,7 +31,8 @@ export const codexToml = (url: string) => `[mcp_servers.snip]\nurl = ${JSON.stri
 export const PLUGIN_MARKETPLACE = "MaxChen04/Snip"
 /** The library the plugin connects to: stable Snip on this Mac. Matches plugins/snip/.mcp.json. Snip Dev and cloud libraries live elsewhere. */
 export const PLUGIN_MCP_URL = "http://localhost:5173/mcp"
-export const claudePluginCommand = `claude plugin install snip --marketplace ${PLUGIN_MARKETPLACE}`
+/** Two steps, which every Claude Code with plugins accepts; the one-step --marketplace flag needs 2.1.292 or later in a terminal. */
+export const claudePluginCommands = `claude plugin marketplace add ${PLUGIN_MARKETPLACE}\nclaude plugin install snip@snip`
 export const codexPluginCommands = `codex plugin marketplace add ${PLUGIN_MARKETPLACE}\ncodex plugin add snip@snip`
 
 /** OpenCode wants an "mcp" block (not "mcpServers") and type "remote". */

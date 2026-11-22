@@ -185,7 +185,8 @@ OpenCode (`~/.config/opencode/opencode.json` or a project `opencode.json`; note 
 
 ```bash
 # Claude Code
-claude plugin install snip --marketplace MaxChen04/Snip
+claude plugin marketplace add MaxChen04/Snip
+claude plugin install snip@snip
 # Codex
 codex plugin marketplace add MaxChen04/Snip
 codex plugin add snip@snip
