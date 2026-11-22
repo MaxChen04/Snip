@@ -1,0 +1,110 @@
+import assert from "node:assert/strict"
+import { after, before, test } from "node:test"
+import { gate, startApp, until, type App } from "./harness.ts"
+import { crawlStep, library, mockLibrary } from "./site-library.ts"
+
+let app: App
+before(async () => void (app = await startApp()))
+after(async () => app?.stop())
+
+for (const via of ["inspector", "hover chip", "Pages dock"] as const) {
+  test(`${via} keeps the gallery and its shared thumbnail through the Pages handoff`, async (t) => {
+    const session = await app.session({ viewport: { width: 1440, height: 900 } })
+    const { page } = session
+    t.after(() => page.context().close())
+    const lib = library()
+    crawlStep(lib, "stop")
+    const mock = mockLibrary(lib)
+    let detail = gate(), feed = gate()
+    let waitingForDetail = 0, waitingForFeed = 0
+    const dock = via === "Pages dock"
+    session.on("GET", /^\/api\//, mock)
+    session.on("GET", "/api/references/ando", async (req) => {
+      if (!dock && new URL(page.url()).searchParams.has("site")) {
+        waitingForDetail++
+        await detail.opened
+      }
+      return mock(req)
+    })
+    session.on("GET", "/api/pages", async (req) => {
+      if (req.query.get("reference") === "ando" && (!dock || new URL(page.url()).searchParams.get("filter") !== "all")) {
+        waitingForFeed++
+        await feed.opened
+      }
+      return mock(req)
+    })
+    const tile = page.locator('[data-gallery-tile="page:ando-p3"]')
+    const viewport = page.locator('[aria-roledescription="canvas"]')
+    await session.goto(dock ? "/?site=ando&filter=all" : "/")
+    await tile.waitFor()
+    await until("the shared thumbnail is decoded", () => tile.locator("img").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
+    const action = via === "inspector" ? page.getByRole("dialog").getByRole("link", { name: /ando\.so/ })
+      : via === "hover chip" ? page.getByRole("link", { name: "Show everything from ando.so" })
+      : page.getByRole("toolbar", { name: "Filter saves" }).getByRole("button", { name: /^Pages/ })
+    if (via === "inspector") {
+      await tile.click()
+    } else if (via === "hover chip") {
+      await tile.hover()
+    }
+    await action.waitFor()
+
+    const sample = await tile.locator("img").evaluateHandle((image: HTMLImageElement) => {
+      const canvas = image.closest('[aria-roledescription="canvas"]')!
+      const frames: { canvas: boolean; sameImage: boolean; skeleton: boolean; opacity: number }[] = []
+      let id: number
+      const loop = {
+        frame() {
+          const stage = image.closest("[data-gallery-stage]")
+          frames.push({
+            canvas: canvas.isConnected,
+            sameImage: image.isConnected && image.complete && image.naturalWidth > 0,
+            skeleton: !!document.querySelector('[aria-roledescription="canvas"] [data-slot="skeleton"]'),
+            opacity: stage ? Number(getComputedStyle(stage).opacity) : 1,
+          })
+          id = requestAnimationFrame(loop.frame)
+        },
+      }
+      loop.frame()
+      return () => {
+        cancelAnimationFrame(id)
+        return frames
+      }
+    })
+    await action.click()
+    await until("Pages feed is in flight", () => waitingForFeed > 0)
+    if (!dock) {
+      await until("site detail is in flight", () => waitingForDetail > 0)
+      assert.equal(await viewport.count(), 1, "the gallery must stay mounted waiting for site details")
+      detail.open()
+      await page.getByRole("button", { name: "Site details: Ando" }).waitFor()
+    }
+    assert.equal(await viewport.locator('[data-slot="skeleton"]').count(), 0, "a pending feed must not replace a painted gallery")
+    assert.equal(await tile.count(), 1)
+    feed.open()
+    await page.getByRole("button", { name: "Ando · journal", exact: true }).waitFor()
+    await until("the destination only shows pages", () => page.evaluate(() =>
+      !document.querySelector('[data-gallery-tile]:not([data-gallery-tile^="page:ando-"])')
+    ))
+    await page.waitForFunction(() => !document.querySelector("[data-reflowing]"))
+    const frames = await sample.evaluate((finish) => finish())
+    assert.ok(frames.length > 2)
+    assert.ok(frames.every((f) => f.canvas && f.sameImage && !f.skeleton && f.opacity === 1), "the recorded frames keep the same decoded image and never fade the whole stage")
+
+    if (via === "inspector") {
+      detail = gate()
+      feed = gate()
+      const feeds = waitingForFeed
+      await page.goBack()
+      await action.waitFor()
+      await action.click()
+      await until("the cached Pages feed is revalidating", () => waitingForFeed > feeds)
+      assert.equal(await viewport.count(), 1)
+      assert.equal(await viewport.locator('[data-slot="skeleton"]').count(), 0, "the cached scope never repaints a skeleton")
+      detail.open()
+      await page.getByRole("button", { name: "Ando · journal", exact: true }).waitFor()
+      assert.equal(await viewport.locator('[data-slot="skeleton"]').count(), 0)
+      feed.open()
+    }
+    assert.deepEqual(session.consoleErrors, [])
+  })
+}

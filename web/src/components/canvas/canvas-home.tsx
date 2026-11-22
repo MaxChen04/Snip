@@ -30,6 +30,7 @@ import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
 import { masonryCols, useGridSize, useHomeView } from "@/lib/prefs"
 import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
+import { SPRING } from "@/lib/spring"
 import { cn } from "@/lib/utils"
 import { Cursor02Icon, HandIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
@@ -188,6 +189,7 @@ const at = (t: Pick<Placement, "x" | "y" | "w" | "h">) => ({ left: t.x, top: t.y
  * a zoom that brings in hundreds mounts them over a few frames (see stageTiles).
  */
 const Field = memo(function Field({
+  place,
   layout,
   items,
   rect,
@@ -199,6 +201,7 @@ const Field = memo(function Field({
   moving,
   onGallerySelect,
 }: {
+  place: string
   layout: HomeLayout
   items: CanvasItem[]
   rect: WorldRect
@@ -216,8 +219,18 @@ const Field = memo(function Field({
   // `mounted` is the set of keys the last commit put on the canvas.
   const cache = useMemo(() => ({ elements: new Map<string, ReactElement>(), mounted: new Set<string>() }), [layout, items, onOpen, scoped, pick, pending, selected, moving, onGallerySelect])
   const [, nextFrame] = useState(0)
+  const mounted = useRef<ReadonlySet<string> | null>(null)
+  const [retained, setRetained] = useState<{ place: string; keys: ReadonlySet<string> | null }>({ place, keys: null })
+  if (retained.place !== place) {
+    setRetained({ place, keys: matchMedia("(prefers-reduced-motion: reduce)").matches ? null : mounted.current })
+  }
+  useEffect(() => {
+    if (!retained.keys) return
+    const timer = setTimeout(() => setRetained((current) => current === retained ? { place, keys: null } : current), SPRING.duration)
+    return () => clearTimeout(timer)
+  }, [place, retained])
   const movingKeys = useMemo(() => new Set(moving.map((t) => t.key)), [moving])
-  const wanted = moving.length ? layout.tiles.filter((t) => movingKeys.has(t.key) || (t.x < rect.x + rect.w && t.x + t.w > rect.x && t.y < rect.y + rect.h && t.y + t.h > rect.y)) : visibleTiles(layout, rect)
+  const wanted = moving.length || retained.keys ? layout.tiles.filter((t) => retained.keys?.has(t.key) || movingKeys.has(t.key) || (t.x < rect.x + rect.w && t.x + t.w > rect.x && t.y < rect.y + rect.h && t.y + t.h > rect.y)) : visibleTiles(layout, rect)
   // A new feed or layout mounts everything at once, as it always did: there is no view to keep smooth yet.
   const { tiles: staged, later } = cache.mounted.size ? stageTiles(wanted, cache.mounted, rect) : { tiles: wanted, later: false }
   const kept = new Map<string, ReactElement>()
@@ -252,6 +265,7 @@ const Field = memo(function Field({
   cache.elements = kept
   useLayoutEffect(() => {
     cache.mounted = new Set(kept.keys())
+    mounted.current = cache.mounted
     if (!later) return
     const frame = requestAnimationFrame(() => nextFrame((n) => n + 1))
     return () => cancelAnimationFrame(frame)
@@ -445,13 +459,16 @@ export function CanvasHome({ login }: { login: string }) {
 
   // The plaza hugs what it holds (a running capture, a message, the first-run prompt): its measured height, in 40-px
   // steps so small text changes don't relayout the field. Holding nothing, it closes and the tiles meet in the middle.
-  const [plazaH, setPlazaH] = useState<number | null>(null)
+  const [libraryPlazaH, setLibraryPlazaH] = useState<number | null>(null)
+  const [sitePlazaH, setSitePlazaH] = useState(0)
   const measurePlaza = useCallback((el: HTMLDivElement | null) => {
     if (!el) return
-    const ro = new ResizeObserver(() => setPlazaH(el.offsetHeight ? Math.max(PLAZA.h, Math.ceil((el.offsetHeight + 2 * GAP) / 40) * 40) : 0))
+    const setHeight = site ? setSitePlazaH : setLibraryPlazaH
+    const ro = new ResizeObserver(() => setHeight(el.offsetHeight ? Math.max(PLAZA.h, Math.ceil((el.offsetHeight + 2 * GAP) / 40) * 40) : 0))
     ro.observe(el)
     return () => ro.disconnect()
-  }, [])
+  }, [!!site])
+  const plazaH = !site ? libraryPlazaH : error || (items?.length === 0 && (q || !pending.length)) ? sitePlazaH : 0
   const plazaRect = useMemo(() => (plazaH ? { w: PLAZA.w, h: plazaH } : { w: 0, h: 0 }), [plazaH])
   const place = `${site ?? ""}|${feedFilter}|${q}`
   const free = view === "canvas" && !site && feedFilter === "all" && !q
@@ -496,16 +513,9 @@ export function CanvasHome({ login }: { login: string }) {
   }, [items, error, layout, plazaBounds, showingTiles])
 
   const canvas = useRef<InfiniteCanvasHandle>(null)
-  // A new place (scope, filter, search) lays the field out again around the plaza: bring the plaza back. Back or
-  // Forward to an entry returns to where that entry was left.
-  useEffect(() => {
-    const saved = landedByHistory() ? entry().view : undefined
-    if (saved) canvas.current?.setView(saved)
-    else canvas.current?.recenter({ animate: true })
-    // A site's canvas mounts once its detail has loaded.
-  }, [site, filter, q, !site || !!detail])
   // Keep the entry's position current, so browser Back, ⌘[ and Forward all find it.
   const savePosition = useRef<ReturnType<typeof setTimeout>>(undefined)
+  useLayoutEffect(() => clearTimeout(savePosition.current), [place])
   useEffect(() => {
     const stop = () => clearTimeout(savePosition.current)
     window.addEventListener("popstate", stop)
@@ -651,7 +661,6 @@ export function CanvasHome({ login }: { login: string }) {
   )
   const pickState = picking ? sel : null
   const { field, selected, moving } = edit
-  useGalleryReflow(place, items && showingTiles ? galleryTiles : null, field)
   const far = labelView.zoom > 0
   const sitePins = useMemo(() => far && items ? gallerySitePins(galleryTiles, items) : [], [far, items, galleryTiles])
   const siteLabels = useMemo(() => sitePins.length && !moving.length
@@ -669,8 +678,8 @@ export function CanvasHome({ login }: { login: string }) {
       <>
         {plaza}
         <div ref={field} className="peer group/field">
-          <div>
-            {items && showingTiles && <Field layout={layout} items={items} rect={rect} onOpen={tileOpen} scoped={!!site} pick={pickState} pending={pending} selected={selected} moving={moving} onGallerySelect={keyboardSelect} />}
+          <div data-gallery-stage>
+            {items && showingTiles && <Field place={place} layout={layout} items={items} rect={rect} onOpen={tileOpen} scoped={!!site} pick={pickState} pending={pending} selected={selected} moving={moving} onGallerySelect={keyboardSelect} />}
           </div>
           {moving.map((t) => (
             <div key={t.key} aria-hidden style={at(t)} className="pointer-events-none absolute hidden [translate:var(--landing-at)] rounded-md bg-ink-8/30 group-data-collision/field:block" />
@@ -680,8 +689,31 @@ export function CanvasHome({ login }: { login: string }) {
         {ghosts}
       </>
     ),
-    [items, layout, tileOpen, site, pickState, pending, ghosts, plaza, field, selected, moving, keyboardSelect, showingTiles, siteLabels, labelView, frameSite],
+    [place, items, layout, tileOpen, site, pickState, pending, ghosts, plaza, field, selected, moving, keyboardSelect, showingTiles, siteLabels, labelView, frameSite],
   )
+  const canvasPlace = view === "canvas" && feedFilter !== null && !(site && !detail && siteData.error)
+  const ready = canvasPlace && (!site || !!detail) && (!!items || !!error) && showingTiles
+  const scene = { renderWorld, content, home }
+  const presented = useRef<typeof scene | null>(null)
+  const holding = canvasPlace && !ready && presented.current !== null
+  const visibleScene = holding ? presented.current! : scene
+  const [positioned, setPositioned] = useState<string | null>(null)
+  useLayoutEffect(() => {
+    if (!canvasPlace) presented.current = null
+    else if (ready) presented.current = scene
+  })
+  useGalleryReflow(place, ready && items ? galleryTiles : null, field)
+  useLayoutEffect(() => {
+    if (!canvasPlace) {
+      setPositioned(null)
+      return
+    }
+    if (!ready || positioned === place) return
+    const saved = landedByHistory() ? entry().view : undefined
+    if (saved) canvas.current?.setView(saved)
+    else canvas.current?.recenter({ animate: positioned !== null })
+    setPositioned(place)
+  }, [canvasPlace, ready, positioned, place])
 
   const tokens = reference?.tokens ?? null
   const selectedPages = detail ? detail.pages.filter((p) => sel.pages.includes(p.id)) : []
@@ -767,7 +799,8 @@ export function CanvasHome({ login }: { login: string }) {
         </div>
       )}
 
-      {site && !detail ? (
+      {holding && <span role="status" aria-label="Loading" className="sr-only">Loading…</span>}
+      {site && !detail && !holding ? (
         // Until the site itself has loaded, every view (canvas, grid, Tokens) shows its state: loading, failed or gone.
         <div className="absolute inset-0 grid place-items-center px-4 text-center">
           {siteData.error ? (
@@ -851,18 +884,20 @@ export function CanvasHome({ login }: { login: string }) {
           )}
         </div>
       ) : (
-      <InfiniteCanvas
-        ref={canvas}
-        tiled
-        className="absolute inset-0"
-        aria-label={`${title}. Drag or use the arrow keys to move, plus and minus to zoom, 0 to recenter.`}
-        home={home}
-        onViewChange={onViewChange}
-        content={content}
-        gallery={{ ...edit.gallery, enabled: !open && !picking }}
-      >
-        {renderWorld}
-      </InfiniteCanvas>
+        <div inert={holding}>
+          <InfiniteCanvas
+            ref={canvas}
+            tiled
+            className="absolute inset-0"
+            aria-label={`${title}. Drag or use the arrow keys to move, plus and minus to zoom, 0 to recenter.`}
+            home={visibleScene.home}
+            onViewChange={onViewChange}
+            content={holding || positioned === place ? visibleScene.content : undefined}
+            gallery={{ ...edit.gallery, enabled: !open && !picking && !holding }}
+          >
+            {visibleScene.renderWorld}
+          </InfiniteCanvas>
+        </div>
       )}
       {free && storage.failed && (
         <div role="status" className="absolute right-6 bottom-[74px] z-40 flex items-center gap-2 rounded-full bg-control py-1 pr-1 pl-3 text-xs text-ink-11 shadow-button">
