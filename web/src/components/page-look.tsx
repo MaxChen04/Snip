@@ -94,7 +94,7 @@ export function usePageLook(page: Page | undefined, desktop: boolean) {
 export type PageLook = ReturnType<typeof usePageLook>
 
 /** The Light/Dark toggle (when the page has another scheme) and the Static/Live toggle (when sections move). */
-export function LookToggles({ look }: { look: PageLook }) {
+export function LookToggles({ look, liveUnavailable }: { look: PageLook; liveUnavailable?: string }) {
   return (
     <>
       {look.scheme && (
@@ -106,12 +106,12 @@ export function LookToggles({ look }: { look: PageLook }) {
           ))}
         </ToggleGroup>
       )}
-      {look.live && (
-        <ToggleGroup variant="outline" size="sm" value={[look.live.value]} onValueChange={(v) => v[0] && look.live!.onChange(v[0] as string)}>
+      {(look.live || liveUnavailable) && (
+        <ToggleGroup variant="outline" size="sm" value={[look.live?.value ?? "static"]} onValueChange={(v) => v[0] && look.live?.onChange(v[0] as string)} title={liveUnavailable}>
           <ToggleGroupItem value="static" aria-label="Static screenshot" title="Static screenshot">
             Static
           </ToggleGroupItem>
-          <ToggleGroupItem value="live" aria-label="Live: play sections that move" title="Play sections that move, as recorded">
+          <ToggleGroupItem value="live" aria-label="Live: play sections that move" aria-description={liveUnavailable} disabled={!look.live} title={liveUnavailable ?? "Play sections that move, as recorded"}>
             Live
           </ToggleGroupItem>
         </ToggleGroup>

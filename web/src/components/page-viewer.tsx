@@ -228,7 +228,9 @@ export function PageViewer({ page, onClose, onCollectionsChange, promptView, onP
                 <SmartphoneIcon /> <span className="hidden sm:inline">Mobile</span>
               </ToggleGroupItem>
             </ToggleGroup>
-            <LookToggles look={look} />
+            <LookToggles look={look} liveUnavailable={look.live ? undefined : look.clips.length
+              ? "Live playback is available in Desktop view."
+              : "No live clips were recorded for this page."} />
             <div className="flex flex-1 basis-0 justify-end gap-2">
               {onPromptView && (
                 <Button
