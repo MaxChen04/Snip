@@ -15,7 +15,7 @@ import {
   Trash2Icon,
 } from "@/components/icons"
 import { captureActions, CaptureControls, captureLabel, isStopped } from "@/components/capture-controls"
-import { diagnoseCaptureError, RetryCaptureButton } from "@/components/capture-retry"
+import { diagnoseCaptureError, RecaptureDialog, RetryCaptureButton } from "@/components/capture-retry"
 import { CollectionPicker } from "@/components/collection-picker"
 import { notify } from "@/components/notify"
 import { SiteIcon } from "@/components/site-icon"
@@ -274,27 +274,7 @@ export function SiteScopeDetails({ site, onChange }: { site: ReturnType<typeof u
         </PopoverContent>
       </Popover>
 
-      <Dialog open={recapturing} onOpenChange={setRecapturing}>
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Re-capture {r.domain}?</DialogTitle>
-            <DialogDescription>
-              Its {plural(pages.length, "captured page")} will be replaced.
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-            <Button
-              onClick={() => {
-                setRecapturing(false)
-                recapture()
-              }}
-            >
-              Re-capture
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
+      <RecaptureDialog domain={r.domain} pageCount={pages.length} open={recapturing} onOpenChange={setRecapturing} onConfirm={recapture} />
       <DeleteSiteDialog r={r} open={deleting} onOpenChange={setDeleting} />
     </>
   )

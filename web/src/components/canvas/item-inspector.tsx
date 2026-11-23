@@ -12,21 +12,23 @@ import {
   ImageIcon,
   Link2,
   MaximizeIcon,
-  MonitorIcon,
+  MinimizeIcon,
   MoreHorizontalIcon,
-  SmartphoneIcon,
+  RefreshCwIcon,
+  SparklesIcon,
   Trash2Icon,
   XIcon,
 } from "@/components/icons"
 import { CollectionPicker } from "@/components/collection-picker"
 import { notify } from "@/components/notify"
-import { LiveClips, LiveTag, LookToggles, usePageLook, type PageLook } from "@/components/page-look"
-import { PageViewer } from "@/components/page-viewer"
+import { RecaptureDialog, trackRecapture } from "@/components/capture-retry"
+import { CssPanel, HtmlPanel, ResizeHandle, useSidebarWidth } from "@/components/page-files"
+import { DeviceSwitch, LiveClips, LiveSwitch, LiveTag, SchemeSwitch, usePageLook, type Device, type LiveReason, type PageLook } from "@/components/page-look"
+import { SelectCheck } from "@/components/prompt-selection"
 import { warningText } from "@/lib/page-warnings"
 import { RecordingTile } from "@/components/recording-tile"
 import { SiteIcon } from "@/components/site-icon"
 import { TokensPanel } from "@/components/tokens-panel"
-import { Segmented } from "@/components/top-bar"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogOverlay, DialogPortal, DialogTitle, wrapTab } from "@/components/ui/dialog"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
@@ -43,8 +45,7 @@ import { isVideoKey } from "../../../shared/types"
 
 type Detail = Awaited<ReturnType<typeof api.reference>>
 export type PagePrompt = { views: Record<string, PageView>; onView: (pageId: string, view: PageView | null) => void }
-type Tab = "sections" | "palette" | "tokens" | "motion"
-type Device = "desktop" | "mobile"
+type Tab = "sections" | "palette" | "tokens" | "motion" | "html" | "css"
 
 // One fetch per website while the app is open, so stepping through a site's pages doesn't refetch.
 // Anything that adds or removes material drops the lot.
@@ -104,7 +105,10 @@ const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 const motionLabel = (a: Animation) => a.label || (a.kind === "hover" ? "Hover effect" : "Scroll recording")
 const isTyping = (el: HTMLElement) => el.isContentEditable || /^(INPUT|TEXTAREA|SELECT|VIDEO)$/.test(el.tagName)
 
-/** Full-screen focus view for one item: preview on the left, details and actions on the right. */
+/**
+ * Focus view for one item: preview on the left, details and actions on the right. It opens as a popup and grows to full
+ * screen in place: every control keeps its spot, and full screen adds room, a resizable panel and the HTML and CSS tabs.
+ */
 export function ItemInspector({
   item,
   onClose,
@@ -126,15 +130,17 @@ export function ItemInspector({
   // Opens on the next frame so the enter transition runs; onClose waits for the exit transition.
   const [open, setOpen] = useState(false)
   useEffect(() => setOpen(true), [])
-  // Kept across prev/next, so stepping through pages stays on "Colors & type".
+  // Keep the same tab when stepping through items or expanding.
   const [tab, setTab] = useState<Tab>("sections")
+  const [full, setFull] = useState(false)
+  const fullButton = useRef<HTMLButtonElement>(null)
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     wrapTab(e)
     if ((e.key !== "ArrowLeft" && e.key !== "ArrowRight") || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     const t = e.target as HTMLElement
     // Menus and popovers portal out of the popup; tabs and fields use the arrows themselves.
-    if (!e.currentTarget.contains(t) || isTyping(t) || t.closest('[role="tablist"]')) return
+    if (!e.currentTarget.contains(t) || isTyping(t) || t.closest('[role="tablist"], [role="radiogroup"], [role="separator"]') || e.defaultPrevented) return
     const step = e.key === "ArrowLeft" ? onPrev : onNext
     if (!step) return
     e.preventDefault()
@@ -142,13 +148,33 @@ export function ItemInspector({
   }
 
   return (
-    <Dialog open={open} onOpenChange={(o) => !o && setOpen(false)} onOpenChangeComplete={(o) => !o && onClose()}>
+    <Dialog
+      open={open}
+      disablePointerDismissal={full}
+      onOpenChange={(o, details) => {
+        if (o) return
+        // Escape steps back out of full screen first, the way it leaves a full-screen window.
+        if (full && details.reason === "escape-key") {
+          details.cancel()
+          setFull(false)
+          fullButton.current?.focus()
+        } else setOpen(false)
+      }}
+      onOpenChangeComplete={(o) => !o && onClose()}
+    >
       <DialogPortal>
         <DialogOverlay />
+        {/* Both sizes start below the window controls of the Mac app (--chrome-top, 0 in a browser). */}
         <DialogPrimitive.Popup
           data-slot="dialog-content"
+          data-full={full || undefined}
           onKeyDown={onKeyDown}
-          className="fixed inset-0 z-50 m-auto flex flex-col overflow-y-auto bg-card text-popover-foreground outline-none sm:inset-4 sm:rounded-3xl sm:shadow-modal lg:inset-6 lg:h-[min(796px,calc(100svh-3rem))] lg:w-[min(1248px,calc(100vw-3rem))] lg:flex-row lg:overflow-hidden"
+          className={cn(
+            "fixed inset-0 z-50 flex flex-col overflow-y-auto bg-card text-popover-foreground outline-none lg:flex-row lg:overflow-hidden",
+            full
+              ? "top-(--chrome-top)"
+              : "top-(--chrome-top) m-auto sm:inset-4 sm:top-[max(1rem,var(--chrome-top))] sm:rounded-3xl sm:shadow-modal lg:inset-6 lg:top-[max(1.5rem,var(--chrome-top))] lg:h-[min(796px,calc(100svh-1.5rem-max(1.5rem,var(--chrome-top))))] lg:w-[min(1248px,calc(100vw-3rem))]",
+          )}
         >
           <Body
             key={`${item.kind}:${item.id}`}
@@ -160,6 +186,9 @@ export function ItemInspector({
             tab={tab}
             onTab={setTab}
             prompt={prompt}
+            full={full}
+            onFull={setFull}
+            fullButton={fullButton}
           />
         </DialogPrimitive.Popup>
       </DialogPortal>
@@ -176,6 +205,9 @@ function Body({
   tab: tabPref,
   onTab,
   prompt,
+  full,
+  onFull,
+  fullButton,
 }: {
   item: CanvasItem
   close: () => void
@@ -185,6 +217,9 @@ function Body({
   tab: Tab
   onTab: (t: Tab) => void
   prompt?: PagePrompt
+  full: boolean
+  onFull: (full: boolean) => void
+  fullButton: React.Ref<HTMLButtonElement>
 }) {
   const [location] = useLocation()
   const { collections, refresh } = useCollections()
@@ -208,15 +243,25 @@ function Body({
   // ---- Preview state shared by the screenshot and the Sections tab ----
   const hasDesktop = !!(page?.desktopKey ?? page?.desktopThumbKey)
   const hasMobile = !!(page?.mobileKey ?? page?.mobileThumbKey)
-  const [device, setDevice] = useState<Device>(hasDesktop || !hasMobile ? "desktop" : "mobile")
-  const look = usePageLook(showsPage ? page : undefined, device === "desktop")
+  const promptView = showsPage && pageId ? prompt?.views[pageId] : undefined
+  const [deviceOverride, setDevice] = useState<Device>()
+  const device = deviceOverride ?? promptView?.viewport ?? (hasDesktop || !hasMobile ? "desktop" : "mobile")
+  const look = usePageLook(showsPage ? page : undefined, device === "desktop", promptView?.scheme)
+  const setPromptView = prompt && showsPage && page ? (view: PageView | null) => prompt.onView(page.id, view) : undefined
+  const viewNow = (viewport = device, scheme = look.selectedScheme, sections = promptView?.sections): PageView => ({
+    viewport, ...(viewport === "desktop" && scheme ? { scheme } : {}), ...(sections?.length ? { sections } : {}),
+  })
+  const changeDevice = (next: Device) => {
+    setDevice(next)
+    if (promptView && next !== device) setPromptView?.(viewNow(next))
+  }
   const initial = item.kind === "section" ? item.section.index : null
   const [active, setActive] = useState<number | null>(initial)
   const [hover, setHover] = useState<number | null>(null)
   const [scrollTo, setScrollTo] = useState<{ i: number; smooth: boolean } | null>(initial === null ? null : { i: initial, smooth: false })
   const pickSection = (i: number) => {
     setActive(i)
-    setDevice("desktop")
+    changeDevice("desktop")
     setScrollTo({ i, smooth: true })
   }
 
@@ -232,7 +277,6 @@ function Body({
     : item.kind === "website" ? `Website · ${savedOn(info.at)}`
     : `${info.domain}${info.path && info.path !== "/" ? info.path : ""} · ${savedOn(info.at)}`
   const site = siteOf(item)
-  const [viewing, setViewing] = useState(false)
   const pageCount = item.kind === "website" ? item.reference.pageCount : detail?.reference.pageCount
 
   // ---- Boards: pages (sections and recordings save their page), websites and images ----
@@ -291,37 +335,93 @@ function Body({
     }
   }
 
+  const [recapturing, setRecapturing] = useState(false)
+  const recapturePending = useRef(false)
+  const reference = detail?.reference
+  const canRecapture = reference?.status === "ready" || reference?.status === "failed"
+  const recapture = async () => {
+    if (!reference || recapturePending.current) return
+    recapturePending.current = true
+    try {
+      await api.recapture(reference.id)
+      trackRecapture(reference.id)
+      notify("Re-capture queued")
+      reloadCanvas()
+      void refresh().catch(() => {})
+      close()
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      recapturePending.current = false
+    }
+  }
+  const liveReason: LiveReason | null =
+    !showsPage || look.live ? null
+    : device === "mobile" ? { title: "Live plays in Desktop view", text: "Switch to Desktop to see whether this page has live clips." }
+    : {
+        title: "No live site available",
+        text: canRecapture ? "Re-capture the site to record sections that move." : "This page was saved without live clips.",
+        action: canRecapture ? (
+          <Button variant="outline" size="sm" className="mt-1 self-start" onClick={() => setRecapturing(true)}>
+            <RefreshCwIcon /> Re-capture site
+          </Button>
+        ) : undefined,
+      }
+
+  const pickForPrompt = setPromptView
+    ? (i: number) => {
+        const current = promptView?.sections ?? []
+        const next = current.includes(i) ? current.filter((x) => x !== i) : [...current, i].sort((a, b) => a - b)
+        setPromptView(viewNow("desktop", look.selectedScheme, next))
+        setDevice("desktop")
+      }
+    : undefined
+
+  const [panelWidth, setPanelWidth, commitPanelWidth] = useSidebarWidth()
+  const canFull = showsPage && !!(page?.desktopKey || page?.mobileKey)
+
   // ---- Tabs: only the ones with something in them; Motion shows its own empty state ----
   const tabs: { value: Tab; label: string }[] = []
   if (showsPage && page?.sections.length) tabs.push({ value: "sections", label: "Sections" })
   if (item.kind === "image" && item.image.palette.length) tabs.push({ value: "palette", label: "Colors" })
-  if (tokens) tabs.push({ value: "tokens", label: "Colors & type" })
+  if (tokens) tabs.push({ value: "tokens", label: "Tokens" })
   if (refId) {
     // A recording's own motion comes first.
     const motion = { value: "motion" as const, label: "Motion" }
     if (item.kind === "animation") tabs.unshift(motion)
     else tabs.push(motion)
   }
+  if (full && showsPage && page?.snapshotKey) tabs.push({ value: "html", label: "HTML" })
+  if (full && showsPage && page?.stylesKey) tabs.push({ value: "css", label: "CSS" })
   const tab = tabs.some((t) => t.value === tabPref) ? tabPref : tabs[0]?.value
 
   const pressable = "press flex h-9 items-center gap-1.5 rounded-md text-xs tracking-[-0.01em] pointer-coarse:h-11"
 
   return (
     <>
+      <div className="absolute top-3 right-3 z-20 flex items-center gap-2 sm:top-5 sm:right-5">
+        {(canFull || full) && (
+          <button
+            ref={fullButton}
+            type="button"
+            aria-label={full ? "Exit full screen" : "Full screen"}
+            title={full ? "Exit full screen (Esc)" : "Full screen"}
+            onClick={() => onFull(!full)}
+            className="tactile press grid size-8 place-items-center rounded-full pointer-coarse:size-11 [&_svg]:size-4 [&_svg]:text-ink-11"
+          >
+            {full ? <MinimizeIcon /> : <MaximizeIcon />}
+          </button>
+        )}
+        <CloseButton className="tactile" />
+      </div>
       {/* Preview */}
-      <section className="flex h-[62svh] shrink-0 flex-col gap-3 bg-ink-3 p-3 sm:gap-4 sm:p-5 lg:h-auto lg:min-w-0 lg:flex-1 dark:bg-ink-1">
-        <div className="flex min-h-8 items-center gap-2">
+      <section className={cn("flex h-[62svh] shrink-0 flex-col gap-3 bg-ink-3 p-3 sm:gap-4 sm:p-5 lg:h-auto lg:min-w-0 lg:flex-1 dark:bg-ink-1", full && "h-[68svh]")}>
+        <div className={cn("flex min-h-8 shrink-0 flex-wrap items-center gap-2 max-lg:pr-10 pointer-coarse:min-h-11 pointer-coarse:max-lg:pr-12", (canFull || full) && "max-lg:pr-20 pointer-coarse:max-lg:pr-24")}>
           {showsPage && hasDesktop && hasMobile && (
-            <Segmented<Device>
-              value={device}
-              onChange={setDevice}
-              options={[
-                { value: "desktop", title: "Desktop", label: <span className="flex items-center gap-1.5"><MonitorIcon className="size-3.5" /><span className="max-sm:sr-only">Desktop</span></span> },
-                { value: "mobile", title: "Mobile", label: <span className="flex items-center gap-1.5"><SmartphoneIcon className="size-3.5" /><span className="max-sm:sr-only">Mobile</span></span> },
-              ]}
-              className="[&_button]:h-7 [&_button]:px-3"
-            />
+            <DeviceSwitch value={device} onChange={changeDevice} />
           )}
+          {showsPage && <LiveSwitch look={look} reason={liveReason} onCapturedScheme={(scheme) => { if (promptView) setPromptView?.(viewNow(device, scheme)) }} />}
+          <SchemeSwitch look={look} onChange={(scheme) => { if (promptView) setPromptView?.(viewNow(device, scheme)) }} />
           <span className="flex-1" />
           {(onPrev || onNext || position) && (
             <div className="flex items-center gap-1">
@@ -338,11 +438,6 @@ function Body({
               </StepButton>
             </div>
           )}
-          <CloseButton className="tactile lg:hidden" />
-        </div>
-        {/* A row of its own: beside the device switch, the step buttons and Close run out of room on phones. */}
-        <div className="flex flex-wrap items-center gap-2 empty:hidden">
-          <LookToggles look={look} />
         </div>
 
         {item.kind === "image" ? (
@@ -359,9 +454,13 @@ function Body({
       </section>
 
       {/* Details */}
-      <aside className="flex flex-col border-t border-line lg:w-[392px] lg:shrink-0 lg:overflow-hidden lg:border-t-0 lg:border-l">
+      {full && <ResizeHandle width={panelWidth} onDrag={setPanelWidth} onCommit={commitPanelWidth} />}
+      <aside
+        style={{ "--panel-width": `${full ? panelWidth : 392}px` } as React.CSSProperties}
+        className="flex flex-col border-t border-line lg:w-(--panel-width) lg:shrink-0 lg:overflow-y-auto lg:border-t-0 lg:border-l"
+      >
         <div className="flex shrink-0 flex-col gap-3 px-5 pt-5 pb-4">
-          <div className="flex min-h-8 items-center gap-2">
+          <div className={cn("flex min-h-8 items-center gap-2 lg:pr-10 pointer-coarse:min-h-11 pointer-coarse:lg:pr-12", (canFull || full) && "lg:pr-20 pointer-coarse:lg:pr-24")}>
             {site && info.domain ? (
               <SiteLink
                 id={site}
@@ -380,12 +479,11 @@ function Body({
                 <span className="truncate text-xs text-ink-11">Uploaded image</span>
               </>
             )}
-            <CloseButton className="ml-auto hidden bg-ink-3 hover:bg-ink-4 hover:text-ink-12 lg:grid" />
           </div>
           <div className="grid gap-1">
             <DialogTitle className="line-clamp-2 text-xl leading-7 tracking-tight text-balance text-ink-12">{info.title}</DialogTitle>
             <DialogDescription className="truncate text-xs text-ink-10">{meta}</DialogDescription>
-            {item.kind === "page" && !!item.page.warnings?.length && <p className="text-xs text-pretty text-ink-11">{warningText(item.page)}</p>}
+            {showsPage && !!page?.warnings?.length && <p className="text-xs text-pretty text-ink-11">{warningText(page)}</p>}
           </div>
           <div className="flex items-center gap-2 pt-1">
             <Popover>
@@ -406,11 +504,6 @@ function Body({
                 <ArrowUpRightIcon className="size-3.5 text-ink-10" />
               </a>
             )}
-            {showsPage && page?.desktopKey && (
-              <button type="button" onClick={() => setViewing(true)} title="Full page: live view, HTML and CSS" aria-label="Full page" className={cn(pressable, "tactile w-9 shrink-0 justify-center pointer-coarse:w-11")}>
-                <MaximizeIcon className="size-4 text-ink-11" />
-              </button>
-            )}
             <DropdownMenu>
               <DropdownMenuTrigger
                 aria-label="More actions"
@@ -422,6 +515,11 @@ function Body({
                 <DropdownMenuItem onClick={copyLink}>
                   <Link2 /> Copy link
                 </DropdownMenuItem>
+                {setPromptView && (
+                  <DropdownMenuItem onClick={() => setPromptView(promptView ? null : viewNow())}>
+                    <SparklesIcon /> {promptView ? "Remove from prompt" : "Add to prompt"}
+                  </DropdownMenuItem>
+                )}
                 {item.kind === "image" && (
                   <DropdownMenuItem variant="destructive" onClick={() => setDeleting(true)}>
                     <Trash2Icon /> Delete image
@@ -465,8 +563,8 @@ function Body({
           // flex-col and h-10 are explicit: Base UI marks orientation with data-orientation, so the primitive's
           // data-horizontal styles never apply.
           tab && (
-            <Tabs value={tab} onValueChange={(v) => onTab(v as Tab)} className="min-h-0 flex-1 flex-col gap-0">
-              <TabsList variant="line" className="h-10 w-full shrink-0 justify-start gap-1.5 rounded-none border-b border-line px-3">
+            <Tabs value={tab} onValueChange={(v) => onTab(v as Tab)} className={cn("min-h-0 flex-1 flex-col gap-0", (tab === "html" || tab === "css") && "min-h-56")}>
+              <TabsList variant="line" className="h-10 w-full shrink-0 justify-start gap-1.5 overflow-x-auto rounded-none border-b border-line px-3 [scrollbar-width:none]">
                 {tabs.map((t) => (
                   <TabsTrigger key={t.value} value={t.value} className="h-10">
                     {t.label}
@@ -475,7 +573,7 @@ function Body({
               </TabsList>
               {page && (
                 <TabsContent value="sections" className="min-h-0 overflow-y-auto">
-                  <SectionList page={page} look={look} active={device === "desktop" ? active : null} hover={hover} onHover={setHover} onSelect={pickSection} />
+                  <SectionList page={page} look={look} active={device === "desktop" ? active : null} hover={hover} onHover={setHover} onSelect={pickSection} picked={promptView?.sections ?? []} onPick={full ? pickForPrompt : undefined} />
                 </TabsContent>
               )}
               {item.kind === "image" && (
@@ -491,6 +589,8 @@ function Body({
               <TabsContent value="motion" className="min-h-0 overflow-y-auto">
                 <MotionList animations={animations} current={item.kind === "animation" ? item.id : undefined} failed={!!error} />
               </TabsContent>
+              {full && showsPage && page?.snapshotKey && <TabsContent value="html" className="flex min-h-0 flex-col"><HtmlPanel fileKey={page.snapshotKey} /></TabsContent>}
+              {full && showsPage && page?.stylesKey && <TabsContent value="css" className="flex min-h-0 flex-col"><CssPanel fileKey={page.stylesKey} /></TabsContent>}
             </Tabs>
           )
         )}
@@ -529,24 +629,14 @@ function Body({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      {viewing && page && (
-        <PageViewer
-          page={page}
-          onClose={() => setViewing(false)}
-          onCollectionsChange={(ids, cid, member) =>
-            update((d) => ({ ...d, pages: d.pages.map((p) => (ids.includes(p.id) ? { ...p, collectionIds: member ? [...new Set([...p.collectionIds, cid])] : p.collectionIds.filter((x) => x !== cid) } : p)) }))
-          }
-          promptView={prompt ? (prompt.views[page.id] ?? null) : undefined}
-          onPromptView={prompt ? (view) => prompt.onView(page.id, view) : undefined}
-        />
-      )}
+      {reference && <RecaptureDialog domain={reference.domain} pageCount={reference.pageCount} open={recapturing} onOpenChange={setRecapturing} onConfirm={() => void recapture()} />}
     </>
   )
 }
 
 function CloseButton({ className }: { className?: string }) {
   return (
-    <DialogClose aria-label="Close" className={cn("press grid size-8 shrink-0 place-items-center rounded-full text-ink-11 pointer-coarse:size-10", className)}>
+    <DialogClose aria-label="Close" className={cn("press grid size-8 shrink-0 place-items-center rounded-full text-ink-11 pointer-coarse:size-11", className)}>
       <XIcon className="size-4" />
     </DialogClose>
   )
@@ -764,6 +854,8 @@ function SectionList({
   hover,
   onHover,
   onSelect,
+  picked,
+  onPick,
 }: {
   page: Page
   look: PageLook
@@ -771,11 +863,14 @@ function SectionList({
   hover: number | null
   onHover: (i: number | null) => void
   onSelect: (i: number) => void
+  picked: number[]
+  onPick?: (i: number) => void
 }) {
   return (
     <ol className="flex flex-col gap-1 p-3">
       {page.sections.map((s, i) => (
-        <li key={s.key}>
+        <li key={s.key} className="group relative isolate">
+          {onPick && <SelectCheck on={picked.includes(i)} active={picked.length > 0} label={`Add section ${s.label} to the prompt`} onToggle={() => onPick(i)} className="top-1/2 right-2 left-auto -translate-y-1/2 pointer-coarse:size-11 pointer-coarse:opacity-100" />}
           <button
             type="button"
             aria-current={i === active || undefined}
@@ -786,6 +881,7 @@ function SectionList({
             onBlur={() => onHover(null)}
             className={cn(
               "flex h-16 w-full items-center gap-3 rounded-md px-2 text-left transition-colors duration-150 ease-out focus-visible:-outline-offset-2",
+              onPick && "pr-10 pointer-coarse:pr-14",
               i === active ? "bg-ink-4" : i === hover ? "bg-ink-3" : "hover:bg-ink-3",
             )}
           >

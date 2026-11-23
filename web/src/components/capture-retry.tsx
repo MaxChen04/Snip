@@ -1,12 +1,52 @@
-import { useState } from "react"
+import { useState, useSyncExternalStore } from "react"
 import { RefreshCwIcon } from "@/components/icons"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { notify } from "@/components/notify"
-import { api } from "@/lib/api"
+import { reloadCanvas } from "@/components/canvas/types"
+import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
+import { api, NotFoundError } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { diagnoseCaptureError, STOPPED_EMPTY } from "../../shared/capture-errors"
 
 export { diagnoseCaptureError }
+
+type TrackedRecapture = { count: number; paused: boolean }
+let recaptures = new Map<string, TrackedRecapture>()
+const recaptureListeners = new Set<() => void>()
+const subscribe = (listener: () => void) => {
+  recaptureListeners.add(listener)
+  return () => void recaptureListeners.delete(listener)
+}
+const changeRecapture = (id: string, entry?: TrackedRecapture) => {
+  recaptures = new Map(recaptures)
+  if (entry) recaptures.set(id, entry)
+  else recaptures.delete(id)
+  recaptureListeners.forEach((listener) => listener())
+}
+export const trackRecapture = (id: string) => changeRecapture(id, { count: 0, paused: false })
+
+export function useRecaptureProgress(signedIn: boolean) {
+  const pending = useSyncExternalStore(subscribe, () => recaptures)
+  const poll = (paused: boolean) => Promise.all([...pending].filter(([, entry]) => entry.paused === paused).map(async ([id, entry]) => {
+    try {
+      const { reference } = await api.reference(id)
+      if (recaptures.get(id) !== entry) return
+      const done = reference.status === "ready" || reference.status === "failed"
+      const current = { count: reference.pageCount, paused: reference.status === "paused" }
+      if (done || current.count !== entry.count || current.paused !== entry.paused) changeRecapture(id, done ? undefined : current)
+      if (done || current.count !== entry.count) reloadCanvas()
+    } catch (e) {
+      if (e instanceof NotFoundError && recaptures.get(id) === entry) {
+        changeRecapture(id)
+        reloadCanvas()
+      }
+    }
+  }))
+  usePoll(() => poll(false), signedIn && [...pending.values()].some(entry => !entry.paused), LIVE_POLL)
+  usePoll(() => poll(true), signedIn && [...pending.values()].some(entry => entry.paused))
+}
 
 /**
  * Requeue a failed capture. The capture agent repairs known problems (such as a
@@ -41,5 +81,38 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
       {busy ? <Spinner aria-hidden className="size-3" /> : <RefreshCwIcon className="size-3" />}
       {stopped ? "Re-capture" : "Retry"}
     </button>
+  )
+}
+
+/** Asks before a re-capture replaces a website's captured pages. */
+export function RecaptureDialog({ domain, pageCount, open, onOpenChange, onConfirm }: {
+  domain: string
+  pageCount: number
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onConfirm: () => void
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Re-capture {domain}?</DialogTitle>
+          <DialogDescription>
+            Its {pageCount} captured {pageCount === 1 ? "page" : "pages"} will be replaced.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+          <Button
+            onClick={() => {
+              onOpenChange(false)
+              onConfirm()
+            }}
+          >
+            Re-capture
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

@@ -72,14 +72,13 @@ test("the page viewer carries the same notice for the page it shows, and nothing
     savedPage({ id: "a", path: "/", title: "Home", warnings: ["blank", "truncated"] }),
     savedPage({ id: "b", path: "/pricing", title: "Pricing" }),
   ])
-  // The viewer opens over the page's inspector.
-  const viewer = t.page.getByRole("dialog").nth(1)
+  const viewer = t.page.getByRole("dialog")
   await t.goto("/?site=ref1&open=page:a")
-  await t.page.getByRole("button", { name: "Full page" }).click()
+  await t.page.getByRole("button", { name: "Full screen" }).click()
   await viewer.getByText(`${BLANK} ${TRUNCATED}`).waitFor()
 
   await t.goto("/?site=ref1&open=page:b")
-  await t.page.getByRole("button", { name: "Full page" }).click()
+  await t.page.getByRole("button", { name: "Full screen" }).click()
   await viewer.getByText("Pricing").first().waitFor()
   assert.equal(await viewer.getByText(BLANK).count(), 0)
   assert.equal(await viewer.getByText(TRUNCATED).count(), 0)

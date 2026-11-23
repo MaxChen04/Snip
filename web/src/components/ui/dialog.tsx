@@ -27,7 +27,7 @@ function DialogOverlay({
     <DialogPrimitive.Backdrop
       data-slot="dialog-overlay"
       className={cn(
-        "fixed inset-0 isolate z-50 bg-(--backdrop) supports-backdrop-filter:backdrop-blur-[2px]",
+        "fixed inset-0 isolate z-50 bg-(--backdrop) before:pointer-events-none before:absolute before:inset-x-0 before:top-0 before:h-(--chrome-top) before:bg-card supports-backdrop-filter:backdrop-blur-[2px]",
         className
       )}
       {...props}
@@ -64,7 +64,7 @@ function DialogContent({
         data-slot="dialog-content"
         onKeyDown={wrapTab}
         className={cn(
-          "fixed top-1/2 left-1/2 z-50 grid w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-6 rounded-xl bg-popover p-6 text-sm text-popover-foreground shadow-modal outline-none sm:max-w-md",
+          "fixed top-[calc(50%+var(--chrome-top,0px)/2)] left-1/2 z-50 grid max-h-[calc(100dvh-var(--chrome-top,0px)-2rem)] w-full max-w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 gap-6 overflow-y-auto rounded-xl bg-popover p-6 text-sm text-popover-foreground shadow-modal outline-none sm:max-w-md",
           className
         )}
         {...props}

@@ -42,6 +42,7 @@ import {
   Logout01Icon,
   McpServerIcon as HMcpServer,
   MinusSignIcon,
+  MinimizeScreenIcon,
   Moon02Icon,
   MoreHorizontalIcon as HMoreHorizontal,
   PauseIcon as HPause,
@@ -153,6 +154,7 @@ export const GridIcon = make(GridViewIcon, "GridIcon")
 export const ImageIcon = make(Image01Icon, "ImageIcon")
 export const LayersIcon = make(Layers01Icon, "LayersIcon")
 export const MaximizeIcon = make(FullScreenIcon, "MaximizeIcon")
+export const MinimizeIcon = make(MinimizeScreenIcon, "MinimizeIcon")
 export const McpServerIcon = make(HMcpServer, "McpServerIcon")
 export const SectionsIcon = make(Layout01Icon, "SectionsIcon")
 export const StickyNoteIcon = make(StickyNote02Icon, "StickyNoteIcon")

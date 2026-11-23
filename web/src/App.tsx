@@ -8,6 +8,7 @@ import { CollectionsProvider } from "@/lib/collections"
 import { CanvasHome } from "@/components/canvas/canvas-home"
 import { BoardCanvas } from "@/components/canvas/board-canvas"
 import { AddFlowProvider } from "@/components/add-flow"
+import { useRecaptureProgress } from "@/components/capture-retry"
 
 // Signed-out and account pages are split out so the canvas bundle doesn't carry them.
 const GuidePage = lazy(() => import("@/components/guide-page").then((m) => ({ default: m.GuidePage })))
@@ -47,6 +48,7 @@ function Home({ login }: { login: string }) {
 
 export function App() {
   const [state, setState] = useState<"loading" | "anon" | "offline" | Me>("loading")
+  useRecaptureProgress(typeof state === "object")
 
   // Any 401 means signed out, at boot or later (signed out on another device).
   useEffect(() => {
@@ -144,4 +146,3 @@ export function App() {
     </CollectionsProvider>
   )
 }
-

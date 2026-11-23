@@ -105,6 +105,7 @@
 }
 
 :root {
+  --chrome-top: env(titlebar-area-height, 0px);
   /* Tactile design (.agents/skills/tactile-design): a 12-step warm neutral (Radix sand). */
   --root-ink-1: #fdfdfc; --root-ink-2: #f9f9f8; --root-ink-3: #f1f0ef; --root-ink-4: #e9e8e6;
   --root-ink-5: #e2e1de; --root-ink-6: #dad9d6; --root-ink-7: #cfceca; --root-ink-8: #bcbbb5;
@@ -164,6 +165,13 @@
   --raised: var(--surface-top);
   --control: var(--surface-top);
   --control-hover: var(--root-ink-2);
+}
+
+#overlay-bounds {
+  position: fixed;
+  inset: var(--chrome-top) 0 0;
+  pointer-events: none;
+  visibility: hidden;
 }
 
 .dark {
