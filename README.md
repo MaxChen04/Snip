@@ -4,7 +4,7 @@
 
 A private library of website design references. Paste a URL, choose **Landing page** or **Whole site**, and a capture agent on your machine records the selected page or crawls its links up to your page limit. Your agent reads them back over MCP.
 
-![Browsing the canvas, filtering websites and opening a saved site in Snip](docs/media/browse.gif)
+![Browsing the canvas, filtering to websites and opening a site scope in Snip](docs/media/browse.gif)
 
 Website: [usesnip.dev](https://usesnip.dev) · License: [source-available](#license)
 
@@ -12,7 +12,7 @@ Website: [usesnip.dev](https://usesnip.dev) · License: [source-available](#lice
 
 Snip runs on your machine. The gallery, the API and the capture agent all run from this checkout, and every capture is stored in its library folder. There is no account to create, no server to run and nothing to upload.
 
-You need **Node 22.18+**; the capture agent runs wherever Node and Playwright do (tested on macOS and Linux). Snip.app needs an **Apple Silicon Mac on macOS 14 or later**.
+Use **Node 22.18 or later on the 22 line, or Node 24.11 or later on the 24 line**. The capture agent runs wherever Node and Playwright do (tested on macOS and Linux). Snip.app needs native arm64 Node and an **Apple Silicon Mac on macOS 14 or later**.
 
 ```bash
 git clone https://github.com/MaxChen04/Snip && cd Snip
@@ -20,13 +20,13 @@ npm install
 cp web/.dev.vars.example web/.dev.vars   # set SESSION_SECRET and CAPTURE_TOKEN, each from openssl rand -hex 32
 npm run db:migrate:local -w web
 cp capture/.env.example capture/.env      # SNIP_URL stays http://localhost:5173; paste the same CAPTURE_TOKEN
-npm run app                              # builds Snip.app and installs it in /Applications
+npm run app                              # installs Snip.app in /Applications, or ~/Applications if unwritable
 npm run app:dev:build                    # separate Snip Dev.app with its own test library
 ```
 
-Snip Dev uses the blue blueprint icon and separate test data.
+Snip Dev uses the blue blueprint icon and separate test data. For a standalone Apple Silicon test build, use a [Snip Dev nightly](desktop/RELEASING.md#stable-and-snip-dev-in-one-repository).
 
-Open **Snip** from Applications or the menu bar. Use the **+** button in the bottom dock, paste a URL, and pick **Landing page** or **Whole site**. For a crawl, choose a 10, 25, 50 or 100-page limit. The capture agent starts working, and pages appear as they finish. `npm run doctor` checks the checkout, the two config files and the capture browser if something looks off; add `--check` to have it ask the cloud library whether it answers.
+Open **Snip** from Applications or the menu bar. Use the **+** button in the bottom dock, paste a URL, and pick **Landing page** or **Whole site**. For a crawl, choose a 10, 25, 50 or 100-page limit. The capture agent starts working, and pages appear as they finish. If something looks off, `npm run doctor` checks the checkout, config, capture browser and connection to the configured Worker. `npm run doctor -- --check` also probes the cloud library when cloud mode is enabled.
 
 Prefer a terminal and hot reload? Run `npm run dev`, then `npm run capture` in a second terminal, and open http://localhost:5173.
 
@@ -107,25 +107,27 @@ Pages behind a login can be captured with a saved sign-in (`STORAGE_STATE`, see 
 
 ## Using it
 
-Choose an **infinite canvas** or a **scrolling grid** in the account menu's **Gallery: Canvas | Grid** switch. Filter the library by websites, pages, sections, animations or uploaded images, then search or sort your saves.
+Choose an **infinite canvas** or a **scrolling grid** in the account menu's **Gallery: Canvas | Grid** switch. Search your saves or use the dock to filter by websites, pages, sections, animations or uploaded images.
 
-On the canvas, **Arrow** opens a tile with one click or tap. Shift-click, Command-click, or drag across empty canvas to select tiles. **Hand** pans, even over a tile. Scroll to pan and pinch or Ctrl-scroll to zoom. In **All saves**, drag a tile edge to move it, or drag an edge of a selected group to move it together. The library saves your arrangement, and Command-Z undoes your last move. Filters, search and site views have their own compact layouts and don’t change your arrangement.
+On the canvas, **Arrow** opens a tile with one click or tap. Shift-click, Command-click, or drag across empty canvas to select tiles. **Hand** pans, even over a tile. Scroll to pan and pinch or Ctrl-scroll to zoom. **All saves** shows each item once and groups captures by site. Zoom out for site labels and click one to frame its cluster, or press <kbd>F</kbd> to frame selected tiles (or recenter with nothing selected). Drag a tile edge to move it, or drag an edge of a selected group to move it together. The library saves your arrangement, and Command-Z undoes your last move. Filters, search and site scopes have their own compact layouts and don’t change your arrangement.
+
+Click the site chip on a tile or in its inspector to scope the same gallery to that website. The chip in search opens site actions: notes, export, recapture and delete. Click its **×** to go back to where you entered, or to **All saves** if you opened a direct link.
 
 - **Add** with the dock's **+** button, by pasting URLs, or with the **bookmarklet**. Paste several URLs to queue them together; Snip identifies URLs already saved. **Upload images** or drop PNG, JPEG, WebP, GIF or AVIF files into the app.
-- **Capture controls**: pause, resume or stop a crawl between pages while retaining completed pages. Failed captures show a diagnosis and **Retry**. Re-capture asks before replacing captured pages.
-- **Boards**: arrange saved references and uploaded images on a free-form board, with sticky notes, groups, positioning and layer controls. Existing collection APIs remain compatible.
+- **Capture controls**: **Pause** waits for the current crawl page, and **Resume** picks up where it left off. **Cancel** immediately stops a queued or running capture (or a paused crawl), keeps completed pages and discards work in progress. Failed captures show a diagnosis and **Retry**. Re-capture asks before replacing captured pages.
+- **Boards**: open **Boards** in the dock to arrange saved references and uploaded images on a free-form board, with sticky notes, groups, positioning and layer controls. Existing collection APIs remain compatible.
 - **Inspector**: open a tile to inspect sections, colors and type, or motion; switch desktop/mobile and light/dark where captures are available. **Live** replays saved section clips, not the original website.
 - **Notes**: record why you saved something. Notes are searchable, available over MCP and included in copied reference prompts.
-- **Copy prompt**: select pages, animations and tokens in the reference view to hand an agent the specific references, viewport, theme and sections you want it to use.
+- **Copy prompt**: use **Select** within a website to pick pages, animations and tokens and hand an agent the specific references, viewport, theme and sections you want it to use.
 - **Export** a website as a .zip containing screenshots, HTML, styles, recordings and tokens.
 - **Connect MCP** in the top bar shows setup for Claude, Codex, OpenCode, Cursor and other clients.
 - Press <kbd>/</kbd> to search. A banner explains when captures are waiting for the capture agent. The account menu shows library storage use.
 
-**Canvas inspector.** Open a saved page, switch between desktop and mobile, inspect Colors & type, and explore Motion. The detailed reference view also retains the resizable Tokens, HTML and CSS sidebar.
+**Canvas inspector.** Open a saved page, switch between desktop and mobile, inspect Colors & type, and explore Motion. Click **Full page** for the viewer and its resizable sidebar, with tabs for **Sections**, **Tokens**, **HTML** and **CSS** where available. **Static** and **Live** are always shown, with a reason when Live isn't available.
 
-![Canvas inspector showing mobile captures, colors and type, and motion](docs/media/viewer.gif)
+![Inspecting mobile captures, colors and type, and motion before opening the full-page viewer](docs/media/viewer.gif)
 
-**Design tokens.** Every website gets its colors, type, spacing, radii and shadows extracted.
+**Design tokens.** Choose **Tokens** in the dock within a website to see its extracted colors, type, spacing, radii and shadows.
 
 ![Design tokens for a captured website](docs/media/tokens.png)
 
@@ -168,6 +170,8 @@ The MCP endpoint is `http://localhost:5173/mcp` when Snip runs on your Mac, and 
 claude mcp add --scope user --transport http snip http://localhost:5173/mcp
 ```
 
+In Claude Code, run `/mcp`, pick **snip** and choose **Authenticate**.
+
 Codex (the CLI, IDE extension and Codex desktop app share `~/.codex/config.toml`):
 
 ```bash
@@ -195,22 +199,22 @@ codex mcp login snip
 
 The plugin lives in [plugins/snip](plugins/snip) (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.mcp.json` and `skills/snip/SKILL.md`). In cloud mode, add the server by URL as above instead: the plugin always points at the local address.
 
-For Claude.ai or Claude Desktop, add it as a custom connector with the same URL. In cloud mode, use your deployed URL in every command and connector above; the client signs in with your passkey when it connects.
+For Claude.ai or Claude Desktop, use **Settings → Connectors → Add custom connector** and enter your deployed MCP URL, not localhost. For URL-based setup in cloud mode, use your deployed URL in place of localhost; the client signs in with your passkey when it connects.
 
 <img src="docs/media/connect-mcp.png" alt="Connect MCP dialog" width="420">
 
-The **Connect MCP** button in the app's top bar shows these steps with your own URL filled in.
+The **Connect MCP** button in the app's top bar shows these steps with your own URL filled in. The general-purpose tools are below; the local endpoint also advertises `get_cloud_setup_status` for cloud setup and pull.
 
 | Tool | What it does |
 | --- | --- |
-| `search_references` | Search by text (title, URL or notes), collection or domain; returns summaries with ids |
+| `search_references` | Ranked website search across notes, titles, section labels, captured text and more; filter by collection or domain |
 | `get_reference` | One reference in bounded parts: `overview`, `pages`, `animations`, `tokens` (optionally one `token_group`, paginated). `full` is the legacy everything-at-once read |
-| `get_page` | One page: signed screenshot URLs with coverage, a token summary, an inline viewport screenshot and optional HTML in chunks. `html_find` returns just the element around a phrase, such as one section's markup |
+| `get_page` | One page: signed screenshot URLs with coverage, a token summary, an optional inline viewport image and optional HTML in chunks. With `include_html: true`, `html_find` tries to return the element around a phrase, or gives a bounded snippet or reports no match |
 | `get_page_styles` | Valid, bounded computed styles: summary, filtered elements, keyframes, hover rules, font faces, CSS variables |
 | `get_motion_profile` | How a site moves: named motion tokens, easing curves and durations by use (each curve's shape described), staggers, entrance animations, hover timings, the animation tech found, and which motion is only pixels (canvas, WebGL) |
 | `get_animation` | One animation: a manifest (timing provenance, sampled frames, the element's observed styles) plus a contact sheet or a single frame, and a link to the recording |
 | `resolve_selection` | Finds a copied prompt's items in the current capture after a recapture: new page and animation ids, sections by label, whether the picked viewport and theme still exist, and whether copied token values are stale |
-| `search_pages` | Pages across all references; with a collection, its saved pages and the pages of its websites |
+| `search_pages` | Ranked page search across titles, section labels, notes and captured text; with a collection, searches its saved pages and the pages of its websites |
 | `search_animations` | Scroll and hover animations across all references |
 | `get_capture_status` | Job state, last progress and when the capture worker last checked in, with a suggested poll delay |
 | `wait_for_capture` | Waits up to 40s (max 50) for a capture, then returns the finished capture (page thumbnails, gallery link, page ids) or says whether to call again. For clients without MCP Tasks |
@@ -225,12 +229,12 @@ The **Connect MCP** button in the app's top bar shows these steps with your own 
 
 Say "use Snip to capture linear.app" (or "crawl and gallerize it"). The agent calls `add_reference`, Snip captures in the background on your Mac, and when it finishes the agent gets a few page thumbnails and a link to the gallery.
 
-- **Clients with [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview)** (Claude Code 2.1.319 or later): the call becomes a task. Claude Code moves it to the background right away and tells Claude when the capture is done, so you can keep working. Cancelling the task stops the crawl after its current page and keeps what it captured, like the Stop button. A task belongs to one capture run: if you press Recapture while it's open, the old task ends as cancelled and the agent can follow the new run with `wait_for_capture`.
+- **Clients with [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview)** (Claude Code 2.1.319 or later): the call becomes a task. Claude Code moves it to the background right away and tells Claude when the capture is done, so you can keep working. Cancelling the task requests a stop that can finish the current page and keeps what was captured. A task belongs to one capture run: if you press Recapture while it's open, the old task ends as cancelled and the agent can follow the new run with `wait_for_capture`.
 - **Other clients** (Codex today): the agent calls `wait_for_capture` until it reports `done`. Each call returns within 50 seconds, under Codex's default 60-second tool timeout.
 
 Snip or `npm run capture` must be running. If no capture agent has checked in recently, `add_reference` answers right away and the agent asks you to start it.
 
-Every result carries the same JSON as text and as `structuredContent`. Bounded lists are capped by item count and bytes and say what they left out and how to continue; the legacy full reference read can be larger. Recordings are WebM video (older captures have GIFs), which most models can't watch, so captures also store sampled frames and a contact sheet per animation. `get_animation` gives the recording's signed URL under `recording`; its `gif` representation still inlines older GIFs.
+Normal successful tool results carry the same JSON as text and as `structuredContent`; text errors and task envelopes don't follow that format. Bounded lists are capped by item count and bytes and say what they left out and how to continue; the legacy full reference read can be larger. Recordings are WebM video (older captures have GIFs), which most models can't watch, so captures also store sampled frames and a contact sheet per animation. `get_animation` gives the recording's signed URL under `recording`; its `gif` representation still inlines older GIFs.
 
 File URLs returned by the MCP are signed and expire after 24 hours.
 
@@ -270,20 +274,21 @@ npm run dev                                       # http://localhost:5173
 # second terminal
 cp capture/.env.example capture/.env              # SNIP_URL=http://localhost:5173, CAPTURE_TOKEN from .dev.vars
 npm run capture
-npm run doctor                                    # offline checks, plus --check to probe the cloud library
+npm run doctor                                    # check the setup and ping the configured Worker
+npm run doctor -- --check                         # also probe the cloud library, when enabled
 ```
 
 `DEV_LOGIN` in `web/.dev.vars` skips sign-in on localhost, so the app never asks you to log in while you work. It is the name you appear as. Never set it on a deployed Worker. [Snip.app](docs/mac-app.md) runs this same checkout as a menu-bar app.
 
 ## Updating
 
-When new changes land on `main`, one command brings a local copy (and Snip.app) up to date. In cloud mode it also migrates and redeploys the cloud Worker, so the two never drift apart.
+When new changes land on `main`, run this from the configured `main` checkout for a source-backed **Snip.app**. In cloud mode it also migrates and redeploys the cloud Worker, so the two never drift apart.
 
 ```bash
 npm run update
 ```
 
-It quits Snip.app gracefully (active captures finish first), fast-forwards `main`, runs `npm ci` when dependencies changed, installs the capture browser, backs up and migrates the local database, rebuilds the web app, rebuilds Snip.app when `desktop/` changed, and reopens the app. In cloud mode it then applies the new build's remote database migrations, reports how many it applied, and deploys the new Worker before capture restarts. It never touches untracked files such as `.env` files, `.snip/` or your library. npm lockfile churn is reset automatically; any other local edit, or a terminal `npm run dev` or `npm run capture` still using the database, stops the update before anything changes (`npm run update -- --stash` sets edits aside instead). If a step fails, fix the error and run `npm run update` again to finish. `--full` reruns every step even when you're already up to date.
+It quits Snip.app gracefully (active captures finish first), fast-forwards `main`, runs `npm ci` when dependencies changed, installs the capture browser, backs up and migrates the local database, rebuilds the web app, and rebuilds Snip.app when its desktop code changed. It reopens the installed app if it was running or you pass `--relaunch`. In cloud mode it applies remote migrations and deploys the new Worker before capture restarts. It preserves your config and library. npm lockfile churn is reset automatically; other tracked edits block the update unless you pass `--stash`. Stop any terminal `npm run dev` or `npm run capture` first. If a step fails, fix the error and run `npm run update` again. `--full` reruns every step even when you're already up to date.
 
 To run it from any folder, add an alias to `~/.zshrc`:
 
@@ -291,21 +296,23 @@ To run it from any folder, add an alias to `~/.zshrc`:
 alias snip-update='npm --prefix /path/to/Snip run update'
 ```
 
-Snip.app also checks GitHub hourly (and after sleep). When `main` has new commits it shows a notification and an **Update Snip (N new)** menu item; **Update now** opens Terminal and runs the same command. Checks follow your checkout's `origin` remote, so forks update from their own `main`.
+Source-backed Snip.app checks GitHub hourly and on wake if a check is due. When `main` has new commits it shows a notification and an **Update Snip (N new)** menu item; **Update now** opens Terminal and runs the same command. Checks follow your checkout's `origin` remote, so forks update from their own `main`.
+
+Packaged **Snip Dev** nightlies can offer a download, but install it manually; manual betas don't check for updates. Replace only **Snip Dev.app**, not **Snip.app**, and relaunch so the packaged app can back up and migrate its local library. See [release details](desktop/RELEASING.md).
 
 ## Checks
 
-The same checks CI runs:
+Local checks:
 
 ```bash
 npm run typecheck
 npm run build -w web
 npx playwright install chromium # needed by the capture and UI browser tests
-npm test               # web, capture (including MCP response budgets), desktop and UI browser tests
+npm test               # core (web and capture), desktop app tests, and UI browser tests
 npm run test:browser   # gallery and Settings browser suites, one test file at a time
 ```
 
-`npm run test:desktop` runs the Mac app smoke test.
+CI runs `test:core` and `test:app` in the core job, `test:browser` in a separate path-gated job, and native Mac smoke and build checks as applicable. Docs-only pull requests skip those jobs. `npm run test:desktop` runs the Mac app smoke test locally.
 
 ## Stack
 
@@ -328,6 +335,8 @@ npm run test:browser   # gallery and Settings browser suites, one test file at a
 ## Contributing
 
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md); first-time contributors sign a short [CLA](CLA.md) by commenting on their PR. Report security issues privately ([SECURITY.md](SECURITY.md)).
+
+Use the [discovery evals](qa/discovery/README.md) to measure retrieval and the [agent task evals](qa/agent-tasks/README.md) to exercise MCP end to end against a synthetic library.
 
 ## License
 

@@ -2,7 +2,7 @@
 
 Can an agent that has never seen Snip get real work done through its MCP server? `qa/discovery` measures finding the right page; these tasks cover the rest of a session: comparing pages, turning tokens into a theme, capturing a URL, pulling one section's markup and organizing pages on a board.
 
-`serve.ts` serves the discovery fixture library over Snip's real MCP handler with no sign-in, adds design tokens to Plainleaf and an HTML snapshot to Orbitly's home page, and runs a simulated capture agent that finishes any queued capture after `--capture-seconds` (default 20). Everything is in memory and synthetic. Each tool call is appended to the `--log` file as JSON: tool, arguments, bytes on the wire, `visibleChars` (the text the model reads) and whether it was an error.
+`serve.ts` serves the discovery fixture library over Snip's real MCP handler with no sign-in, adds design tokens to Plainleaf and an HTML snapshot to Orbitly's home page, and runs a simulated capture agent that finishes any queued capture after `--capture-seconds` (default 20). The library is in memory and synthetic. The server clears the `--log` file at startup, then appends JSON for each MCP request. Tool calls log the tool, arguments, `bytes` (response text length, not wire bytes), `visibleChars` (model-visible text length with a placeholder per image) and whether it was an error.
 
 ```bash
 node --import tsx qa/agent-tasks/serve.ts --port 5401 --log /tmp/snip-agent.jsonl

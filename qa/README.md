@@ -46,12 +46,12 @@ node desktop/build.mjs --no-install --nightly --out qa/build-dev
 |---|---|
 | `node qa/app.mjs start <ch>` | Start the app with its throwaway profile and wait until it answers |
 | `node qa/app.mjs stop <ch>` | Stop it and report anything left running |
-| `node qa/journeys.mjs <ch> [tag] [j1,j2,...]` | Journeys 1 to 7 and 10: first launch, captures, sections, canvas, boards, uploads, re-capture and delete, hostile input |
-| `node qa/fixture.mjs` then `node qa/live.mjs <ch>` | Live clips and Light/Dark on a local page that always animates and has a dark theme |
+| `node qa/journeys.mjs <ch> [tag] [j1,j2,...]` | Journeys 1 to 7 and 10: first launch, captures, sections, canvas, boards, uploads and hostile input. The viewer steps in J3 and the site actions in J7 still use the old UI |
+| `node qa/fixture.mjs` then `node qa/live.mjs <ch>` | Capture a local page with motion and a dark theme. The Live and Light/Dark checks still use the old viewer flow |
 | `node qa/restart.mjs <ch>` | Journey 8 (restart keeps the library, migrations run once) and, with both apps up, journey 9 (the channels share nothing) |
 | `node qa/soak.mjs <ch> canvas [n]` | Repeat canvas interactions, reading JS heap, DOM nodes, listeners and `<video>` count after forced GC |
-| `REF=<id> PAGE=<id> node qa/soak.mjs <ch> viewer [n]` | Toggle Live in the page viewer n times with the same readings |
-| `node qa/resource.mjs <ch>` | The full resource run: idle, capture, idle after, both soaks, final idle (about 25 minutes; run `live.mjs` first) |
+| `REF=<id> PAGE=<id> node qa/soak.mjs <ch> viewer [n]` | Legacy viewer soak; it doesn't open the current full-page viewer |
+| `node qa/resource.mjs <ch>` | Resource run: idle, capture, idle after, both soaks, final idle (about 25 minutes; run `live.mjs` first). Its viewer phase has the same limitation as the viewer soak |
 | `node qa/summarize.mjs res-<ch>` | Turn the resource CSVs into a table |
 
 Results go to `qa/out/` (JSON per journey with console errors, failed requests and server-log errors; CSVs from the sampler), screenshots to `qa/shots/`, app output to `qa/logs/`. All of it is ignored by git.
@@ -60,6 +60,5 @@ Results go to `qa/out/` (JSON per journey with console errors, failed requests a
 
 - Check `uptime` first. CPU figures are inflated when the machine is busy; every sample records the load average next to it. Judge memory separately from CPU.
 - `ps` resident memory double-counts pages shared between Electron helpers. Compare phases with it; do not read it as an absolute footprint.
-- The page viewer and the canvas inspector share their Live and Light/Dark toggles and one clip player. `live.mjs` fails if either toggle is missing for the fixture page, which has both clips and a dark theme, or if a clip keeps playing after Static.
-- Static pauses the clips where they are and keeps them mounted, so in the viewer soak's `end-live-off` row `videos` stays at the clip count and only `playing` drops to 0. A clip gets its source when the page is scrolled near it, so on a tall page `videos` can exceed the number of clips fetched.
+- The legacy viewer steps follow `/r/<id>?page=<id>` but don't click **Full page** in the inspector. Don't use those results to verify the current viewer or its Live controls. J7 looks for the old site action menu and a native recapture dialog instead of using the site chip in search.
 - A journey that fails on a selector after a UI change is a harness fix, not necessarily a product bug. Look at the screenshot named in the result before filing anything.
