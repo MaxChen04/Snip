@@ -26,20 +26,20 @@ node --import tsx qa/discovery/run.ts --harness scripted          # no model: to
 #   --model <id>   --tasks id,id   --repeat 3   --distractors 60   --port 5399   --timeout 240
 ```
 
-`run.ts` serves the library over Snip's real MCP handler at `http://localhost:5399/mcp` (no sign-in), runs each prompt through the harness CLI non-interactively with only that server configured, and logs every tool call on the server side, so scoring is identical for every harness. The CLIs must be installed and signed in; no API keys are read. Your own CLI config is left alone: Claude gets `--mcp-config --strict-mcp-config`, Codex a `-c mcp_servers.snip.url=…` override, Gemini a `.gemini/settings.json` in a temp directory.
+`run.ts` serves the library over Snip's real MCP handler at `http://localhost:5399/mcp` (no sign-in), runs each prompt non-interactively, and logs calls to this server so scoring is identical for every harness. The script doesn't read API keys or edit your own CLI config; the CLIs need to be installed and signed in. Claude gets `--mcp-config --strict-mcp-config` and an allowlist for Snip's tools. Codex gets a `-c mcp_servers.snip.url=…` override, not an exclusive MCP config. Gemini gets a `.gemini/settings.json` in a temp directory and `--allowed-mcp-server-names snip`.
 
 Per task it records:
 
 - **found**: the page in the agent's final `ANSWER:` line is a right one.
 - **sawSection**: it called `get_page` with the expected section index (tasks that name a section).
 - **openedRight**: it opened a right page at some point, even if it answered another.
-- tool calls, searches, bytes read from Snip, tool errors, seconds, timeouts, and the full call log.
+- Snip tool calls, searches, response text length and tool errors, along with elapsed time, timeouts and the Snip call log. Calls to other servers aren't counted, so disable unrelated servers when comparing total tool use across harnesses.
 
 `--distractors N` adds N filler websites that answer no task. Twelve sites are cheap to browse one by one, so an agent finds most answers even with poor search; at real library sizes it can't, and the cost columns show it.
 
 Results land in `qa/discovery/results/` (gitignored). Use `--repeat 3` or more before comparing harnesses: single runs vary.
 
-To compare against an older Snip, copy this folder into a worktree of that commit and run it there on another `--port`. The scripts only need `web/worker/mcp.ts` and `web/worker/db.ts`.
+To compare against an older Snip, copy this folder into a worktree of that commit, install its dependencies and run the eval there on another `--port`. The fixture loader applies that checkout's database migrations and uses its Worker and database modules, so adapt the harness if their interfaces changed.
 
 ## Stage 3: does the agent produce the intended design (not built yet)
 
