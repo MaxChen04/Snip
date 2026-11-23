@@ -1,11 +1,14 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react"
-import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { MonitorIcon, SmartphoneIcon } from "@/components/icons"
+import { Segmented } from "@/components/top-bar"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { fileUrl, type Page } from "@/lib/api"
 import { readPref, writePref } from "@/lib/prefs"
 import { cn } from "@/lib/utils"
 import type { PageSection } from "../../shared/types"
 
-// How a page's screenshot is shown, for the two viewers that open pages: the page viewer and the canvas inspector.
+// How a page's screenshot is shown in the item inspector, in its popup and in full screen: the switches above the preview,
+// and the clips Live plays over the screenshot.
 
 const LIVE_KEY = "snip.viewer.live"
 const SCHEME_KEY = "snip.viewer.scheme"
@@ -93,34 +96,82 @@ export function usePageLook(page: Page | undefined, desktop: boolean) {
 
 export type PageLook = ReturnType<typeof usePageLook>
 
-/** The Light/Dark toggle (when the page has another scheme) and the Static/Live toggle (when sections move). */
-export function LookToggles({ look, liveUnavailable }: { look: PageLook; liveUnavailable?: string }) {
-  const liveReason = useId()
+/** The switches above a page's preview share one size. */
+const switchSize = "[&_button]:h-7 [&_button]:px-3 pointer-coarse:[&_button]:h-11 pointer-coarse:[&_button]:min-w-11"
+
+export type Device = "desktop" | "mobile"
+
+/** The desktop or the mobile screenshot. */
+export function DeviceSwitch({ value, onChange }: { value: Device; onChange: (d: Device) => void }) {
   return (
-    <>
-      {look.scheme && (
-        <ToggleGroup variant="outline" size="sm" value={[look.scheme.value]} onValueChange={(v) => v[0] && look.scheme!.onChange(v[0] as string)}>
-          {(["light", "dark"] as const).map((s) => (
-            <ToggleGroupItem key={s} value={s} aria-label={`${s === "light" ? "Light" : "Dark"} mode`}>
-              {s === "light" ? "Light" : "Dark"}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-      )}
-      {(look.live || liveUnavailable) && (
-        <div className="flex min-w-0 flex-col gap-1">
-          <ToggleGroup variant="outline" size="sm" value={[look.live?.value ?? "static"]} onValueChange={(v) => v[0] && look.live?.onChange(v[0] as string)}>
-            <ToggleGroupItem value="static" aria-label="Static screenshot" title="Static screenshot">
-              Static
-            </ToggleGroupItem>
-            <ToggleGroupItem value="live" aria-label="Live: play sections that move" aria-describedby={liveUnavailable ? liveReason : undefined} disabled={!look.live} title="Play sections that move, as recorded">
-              Live
-            </ToggleGroupItem>
-          </ToggleGroup>
-          {liveUnavailable && <p id={liveReason} className="text-xs text-ink-11 max-md:text-[15px]">{liveUnavailable}</p>}
-        </div>
-      )}
-    </>
+    <Segmented<Device>
+      value={value}
+      onChange={onChange}
+      className={switchSize}
+      options={[
+        { value: "desktop", title: "Desktop", label: <span className="flex items-center gap-1.5"><MonitorIcon className="size-3.5" /><span className="max-sm:sr-only">Desktop</span></span> },
+        { value: "mobile", title: "Mobile", label: <span className="flex items-center gap-1.5"><SmartphoneIcon className="size-3.5" /><span className="max-sm:sr-only">Mobile</span></span> },
+      ]}
+    />
+  )
+}
+
+/** Why nothing can play: said by the greyed-out Live option, with the one thing that would help, if any. */
+export type LiveReason = { title: string; text: string; action?: React.ReactNode }
+
+/**
+ * Static or Live, shown for every page at the same place and size. Where nothing can play, Live is greyed out and inert,
+ * and hovering, keyboard-focusing or tapping it opens a popover that says why.
+ */
+export function LiveSwitch({ look, reason }: { look: PageLook; reason: LiveReason | null }) {
+  const [open, setOpen] = useState(false)
+  const unavailable = !!reason
+  useEffect(() => {
+    if (!unavailable) setOpen(false)
+  }, [unavailable])
+  return (
+    <Segmented
+      value={look.live?.value ?? "static"}
+      onChange={(v) => look.live?.onChange(v)}
+      className={switchSize}
+      options={[
+        { value: "static", label: "Static", title: "Static screenshot" },
+        reason
+          ? {
+              value: "live",
+              label: "Live",
+              disabled: true,
+              description: reason.title,
+              wrap: (button) => (
+                <Popover open={open} onOpenChange={setOpen}>
+                  <PopoverTrigger render={button} openOnHover delay={150} closeDelay={150} onFocus={(e) => e.currentTarget.matches(":focus-visible") && setOpen(true)} />
+                  <PopoverContent aria-label={reason.title} align="start" initialFocus={false} className="w-64 gap-1.5 p-3 max-md:w-72">
+                    <p className="text-sm leading-5 text-ink-12 max-md:text-[15px]">{reason.title}</p>
+                    <p className="text-xs leading-4 text-pretty text-ink-11 max-md:text-[15px] max-md:leading-5">{reason.text}</p>
+                    {reason.action}
+                  </PopoverContent>
+                </Popover>
+              ),
+            }
+          : { value: "live", label: "Live", title: "Play sections that move, as recorded" },
+      ]}
+    />
+  )
+}
+
+/** Light or Dark, when the page's site has a theme for the other color scheme. */
+export function SchemeSwitch({ look }: { look: PageLook }) {
+  if (!look.scheme) return null
+  return (
+    <Segmented
+      value={look.scheme.value}
+      onChange={look.scheme.onChange}
+      className={switchSize}
+      options={[
+        { value: "light", label: "Light", title: "Light mode" },
+        { value: "dark", label: "Dark", title: "Dark mode" },
+      ]}
+    />
   )
 }
 

@@ -1,5 +1,7 @@
 import { useState } from "react"
 import { RefreshCwIcon } from "@/components/icons"
+import { Button } from "@/components/ui/button"
+import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { notify } from "@/components/notify"
 import { api } from "@/lib/api"
@@ -41,5 +43,38 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
       {busy ? <Spinner aria-hidden className="size-3" /> : <RefreshCwIcon className="size-3" />}
       {stopped ? "Re-capture" : "Retry"}
     </button>
+  )
+}
+
+/** Asks before a re-capture replaces a website's captured pages. */
+export function RecaptureDialog({ domain, pageCount, open, onOpenChange, onConfirm }: {
+  domain: string
+  pageCount: number
+  open: boolean
+  onOpenChange: (open: boolean) => void
+  onConfirm: () => void
+}) {
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="sm:max-w-sm">
+        <DialogHeader>
+          <DialogTitle>Re-capture {domain}?</DialogTitle>
+          <DialogDescription>
+            Its {pageCount} captured {pageCount === 1 ? "page" : "pages"} will be replaced.
+          </DialogDescription>
+        </DialogHeader>
+        <DialogFooter>
+          <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
+          <Button
+            onClick={() => {
+              onOpenChange(false)
+              onConfirm()
+            }}
+          >
+            Re-capture
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

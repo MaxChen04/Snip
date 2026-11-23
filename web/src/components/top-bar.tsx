@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from "react"
+import { Fragment, useId, useState, type ReactElement, type ReactNode } from "react"
 import { Link } from "wouter"
 import { motion, useReducedMotion } from "motion/react"
 import { ArrowLeft, BookmarkIcon, KeyRound, LogOutIcon, McpServerIcon, MonitorIcon, MoonIcon, SearchIcon, SunIcon, XIcon } from "@/components/icons"
@@ -351,7 +351,16 @@ export function Segmented<T extends string>({
 }: {
   value: T
   onChange: (v: T) => void
-  options: { value: T; label: React.ReactNode; title?: string }[]
+  options: {
+    value: T
+    label: React.ReactNode
+    title?: string
+    /** Greyed out and inert, but still focusable, so whatever `wrap` adds (a popover saying why) is reachable. */
+    disabled?: boolean
+    description?: string
+    /** Wraps the option's button, for a trigger that renders it. */
+    wrap?: (button: ReactElement) => ReactElement
+  }[]
   className?: string
 }) {
   const id = useId()
@@ -359,30 +368,37 @@ export function Segmented<T extends string>({
   const reduce = useReducedMotion()
   return (
     <div className={cn("tactile-track flex items-center", className)} role="radiogroup">
-      {options.map((o) => (
-        <button
-          key={o.value}
-          role="radio"
-          aria-checked={value === o.value}
-          title={o.title}
-          onClick={() => onChange(o.value)}
-          className={cn(
-            "press relative grid h-6 min-w-7 place-items-center rounded-full px-2 text-xs font-medium text-ink-11 hover:text-foreground",
-            value === o.value && "text-foreground",
-          )}
-        >
-          {/* The chosen option sits on a white pill that springs across. */}
-          {value === o.value && (
-            <motion.span
-              layoutId={`seg-${id}`}
-              transition={reduce ? { duration: 0 } : { type: "spring", bounce: 0.12, duration: 0.4 }}
-              className="tactile-chosen absolute inset-0 rounded-full"
-              aria-hidden
-            />
-          )}
-          <span className="relative">{o.label}</span>
-        </button>
-      ))}
+      {options.map((o) => {
+        const button = (
+          <button
+            key={o.value}
+            type="button"
+            role="radio"
+            aria-checked={value === o.value}
+            aria-disabled={o.disabled || undefined}
+            aria-description={o.description}
+            title={o.title}
+            onClick={() => !o.disabled && onChange(o.value)}
+            className={cn(
+              "press relative grid h-6 min-w-7 place-items-center rounded-full px-2 text-xs font-medium text-ink-11 hover:text-foreground",
+              value === o.value && "text-foreground",
+              o.disabled && "cursor-default text-ink-9 hover:text-ink-9",
+            )}
+          >
+            {/* The chosen option sits on a white pill that springs across. */}
+            {value === o.value && (
+              <motion.span
+                layoutId={`seg-${id}`}
+                transition={reduce ? { duration: 0 } : { type: "spring", bounce: 0.12, duration: 0.4 }}
+                className="tactile-chosen absolute inset-0 rounded-full"
+                aria-hidden
+              />
+            )}
+            <span className="relative">{o.label}</span>
+          </button>
+        )
+        return o.wrap ? <Fragment key={o.value}>{o.wrap(button)}</Fragment> : button
+      })}
     </div>
   )
 }

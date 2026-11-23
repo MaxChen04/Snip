@@ -30,12 +30,13 @@ function PopoverContent({
         alignOffset={alignOffset}
         side={side}
         sideOffset={sideOffset}
+        collisionBoundary={document.getElementById("overlay-bounds") ?? undefined}
         className="isolate z-50"
       >
         <PopoverPrimitive.Popup
           data-slot="popover-content"
           className={cn(
-            "z-50 flex w-72 origin-(--transform-origin) flex-col gap-3 rounded-xl bg-popover p-4 text-sm text-popover-foreground shadow-menu outline-hidden",
+            "z-50 flex max-h-(--available-height) w-72 origin-(--transform-origin) flex-col gap-3 overflow-y-auto rounded-xl bg-popover p-4 text-sm text-popover-foreground shadow-menu outline-hidden",
             className
           )}
           {...props}

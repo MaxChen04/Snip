@@ -33,6 +33,7 @@ function DropdownMenuContent({
         side={side}
         sideOffset={sideOffset}
         anchor={anchor}
+        collisionBoundary={document.getElementById("overlay-bounds") ?? undefined}
       >
         <MenuPrimitive.Popup
           data-slot="dropdown-menu-content"

@@ -1,4 +1,4 @@
-// The page viewer is a modal: Tab never leaves it, Escape closes it and returns focus to the tile that opened it, and the
+// The page viewer is a modal: Tab never leaves it, Escape restores the popup, and the
 // site's canvas behind it is hidden from the keyboard and from screen readers while it is open.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
@@ -25,7 +25,7 @@ const viewerPage = savedPage({
   snapshotKey: "pages/a/snapshot.html",
   sections: [
     { kind: "header", label: "Top bar", y: 0, height: 80, key: "pages/a/s0.jpg" },
-    { kind: "hero", label: "Big claim", y: 80, height: 500, key: "pages/a/s1.jpg" },
+    { kind: "hero", label: "Big claim", y: 80, height: 500, key: "pages/a/s1.jpg", live: { key: "orbit.webm", height: 500, durationMs: 1000 } },
     { kind: "footer", label: "Links", y: 580, height: 200, key: "pages/a/s2.jpg" },
   ],
 })
@@ -33,6 +33,7 @@ const viewerPage = savedPage({
 const website = async () => {
   const r = reference({ id: "ref1", pageCount: 2 })
   const t = await app.session({ state: { references: { ref1: r } } })
+  await t.page.emulateMedia({ reducedMotion: "reduce" })
   t.on("GET", /^\/api\//, mockLibrary(oneSite(r, [viewerPage, savedPage({ id: "b", path: "/pricing", title: "Pricing" })])))
   await t.goto("/?site=ref1&open=page:a")
   return t
@@ -41,13 +42,12 @@ const website = async () => {
 /** Open the viewer from the page's inspector with the keyboard, the way a keyboard user does. */
 const open = async (t: Awaited<ReturnType<typeof website>>) => {
   const { page } = t
-  const opener = page.getByRole("button", { name: "Full page" })
+  const opener = page.getByRole("button", { name: "Full screen", exact: true })
   await opener.focus()
   const before = await focused(page)
   await page.keyboard.press("Enter")
-  // The viewer opens over the inspector, itself a dialog: the viewer is the top one.
-  await page.getByRole("dialog").nth(1).waitFor()
-  const viewer = page.getByRole("dialog").last()
+  const viewer = page.getByRole("dialog", { name: "Home" })
+  await viewer.getByRole("button", { name: "Exit full screen" }).waitFor()
   await viewer.getByRole("button", { name: "Close" }).waitFor()
   await page.waitForFunction(() => [...document.querySelectorAll('[role="dialog"]')].at(-1)?.contains(document.activeElement), undefined, { timeout: 1000 })
   return { viewer, opener: before }
@@ -56,11 +56,11 @@ const open = async (t: Awaited<ReturnType<typeof website>>) => {
 /** The viewer's tab stops: what Tab can reach inside it. */
 const FOCUSABLE = "a[href], button, input, select, textarea, [tabindex]"
 
-test("Tab and Shift+Tab never leave the page viewer, and Escape returns focus to the tile that opened it", async () => {
+test("Tab and Shift+Tab never leave the page viewer, and Escape restores the popup", async () => {
   const t = await website()
   const { page } = t
   const { viewer, opener } = await open(t)
-  assert.equal(opener, "BUTTON:Full page")
+  assert.equal(opener, "BUTTON:Full screen")
 
   // Note every focus change: what lands outside the viewer (its own focus guards are not counted), and which of its stops are visited.
   const stops = await viewer.evaluate((d, sel) => {
@@ -96,17 +96,18 @@ test("Tab and Shift+Tab never leave the page viewer, and Escape returns focus to
   assert.deepEqual(backward.leaks, [], "Shift+Tab left the viewer")
   assert.equal(backward.visited, stops, "Shift+Tab reached every stop in the viewer, then came round")
 
+  await viewer.getByRole("button", { name: "Exit full screen" }).focus()
   await page.keyboard.press("Escape")
-  await page.getByRole("dialog").nth(1).waitFor({ state: "detached" })
+  await viewer.getByRole("button", { name: "Full screen", exact: true }).waitFor()
   assert.equal(await focused(page), opener)
   assert.equal(new URL(page.url()).searchParams.get("page"), null)
   assert.deepEqual(t.consoleErrors, [])
 })
 
-test("the site behind the viewer is hidden from screen readers and does not scroll while it is open, and is back when it closes", async () => {
+test("the site behind the viewer stays hidden until Close dismisses the inspector", async () => {
   const t = await website()
   const { page } = t
-  const { viewer, opener } = await open(t)
+  const { viewer } = await open(t)
   const scrollLock = () => page.evaluate(() => getComputedStyle(document.body).overflow)
   // Scroll locking is scheduled asynchronously, independently of initial focus.
   await page.waitForFunction(() => getComputedStyle(document.body).overflow === "hidden", undefined, { timeout: 1000 })
@@ -125,23 +126,19 @@ test("the site behind the viewer is hidden from screen readers and does not scro
   await page.getByRole("dialog", { name: "Home" }).last().waitFor()
 
   await viewer.getByRole("button", { name: "Close" }).click()
-  await page.getByRole("dialog").nth(1).waitFor({ state: "detached" })
-  await page.getByRole("button", { name: "Full page" }).waitFor()
-  assert.equal(await focused(page), opener)
-  // Closing the inspector under it too gives the site's canvas back, scrollable again.
-  await page.keyboard.press("Escape")
+  await viewer.waitFor({ state: "detached" })
   await page.getByRole("button", { name: "Select", exact: true }).waitFor()
   // Base UI releases its shared scroll lock on the next task after unmount.
   await page.waitForFunction(() => getComputedStyle(document.body).overflow !== "hidden", undefined, { timeout: 1000 })
   assert.notEqual(await scrollLock(), "hidden")
 })
 
-test("the viewer's own keys still work inside the trap: arrows resize the sidebar, Escape in the Save popover closes only the popover", async () => {
+test("arrows resize the details panel and Escape in Add to board closes only its popover", async () => {
   const t = await website()
   const { page } = t
   const { viewer } = await open(t)
 
-  const handle = viewer.getByRole("separator", { name: "Resize sidebar" })
+  const handle = viewer.getByRole("separator", { name: "Resize details" })
   await handle.focus()
   const width = async () => Number(await handle.getAttribute("aria-valuenow"))
   const before = await width()
@@ -150,14 +147,15 @@ test("the viewer's own keys still work inside the trap: arrows resize the sideba
   await page.keyboard.press("ArrowRight")
   assert.equal(await width(), before)
 
-  const save = viewer.getByRole("button", { name: "Save" })
+  const save = viewer.getByRole("button", { name: "Add to board" })
   await save.click()
-  await page.getByText("This page stays in its website too.").waitFor()
+  const picker = page.getByRole("button", { name: "New board" })
+  await picker.waitFor()
   await page.keyboard.press("Escape")
-  await page.getByText("This page stays in its website too.").waitFor({ state: "detached" })
+  await picker.waitFor({ state: "detached" })
   assert.equal(await viewer.count(), 1, "Escape in the popover closed the viewer too")
-  assert.equal(await focused(page), "BUTTON:Save")
+  assert.equal(await focused(page), "BUTTON:Add to board")
 
   await page.keyboard.press("Escape")
-  await page.getByRole("dialog").nth(1).waitFor({ state: "detached" })
+  await viewer.getByRole("button", { name: "Full screen", exact: true }).waitFor()
 })
