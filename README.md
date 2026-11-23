@@ -298,7 +298,7 @@ alias snip-update='npm --prefix /path/to/Snip run update'
 
 Source-backed Snip.app checks GitHub hourly and on wake if a check is due. When `main` has new commits it shows a notification and an **Update Snip (N new)** menu item; **Update now** opens Terminal and runs the same command. Checks follow your checkout's `origin` remote, so forks update from their own `main`.
 
-Packaged **Snip Dev** nightlies can offer a download, but install it manually; manual betas don't check for updates. Replace only **Snip Dev.app**, not **Snip.app**, and relaunch so the packaged app can back up and migrate its local library. See [release details](desktop/RELEASING.md).
+Packaged **Snip Dev** nightlies can offer a download, but install it manually; manual betas don't check for updates. Let captures finish, quit Snip Dev, and back up its profile, library and current app bundle before replacing it. Verify the new archive's version, app identity and checksum, then replace only **Snip Dev.app**, not **Snip.app**. Relaunch so the packaged app applies any pending migrations to its local library. See [release details](desktop/RELEASING.md).
 
 ## Checks
 

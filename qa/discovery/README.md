@@ -33,7 +33,7 @@ Per task it records:
 - **found**: the page in the agent's final `ANSWER:` line is a right one.
 - **sawSection**: it called `get_page` with the expected section index (tasks that name a section).
 - **openedRight**: it opened a right page at some point, even if it answered another.
-- tool calls, searches, response text length from Snip, tool errors, seconds, timeouts, and the full call log.
+- Snip tool calls, searches, response text length and tool errors, along with elapsed time, timeouts and the Snip call log. Calls to other servers aren't counted, so disable unrelated servers when comparing total tool use across harnesses.
 
 `--distractors N` adds N filler websites that answer no task. Twelve sites are cheap to browse one by one, so an agent finds most answers even with poor search; at real library sizes it can't, and the cost columns show it.
 
