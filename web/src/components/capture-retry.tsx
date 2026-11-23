@@ -1,14 +1,50 @@
-import { useState } from "react"
+import { useState, useSyncExternalStore } from "react"
 import { RefreshCwIcon } from "@/components/icons"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
 import { notify } from "@/components/notify"
-import { api } from "@/lib/api"
+import { reloadCanvas } from "@/components/canvas/types"
+import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
+import { api, NotFoundError } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { diagnoseCaptureError, STOPPED_EMPTY } from "../../shared/capture-errors"
 
 export { diagnoseCaptureError }
+
+let recaptures = new Map<string, { count: number }>()
+const recaptureListeners = new Set<() => void>()
+const subscribe = (listener: () => void) => {
+  recaptureListeners.add(listener)
+  return () => void recaptureListeners.delete(listener)
+}
+const changeRecapture = (id: string, entry?: { count: number }) => {
+  recaptures = new Map(recaptures)
+  if (entry) recaptures.set(id, entry)
+  else recaptures.delete(id)
+  recaptureListeners.forEach((listener) => listener())
+}
+export const trackRecapture = (id: string) => changeRecapture(id, { count: 0 })
+
+export function useRecaptureProgress(signedIn: boolean) {
+  const pending = useSyncExternalStore(subscribe, () => recaptures)
+  usePoll(() => Promise.all([...pending].map(async ([id, entry]) => {
+    try {
+      const { reference } = await api.reference(id)
+      if (recaptures.get(id) !== entry) return
+      const done = reference.status === "ready" || reference.status === "failed"
+      if (done || reference.pageCount !== entry.count) {
+        changeRecapture(id, done ? undefined : { count: reference.pageCount })
+        reloadCanvas()
+      }
+    } catch (e) {
+      if (e instanceof NotFoundError && recaptures.get(id) === entry) {
+        changeRecapture(id)
+        reloadCanvas()
+      }
+    }
+  })), signedIn && pending.size > 0, LIVE_POLL)
+}
 
 /**
  * Requeue a failed capture. The capture agent repairs known problems (such as a

@@ -6,6 +6,9 @@ import { fileUrl, type Page } from "@/lib/api"
 import { readPref, writePref } from "@/lib/prefs"
 import { cn } from "@/lib/utils"
 import type { PageSection } from "../../shared/types"
+import type { PageView } from "../../shared/selection"
+
+type Scheme = NonNullable<PageView["scheme"]>
 
 // How a page's screenshot is shown in the item inspector, in its popup and in full screen: the switches above the preview,
 // and the clips Live plays over the screenshot.
@@ -23,19 +26,18 @@ const SCHEME_KEY = "snip.viewer.scheme"
  * scheme toggle on that page saves the choice and ends the hold.
  * `desktop` is false while a viewer shows the mobile screenshot, which has neither.
  */
-export function usePageLook(page: Page | undefined, desktop: boolean) {
+export function usePageLook(page: Page | undefined, desktop: boolean, savedScheme?: Scheme) {
   // A page whose site has a theme for the other color scheme carries it as altScheme (desktop only).
   const alt = page?.altScheme ?? null
-  const captured = alt && (alt.scheme === "dark" ? "light" : "dark")
-  const [schemePref, setSchemePrefState] = useState(() => readPref<string>(SCHEME_KEY, ""))
-  const setSchemePref = (v: string) => {
-    setSchemePrefState(v)
-    writePref(SCHEME_KEY, v)
-  }
+  const captured: Scheme | undefined = alt ? (alt.scheme === "dark" ? "light" : "dark") : undefined
+  const [defaultScheme] = useState(() => readPref<string>(SCHEME_KEY, ""))
+  const [schemeOverride, setSchemeOverride] = useState<string>()
+  const schemePref = schemeOverride ?? savedScheme ?? defaultScheme
   // The page that Live pulled back to its captured scheme. Keyed by page, so another page never inherits it.
   const [heldFor, setHeldFor] = useState<string | null>(null)
   useEffect(() => setHeldFor(null), [page?.id])
-  const showAlt = desktop && !!alt && heldFor !== page?.id && schemePref === alt.scheme
+  const prefersAlt = !!alt && heldFor !== page?.id && schemePref === alt.scheme
+  const showAlt = desktop && prefersAlt
 
   // Off by default for people who ask for less motion.
   const [live, setLiveState] = useState(() => readPref(LIVE_KEY, window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ? "0" : "1") === "1")
@@ -63,6 +65,8 @@ export function usePageLook(page: Page | undefined, desktop: boolean) {
   return {
     /** The other scheme's capture while it is showing, otherwise null. */
     alt: showAlt ? alt : null,
+    selectedScheme: prefersAlt ? alt.scheme : captured,
+    capturedScheme: captured,
     clips,
     /** The clips are on the screenshot (once Live has been on); `playing` says whether they move. */
     shown: hasClips && clipsLoaded && !showAlt,
@@ -75,7 +79,8 @@ export function usePageLook(page: Page | undefined, desktop: boolean) {
             value: showAlt ? alt.scheme : captured!,
             onChange: (v: string) => {
               if (v === (showAlt ? alt.scheme : captured)) return
-              setSchemePref(v)
+              setSchemeOverride(v)
+              writePref(SCHEME_KEY, v)
               setHeldFor(null)
             },
           }
@@ -123,7 +128,7 @@ export type LiveReason = { title: string; text: string; action?: React.ReactNode
  * Static or Live, shown for every page at the same place and size. Where nothing can play, Live is greyed out and inert,
  * and hovering, keyboard-focusing or tapping it opens a popover that says why.
  */
-export function LiveSwitch({ look, reason }: { look: PageLook; reason: LiveReason | null }) {
+export function LiveSwitch({ look, reason, onCapturedScheme }: { look: PageLook; reason: LiveReason | null; onCapturedScheme: (scheme: Scheme) => void }) {
   const [open, setOpen] = useState(false)
   const unavailable = !!reason
   useEffect(() => {
@@ -132,7 +137,10 @@ export function LiveSwitch({ look, reason }: { look: PageLook; reason: LiveReaso
   return (
     <Segmented
       value={look.live?.value ?? "static"}
-      onChange={(v) => look.live?.onChange(v)}
+      onChange={(v) => {
+        look.live?.onChange(v)
+        if (v === "live" && look.alt && look.capturedScheme) onCapturedScheme(look.capturedScheme)
+      }}
       className={switchSize}
       options={[
         { value: "static", label: "Static", title: "Static screenshot" },
@@ -160,12 +168,16 @@ export function LiveSwitch({ look, reason }: { look: PageLook; reason: LiveReaso
 }
 
 /** Light or Dark, when the page's site has a theme for the other color scheme. */
-export function SchemeSwitch({ look }: { look: PageLook }) {
+export function SchemeSwitch({ look, onChange }: { look: PageLook; onChange: (scheme: Scheme) => void }) {
   if (!look.scheme) return null
   return (
-    <Segmented
+    <Segmented<Scheme>
       value={look.scheme.value}
-      onChange={look.scheme.onChange}
+      onChange={(v) => {
+        if (look.scheme?.value === v) return
+        look.scheme?.onChange(v)
+        onChange(v)
+      }}
       className={switchSize}
       options={[
         { value: "light", label: "Light", title: "Light mode" },

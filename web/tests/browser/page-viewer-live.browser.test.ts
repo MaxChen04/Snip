@@ -109,6 +109,107 @@ for (const expanded of [false, true]) {
   })
 }
 
+for (const via of ["All saves", "board"] as const) {
+  test(`completed recapture refreshes ${via} after the inspector closes`, async (test) => {
+    const boardOfPage = (p: typeof still) => boardOf([{ kind: "page", id: p.id, x: -120, y: -120, w: null, z: 0, groupId: null, page: { ...p, reference: ref } }])
+    const t = await app.session({ state: { boards: { board1: boardOfPage(still) } } })
+    const { page } = t
+    test.after(() => page.context().close())
+    let library = oneSite(ref, [still])
+    t.on("GET", /^\/api\//, (req) => mockLibrary(library)(req))
+    t.on("POST", "/api/references/ref1/recapture", () => {
+      library = oneSite({ ...ref, status: "queued", pageCount: 0 }, [])
+      t.state.boards.board1 = boardOf([])
+      return { json: { ok: true } }
+    })
+    await t.goto(via === "board" ? "/b/board1" : "/?open=page:still")
+    const old = page.getByRole("button", { name: still.title!, exact: true })
+    if (via === "board") await old.dblclick()
+    const surface = page.getByRole("dialog", { name: still.title! })
+    await liveOption(surface).hover()
+    await page.getByRole("button", { name: "Re-capture site", exact: true }).click()
+    await page.getByRole("dialog", { name: "Re-capture example.com?" }).getByRole("button", { name: "Re-capture", exact: true }).click()
+    await surface.waitFor({ state: "hidden" })
+    await old.waitFor({ state: "detached" })
+    library = oneSite({ ...ref, status: "ready", pageCount: 1 }, [motion])
+    t.state.boards.board1 = boardOfPage(motion)
+    await page.getByRole("button", { name: motion.title!, exact: true }).waitFor({ timeout: 8000 })
+  })
+}
+
+test("preview radio arrows change playback, not the inspected page", async (test) => {
+  const t = await app.session()
+  const { page } = t
+  test.after(() => page.context().close())
+  t.on("GET", /^\/api\//, mockLibrary(oneSite(ref, [motion, still])))
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await t.goto("/?site=ref1&open=page:motion")
+  const surface = page.getByRole("dialog", { name: motion.title! })
+  await fullScreen(surface).click()
+  await staticOption(surface).focus()
+  await page.keyboard.press("ArrowRight")
+  assert.equal(await liveOption(surface).getAttribute("aria-checked"), "true")
+  assert.ok(await liveOption(surface).evaluate(el => document.activeElement === el))
+  await page.keyboard.press("ArrowLeft")
+  assert.equal(await staticOption(surface).getAttribute("aria-checked"), "true")
+})
+
+test("reopening a prompt page restores its theme without overwriting the selection", async (test) => {
+  const t = await app.session({ hasTouch: true, viewport: { width: 430, height: 800 } })
+  const { page } = t
+  test.after(() => page.context().close())
+  const themed = savedPage({ ...motion, altScheme: {
+    scheme: "dark", desktopKey: "dark.png", desktopThumbKey: "dark.png", desktopWidth: 1440, desktopHeight: 400, sectionKeys: ["dark-section.png"],
+  } })
+  t.on("GET", /^\/api\//, mockLibrary(oneSite(ref, [themed, still])))
+  await page.addInitScript(`
+    localStorage.setItem("snip.viewer.scheme", "light");
+    window.snipDesktop = {
+      initialState: { "snip:ref1:selection": { pages: ["motion"], animations: [], tokens: false, views: { motion: { viewport: "desktop", scheme: "dark" } } } },
+      remember() {},
+    };
+  `)
+  await t.goto("/?site=ref1&open=page:motion")
+  const surface = page.getByRole("dialog", { name: motion.title! })
+  const dark = surface.getByRole("radio", { name: "Dark", exact: true })
+  await dark.waitFor()
+  await until("the saved theme is restored once the prompt loads", async () => await dark.getAttribute("aria-checked") === "true")
+  assert.equal(await page.evaluate(() => JSON.parse(sessionStorage.getItem("snip:ref1:selection")!).views.motion.scheme), "dark")
+  await fullScreen(surface).tap()
+  const picker = surface.getByRole("checkbox", { name: "Add section Orbit to the prompt" })
+  assert.deepEqual(await picker.evaluate(el => [getComputedStyle(el).opacity, el.getBoundingClientRect().width]), ["1", 44])
+  await picker.tap()
+  assert.equal(await picker.getAttribute("aria-checked"), "true")
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+test("the expanded sidebar keeps readable HTML and CSS in a short window", async (test) => {
+  const t = await app.session({ viewport: { width: 1100, height: 280 } })
+  const { page } = t
+  test.after(() => page.context().close())
+  const coded = savedPage({ ...still, snapshotKey: "snapshot.html", stylesKey: "styles.json" })
+  t.on("GET", /^\/api\//, mockLibrary(oneSite(ref, [coded])))
+  await page.route("**/files/snapshot.html", route => route.fulfill({ body: "<h1>Sample</h1>" }))
+  await page.route("**/files/styles.json", route => route.fulfill({ json: { cssVariables: { "--sample": "red" } } }))
+  await t.goto("/?site=ref1&open=page:still")
+  const surface = page.getByRole("dialog", { name: still.title! })
+  await fullScreen(surface).click()
+  await surface.getByRole("tab", { name: "HTML", exact: true }).click()
+  for (const code of ["HTML", "CSS"]) {
+    if (code === "CSS") {
+      await surface.getByRole("tab", { name: "CSS", exact: true }).click()
+      await surface.getByRole("combobox", { name: "CSS section" }).selectOption("variables")
+    }
+    const pre = surface.getByRole("tabpanel", { name: code }).locator("pre").first()
+    await pre.scrollIntoViewIfNeeded()
+    assert.ok(await pre.evaluate(el => {
+      const box = el.getBoundingClientRect()
+      const scroll = el.closest(".overflow-auto")!.getBoundingClientRect()
+      return scroll.height >= 64 && box.top < innerHeight && box.bottom > 0
+    }), `${code} remains readable after scrolling`)
+  }
+})
+
 test("a touch tap explains unavailable Live without selecting it", async (test) => {
   const t = await app.session({ viewport: { width: 390, height: 844 }, hasTouch: true })
   const { page } = t

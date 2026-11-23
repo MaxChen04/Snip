@@ -379,6 +379,21 @@ export function Segmented<T extends string>({
             aria-description={o.description}
             title={o.title}
             onClick={() => !o.disabled && onChange(o.value)}
+            onKeyDown={(e) => {
+              if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return
+              const direction = e.key === "ArrowLeft" || e.key === "ArrowUp" ? -1 : e.key === "ArrowRight" || e.key === "ArrowDown" ? 1 : 0
+              if (!direction) return
+              e.preventDefault()
+              const radios = [...(e.currentTarget.closest('[role="radiogroup"]')?.querySelectorAll<HTMLButtonElement>('[role="radio"]') ?? [])]
+              const start = radios.indexOf(e.currentTarget)
+              for (let i = 1; i < options.length; i++) {
+                const next = (start + i * direction + options.length) % options.length
+                if (options[next].disabled) continue
+                radios[next]?.focus()
+                onChange(options[next].value)
+                break
+              }
+            }}
             className={cn(
               "press relative grid h-6 min-w-7 place-items-center rounded-full px-2 text-xs font-medium text-ink-11 hover:text-foreground",
               value === o.value && "text-foreground",

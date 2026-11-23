@@ -21,7 +21,7 @@ import {
 } from "@/components/icons"
 import { CollectionPicker } from "@/components/collection-picker"
 import { notify } from "@/components/notify"
-import { RecaptureDialog } from "@/components/capture-retry"
+import { RecaptureDialog, trackRecapture } from "@/components/capture-retry"
 import { CssPanel, HtmlPanel, ResizeHandle, useSidebarWidth } from "@/components/page-files"
 import { DeviceSwitch, LiveClips, LiveSwitch, LiveTag, SchemeSwitch, usePageLook, type Device, type LiveReason, type PageLook } from "@/components/page-look"
 import { SelectCheck } from "@/components/prompt-selection"
@@ -140,7 +140,7 @@ export function ItemInspector({
     if ((e.key !== "ArrowLeft" && e.key !== "ArrowRight") || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return
     const t = e.target as HTMLElement
     // Menus and popovers portal out of the popup; tabs and fields use the arrows themselves.
-    if (!e.currentTarget.contains(t) || isTyping(t) || t.closest('[role="tablist"], [role="separator"]') || e.defaultPrevented) return
+    if (!e.currentTarget.contains(t) || isTyping(t) || t.closest('[role="tablist"], [role="radiogroup"], [role="separator"]') || e.defaultPrevented) return
     const step = e.key === "ArrowLeft" ? onPrev : onNext
     if (!step) return
     e.preventDefault()
@@ -243,17 +243,25 @@ function Body({
   // ---- Preview state shared by the screenshot and the Sections tab ----
   const hasDesktop = !!(page?.desktopKey ?? page?.desktopThumbKey)
   const hasMobile = !!(page?.mobileKey ?? page?.mobileThumbKey)
-  const [device, setDevice] = useState<Device>(
-    () => (page && showsPage ? prompt?.views[page.id]?.viewport : undefined) ?? (hasDesktop || !hasMobile ? "desktop" : "mobile"),
-  )
-  const look = usePageLook(showsPage ? page : undefined, device === "desktop")
+  const promptView = showsPage && pageId ? prompt?.views[pageId] : undefined
+  const [deviceOverride, setDevice] = useState<Device>()
+  const device = deviceOverride ?? promptView?.viewport ?? (hasDesktop || !hasMobile ? "desktop" : "mobile")
+  const look = usePageLook(showsPage ? page : undefined, device === "desktop", promptView?.scheme)
+  const setPromptView = prompt && showsPage && page ? (view: PageView | null) => prompt.onView(page.id, view) : undefined
+  const viewNow = (viewport = device, scheme = look.selectedScheme, sections = promptView?.sections): PageView => ({
+    viewport, ...(viewport === "desktop" && scheme ? { scheme } : {}), ...(sections?.length ? { sections } : {}),
+  })
+  const changeDevice = (next: Device) => {
+    setDevice(next)
+    if (promptView && next !== device) setPromptView?.(viewNow(next))
+  }
   const initial = item.kind === "section" ? item.section.index : null
   const [active, setActive] = useState<number | null>(initial)
   const [hover, setHover] = useState<number | null>(null)
   const [scrollTo, setScrollTo] = useState<{ i: number; smooth: boolean } | null>(initial === null ? null : { i: initial, smooth: false })
   const pickSection = (i: number) => {
     setActive(i)
-    setDevice("desktop")
+    changeDevice("desktop")
     setScrollTo({ i, smooth: true })
   }
 
@@ -336,6 +344,7 @@ function Body({
     recapturePending.current = true
     try {
       await api.recapture(reference.id)
+      trackRecapture(reference.id)
       notify("Re-capture queued")
       reloadCanvas()
       void refresh().catch(() => {})
@@ -359,19 +368,11 @@ function Body({
         ) : undefined,
       }
 
-  const promptView = showsPage && page ? prompt?.views[page.id] : undefined
-  const scheme = look.scheme?.value as PageView["scheme"] | undefined
-  const viewNow = (sections = promptView?.sections): PageView => ({ viewport: device, ...(scheme ? { scheme } : {}), ...(sections?.length ? { sections } : {}) })
-  const setPromptView = prompt && showsPage && page ? (view: PageView | null) => prompt.onView(page.id, view) : undefined
-  useEffect(() => {
-    if (promptView && (promptView.viewport !== device || (device === "desktop" && scheme && promptView.scheme !== scheme))) setPromptView?.(viewNow())
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [device, scheme])
   const pickForPrompt = setPromptView
     ? (i: number) => {
         const current = promptView?.sections ?? []
         const next = current.includes(i) ? current.filter((x) => x !== i) : [...current, i].sort((a, b) => a - b)
-        setPromptView({ ...viewNow(next), viewport: "desktop" })
+        setPromptView(viewNow("desktop", look.selectedScheme, next))
         setDevice("desktop")
       }
     : undefined
@@ -417,10 +418,10 @@ function Body({
       <section className={cn("flex h-[62svh] shrink-0 flex-col gap-3 bg-ink-3 p-3 sm:gap-4 sm:p-5 lg:h-auto lg:min-w-0 lg:flex-1 dark:bg-ink-1", full && "h-[68svh]")}>
         <div className={cn("flex min-h-8 shrink-0 flex-wrap items-center gap-2 max-lg:pr-10 pointer-coarse:min-h-11 pointer-coarse:max-lg:pr-12", (canFull || full) && "max-lg:pr-20 pointer-coarse:max-lg:pr-24")}>
           {showsPage && hasDesktop && hasMobile && (
-            <DeviceSwitch value={device} onChange={setDevice} />
+            <DeviceSwitch value={device} onChange={changeDevice} />
           )}
-          {showsPage && <LiveSwitch look={look} reason={liveReason} />}
-          <SchemeSwitch look={look} />
+          {showsPage && <LiveSwitch look={look} reason={liveReason} onCapturedScheme={(scheme) => { if (promptView) setPromptView?.(viewNow(device, scheme)) }} />}
+          <SchemeSwitch look={look} onChange={(scheme) => { if (promptView) setPromptView?.(viewNow(device, scheme)) }} />
           <span className="flex-1" />
           {(onPrev || onNext || position) && (
             <div className="flex items-center gap-1">
@@ -562,7 +563,7 @@ function Body({
           // flex-col and h-10 are explicit: Base UI marks orientation with data-orientation, so the primitive's
           // data-horizontal styles never apply.
           tab && (
-            <Tabs value={tab} onValueChange={(v) => onTab(v as Tab)} className="min-h-0 flex-1 flex-col gap-0">
+            <Tabs value={tab} onValueChange={(v) => onTab(v as Tab)} className={cn("min-h-0 flex-1 flex-col gap-0", (tab === "html" || tab === "css") && "min-h-56")}>
               <TabsList variant="line" className="h-10 w-full shrink-0 justify-start gap-1.5 overflow-x-auto rounded-none border-b border-line px-3 [scrollbar-width:none]">
                 {tabs.map((t) => (
                   <TabsTrigger key={t.value} value={t.value} className="h-10">
@@ -869,7 +870,7 @@ function SectionList({
     <ol className="flex flex-col gap-1 p-3">
       {page.sections.map((s, i) => (
         <li key={s.key} className="group relative isolate">
-          {onPick && <SelectCheck on={picked.includes(i)} active={picked.length > 0} label={`Add section ${s.label} to the prompt`} onToggle={() => onPick(i)} />}
+          {onPick && <SelectCheck on={picked.includes(i)} active={picked.length > 0} label={`Add section ${s.label} to the prompt`} onToggle={() => onPick(i)} className="top-1/2 right-2 left-auto -translate-y-1/2 pointer-coarse:size-11 pointer-coarse:opacity-100" />}
           <button
             type="button"
             aria-current={i === active || undefined}
@@ -880,6 +881,7 @@ function SectionList({
             onBlur={() => onHover(null)}
             className={cn(
               "flex h-16 w-full items-center gap-3 rounded-md px-2 text-left transition-colors duration-150 ease-out focus-visible:-outline-offset-2",
+              onPick && "pr-10 pointer-coarse:pr-14",
               i === active ? "bg-ink-4" : i === hover ? "bg-ink-3" : "hover:bg-ink-3",
             )}
           >

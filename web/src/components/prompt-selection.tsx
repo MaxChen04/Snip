@@ -9,7 +9,7 @@ export { EMPTY_SELECTION, pruneSelection, selectionSize, toggleIn, togglePage, w
 import { selectionSize, type Selection } from "@/lib/selection-state"
 
 /** Round check in a tile's corner. Visible on hover, or always while selecting. */
-export function SelectCheck({ on, active, onToggle, label }: { on: boolean; active: boolean; onToggle: () => void; label: string }) {
+export function SelectCheck({ on, active, onToggle, label, className }: { on: boolean; active: boolean; onToggle: () => void; label: string; className?: string }) {
   return (
     <button
       type="button"
@@ -24,6 +24,7 @@ export function SelectCheck({ on, active, onToggle, label }: { on: boolean; acti
       className={cn(
         "absolute top-2 left-2 z-10 grid size-6 place-items-center rounded-full bg-control shadow-button transition-[opacity,scale,background-color] duration-150 ease-out active:scale-[0.92]",
         on ? "bg-primary text-primary-foreground opacity-100 shadow-primary" : active ? "opacity-100" : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100",
+        className,
       )}
     >
       {on && <CheckIcon className="size-3.5" strokeWidth={3} />}

@@ -96,7 +96,8 @@ test("Tab and Shift+Tab never leave the page viewer, and Escape restores the pop
   assert.deepEqual(backward.leaks, [], "Shift+Tab left the viewer")
   assert.equal(backward.visited, stops, "Shift+Tab reached every stop in the viewer, then came round")
 
-  await viewer.getByRole("button", { name: "Exit full screen" }).focus()
+  await viewer.getByRole("button", { name: "Add to board" }).focus()
+  assert.notEqual(await focused(page), opener)
   await page.keyboard.press("Escape")
   await viewer.getByRole("button", { name: "Full screen", exact: true }).waitFor()
   assert.equal(await focused(page), opener)
