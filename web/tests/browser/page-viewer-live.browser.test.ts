@@ -131,9 +131,10 @@ for (const via of ["All saves", "board"] as const) {
     await page.getByRole("dialog", { name: "Re-capture example.com?" }).getByRole("button", { name: "Re-capture", exact: true }).click()
     await surface.waitFor({ state: "hidden" })
     await old.waitFor({ state: "detached" })
-    library = oneSite({ ...ref, status: "ready", pageCount: 1 }, [motion])
-    t.state.boards.board1 = boardOfPage(motion)
-    await page.getByRole("button", { name: motion.title!, exact: true }).waitFor({ timeout: 8000 })
+    const replacement = savedPage({ ...still, id: "replacement", title: "Re-captured study" })
+    library = oneSite({ ...ref, status: "ready", pageCount: 1 }, [replacement])
+    t.state.boards.board1 = boardOfPage(replacement)
+    await page.getByRole("button", { name: replacement.title!, exact: true }).waitFor({ timeout: 8000 })
   })
 }
 

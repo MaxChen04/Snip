@@ -12,38 +12,40 @@ import { diagnoseCaptureError, STOPPED_EMPTY } from "../../shared/capture-errors
 
 export { diagnoseCaptureError }
 
-let recaptures = new Map<string, { count: number }>()
+type TrackedRecapture = { count: number; paused: boolean }
+let recaptures = new Map<string, TrackedRecapture>()
 const recaptureListeners = new Set<() => void>()
 const subscribe = (listener: () => void) => {
   recaptureListeners.add(listener)
   return () => void recaptureListeners.delete(listener)
 }
-const changeRecapture = (id: string, entry?: { count: number }) => {
+const changeRecapture = (id: string, entry?: TrackedRecapture) => {
   recaptures = new Map(recaptures)
   if (entry) recaptures.set(id, entry)
   else recaptures.delete(id)
   recaptureListeners.forEach((listener) => listener())
 }
-export const trackRecapture = (id: string) => changeRecapture(id, { count: 0 })
+export const trackRecapture = (id: string) => changeRecapture(id, { count: 0, paused: false })
 
 export function useRecaptureProgress(signedIn: boolean) {
   const pending = useSyncExternalStore(subscribe, () => recaptures)
-  usePoll(() => Promise.all([...pending].map(async ([id, entry]) => {
+  const poll = (paused: boolean) => Promise.all([...pending].filter(([, entry]) => entry.paused === paused).map(async ([id, entry]) => {
     try {
       const { reference } = await api.reference(id)
       if (recaptures.get(id) !== entry) return
       const done = reference.status === "ready" || reference.status === "failed"
-      if (done || reference.pageCount !== entry.count) {
-        changeRecapture(id, done ? undefined : { count: reference.pageCount })
-        reloadCanvas()
-      }
+      const current = { count: reference.pageCount, paused: reference.status === "paused" }
+      if (done || current.count !== entry.count || current.paused !== entry.paused) changeRecapture(id, done ? undefined : current)
+      if (done || current.count !== entry.count) reloadCanvas()
     } catch (e) {
       if (e instanceof NotFoundError && recaptures.get(id) === entry) {
         changeRecapture(id)
         reloadCanvas()
       }
     }
-  })), signedIn && pending.size > 0, LIVE_POLL)
+  }))
+  usePoll(() => poll(false), signedIn && [...pending.values()].some(entry => !entry.paused), LIVE_POLL)
+  usePoll(() => poll(true), signedIn && [...pending.values()].some(entry => entry.paused))
 }
 
 /**
