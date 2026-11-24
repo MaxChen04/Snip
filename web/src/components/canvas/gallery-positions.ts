@@ -66,6 +66,33 @@ export function useGalleryPositions(enabled: boolean) {
     busy.current = false
   }, [accept, failed, refresh, snapshot])
 
+  // The one-time repack into site discs (migration 0022). What it moved is one step for Cmd-Z, like any move.
+  const repack = useCallback(async (positions: LibraryPosition[]) => {
+    if (!snapshot?.repack || saved.current !== snapshot || busy.current || failed) return
+    busy.current = true
+    try {
+      const next = await api.repackLibraryPositions(snapshot.version, positions)
+      const old = new Map(snapshot.positions.map((p) => [`${p.kind}:${p.id}`, p]))
+      const after = next.positions.filter((p) => {
+        const o = old.get(`${p.kind}:${p.id}`)
+        return o && (o.x !== p.x || o.y !== p.y)
+      })
+      if (after.length) {
+        undo.current.push({ before: after.map((p) => old.get(`${p.kind}:${p.id}`)!), after })
+        redo.current = []
+      }
+      accept(next)
+    } catch (error) {
+      if ((error as { status?: number }).status !== 409) setFailed(true)
+      else {
+        busy.current = false
+        void refresh()
+        return
+      }
+    }
+    busy.current = false
+  }, [accept, failed, refresh, snapshot])
+
   const send = (positions: LibraryPosition[]) => {
     queue.current.push(positions)
     setOptimistic(queue.current.flat())
@@ -118,5 +145,5 @@ export function useGalleryPositions(enabled: boolean) {
     for (const p of optimistic) fixed.set(`${p.kind}:${p.id}`, p)
     return fixed
   }, [snapshot, optimistic])
-  return { loaded: snapshot !== null, positions, failed, seed, move, step, refresh }
+  return { loaded: snapshot !== null, positions, failed, seed, move, step, refresh, repackDue: !!snapshot?.repack, repack }
 }

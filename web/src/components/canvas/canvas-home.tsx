@@ -11,7 +11,7 @@ import { TopBar } from "@/components/top-bar"
 import { CaptureCard } from "@/components/canvas/capture-card"
 import { DropOverlay } from "@/components/canvas/drop-overlay"
 import { countOf, FilterDock } from "@/components/canvas/filter-dock"
-import { GAP, layoutHome, PLAZA, stageTiles, visibleTiles, type HomeItem, type HomeLayout, type Placement, type Plaza, type Slot } from "@/components/canvas/home-layout"
+import { GAP, layoutHome, onColumnGrid, PLAZA, stageTiles, visibleTiles, type HomeItem, type HomeLayout, type Placement, type Plaza, type Slot } from "@/components/canvas/home-layout"
 import { boundsOf, useGalleryEditing } from "@/components/canvas/gallery-editing"
 import { tilePosition, useGalleryPositions } from "@/components/canvas/gallery-positions"
 import { useGalleryReflow } from "@/components/canvas/gallery-reflow"
@@ -475,7 +475,11 @@ export function CanvasHome({ login }: { login: string }) {
   const place = `${site ?? ""}|${feedFilter}|${q}`
   const free = view === "canvas" && !site && feedFilter === "all" && !q
   const storage = useGalleryPositions(free)
-  const fixed = free && storage.loaded ? storage.positions : undefined
+  // Until a library laid out in columns is repacked, only its tiles moved by hand (off the column grid) hold their place.
+  const fixed = useMemo(() => {
+    if (!free || !storage.loaded) return undefined
+    return storage.repackDue ? new Map([...storage.positions].filter(([, p]) => !onColumnGrid(p.x))) : storage.positions
+  }, [free, storage.loaded, storage.repackDue, storage.positions])
   const pendingSite = reference ? siteKey(reference) : undefined
   const layout = useMemo(() => {
     const next = layoutHome(
@@ -489,8 +493,10 @@ export function CanvasHome({ login }: { login: string }) {
   }, [items, pending, plazaRect, place, pendingSite, free, fixed])
   const unseeded = useMemo(() => fixed ? layout.tiles.filter((t) => !fixed.has(t.key)) : [], [fixed, layout])
   useEffect(() => {
-    if (free && plazaH !== null && items && unseeded.length) void storage.seed(unseeded.map((t) => tilePosition(t.key, t)))
-  }, [free, plazaH, items, unseeded, storage.seed])
+    if (!free || plazaH === null || !items) return
+    if (storage.repackDue) void storage.repack(layout.tiles.filter((t) => !t.key.startsWith(PENDING_KEY)).map((t) => tilePosition(t.key, t)))
+    else if (unseeded.length) void storage.seed(unseeded.map((t) => tilePosition(t.key, t)))
+  }, [free, plazaH, items, unseeded, layout, storage.repackDue, storage.repack, storage.seed])
   const showingTiles = !free || ((storage.loaded || storage.failed) && plazaH !== null)
   const galleryTiles = useMemo(() => showingTiles ? layout.tiles.filter((t) => !t.key.startsWith(PENDING_KEY)) : [], [layout, showingTiles])
   const plazaBounds = useMemo(() => plazaH ? { x: -PLAZA.w / 2, y: -plazaH / 2, w: PLAZA.w, h: plazaH } : undefined, [plazaH])

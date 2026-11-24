@@ -74,6 +74,7 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
   const slots = new Map<string, Slot>()
   const columns = new Map<number, Slot[]>()
   const centres = new Map<string | undefined, { x: number; y: number }>()
+  const fresh = new Set<string | undefined>()
   const groups = new Map<string | undefined, HomeItem[]>()
   const byKey = new Map<string, HomeItem>()
   const children = new Map<string, HomeItem[]>()
@@ -113,8 +114,10 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
   const place = ({ key, aspect, site, parent }: HomeItem) => {
     if (slots.has(key)) return
     const previous = keep?.get(key)
-    const familyTile = children.get(parent ?? key)?.find((item) => item.site === site && slots.has(item.key))
-    const relative = (parent ? slots.get(parent) : undefined) ?? (familyTile ? slots.get(familyTile.key) : undefined)
+    // In a site's new disc, a relative left where it was moved by hand does not pull the rest out of the disc.
+    const near = (k: string) => !fresh.has(site) || !fixed?.has(k)
+    const familyTile = children.get(parent ?? key)?.find((item) => item.site === site && slots.has(item.key) && near(item.key))
+    const relative = (parent && near(parent) ? slots.get(parent) : undefined) ?? (familyTile ? slots.get(familyTile.key) : undefined)
     const h = COLUMN / aspect
     const anchor = previous && previous.site === site ? { ...previous, h }
       : relative && relative.site === site ? relative : undefined
@@ -173,6 +176,7 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
     const centre = placeDisc(r, discs, placed.filter((t) => t.site !== site))
     discs.push({ ...centre, r })
     centres.set(site, centre)
+    fresh.add(site)
   }
   for (const group of groups.values()) {
     for (const item of group) {
@@ -193,6 +197,14 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
     return [{ key, index, x, y, w, h }]
   })
   return { tiles, slots }
+}
+
+/** Seeded tiles always sit on the column grid, so a tile off it was moved by hand. A drag that ends flush against a tile on the grid lands on it too. */
+export const onColumnGrid = (x: number) => Math.abs((x + COLUMN / 2) / PITCH - Math.round((x + COLUMN / 2) / PITCH)) < 1e-9
+
+/** The one-time repack of a library laid out in columns: tiles moved by hand stay exactly where they are, and every other tile is packed into its site's disc around them. */
+export function repackIntoDiscs(items: HomeItem[], plaza: Plaza, stored: ReadonlyMap<string, { x: number; y: number }>): HomeLayout {
+  return layoutHome(items, plaza, undefined, new Map([...stored].filter(([, p]) => !onColumnGrid(p.x))))
 }
 
 /** The tiles that intersect a world rect, newest first. */
