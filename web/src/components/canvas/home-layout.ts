@@ -111,7 +111,8 @@ function placeDisc(r: number, field: DiscField, site: string | undefined): { x: 
  * disc of its own, as near the middle as it fits, the largest first. Sections and recordings sit beside their page.
  * Subsequent feeds fill gaps near their own site (or parent), without shifting saved tiles.
  */
-export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: ReadonlyMap<string, Slot>, fixed?: ReadonlyMap<string, { x: number; y: number }>): HomeLayout {
+/** repacking: fixed holds only the tiles moved by hand in a library laid out in columns (see repackIntoDiscs). */
+export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: ReadonlyMap<string, Slot>, fixed?: ReadonlyMap<string, { x: number; y: number }>, repacking = false): HomeLayout {
   const slots = new Map<string, Slot>()
   const columns = new Map<number, Slot[]>()
   const centres = new Map<string | undefined, { x: number; y: number }>()
@@ -209,8 +210,9 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
   order.sort((a, b) => b.r - a.r || a.first - b.first)
   for (const { site, group, r } of order) {
     const own = placed.filter((t) => t.site === site)
-    // A site grows around the tiles it has, unless they are a few moved-by-hand strays of a site that is mostly new.
-    if (own.length && own.length >= (own.length + group.length) / 4) {
+    // A site grows around the tiles it has. In the repack those are its tiles moved by hand, and a few of them don't
+    // pull the rest of the site out to wherever they were dragged.
+    if (own.length && (!repacking || own.length >= Math.max(3, (own.length + group.length) / 4))) {
       const x = own.reduce((s, t) => s + t.x + t.w / 2, 0) / own.length
       const y = own.reduce((s, t) => s + t.y + t.h / 2, 0) / own.length
       centres.set(site, { x, y })
@@ -247,7 +249,7 @@ export const onColumnGrid = (x: number) => Math.abs((x + COLUMN / 2) / PITCH - M
 
 /** The one-time repack of a library laid out in columns: tiles moved by hand stay exactly where they are, and every other tile is packed into its site's disc around them. */
 export function repackIntoDiscs(items: HomeItem[], plaza: Plaza, stored: ReadonlyMap<string, { x: number; y: number }>): HomeLayout {
-  return layoutHome(items, plaza, undefined, new Map([...stored].filter(([, p]) => !onColumnGrid(p.x))))
+  return layoutHome(items, plaza, undefined, new Map([...stored].filter(([, p]) => !onColumnGrid(p.x))), true)
 }
 
 /** The tiles that intersect a world rect, newest first. */

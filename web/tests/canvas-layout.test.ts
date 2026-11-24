@@ -218,3 +218,17 @@ test("a closed plaza leaves no hole: tiles meet at the origin", () => {
     assert.ok(covered > 0.7 * middle.w * middle.h, `${n} items: the middle is only ${Math.round((covered / (middle.w * middle.h)) * 100)}% covered`)
   }
 })
+
+test("a site with one saved tile grows its disc around it, but in the repack one hand-moved tile doesn't pull its site away", () => {
+  const far = { x: 20000 - 120, y: 15000 }
+  const lone = new Map([["page:a0", far]])
+  const added = layoutHome([{ key: "page:a0", site: "a", aspect: 1.6 }, { key: "page:a1", site: "a", aspect: 1.6 }], PLAZA, undefined, lone)
+  const next = added.slots.get("page:a1")!
+  assert.ok(Math.hypot(next.x - far.x, next.y - far.y) < 600, "a new save joins its site's one saved tile")
+
+  const site = ["a0", "a1", "a2", "a3"].map((id) => ({ key: `page:${id}`, site: "a", aspect: 1.6 }))
+  const moved = new Map([["page:a0", { x: 20000.5, y: 15000 }]])
+  const repacked = layoutHome(site, PLAZA, undefined, moved, true)
+  assert.deepEqual({ x: repacked.slots.get("page:a0")!.x, y: repacked.slots.get("page:a0")!.y }, { x: 20000.5, y: 15000 }, "the moved tile stays")
+  for (const id of ["a1", "a2", "a3"]) assert.ok(Math.hypot(repacked.slots.get(`page:${id}`)!.x, repacked.slots.get(`page:${id}`)!.y) < 3000, `${id} packs near home, not beside the stray`)
+})
