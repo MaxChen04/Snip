@@ -173,3 +173,22 @@ test("a realistic library repacks into discs once, keeping hand-moved tiles and 
   assert.deepEqual(await request("POST", `${base}/repack`, { version: after.version, positions: again.tiles.map((tile) => toPosition(tile.key, tile)) }), after, "running it again changes nothing")
   console.log(JSON.stringify({ saves: items.length, rowsBefore: before.positions.length, rowsAfter: after.positions.length, backedUp: backup, moved, kept: handMoved.length, versions: [before.version, after.version], spread }))
 })
+
+test("undoing the repack restores moved rows and takes away the positions it gave saves that had none", async (t) => {
+  const { db, call, request } = await setup(t)
+  await applyMigrations(db, (f) => f < "0022")
+  const seeded = { kind: "page", id: "seeded", x: 136, y: 40 } as const
+  await write(db, [seeded], 1)
+  await applyMigrations(db, (f) => f >= "0022")
+  const before = await request()
+  const fresh = { kind: "section", id: "new", x: -376, y: 600 } as const
+  const after = await request("POST", `${base}/repack`, { version: before.version, positions: [{ ...seeded, x: -632, y: 300 }, fresh] })
+  assert.equal((await call("PUT", base, { version: after.version, positions: [seeded], remove: [{ kind: "page", id: "seeded" }] })).status, 400, "a tile both moved and removed is refused")
+  assert.equal((await call("PUT", base, { version: after.version, positions: [] })).status, 400, "an empty write is refused")
+  assert.equal((await call("PUT", base, { version: after.version - 1, positions: [seeded], remove: [fresh] })).status, 409)
+  const undone = await request("PUT", base, { version: after.version, positions: [seeded], remove: [{ kind: fresh.kind, id: fresh.id }] })
+  assert.deepEqual(undone.positions, [seeded], "the save the repack placed has no position again, so it can't overlap a restored one")
+  assert.equal(undone.version, after.version + 1)
+  const redone = await request("PUT", base, { version: undone.version, positions: [{ ...seeded, x: -632, y: 300 }, fresh] })
+  assert.deepEqual(redone.positions, after.positions)
+})

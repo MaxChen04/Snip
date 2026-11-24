@@ -16,6 +16,14 @@ const positions = z.array(position).min(1).max(2000).superRefine((items, ctx) =>
   if (keys.size !== items.length) ctx.addIssue({ code: "custom", message: "Duplicate tile" })
 })
 const writeBody = z.object({ positions, version: z.int().min(0) })
+const tileKey = position.pick({ kind: true, id: true })
+// A move, or an undo of the repack: the undo also takes away the positions the repack gave saves that had none.
+const moveBody = z.object({ positions: z.array(position).max(2000), remove: z.array(tileKey).max(2000).optional(), version: z.int().min(0) })
+  .refine((b) => b.positions.length + (b.remove?.length ?? 0) > 0)
+  .superRefine((b, ctx) => {
+    const keys = new Set([...b.positions, ...(b.remove ?? [])].map(({ kind, id }) => `${kind}:${id}`))
+    if (keys.size !== b.positions.length + (b.remove?.length ?? 0)) ctx.addIssue({ code: "custom", message: "Duplicate tile" })
+  })
 const repackBody = z.object({ positions: z.array(position).max(2000).superRefine((items, ctx) => {
   const keys = new Set(items.map(({ kind, id }) => `${kind}:${id}`))
   if (keys.size !== items.length) ctx.addIssue({ code: "custom", message: "Duplicate tile" })
@@ -127,11 +135,13 @@ libraryPositions.post("/repack/restore", async (c) => {
 })
 
 libraryPositions.put("/", limitBody, async (c) => {
-  const parsed = writeBody.safeParse(await c.req.json().catch(() => null))
+  const parsed = moveBody.safeParse(await c.req.json().catch(() => null))
   if (!parsed.success) return c.json({ error: "Invalid library positions or version" }, 400)
   const db = c.env.DB
-  const { version, positions } = parsed.data
-  const [, advanced, read] = await db.batch<SnapshotRow>([
+  const { version, positions, remove = [] } = parsed.data
+  const [, , advanced, read] = await db.batch<SnapshotRow>([
+    db.prepare(`${incoming} DELETE FROM library_positions WHERE ${currentVersion} = ?2
+      AND EXISTS (SELECT 1 FROM incoming i WHERE i.kind = library_positions.kind AND i.id = library_positions.id)`).bind(JSON.stringify(remove), version),
     db.prepare(`${incoming} ${insertPositions} WHERE ${currentVersion} = ?2
       ON CONFLICT (kind, id) DO UPDATE SET x = excluded.x, y = excluded.y`).bind(JSON.stringify(positions), version),
     db.prepare(`${advanceVersion} WHERE ${currentVersion} = ?1 ${setVersion}`).bind(version),
