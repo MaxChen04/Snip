@@ -715,3 +715,54 @@ test("from an open page, its site link opens the site's pages in one click, and 
   await until("Back reopens the page in the inspector", async () => new URL(page.url()).searchParams.get("open") === "page:p0")
   assert.deepEqual(t.consoleErrors, [])
 })
+
+// The fisheye lens at 25%: a pointer sweeping across the field (the lens follows it, its cluster pushes apart and the
+// others slide and dim), and Ctrl+wheel steps between 25% and 40% under a still pointer, with the lens on and off. The
+// feeds answer in one page here, so 1,500 saves reach the canvas although the app asks each feed for at most 400:
+// this is the library the lens must hold up for once that limit rises. A manual benchmark like the two above:
+//   SNIP_PERF=1 node --import tsx --test --test-name-pattern=lens web/tests/browser/home-gallery-perf.browser.test.ts
+async function lensRun(n: number, lens: boolean) {
+  const t = await gallery(n)
+  const { page } = t
+  const { pages, sections, images } = seed(n)
+  t.on("GET", "/api/pages", () => ({ json: { items: pages, nextCursor: null } }))
+  t.on("GET", "/api/sections", () => ({ json: { items: sections, nextCursor: null } }))
+  t.on("GET", "/api/images", () => ({ json: { items: images, nextCursor: null } }))
+  await page.addInitScript((on) => localStorage.setItem("rs.lens", on ? "on" : "off"), lens)
+  await page.emulateMedia({ reducedMotion: "reduce" })
+  await t.goto("/")
+  await page.getByRole("button", { name: /^Zoom \d+%/ }).waitFor()
+  await until("tiles are on the canvas", async () => (await counts(page)).images > Math.min(n, 20) / 2)
+  const out = page.getByRole("button", { name: "Zoom out" })
+  while (await out.isEnabled()) await out.click()
+  await page.emulateMedia({ reducedMotion: "no-preference" })
+  await sleep(1500)
+  const tiles = await page.locator("[data-gallery-tile]").count()
+  // Twice across the screen and back, a step every 16 ms, as a hand moves a mouse.
+  const sweep = await frames(page, async () => {
+    for (let pass = 0; pass < 2; pass++) {
+      for (let i = 0; i <= 90; i++) {
+        const u = pass % 2 ? 1 - i / 90 : i / 90
+        await page.mouse.move(120 + u * 1200, 260 + Math.sin(u * Math.PI * 3) * 220)
+        await sleep(16)
+      }
+    }
+  })
+  await page.mouse.move(VIEW.width / 2, VIEW.height / 2)
+  await sleep(500)
+  const wheel = await frames(page, () => wheelZoom(page, -40, 6).then(() => sleep(200)).then(() => wheelZoom(page, 40, 8)))
+  assert.deepEqual(t.consoleErrors, [])
+  await page.context().close()
+  return { items: n, lens, mounted: tiles, sweep, wheel }
+}
+
+for (const n of [40, 400, 1500]) {
+  test(`lens at 25%, ${n} items, on and off`, { timeout: 240_000, skip: benchmark }, async () => {
+    for (const lens of [true, false]) {
+      const r = await lensRun(n, lens)
+      const row = (name: string, f: Frames) => `${name.padEnd(8)} p50 ${f.p50}  p95 ${f.p95}  max ${f.max}  >33ms ${f.over33}  (${f.n} frames)`
+      console.log(`lens ${lens ? "on " : "off"} ${n} items, ${r.mounted} tiles mounted\n  ${row("sweep", r.sweep)}\n  ${row("wheel", r.wheel)}`)
+      console.log(`LENS ${JSON.stringify(r)}`)
+    }
+  })
+}
