@@ -47,21 +47,62 @@ const discRadius = (items: readonly HomeItem[]) =>
 const rectDistance = (x: number, y: number, r: Rect) =>
   Math.hypot(Math.max(r.x - x, 0, x - r.x - r.w), Math.max(r.y - y, 0, y - r.y - r.h))
 
+/** Rects (or discs, by their bounding squares) in buckets of a coarse grid, so a check visits only what is near. */
+function grid<T>(bounds: (item: T) => Rect) {
+  const CELL = 512
+  const cells = new Map<string, T[]>()
+  const span = (lo: number, hi: number) => [Math.floor(lo / CELL), Math.floor(hi / CELL)] as const
+  const each = (r: Rect, fn: (key: string) => void) => {
+    const [x0, x1] = span(r.x, r.x + r.w), [y0, y1] = span(r.y, r.y + r.h)
+    for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) fn(`${cx},${cy}`)
+  }
+  return {
+    add(item: T) {
+      each(bounds(item), (key) => {
+        const cell = cells.get(key)
+        if (cell) cell.push(item)
+        else cells.set(key, [item])
+      })
+    },
+    some(area: Rect, test: (item: T) => boolean) {
+      let hit = false
+      each(area, (key) => { hit ||= !!cells.get(key)?.some(test) })
+      return hit
+    },
+  }
+}
+
+type DiscField = {
+  discs: ReturnType<typeof grid<Disc>>
+  /** Every tile placed before the discs: saved and kept positions. */
+  tiles: ReturnType<typeof grid<Slot>>
+  /**
+   * For each ring, the smallest radius the discs alone left no room for on it. Discs only accumulate, so a disc as large
+   * never fits there again: the search skips the ring. This keeps a library of hundreds of one-page sites linear.
+   */
+  full: Map<number, number>
+}
+
 /**
  * The centre nearest the origin for a disc of radius r, clear of every other disc and of the tiles of other sites.
  * Candidates run out in rings, a little wider than tall like the screen.
  */
-function placeDisc(r: number, discs: readonly Disc[], others: readonly Slot[]): { x: number; y: number } {
+function placeDisc(r: number, field: DiscField, site: string | undefined): { x: number; y: number } {
+  const reach = r + DISC_GAP, near = r + SITE_GAP
   for (let ring = 0; ; ring += 64) {
+    if ((field.full.get(ring) ?? Infinity) <= r) continue
     const steps = ring ? Math.max(8, Math.round((2 * Math.PI * ring) / 96)) : 1
+    let crowded = true
     for (let a = 0; a < steps; a++) {
       const angle = (a / steps) * 2 * Math.PI + ring * 0.01
       const x = Math.cos(angle) * ring * 1.25
       const y = Math.sin(angle) * ring * 0.85
-      if (discs.some((d) => Math.hypot(d.x - x, d.y - y) < d.r + r + DISC_GAP)) continue
-      if (others.some((t) => rectDistance(x, y, t) < r + SITE_GAP)) continue
+      if (field.discs.some({ x: x - reach, y: y - reach, w: 2 * reach, h: 2 * reach }, (d) => Math.hypot(d.x - x, d.y - y) < d.r + reach)) continue
+      crowded = false
+      if (field.tiles.some({ x: x - near, y: y - near, w: 2 * near, h: 2 * near }, (t) => t.site !== site && rectDistance(x, y, t) < near)) continue
       return { x, y }
     }
+    if (crowded) field.full.set(ring, Math.min(field.full.get(ring) ?? Infinity, r))
   }
 }
 
@@ -161,20 +202,22 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
     }
     put(key, { site, x: bestX, y: bestY, w: COLUMN, h })
   }
-  const discs: Disc[] = []
+  const field: DiscField = { discs: grid<Disc>((d) => ({ x: d.x - d.r, y: d.y - d.r, w: 2 * d.r, h: 2 * d.r })), tiles: grid<Slot>((t) => t), full: new Map() }
   const placed = [...slots.values()]
+  for (const tile of placed) field.tiles.add(tile)
   const order = [...groups].map(([site, group], first) => ({ site, group, first, r: discRadius(group) }))
   order.sort((a, b) => b.r - a.r || a.first - b.first)
   for (const { site, group, r } of order) {
     const own = placed.filter((t) => t.site === site)
-    if (own.length >= Math.max(3, (own.length + group.length) / 4)) {
+    // A site grows around the tiles it has, unless they are a few moved-by-hand strays of a site that is mostly new.
+    if (own.length && own.length >= (own.length + group.length) / 4) {
       const x = own.reduce((s, t) => s + t.x + t.w / 2, 0) / own.length
       const y = own.reduce((s, t) => s + t.y + t.h / 2, 0) / own.length
       centres.set(site, { x, y })
       continue
     }
-    const centre = placeDisc(r, discs, placed.filter((t) => t.site !== site))
-    discs.push({ ...centre, r })
+    const centre = placeDisc(r, field, site)
+    field.discs.add({ ...centre, r })
     centres.set(site, centre)
     fresh.add(site)
   }
