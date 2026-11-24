@@ -628,17 +628,22 @@ test("a home tile shows its source on hover and focus, opens on one click, and t
     await page.keyboard.press("Tab")
     next.push(await label())
   }
-  assert.deepEqual(next, ["Section 1 · beta.test", "Section 2 · gamma.test", "Section 3 · delta.test"], "Tab goes to the next newest tile")
-  // Page 0 is from alpha.test, Section 3 from delta.test: the chip moved with focus.
-  await until("the chip follows focus", async () => (await chip.count()) === 1 && (await chip.getAttribute("title")) === "Show everything from delta.test")
-  assert.equal(await chip.getAttribute("href"), "/?site=r3", "the chip goes to the site's scope in Snip")
+  // Each site is a disc, so the next newest saves of other sites can be outside the mounted field: Tab goes newest first
+  // through the tiles that are on the canvas.
+  const numbers = next.map((l) => Number(/^Section (\d+) · /.exec(l)?.[1]))
+  assert.equal(next[0], "Section 1 · beta.test", "Tab goes to the next newest tile")
+  assert.deepEqual(numbers, [...new Set(numbers)].sort((a, b) => a - b), "and on, newest first")
+  const [, n, domain] = /^Section (\d+) · (.+)$/.exec(next[2]!)!
+  // Page 0 is from alpha.test, the third stop from another site: the chip moved with focus.
+  await until("the chip follows focus", async () => (await chip.count()) === 1 && (await chip.getAttribute("title")) === `Show everything from ${domain}`)
+  assert.equal(await chip.getAttribute("href"), `/?site=r${DOMAINS.indexOf(domain!)}`, "the chip goes to the site's scope in Snip")
   assert.equal(await chip.getAttribute("target"), null, "and stays in the app")
 
-  // Focus panned the canvas to Section 3.
-  const section = page.getByRole("button", { name: "Section 3 · delta.test", exact: true })
+  // Focus panned the canvas to that section.
+  const section = page.getByRole("button", { name: next[2]!, exact: true })
   await section.click()
-  await until("the inspector opens", async () => new URL(page.url()).searchParams.get("open") === "section:p3:0")
-  assert.equal(await page.locator('[data-gallery-tile="section:p3:0"]').getAttribute("aria-pressed"), "false", "opening does not select the tile")
+  await until("the inspector opens", async () => new URL(page.url()).searchParams.get("open") === `section:p${n}:0`)
+  assert.equal(await page.locator(`[data-gallery-tile="section:p${n}:0"]`).getAttribute("aria-pressed"), "false", "opening does not select the tile")
   assert.deepEqual(t.consoleErrors, [])
 })
 

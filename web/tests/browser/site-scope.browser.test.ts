@@ -3,7 +3,7 @@
 // every route back to exactly where the user was.
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
-import { boardOf, gate, noteItem, reference, savedPage, startApp, sleep, until, websiteItem, type App } from "./harness.ts"
+import { boardOf, gate, noteItem, reference, revealTile, savedPage, startApp, sleep, until, websiteItem, type App } from "./harness.ts"
 import { crawlStep, library, mockLibrary, oneSite } from "./site-library.ts"
 
 let app: App
@@ -112,6 +112,7 @@ test("search's \"Your sites\" enter a site's scope", async () => {
 test("a tile's site chip enters the scope, and inside it the chip names the page instead", async () => {
   const { page } = await open("/?filter=pages")
   const tile = page.getByRole("button", { name: "Stripe · pricing", exact: true }).first()
+  await revealTile(page, tile)
   await tile.focus()
   const chip = page.getByRole("link", { name: "Show everything from stripe.com" })
   await chip.waitFor()
