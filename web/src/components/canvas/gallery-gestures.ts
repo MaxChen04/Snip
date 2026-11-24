@@ -17,6 +17,10 @@ export interface GalleryGestures {
   onMove(delta: Point): void
   onMoveEnd(commit: boolean): void
   onMarquee(rect: WorldRect, add: boolean): void
+  /** While the fisheye lens owns clicks (zoomed out, lens on): the tile it is on at a world point, instead of the DOM's. */
+  lensHit?(world: Point, zoom: number): string | null
+  /** While the lens owns clicks: a touch held on the field shows the lens under it (null when it lifts). */
+  lensHold?(p: { clientX: number; clientY: number } | null): void
 }
 
 export const WHEEL_QUIET_MS = 150
@@ -96,7 +100,7 @@ type Press = {
   toggle: boolean
   plain: boolean
   world: Point
-  action: "tile" | "move" | "pan" | "marquee" | "touch"
+  action: "tile" | "move" | "pan" | "marquee" | "touch" | "lens"
   stage: "armed" | "primed" | "dragging"
   samples: { t: number; x: number; y: number }[]
   delta?: Point
@@ -147,6 +151,11 @@ export function attachGalleryGestures(
     const { hitGroup, canMove } = getConfig()
     const target = el.ownerDocument.elementFromPoint(p.x, p.y)
     if (!target || !el.contains(target) || within(target, noPan)) return null
+    const { lensHit } = getConfig()
+    if (lensHit) {
+      const id = lensHit(at(p), camera.getView().zoom)
+      return id ? { kind: "tile", id } : null
+    }
     const tile = target.closest<HTMLElement>(TILE)
     const id = tile?.dataset.galleryTile
     if (tile && id) {
@@ -171,7 +180,8 @@ export function attachGalleryGestures(
     el.dataset.galleryCursor = touches.size ? "arrow"
       : drag?.action === "move" || (drag?.action === "pan" && drag.stage === "dragging") ? "grabbing"
       : drag ? (drag.action === "pan" ? "grab" : "arrow")
-      : tool() === "hand" || rim ? "grab" : "arrow"
+      : tool() === "hand" || rim ? "grab"
+      : hit?.kind === "tile" && getConfig().lensHit ? "zoom-in" : "arrow"
   }
 
   const paint = () => {
@@ -295,6 +305,7 @@ export function attachGalleryGestures(
         const view = camera.getView()
         const ended = clearPress()!
         if (ended.action === "move") getConfig().onMoveEnd(false)
+        if (ended.action === "lens") getConfig().lensHold?.(null)
         camera.stop()
         const ids: [number, number] = [ended.id, e.pointerId]
         pinch = { ids, view, ...pinchGeometry(ids) }
@@ -307,7 +318,7 @@ export function attachGalleryGestures(
     const touch = e.pointerType === "touch"
     const hand = tool() === "hand"
     const tile = (e.target as Element).closest<HTMLElement>(TILE)
-    const found = hand ? null : touch
+    const found = hand ? null : touch && !getConfig().lensHit
       ? tile?.dataset.galleryTile ? { kind: "tile" as const, id: tile.dataset.galleryTile } : null
       : setHit(p, hit)
     const action = hand ? "pan" : touch ? "touch" : !found ? "marquee" : found.kind === "tile" ? "tile" : "move"
@@ -319,7 +330,14 @@ export function attachGalleryGestures(
     if (touch) touches.set(e.pointerId, p)
     else hover = p
     el.setPointerCapture(e.pointerId)
-    if (touch && !hand && found && found.kind !== "group" && getConfig().canMove) {
+    if (touch && !hand && getConfig().lensHold) {
+      prime = window.setTimeout(() => {
+        if (press?.action !== "touch" || press.stage !== "armed") return
+        press.action = "lens"
+        press.stage = "primed"
+        getConfig().lensHold?.({ clientX: press.last.x, clientY: press.last.y })
+      }, 350)
+    } else if (touch && !hand && found && found.kind !== "group" && getConfig().canMove) {
       prime = window.setTimeout(() => {
         if (press?.action !== "touch" || press.stage !== "armed") return
         press.action = "move"
@@ -347,6 +365,11 @@ export function attachGalleryGestures(
     const g = press
     if (!g || g.id !== e.pointerId) return
     if (!g.touch) hover = p
+    if (g.action === "lens") {
+      g.last = p
+      getConfig().lensHold?.({ clientX: p.x, clientY: p.y })
+      return
+    }
     if (g.stage !== "dragging") {
       if (distance(p, g.start) < 4) return
       clearTimeout(prime)
@@ -391,7 +414,10 @@ export function attachGalleryGestures(
     suppress()
     if (!g.touch) hover = containsPoint(point(e)) ? point(e) : null
     const cfg = getConfig()
-    if (g.stage !== "dragging") {
+    if (g.action === "lens") {
+      cfg.lensHold?.(null)
+      camera.release()
+    } else if (g.stage !== "dragging") {
       if (g.stage === "primed") cfg.onMoveEnd(false)
       const id = g.hit && g.hit.kind !== "group" ? g.hit.id : null
       camera.release()
@@ -430,6 +456,7 @@ export function attachGalleryGestures(
     const restore = pinch?.view ?? canceled?.view
     pinch = null
     if (canceled?.action === "move" && canceled.stage !== "armed") previousConfig.onMoveEnd(false)
+    if (canceled?.action === "lens") previousConfig.lensHold?.(null)
     if (restore) camera.restore(restore)
     else if (hadWheel) camera.release()
     refresh()

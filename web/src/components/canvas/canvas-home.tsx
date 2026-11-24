@@ -15,7 +15,9 @@ import { GAP, layoutHome, onColumnGrid, PLAZA, stageTiles, visibleTiles, type Ho
 import { boundsOf, useGalleryEditing } from "@/components/canvas/gallery-editing"
 import { tilePosition, useGalleryPositions } from "@/components/canvas/gallery-positions"
 import { useGalleryReflow } from "@/components/canvas/gallery-reflow"
-import { frameGallery, GallerySiteLabels, gallerySitePins, placeSiteLabels, SITE_LABEL_ZOOM } from "@/components/canvas/gallery-site-labels"
+import { clusterArea, frameCluster, frameGallery, GallerySiteLabels, gallerySitePins, placeSiteLabels, SITE_LABEL_ZOOM } from "@/components/canvas/gallery-site-labels"
+import { zoomedOut } from "@/components/canvas/fisheye"
+import { useFisheyeLens } from "@/components/canvas/fisheye-lens"
 import { InfiniteCanvas, type CanvasView, type InfiniteCanvasHandle, type WorldRect } from "@/components/canvas/infinite-canvas"
 import type { GalleryTool } from "@/components/canvas/gallery-gestures"
 import { ItemInspector, type PagePrompt } from "@/components/canvas/item-inspector"
@@ -28,11 +30,11 @@ import { Spinner } from "@/components/ui/spinner"
 import { api, type Filters, type LibraryTypeCounts, type Paged } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
-import { masonryCols, useGridSize, useHomeView } from "@/lib/prefs"
+import { masonryCols, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
 import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
 import { cn } from "@/lib/utils"
-import { Cursor02Icon, HandIcon } from "@hugeicons/core-free-icons"
+import { Cursor02Icon, HandIcon, LensConvexIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 
 const FILTERS: CanvasFilter[] = ["all", "websites", "pages", "sections", "animations", "images"]
@@ -290,12 +292,14 @@ const Ghosts = memo(function Ghosts({ loading, plaza }: { loading: boolean; plaz
 })
 
 /** Zoom pill with its own state, so zooming re-renders only the pill. */
-export function Zoom({ canvas, sink, tool, onToolChange, movable }: {
+export function Zoom({ canvas, sink, tool, onToolChange, movable, lens }: {
   canvas: RefObject<InfiniteCanvasHandle | null>
   sink: RefObject<((zoom: number) => void) | null>
   tool?: GalleryTool
   onToolChange?: (tool: GalleryTool) => void
   movable?: boolean
+  /** The fisheye lens's toggle (home only). Unavailable under reduced motion, where the lens is always off. */
+  lens?: { on: boolean; available: boolean; onToggle: () => void }
 }) {
   const [zoom, setZoom] = useState(() => canvas.current?.getView().zoom ?? 1)
   useEffect(() => {
@@ -322,6 +326,22 @@ export function Zoom({ canvas, sink, tool, onToolChange, movable }: {
               <HugeiconsIcon icon={name === "arrow" ? Cursor02Icon : HandIcon} className="size-4" />
             </button>
           ))}
+        </div>
+      )}
+      {lens && (
+        <div className="flex h-10 items-center rounded-full bg-control p-1 shadow-button max-sm:h-auto">
+          <button
+            type="button"
+            aria-label="Lens"
+            aria-pressed={lens.on && lens.available}
+            aria-keyshortcuts="L"
+            disabled={!lens.available}
+            title={!lens.available ? "Lens (L) · Off while your system reduces motion" : lens.on ? "Lens (L) · On: zoomed out, saves grow under the pointer and a click zooms in" : "Lens (L) · Off: zoomed out, a click opens a save"}
+            className="press grid size-8 place-items-center rounded-full text-ink-11 hover:bg-ink-3 hover:text-foreground disabled:opacity-40 aria-pressed:bg-ink-4 aria-pressed:text-foreground max-sm:size-11"
+            onClick={lens.onToggle}
+          >
+            <HugeiconsIcon icon={LensConvexIcon} className="size-4" />
+          </button>
         </div>
       )}
       <ZoomControls
@@ -500,12 +520,33 @@ export function CanvasHome({ login }: { login: string }) {
   const showingTiles = !free || ((storage.loaded || storage.failed) && plazaH !== null)
   const galleryTiles = useMemo(() => showingTiles ? layout.tiles.filter((t) => !t.key.startsWith(PENDING_KEY)) : [], [layout, showingTiles])
   const plazaBounds = useMemo(() => plazaH ? { x: -PLAZA.w / 2, y: -plazaH / 2, w: PLAZA.w, h: plazaH } : undefined, [plazaH])
-  const editable = free && !picking && storage.loaded && !storage.failed && unseeded.length === 0
+  // ---- The fisheye lens (see fisheye.ts): on the canvas view, unless the user turned it off or the system reduces motion ----
+  const [lensPref, setLensPref] = useLensPref()
+  const reducedMotion = useReducedMotion()
+  const lensOn = lensPref && !reducedMotion && !picking && view === "canvas"
+  // Whether tiles are narrower than the lens's size; held while tiles are dragged, so a pinch mid-drag never drops them.
+  const [farOut, setFarOut] = useState(false)
+  const dragging = useRef(false)
+  // With the lens on and zoomed out, a click zooms in and tiles don't move; everywhere else the gallery is as it was.
+  const lensFar = lensOn && farOut
+  const editable = free && !picking && storage.loaded && !storage.failed && unseeded.length === 0 && !lensFar
+  const canvas = useRef<InfiniteCanvasHandle>(null)
   const inspectTile = useCallback((key: string) => {
+    const area = lensFar && items ? clusterArea(galleryTiles, items, key) : undefined
+    const tile = area && galleryTiles.find((t) => t.key === key)
+    if (tile && canvas.current) return frameCluster(canvas.current, area, { x: tile.x + tile.w / 2, y: tile.y + tile.h / 2 }, true, true)
     const item = items?.find((t) => keyOf(t) === key)
     if (item) tileOpen(item)
-  }, [items, tileOpen])
+  }, [items, tileOpen, lensFar, galleryTiles])
   const edit = useGalleryEditing(`${view}|${place}`, galleryTiles, plazaBounds, editable, storage, inspectTile)
+  dragging.current = edit.moving.length > 0
+  const clusterOf = useCallback((t: Placement) => (items?.[t.index] ? homeItem(items[t.index]!).site : undefined) ?? "uploads", [items])
+  const lens = useFisheyeLens({ canvas, field: edit.field, tiles: galleryTiles, clusterOf, on: lensOn, suspended: edit.moving.length > 0 })
+  const lensRef = useRef(lens)
+  lensRef.current = lens
+  useEffect(() => {
+    if (!edit.moving.length && canvas.current) setFarOut(zoomedOut(canvas.current.getView().zoom))
+  }, [edit.moving.length])
   const newest = layout.tiles[0]
   const home = newest && !newest.key.startsWith(PENDING_KEY) && (Math.abs(newest.x + newest.w / 2) > 256 || Math.abs(newest.y + newest.h / 2) > 240)
     ? { x: newest.x + newest.w / 2, y: newest.y + newest.h / 2 }
@@ -520,7 +561,6 @@ export function CanvasHome({ login }: { login: string }) {
     return rects.length ? rects : undefined
   }, [items, error, layout, plazaBounds, showingTiles])
 
-  const canvas = useRef<InfiniteCanvasHandle>(null)
   // Keep the entry's position current, so browser Back, ⌘[ and Forward all find it.
   const savePosition = useRef<ReturnType<typeof setTimeout>>(undefined)
   useLayoutEffect(() => clearTimeout(savePosition.current), [place])
@@ -542,6 +582,8 @@ export function CanvasHome({ login }: { login: string }) {
   const labelViewRef = useRef(labelView)
   const onViewChange = useCallback((v: CanvasView) => {
     zoomSink.current?.(v.zoom)
+    if (!dragging.current) setFarOut(zoomedOut(v.zoom))
+    lensRef.current.kick()
     const zoom = v.zoom < SITE_LABEL_ZOOM ? Math.floor(v.zoom * 200) / 200 : 0
     const height = v.width < 768 ? 44 : 28
     if (zoom !== labelViewRef.current.zoom || height !== labelViewRef.current.height) {
@@ -564,8 +606,13 @@ export function CanvasHome({ login }: { login: string }) {
         else if (site) leaveSite()
         return
       }
-      if (view !== "canvas" || !feedFilter || !canvas.current || edit.moving.length || picking || open) return
       const key = e.key.toLowerCase()
+      if (key === "l" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && view === "canvas" && feedFilter && !reducedMotion) {
+        setLensPref(!lensPref)
+        e.preventDefault()
+        return
+      }
+      if (view !== "canvas" || !feedFilter || !canvas.current || edit.moving.length || picking || open) return
       if (free && (e.metaKey || e.ctrlKey) && !e.altKey && key === "z") {
         if (storage.step(e.shiftKey)) e.preventDefault()
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === "f") {
@@ -578,7 +625,7 @@ export function CanvasHome({ login }: { login: string }) {
     }
     window.addEventListener("keydown", onKey, true)
     return () => window.removeEventListener("keydown", onKey, true)
-  }, [site, picking, doneSelecting, view, feedFilter, free, edit, open, storage])
+  }, [site, picking, doneSelecting, view, feedFilter, free, edit, open, storage, lensPref, setLensPref, reducedMotion])
 
   const list = items ?? []
   // Each feed stops at CAP items. Say so, or a big library looks like it lost its older saves.
@@ -675,8 +722,8 @@ export function CanvasHome({ login }: { login: string }) {
     ? placeSiteLabels(sitePins, plazaBounds ? [...layout.tiles, plazaBounds] : layout.tiles, labelView.zoom, labelView.height)
     : [], [sitePins, layout.tiles, labelView, plazaBounds, moving.length])
   const frameSite = useCallback((area: WorldRect, animate: boolean) => {
-    if (canvas.current) frameGallery(canvas.current, area, animate)
-  }, [])
+    if (canvas.current) frameCluster(canvas.current, area, { x: area.x + area.w / 2, y: area.y + area.h / 2 }, animate, lensFar)
+  }, [lensFar])
   const keyboardSelect = useCallback((key: string, toggle: boolean) => {
     if (toggle || edit.gallery.tool === "arrow") edit.select(key, toggle)
   }, [edit.gallery.tool, edit.select])
@@ -791,7 +838,7 @@ export function CanvasHome({ login }: { login: string }) {
       )}
       {chrome && (
         <>
-          {view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} />}
+          {view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={{ on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) }} />}
           {view === "canvas" && caption && (
             <p className={cn("absolute left-6 z-50 flex h-10 max-w-[calc(50vw-320px)] items-center rounded-full bg-control px-4 text-2xs text-ink-11 shadow-button max-lg:hidden", site ? "bottom-[72px]" : "bottom-6")}>{caption}</p>
           )}
@@ -899,7 +946,7 @@ export function CanvasHome({ login }: { login: string }) {
             home={visibleScene.home}
             onViewChange={onViewChange}
             content={holding || positioned === place ? visibleScene.content : undefined}
-            gallery={{ ...edit.gallery, enabled: !open && !picking && !holding }}
+            gallery={{ ...edit.gallery, enabled: !open && !picking && !holding, lensHit: lensFar ? lens.hit : undefined, lensHold: lensFar ? lens.hold : undefined }}
           >
             {visibleScene.renderWorld}
           </InfiniteCanvas>

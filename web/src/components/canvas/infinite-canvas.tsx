@@ -673,7 +673,7 @@ export function InfiniteCanvas({
       aria-keyshortcuts={hasGallery ? "ArrowUp ArrowDown ArrowLeft ArrowRight + - 0 V H Space" : "ArrowUp ArrowDown ArrowLeft ArrowRight + - 0"}
       className={cn(
         "relative touch-none overflow-clip overscroll-none outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus-ring)] data-panning:cursor-grabbing data-panning:select-none",
-        hasGallery ? "cursor-default data-gallery-pressed:select-none data-[gallery-cursor=grab]:cursor-grab data-[gallery-cursor=grabbing]:cursor-grabbing" : "cursor-grab",
+        hasGallery ? "cursor-default data-gallery-pressed:select-none data-[gallery-cursor=grab]:cursor-grab data-[gallery-cursor=grabbing]:cursor-grabbing data-[gallery-cursor=zoom-in]:cursor-zoom-in" : "cursor-grab",
         className,
       )}
       onPointerDown={hasGallery ? undefined : onPointerDown}
