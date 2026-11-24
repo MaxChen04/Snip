@@ -79,7 +79,9 @@ for (const n of [3, 40, 400, 1000]) {
       await sleep(800)
       await check(`after panning ${name}`)
     }
-    for (let i = 0; i < 8; i++) await page.getByRole("button", { name: "Zoom out" }).click()
+    // Each click springs; on a busy machine a spring can finish between clicks, so the button may stop at 25% sooner.
+    const zoomOut = page.getByRole("button", { name: "Zoom out" })
+    for (let i = 0; i < 8 && (await zoomOut.isEnabled()); i++) await zoomOut.click()
     await sleep(600)
     await check("zoomed out")
     assert.ok(seen.size <= n)

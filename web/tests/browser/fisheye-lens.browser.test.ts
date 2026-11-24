@@ -108,6 +108,8 @@ test("the click rule: lens on and zoomed out a click zooms in, zoomed in it open
   await page.mouse.down()
   await page.mouse.up()
   await until("zoomed in, a click opens", async () => open() === KEY)
+  await page.getByRole("dialog").waitFor()
+  await sleep(300)
   await page.keyboard.press("Escape")
   await until("closed", async () => open() === null)
 
@@ -212,6 +214,13 @@ test("with the lens on and zoomed out tiles don't move but box-select works; red
   await page.mouse.move(1400, 860, { steps: 10 })
   await page.mouse.up()
   await until("selected", async () => (await page.locator("[data-gallery-selection]").count()) > 0)
+  const selected = await page.locator("[data-gallery-selection]").count()
+  await page.keyboard.press("l")
+  await sleep(500)
+  await page.keyboard.press("l")
+  await sleep(500)
+  assert.equal(await page.locator("[data-gallery-selection]").count(), selected, "the selection survives the toggle")
+  assert.deepEqual(await positions(page), before, "and the toggle moves nothing")
 
   await page.emulateMedia({ reducedMotion: "reduce" })
   await until("the toggle is unavailable", async () => (await lensButton(page).isDisabled()))
