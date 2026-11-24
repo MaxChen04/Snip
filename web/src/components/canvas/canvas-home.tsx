@@ -541,7 +541,14 @@ export function CanvasHome({ login }: { login: string }) {
   const edit = useGalleryEditing(`${view}|${place}`, galleryTiles, plazaBounds, editable, storage, inspectTile)
   dragging.current = edit.moving.length > 0
   const clusterOf = useCallback((t: Placement) => (items?.[t.index] ? homeItem(items[t.index]!).site : undefined) ?? "uploads", [items])
-  const lens = useFisheyeLens({ canvas, field: edit.field, tiles: galleryTiles, clusterOf, on: lensOn, suspended: edit.moving.length > 0 })
+  // The field's element, so the lens binds to the canvas each time it mounts (it unmounts in Grid view).
+  const [fieldEl, setFieldEl] = useState<HTMLDivElement | null>(null)
+  const editField = edit.field
+  const fieldRef = useCallback((el: HTMLDivElement | null) => {
+    editField.current = el
+    setFieldEl(el)
+  }, [editField])
+  const lens = useFisheyeLens({ canvas, field: fieldEl, tiles: galleryTiles, clusterOf, on: lensOn, suspended: edit.moving.length > 0 })
   const lensRef = useRef(lens)
   lensRef.current = lens
   useEffect(() => {
@@ -607,7 +614,8 @@ export function CanvasHome({ login }: { login: string }) {
         return
       }
       const key = e.key.toLowerCase()
-      if (key === "l" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && view === "canvas" && feedFilter && !reducedMotion) {
+      // Not while tiles are carried: the lens owning clicks would end the drag.
+      if (key === "l" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && view === "canvas" && feedFilter && !reducedMotion && !edit.moving.length) {
         setLensPref(!lensPref)
         e.preventDefault()
         return
@@ -715,7 +723,7 @@ export function CanvasHome({ login }: { login: string }) {
     [items, q, site, error, plazaRect, showingTiles],
   )
   const pickState = picking ? sel : null
-  const { field, selected, moving } = edit
+  const { selected, moving } = edit
   const far = labelView.zoom > 0
   const sitePins = useMemo(() => far && items ? gallerySitePins(galleryTiles, items) : [], [far, items, galleryTiles])
   const siteLabels = useMemo(() => sitePins.length && !moving.length
@@ -732,7 +740,7 @@ export function CanvasHome({ login }: { login: string }) {
     (rect: WorldRect) => (
       <>
         {plaza}
-        <div ref={field} className="peer group/field">
+        <div ref={fieldRef} className="peer group/field">
           {items && showingTiles && <Field place={place} layout={layout} items={items} rect={rect} onOpen={tileOpen} scoped={!!site} pick={pickState} pending={pending} selected={selected} moving={moving} onGallerySelect={keyboardSelect} />}
           {moving.map((t) => (
             <div key={t.key} aria-hidden style={at(t)} className="pointer-events-none absolute hidden [translate:var(--landing-at)] rounded-md bg-ink-8/30 group-data-collision/field:block" />
@@ -742,7 +750,7 @@ export function CanvasHome({ login }: { login: string }) {
         {ghosts}
       </>
     ),
-    [place, items, layout, tileOpen, site, pickState, pending, ghosts, plaza, field, selected, moving, keyboardSelect, showingTiles, siteLabels, labelView, frameSite],
+    [place, items, layout, tileOpen, site, pickState, pending, ghosts, plaza, fieldRef, selected, moving, keyboardSelect, showingTiles, siteLabels, labelView, frameSite],
   )
   const canvasPlace = view === "canvas" && feedFilter !== null && !(site && !detail && siteData.error)
   const ready = canvasPlace && (!site || !!detail) && (!!items || !!error) && showingTiles

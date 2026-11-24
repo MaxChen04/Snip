@@ -230,3 +230,20 @@ test("with the lens on and zoomed out tiles don't move but box-select works; red
   assert.equal((await drawn(page, KEY)).scale, 1, "reduced motion: no lens")
   assert.deepEqual(t.consoleErrors, [])
 })
+
+test("the lens binds to the canvas again after a trip to Grid view", async () => {
+  const t = await zoomedOutHome()
+  const { page } = t
+  const setView = (v: string) => page.evaluate((v) => { localStorage.setItem("rs.view", v); window.dispatchEvent(new Event("rs:view")) }, v)
+  await setView("grid")
+  await until("the canvas leaves", async () => (await canvasOf(page).count()) === 0)
+  await setView("canvas")
+  await canvasOf(page).locator(`[data-gallery-tile="${KEY}"]`).waitFor()
+  if ((await zoomOf(page)) !== 0.25) await zoomAllOut(page)
+  await settled(page)
+  const p = await centreOf(page, KEY)
+  await page.mouse.move(p.x - 40, p.y, { steps: 4 })
+  await page.mouse.move(p.x, p.y, { steps: 8 })
+  await until("the lens grows the save on the new canvas", async () => (await drawn(page, KEY)).scale > 3.5)
+  assert.deepEqual(t.consoleErrors, [])
+})

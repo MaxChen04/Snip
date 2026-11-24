@@ -120,7 +120,8 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.tiles
     const dx = tile.x + tile.w / 2 - cx, dy = tile.y + tile.h / 2 - cy
     const r = Math.hypot(dx, dy), u = r / rw
     let s = 1
-    if (u < 1) {
+    // Only the cluster under the lens grows; the others slide as units and keep their shape.
+    if (u < 1 && cluster[i] === own) {
       const cap = Math.max(1, Math.min(1 / zoom, (0.6 * height) / (tile.h * zoom), (0.6 * width) / (tile.w * zoom)))
       s = Math.min(cap, 1 + (LENS_MAGNIFY - 1) * sample(FALLOFF, u) * strength)
     }

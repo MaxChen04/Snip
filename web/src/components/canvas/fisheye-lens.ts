@@ -20,7 +20,8 @@ const EPSILON = [0.05, 0.05, 0.0005, 0.002] as const
  */
 export function useFisheyeLens({ canvas, field, tiles, clusterOf, on, suspended }: {
   canvas: RefObject<InfiniteCanvasHandle | null>
-  field: RefObject<HTMLElement | null>
+  /** The mounted field (null while the canvas is not on screen, as in Grid view). */
+  field: HTMLElement | null
   tiles: readonly Placement[]
   /** Each tile's cluster key (its site); tiles of a cluster bulge together and other clusters slide as units. */
   clusterOf: (tile: Placement) => string
@@ -62,7 +63,9 @@ export function useFisheyeLens({ canvas, field, tiles, clusterOf, on, suspended 
     keys: [] as string[],
     written: new Map<HTMLElement, string>(),
     elements: null as Map<string, HTMLElement> | null,
-    geometry,
+    field,
+    // Null, so the springs are set up for the first geometry below as for every later one.
+    geometry: null as typeof geometry | null,
   })
 
   // Springs follow their tile by key when the field's tiles change, so a refresh mid-lens doesn't snap.
@@ -82,10 +85,11 @@ export function useFisheyeLens({ canvas, field, tiles, clusterOf, on, suspended 
   }
   s.on = on
   s.suspended = suspended
+  s.field = field
 
   const pick = useCallback((world: Point, zoom: number) => {
     const st = state.current
-    st.current = pickTile(st.geometry.tiles, world, zoom, st.current)
+    st.current = st.geometry ? pickTile(st.geometry.tiles, world, zoom, st.current) : null
     return st.current
   }, [])
 
@@ -93,8 +97,8 @@ export function useFisheyeLens({ canvas, field, tiles, clusterOf, on, suspended 
     const st = state.current
     st.frame = 0
     const cam = canvas.current
-    const stage = field.current
-    if (!cam || !stage) return
+    const stage = st.field
+    if (!cam || !stage || !st.geometry) return
     const dt = st.last ? Math.min(64, now - st.last) : 16
     st.last = now
     const [a, b, c, d] = springCoefficients(dt, LENS_SPRING)
@@ -151,7 +155,7 @@ export function useFisheyeLens({ canvas, field, tiles, clusterOf, on, suspended 
     // Hovering keeps the lens awake: the camera can move under a still pointer (a wheel zoom, a glide).
     if (moving || (st.pointer && strength > 0.001)) st.frame = requestAnimationFrame(tick)
     else st.last = 0
-  }, [canvas, field, pick])
+  }, [canvas, pick])
 
   const kick = useCallback(() => {
     const st = state.current
@@ -162,8 +166,15 @@ export function useFisheyeLens({ canvas, field, tiles, clusterOf, on, suspended 
 
   // The field mounts and unmounts tiles as the view moves: find them again, and write every mounted tile once.
   useLayoutEffect(() => {
-    const el = field.current
-    if (!el) return
+    const el = field
+    const st = state.current
+    st.elements = null
+    st.written = new Map()
+    if (!el) {
+      st.pointer = null
+      st.current = null
+      return
+    }
     const observer = new MutationObserver(() => {
       const st = state.current
       st.elements = null
@@ -175,7 +186,7 @@ export function useFisheyeLens({ canvas, field, tiles, clusterOf, on, suspended 
   }, [field, kick])
 
   useEffect(() => {
-    const el = field.current?.closest<HTMLElement>('[aria-roledescription="canvas"]')
+    const el = field?.closest<HTMLElement>('[aria-roledescription="canvas"]')
     if (!el) return
     const st = state.current
     const move = (e: PointerEvent) => {
