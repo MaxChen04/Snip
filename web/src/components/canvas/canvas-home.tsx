@@ -34,7 +34,7 @@ import { masonryCols, useGridSize, useHomeView, useLensPref, useReducedMotion } 
 import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
 import { cn } from "@/lib/utils"
-import { Cursor02Icon, HandIcon, LensConvexIcon } from "@hugeicons/core-free-icons"
+import { Cursor02Icon, HandIcon, ZoomInAreaIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 
 const FILTERS: CanvasFilter[] = ["all", "websites", "pages", "sections", "animations", "images"]
@@ -340,7 +340,7 @@ export function Zoom({ canvas, sink, tool, onToolChange, movable, lens }: {
             className="press grid size-8 place-items-center rounded-full text-ink-11 hover:bg-ink-3 hover:text-foreground disabled:opacity-40 aria-pressed:bg-ink-4 aria-pressed:text-foreground max-sm:size-11"
             onClick={lens.onToggle}
           >
-            <HugeiconsIcon icon={LensConvexIcon} className="size-4" />
+            <HugeiconsIcon icon={ZoomInAreaIcon} className="size-4" />
           </button>
         </div>
       )}
