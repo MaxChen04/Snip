@@ -36,11 +36,44 @@ function nearestTop(blocked: [number, number][], target: number): number {
   return bottom - target <= target - top ? bottom : top
 }
 
-/** Pack each site together. Subsequent feeds fill gaps near their own site (or parent), without shifting saved tiles. */
+/** Room between two sites' discs, in world px. */
+export const DISC_GAP = 120
+type Disc = { x: number; y: number; r: number }
+
+/** The radius a disc of these items needs when its columns are packed. */
+const discRadius = (items: readonly HomeItem[]) =>
+  Math.sqrt(items.reduce((area, item) => area + PITCH * (COLUMN / item.aspect + GAP), 0) / Math.PI) * 1.1 + COLUMN / 2
+
+const rectDistance = (x: number, y: number, r: Rect) =>
+  Math.hypot(Math.max(r.x - x, 0, x - r.x - r.w), Math.max(r.y - y, 0, y - r.y - r.h))
+
+/**
+ * The centre nearest the origin for a disc of radius r, clear of every other disc and of the tiles of other sites.
+ * Candidates run out in rings, a little wider than tall like the screen.
+ */
+function placeDisc(r: number, discs: readonly Disc[], others: readonly Slot[]): { x: number; y: number } {
+  for (let ring = 0; ; ring += 64) {
+    const steps = ring ? Math.max(8, Math.round((2 * Math.PI * ring) / 96)) : 1
+    for (let a = 0; a < steps; a++) {
+      const angle = (a / steps) * 2 * Math.PI + ring * 0.01
+      const x = Math.cos(angle) * ring * 1.25
+      const y = Math.sin(angle) * ring * 0.85
+      if (discs.some((d) => Math.hypot(d.x - x, d.y - y) < d.r + r + DISC_GAP)) continue
+      if (others.some((t) => rectDistance(x, y, t) < r + SITE_GAP)) continue
+      return { x, y }
+    }
+  }
+}
+
+/**
+ * Pack each site into a disc of columns. A site whose tiles are already placed grows around them; a new site gets a
+ * disc of its own, as near the middle as it fits, the largest first. Sections and recordings sit beside their page.
+ * Subsequent feeds fill gaps near their own site (or parent), without shifting saved tiles.
+ */
 export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: ReadonlyMap<string, Slot>, fixed?: ReadonlyMap<string, { x: number; y: number }>): HomeLayout {
   const slots = new Map<string, Slot>()
   const columns = new Map<number, Slot[]>()
-  const anchors = new Map<string | undefined, Slot>()
+  const centres = new Map<string | undefined, { x: number; y: number }>()
   const groups = new Map<string | undefined, HomeItem[]>()
   const byKey = new Map<string, HomeItem>()
   const children = new Map<string, HomeItem[]>()
@@ -50,7 +83,6 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
     const column = columns.get(c) ?? []
     column.push(tile)
     columns.set(c, column)
-    if (!anchors.has(tile.site)) anchors.set(tile.site, tile)
   }
   for (const item of items) {
     if (byKey.has(item.key)) continue
@@ -85,15 +117,16 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
     const relative = (parent ? slots.get(parent) : undefined) ?? (familyTile ? slots.get(familyTile.key) : undefined)
     const h = COLUMN / aspect
     const anchor = previous && previous.site === site ? { ...previous, h }
-      : relative && relative.site === site ? relative : anchors.get(site)
-    const cx = anchor ? anchor.x + COLUMN / 2 : 0
-    const cy = anchor ? anchor.y + anchor.h / 2 : 0
+      : relative && relative.site === site ? relative : undefined
+    const centre = centres.get(site)
+    const cx = anchor ? anchor.x + COLUMN / 2 : centre?.x ?? 0
+    const cy = anchor ? anchor.y + anchor.h / 2 : centre?.y ?? 0
     const start = Math.round(cx / PITCH)
     let best = Infinity
     let bestX = 0
     let bestY = 0
     const tryColumn = (c: number) => {
-      const dx = ((c * PITCH - cx) / 1.3) ** 2
+      const dx = (c * PITCH - cx) ** 2
       if (dx > best) return false
       const x = c * PITCH - COLUMN / 2
       const target = cy - h / 2
@@ -124,6 +157,22 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
       if (!left && !right) break
     }
     put(key, { site, x: bestX, y: bestY, w: COLUMN, h })
+  }
+  const discs: Disc[] = []
+  const placed = [...slots.values()]
+  const order = [...groups].map(([site, group], first) => ({ site, group, first, r: discRadius(group) }))
+  order.sort((a, b) => b.r - a.r || a.first - b.first)
+  for (const { site, group, r } of order) {
+    const own = placed.filter((t) => t.site === site)
+    if (own.length >= Math.max(3, (own.length + group.length) / 4)) {
+      const x = own.reduce((s, t) => s + t.x + t.w / 2, 0) / own.length
+      const y = own.reduce((s, t) => s + t.y + t.h / 2, 0) / own.length
+      centres.set(site, { x, y })
+      continue
+    }
+    const centre = placeDisc(r, discs, placed.filter((t) => t.site !== site))
+    discs.push({ ...centre, r })
+    centres.set(site, centre)
   }
   for (const group of groups.values()) {
     for (const item of group) {
