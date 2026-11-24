@@ -232,3 +232,10 @@ test("a site with one saved tile grows its disc around it, but in the repack one
   assert.deepEqual({ x: repacked.slots.get("page:a0")!.x, y: repacked.slots.get("page:a0")!.y }, { x: 20000.5, y: 15000 }, "the moved tile stays")
   for (const id of ["a1", "a2", "a3"]) assert.ok(Math.hypot(repacked.slots.get(`page:${id}`)!.x, repacked.slots.get(`page:${id}`)!.y) < 3000, `${id} packs near home, not beside the stray`)
 })
+
+test("in the repack, a hand-moved page and section that are most of their site keep its last section beside them", () => {
+  const site = [{ key: "page:p", site: "s", aspect: 1.6 }, { key: "section:s1", site: "s", parent: "page:p", aspect: 1.2 }, { key: "section:s2", site: "s", parent: "page:p", aspect: 1.2 }]
+  const moved = new Map([["page:p", { x: 3000.5, y: 0 }], ["section:s1", { x: 3000.5, y: 170 }]])
+  const s2 = layoutHome(site, PLAZA, undefined, moved, true).slots.get("section:s2")!
+  assert.ok(Math.hypot(s2.x - 3000, s2.y - 100) < 700, `the last section joins its page, at ${s2.x},${s2.y}`)
+})

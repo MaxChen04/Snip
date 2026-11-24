@@ -210,9 +210,10 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
   order.sort((a, b) => b.r - a.r || a.first - b.first)
   for (const { site, group, r } of order) {
     const own = placed.filter((t) => t.site === site)
-    // A site grows around the tiles it has. In the repack those are its tiles moved by hand, and a few of them don't
-    // pull the rest of the site out to wherever they were dragged.
-    if (own.length && (!repacking || own.length >= Math.max(3, (own.length + group.length) / 4))) {
+    // A site grows around the tiles it has. In the repack those are its tiles moved by hand: they hold the site when they
+    // are most of it, or enough of it, but a stray or two don't pull the rest out to wherever they were dragged.
+    const total = own.length + group.length
+    if (own.length && (!repacking || own.length * 2 > total || own.length >= Math.max(3, total / 4))) {
       const x = own.reduce((s, t) => s + t.x + t.w / 2, 0) / own.length
       const y = own.reduce((s, t) => s + t.y + t.h / 2, 0) / own.length
       centres.set(site, { x, y })
