@@ -21,6 +21,8 @@ export interface GalleryGestures {
   lensHit?(world: Point, zoom: number): string | null
   /** While the lens owns clicks: a touch held on the field shows the lens under it (null when it lifts). */
   lensHold?(p: { clientX: number; clientY: number } | null): void
+  /** While the lens owns clicks: the cursor over what lensHit returned (zoom-in when absent). */
+  lensCursor?(id: string): "zoom-in" | "pointer" | "arrow"
 }
 
 export const WHEEL_QUIET_MS = 150
@@ -181,7 +183,7 @@ export function attachGalleryGestures(
       : drag?.action === "move" || (drag?.action === "pan" && drag.stage === "dragging") ? "grabbing"
       : drag ? (drag.action === "pan" ? "grab" : "arrow")
       : tool() === "hand" || rim ? "grab"
-      : hit?.kind === "tile" && getConfig().lensHit ? "zoom-in" : "arrow"
+      : hit?.kind === "tile" && getConfig().lensHit ? (getConfig().lensCursor?.(hit.id) ?? "zoom-in") : "arrow"
   }
 
   const paint = () => {

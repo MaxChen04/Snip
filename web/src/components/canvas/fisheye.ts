@@ -1,68 +1,61 @@
-// The fisheye lens on the zoomed-out home canvas: which save the pointer means, and where every tile is drawn while the
+// The fisheye lens on the home canvas's far view: which save the pointer means, and where every tile is drawn while the
 // lens works. Pure and free of "@/" imports, so web/tests/fisheye.test.ts runs it under node. The lens never writes a
-// position: it only computes where a tile is drawn, relative to the position it has.
-
-import { COLUMN, GAP, type Placement } from "./home-layout"
+// position: it only computes where a tile is drawn, relative to where the far view draws it at rest (see far-view.ts).
 
 export type Point = { x: number; y: number }
+/** Tiles as the far view draws them at rest: centres and sizes in world px, by tile index. */
+export type Geometry = { x: Float64Array; y: Float64Array; w: Float64Array; h: Float64Array }
 
-/** Magnification at the lens's centre. */
-export const LENS_MAGNIFY = 5
-/** Radius of influence, in tile pitches (a column and a gap). */
-export const LENS_RADIUS = 2.5 * (COLUMN + GAP)
-/** The lens works while tiles are narrower than this on screen; see lensGate. */
-export const LENS_TILE_PX = 96
+/** Magnification at the lens's centre inside a disc, and in the overview, where it is a light preview. */
+export const LENS_MAGNIFY = 5.5
+export const LENS_PREVIEW = 2.4
+/** Radius of influence in tile pitches, inside a disc and in the overview. */
+export const LENS_RADIUS = 3
+export const LENS_PREVIEW_RADIUS = 2
 /** The cursor's proxy: a square this wide on screen, never wider than half a tile. */
 export const PROXY_PX = 28
 /** The save the lens is on keeps it until another's ghost box takes this much more of the proxy. */
 export const PROXY_KEEP = 1.25
-/** Other clusters' opacity while one is under the lens. */
-export const LENS_DIM = 0.22
-/** The lens's motion: no bounce, so 5x tiles never wobble. */
-export const LENS_SPRING = { bounce: 0, duration: 380 }
-
-/** How strongly the lens works at a zoom: 1 while tiles are under 3/4 of LENS_TILE_PX wide, fading to 0 at LENS_TILE_PX. */
-export function lensGate(zoom: number) {
-  const t = Math.min(1, Math.max(0, (COLUMN * zoom - LENS_TILE_PX * 0.75) / (LENS_TILE_PX * 0.25)))
-  return 1 - t * t * (3 - 2 * t)
-}
-/** Whether the canvas counts as zoomed out for the lens's click rule: tiles narrower than LENS_TILE_PX. */
-export const zoomedOut = (zoom: number) => COLUMN * zoom < LENS_TILE_PX
+/** Other discs' opacity while one is framed. */
+export const LENS_DIM = 0.12
+/** The lens's motion: no bounce, so 5.5x tiles never wobble. */
+export const LENS_SPRING = { bounce: 0, duration: 320 }
 
 /**
- * The save the pointer means. Each tile has a ghost box at its position, grown by half a gap so the boxes of a cluster
- * meet; the pointer is a proxy square; the tile whose ghost box covers most of the proxy wins. The ghost boxes never
- * move, so a tile the lens is drawing larger cannot take the pointer from its neighbours. The current tile keeps the lens
- * until another tile covers PROXY_KEEP times as much, so a pointer on a boundary does not flicker.
+ * The save the pointer means, as a tile index or -1. Each tile has a ghost box at its resting place, grown by pad so the
+ * boxes of a disc meet; the pointer is a proxy square; the tile whose ghost box covers most of the proxy wins. The ghost
+ * boxes never move, so a tile the lens draws larger cannot take the pointer from its neighbours. The current tile keeps
+ * the lens until another covers PROXY_KEEP times as much, so a pointer on a boundary does not flicker. width is a resting
+ * tile's width (the proxy is never wider than half of it); allow leaves out the tiles the pointer may not mean.
  */
-export function pickTile(tiles: readonly Placement[], world: Point, zoom: number, current: string | null): string | null {
-  const half = Math.min(PROXY_PX / zoom, COLUMN / 2) / 2
-  const pad = GAP / 2
+export function pickTile(g: Geometry, world: Point, zoom: number, current: number, opts: { pad: number; width: number; allow?: (i: number) => boolean }): number {
+  const half = Math.min(PROXY_PX / zoom, opts.width / 2) / 2
   const x0 = world.x - half, x1 = world.x + half, y0 = world.y - half, y1 = world.y + half
-  let best: string | null = null
+  let best = -1
   let bestArea = 0
   let currentArea = 0
-  for (const t of tiles) {
-    const w = Math.min(x1, t.x + t.w + pad) - Math.max(x0, t.x - pad)
+  for (let i = 0; i < g.x.length; i++) {
+    const hw = g.w[i]! / 2 + opts.pad
+    const w = Math.min(x1, g.x[i]! + hw) - Math.max(x0, g.x[i]! - hw)
     if (w <= 0) continue
-    const h = Math.min(y1, t.y + t.h + pad) - Math.max(y0, t.y - pad)
-    if (h <= 0) continue
+    const hh = g.h[i]! / 2 + opts.pad
+    const h = Math.min(y1, g.y[i]! + hh) - Math.max(y0, g.y[i]! - hh)
+    if (h <= 0 || (opts.allow && !opts.allow(i))) continue
     const area = w * h
-    if (t.key === current) currentArea = area
+    if (i === current) currentArea = area
     if (area > bestArea) {
       bestArea = area
-      best = t.key
+      best = i
     }
   }
-  return current !== null && currentArea > 0 && currentArea * PROXY_KEEP >= bestArea ? current : best
+  return current >= 0 && currentArea > 0 && currentArea * PROXY_KEEP >= bestArea ? current : best
 }
 
 const TABLE = 256
-const smoother = (t: number) => t * t * t * (t * (t * 6 - 15) + 10)
-/** Plateau falloff: full strength to a fifth of the radius, then a smooth fall to nothing at the edge. */
+/** Gaussian falloff, measured from the reference: exp(-4u²), shifted and scaled to run from 1 at the centre to 0 at the edge. */
 const FALLOFF = Float64Array.from({ length: TABLE + 1 }, (_, i) => {
   const u = i / TABLE
-  return u <= 0.2 ? 1 : 1 - smoother((u - 0.2) / 0.8)
+  return (Math.exp(-4 * u * u) - Math.exp(-4)) / (1 - Math.exp(-4))
 })
 const sample = (table: Float64Array, u: number) => {
   if (u >= 1) return table[TABLE]!
@@ -72,15 +65,18 @@ const sample = (table: Float64Array, u: number) => {
 }
 
 export type LensInput = {
-  tiles: readonly Placement[]
-  /** Each tile's cluster, by index into tiles. */
-  cluster: readonly number[]
-  /** Each cluster's centre. */
+  geometry: Geometry
+  /** Each tile's disc, by tile index. */
+  cluster: ArrayLike<number>
+  /** Each disc's centre. */
   centres: readonly Point[]
-  /** The tile under the lens, as an index into tiles, or -1. */
+  /** The tile under the lens, or -1. */
   target: number
-  /** 0 to 1: the toggle's and the zoom's share of the lens (see lensGate). */
+  /** 0 to 1: the toggle's and the zoom's share of the lens. */
   strength: number
+  magnify: number
+  /** Radius of influence in world px. */
+  radius: number
   zoom: number
   /** The viewport in screen px: a tile is never drawn larger than 60% of it, nor larger than at 100% zoom. */
   width: number
@@ -88,25 +84,28 @@ export type LensInput = {
 }
 
 /** Each tile's drawn offset (world px) and scale: x, y and s in runs of three. Tiles at rest are 0, 0, 1. */
-export function lensTargets(input: LensInput, out = new Float64Array(input.tiles.length * 3)): Float64Array {
-  const { tiles, cluster, centres, target, strength, zoom, width, height } = input
-  for (let i = 0; i < tiles.length; i++) out.set([0, 0, 1], i * 3)
+export function lensTargets(input: LensInput, out = new Float64Array(input.geometry.x.length * 3)): Float64Array {
+  const { geometry: g, cluster, centres, target, strength, magnify, radius: rw, zoom, width, height } = input
+  const n = g.x.length
+  for (let i = 0; i < n; i++) {
+    out[i * 3] = 0
+    out[i * 3 + 1] = 0
+    out[i * 3 + 2] = 1
+  }
   if (target < 0 || strength <= 0) return out
-  const t = tiles[target]!
-  const cx = t.x + t.w / 2
-  const cy = t.y + t.h / 2
+  const cx = g.x[target]!
+  const cy = g.y[target]!
   const own = cluster[target]!
-  const rw = LENS_RADIUS
   // The push keeps area: a ring at radius r moves out to g(r), with g(r)^2 = r^2 + C(r) and C the extra area inside r.
   const area = new Float64Array(TABLE + 1)
   for (let j = 1; j <= TABLE; j++) {
-    const s0 = 1 + (LENS_MAGNIFY - 1) * FALLOFF[j - 1]! * strength
-    const s1 = 1 + (LENS_MAGNIFY - 1) * FALLOFF[j]! * strength
+    const s0 = 1 + (magnify - 1) * FALLOFF[j - 1]! * strength
+    const s1 = 1 + (magnify - 1) * FALLOFF[j]! * strength
     area[j] = area[j - 1]! + (((j - 1) / TABLE) * (s0 * s0 - 1) + (j / TABLE) * (s1 * s1 - 1)) / TABLE
   }
   const moat = 0.06 * rw
   const shift = (u: number) => rw * (Math.sqrt(u * u + sample(area, u)) - u) + moat * strength * Math.min(1, u / 0.35)
-  // Neighbouring clusters slide away as whole units, so they keep their shape.
+  // Neighbouring discs slide away as whole units, so they keep their shape.
   const slide = centres.map((c, k) => {
     if (k === own) return [0, 0] as const
     const dx = c.x - cx, dy = c.y - cy, r = Math.hypot(dx, dy), u = r / rw
@@ -115,28 +114,29 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.tiles
     const d = shift(u) * (1 - fade * fade * (3 - 2 * fade))
     return [(dx / r) * d, (dy / r) * d] as const
   })
-  for (let i = 0; i < tiles.length; i++) {
-    const tile = tiles[i]!
-    const dx = tile.x + tile.w / 2 - cx, dy = tile.y + tile.h / 2 - cy
+  for (let i = 0; i < n; i++) {
+    if (cluster[i] !== own) {
+      const [ox, oy] = slide[cluster[i]!]!
+      out[i * 3] = ox
+      out[i * 3 + 1] = oy
+      continue
+    }
+    const dx = g.x[i]! - cx, dy = g.y[i]! - cy
     const r = Math.hypot(dx, dy), u = r / rw
     let s = 1
-    // Only the cluster under the lens grows; the others slide as units and keep their shape.
-    if (u < 1 && cluster[i] === own) {
-      const cap = Math.max(1, Math.min(1 / zoom, (0.6 * height) / (tile.h * zoom), (0.6 * width) / (tile.w * zoom)))
-      s = Math.min(cap, 1 + (LENS_MAGNIFY - 1) * sample(FALLOFF, u) * strength)
+    if (u < 1) {
+      const cap = Math.max(1, Math.min(1 / zoom, (0.6 * height) / (g.h[i]! * zoom), (0.6 * width) / (g.w[i]! * zoom)))
+      s = Math.min(cap, 1 + (magnify - 1) * sample(FALLOFF, u) * strength)
     }
-    if (cluster[i] === own) {
-      const d = r > 1e-6 ? shift(u) : 0
-      out.set([r > 1e-6 ? (dx / r) * d : 0, r > 1e-6 ? (dy / r) * d : 0, s], i * 3)
-    } else {
-      const [ox, oy] = slide[cluster[i]!]!
-      out.set([ox, oy, s], i * 3)
-    }
+    const d = r > 1e-6 ? shift(u) : 0
+    out[i * 3] = r > 1e-6 ? (dx / r) * d : 0
+    out[i * 3 + 1] = r > 1e-6 ? (dy / r) * d : 0
+    out[i * 3 + 2] = s
   }
   return out
 }
 
-/** The lens's spring, exact for any dt: [a, b, c, d] with x' = a x + b v and v' = c x + d v. */
+/** A spring, exact for any dt: [a, b, c, d] with x' = a x + b v and v' = c x + d v. */
 export function springCoefficients(dt: number, spring = LENS_SPRING): [number, number, number, number] {
   const w = (2 * Math.PI) / spring.duration, z = 1 - spring.bounce, decay = Math.exp(-z * w * dt)
   if (z >= 1) return [decay * (1 + w * dt), decay * dt, -decay * w * w * dt, decay * (1 - w * dt)]

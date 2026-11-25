@@ -1,105 +1,106 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { LENS_MAGNIFY, lensGate, lensTargets, pickTile, PROXY_KEEP, springCoefficients, zoomedOut } from "../src/components/canvas/fisheye.ts"
-import { COLUMN, GAP, type Placement } from "../src/components/canvas/home-layout.ts"
+import { LENS_MAGNIFY, LENS_PREVIEW, lensTargets, pickTile, PROXY_KEEP, springCoefficients, type Geometry } from "../src/components/canvas/fisheye.ts"
+import { COLUMN, GAP } from "../src/components/canvas/home-layout.ts"
 
-// A cluster of 4 x 4 tiles on the column pitch, and a second cluster to its right.
-const grid = (x0: number, prefix: string): Placement[] =>
-  Array.from({ length: 16 }, (_, i) => ({ key: `${prefix}${i}`, index: i, x: x0 + (i % 4) * (COLUMN + GAP), y: Math.floor(i / 4) * (COLUMN * 0.75 + GAP), w: COLUMN, h: COLUMN * 0.75 }))
-const tiles = [...grid(0, "a"), ...grid(4 * (COLUMN + GAP) + 600, "b")]
-const cluster = tiles.map((t) => (t.key.startsWith("a") ? 0 : 1))
-const centre = (prefix: string) => {
-  const own = tiles.filter((t) => t.key.startsWith(prefix))
-  const x = Math.min(...own.map((t) => t.x)), x1 = Math.max(...own.map((t) => t.x + t.w))
-  const y = Math.min(...own.map((t) => t.y)), y1 = Math.max(...own.map((t) => t.y + t.h))
-  return { x: (x + x1) / 2, y: (y + y1) / 2 }
+// A disc of 4 x 4 tiles on the column pitch, and a second disc to its right, as the far view draws them (centres).
+const H = COLUMN * 0.75
+const centresOf = (x0: number) => Array.from({ length: 16 }, (_, i) => ({ x: x0 + (i % 4) * (COLUMN + GAP) + COLUMN / 2, y: Math.floor(i / 4) * (H + GAP) + H / 2 }))
+const points = [...centresOf(0), ...centresOf(4 * (COLUMN + GAP) + 600)]
+const geometry: Geometry = {
+  x: Float64Array.from(points, (p) => p.x),
+  y: Float64Array.from(points, (p) => p.y),
+  w: Float64Array.from(points, () => COLUMN),
+  h: Float64Array.from(points, () => H),
 }
-const centres = [centre("a"), centre("b")]
-const mid = (t: Placement) => ({ x: t.x + t.w / 2, y: t.y + t.h / 2 })
-const zoom = 0.25
+const cluster = points.map((_, i) => (i < 16 ? 0 : 1))
+const mean = (from: number) => ({ x: points.slice(from, from + 16).reduce((a, p) => a + p.x, 0) / 16, y: points.slice(from, from + 16).reduce((a, p) => a + p.y, 0) / 16 })
+const centres = [mean(0), mean(16)]
+const zoom = 0.1
+const pad = GAP / 2
+const opts = { pad, width: COLUMN }
+const radius = 3 * (COLUMN + GAP)
+const lens = (target: number, strength = 1, magnify = LENS_MAGNIFY) => lensTargets({ geometry, cluster, centres, target, strength, magnify, radius, zoom, width: 1440, height: 900 })
 
-test("the lens works only while tiles are under 96 px, and the click rule switches with it", () => {
-  assert.equal(lensGate(0.25), 1)
-  assert.equal(lensGate(0.3), 1)
-  assert.equal(lensGate(96 / COLUMN), 0)
-  assert.equal(lensGate(1), 0)
-  assert.ok(lensGate(0.35) > 0 && lensGate(0.35) < 1)
-  assert.equal(zoomedOut(0.39), true)
-  assert.equal(zoomedOut(0.4), false)
+test("the save under the proxy is the one the lens grows, 5.5x inside a disc and 2.4x in the overview", () => {
+  const i = pickTile(geometry, points[5]!, zoom, -1, opts)
+  assert.equal(i, 5)
+  const out = lens(5)
+  const scale = (j: number) => out[j * 3 + 2]!
+  assert.equal(scale(5), LENS_MAGNIFY)
+  for (let j = 0; j < 16; j++) if (j !== 5) assert.ok(scale(j) < LENS_MAGNIFY, `${j} is smaller than the lensed save`)
+  assert.equal(scale(16), 1, "other discs keep their size")
+  assert.equal(lens(5, 1, LENS_PREVIEW)[5 * 3 + 2], LENS_PREVIEW)
+  // The next ring is well short of the centre: a gaussian, not a plateau.
+  assert.ok(scale(6) > 2.5 && scale(6) < 4.5, `one tile out is ${scale(6).toFixed(2)}x`)
 })
 
-test("the save under the proxy is the one the lens grows", () => {
-  const a5 = tiles.find((t) => t.key === "a5")!
-  const key = pickTile(tiles, mid(a5), zoom, null)
-  assert.equal(key, "a5")
-  const out = lensTargets({ tiles, cluster, centres, target: tiles.indexOf(a5), strength: 1, zoom, width: 1440, height: 900 })
-  const scale = (k: string) => out[tiles.findIndex((t) => t.key === k) * 3 + 2]!
-  assert.equal(scale("a5"), Math.min(LENS_MAGNIFY, 1 / zoom), "5x, but never larger than the save at 100%")
-  for (const t of tiles) if (t.key !== "a5") assert.ok(scale(t.key) < LENS_MAGNIFY, `${t.key} is smaller than the lensed save`)
-  assert.equal(scale("b0"), 1, "other clusters keep their size")
+test("never larger than the save at 100%, nor than 60% of the screen", () => {
+  const near = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, magnify: LENS_MAGNIFY, radius, zoom: 0.5, width: 1440, height: 900 })
+  assert.equal(near[5 * 3 + 2], 2)
 })
 
 test("a slow sweep across a boundary never flips back, and the gap between tiles still belongs to one", () => {
-  const a5 = tiles.find((t) => t.key === "a5")!
-  const y = mid(a5).y
-  let current: string | null = null
-  const seen: string[] = []
-  for (let x = mid(a5).x; x <= mid(a5).x + COLUMN + GAP; x += 0.5) {
-    current = pickTile(tiles, { x, y }, zoom, current)
-    assert.ok(current, "the gap between two tiles of a cluster is never empty")
+  const y = points[5]!.y
+  let current = -1
+  const seen: number[] = []
+  for (let x = points[5]!.x; x <= points[6]!.x; x += 0.5) {
+    current = pickTile(geometry, { x, y }, zoom, current, opts)
+    assert.ok(current >= 0, "the gap between two tiles of a disc is never empty")
     if (seen.at(-1) !== current) seen.push(current)
   }
-  assert.deepEqual(seen, ["a5", "a6"], "one handover, no flicker")
-  // Back over the boundary: the lens stays on a6 until a5 covers PROXY_KEEP times as much of the proxy.
-  const boundary = a5.x + a5.w + GAP / 2
-  assert.equal(pickTile(tiles, { x: boundary - 1, y }, zoom, "a6"), "a6")
+  assert.deepEqual(seen, [5, 6], "one handover, no flicker")
+  const boundary = points[5]!.x + COLUMN / 2 + GAP / 2
+  assert.equal(pickTile(geometry, { x: boundary - 1, y }, zoom, 6, opts), 6)
   assert.ok(PROXY_KEEP > 1)
 })
 
 test("a run of wheel steps under a still pointer keeps the same save", () => {
-  const a10 = tiles.find((t) => t.key === "a10")!
-  const p = { x: mid(a10).x + COLUMN * 0.3, y: mid(a10).y }
-  let current: string | null = null
-  const seen = new Set<string>()
-  for (let z = 0.25; z < 0.4; z *= 1.04) {
-    current = pickTile(tiles, p, z, current)
-    seen.add(current!)
+  const p = { x: points[10]!.x + COLUMN * 0.3, y: points[10]!.y }
+  let current = -1
+  const seen = new Set<number>()
+  for (let z = 0.08; z < 0.4; z *= 1.04) {
+    current = pickTile(geometry, p, z, current, opts)
+    seen.add(current)
   }
-  assert.deepEqual([...seen], ["a10"])
+  assert.deepEqual([...seen], [10])
 })
 
-test("the lens never changes a position, however long it hovers", () => {
-  const before = JSON.stringify(tiles)
+test("allow keeps the pointer to the framed disc", () => {
+  assert.equal(pickTile(geometry, points[20]!, zoom, -1, { ...opts, allow: (i) => cluster[i] === 0 }), -1)
+  assert.equal(pickTile(geometry, points[20]!, zoom, -1, opts), 20)
+})
+
+test("the lens never changes the geometry, however long it hovers", () => {
+  const before = JSON.stringify([...geometry.x, ...geometry.y])
   for (let i = 0; i < 2000; i++) {
-    const t = tiles[i % tiles.length]!
-    pickTile(tiles, mid(t), zoom, null)
-    lensTargets({ tiles, cluster, centres, target: i % tiles.length, strength: (i % 10) / 10, zoom, width: 1440, height: 900 })
+    pickTile(geometry, points[i % points.length]!, zoom, -1, opts)
+    lens(i % points.length, (i % 10) / 10)
   }
-  assert.equal(JSON.stringify(tiles), before)
+  assert.equal(JSON.stringify([...geometry.x, ...geometry.y]), before)
 })
 
-test("its own cluster pushes outward and the next cluster slides as one unit", () => {
-  const a5 = tiles.find((t) => t.key === "a5")!
-  const out = lensTargets({ tiles, cluster, centres, target: tiles.indexOf(a5), strength: 1, zoom, width: 1440, height: 900 })
-  const at = (k: string) => { const i = tiles.findIndex((t) => t.key === k); return { x: out[i * 3]!, y: out[i * 3 + 1]! } }
-  assert.ok(at("a7").x > 0, "a tile to the right moves right")
-  assert.ok(at("a4").x < 0, "a tile to the left moves left")
-  const b = tiles.filter((t) => t.key.startsWith("b")).map((t) => at(t.key))
-  assert.ok(b[0]!.x > 0, "the neighbouring cluster moves away")
+test("its own disc pushes outward and the next disc slides as one unit", () => {
+  const out = lens(5)
+  assert.ok(out[7 * 3]! > 0, "a tile to the right moves right")
+  assert.ok(out[4 * 3]! < 0, "a tile to the left moves left")
+  const b = Array.from({ length: 16 }, (_, j) => [out[(16 + j) * 3]!, out[(16 + j) * 3 + 1]!])
+  assert.ok(b[0]![0]! > 0, "the neighbouring disc moves away")
   for (const o of b) assert.deepEqual(o, b[0], "every tile of it by the same amount")
 })
 
 test("strength 0 is rest, so turning the lens off returns every tile to its place", () => {
-  const out = lensTargets({ tiles, cluster, centres, target: 3, strength: 0, zoom, width: 1440, height: 900 })
-  for (let i = 0; i < tiles.length; i++) assert.deepEqual([...out.subarray(i * 3, i * 3 + 3)], [0, 0, 1])
+  const out = lens(3, 0)
+  for (let i = 0; i < points.length; i++) assert.deepEqual([...out.subarray(i * 3, i * 3 + 3)], [0, 0, 1])
 })
 
-test("the lens spring has no bounce: it never overshoots", () => {
-  const [a, b, c, d] = springCoefficients(16)
-  let x = 1, v = 0
-  for (let i = 0; i < 120; i++) {
+test("the lens spring has no bounce and settles 99% in about a third of a second", () => {
+  const [a, b, c, d] = springCoefficients(4)
+  let x = 1, v = 0, t = 0
+  while (Math.abs(x) > 0.01) {
     ;[x, v] = [a * x + b * v, c * x + d * v]
     assert.ok(x >= -1e-9, "never past the target")
+    t += 4
   }
-  assert.ok(Math.abs(x) < 1e-3, "settled within two seconds")
+  assert.ok(t > 250 && t < 400, `99% at ${t} ms`)
 })

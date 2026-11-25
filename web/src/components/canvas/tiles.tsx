@@ -91,7 +91,7 @@ export function tileLabel(item: CanvasItem) {
 const img = "size-full object-cover"
 // A function, not a component: hundreds of tiles each skip a fiber for it. `fit` is the whole object-fit and position.
 const thumb = (src: string | null | undefined, fit = "object-cover") =>
-  src ? <img src={fileUrl(src)} alt="" loading="lazy" decoding="async" draggable={false} className={`size-full ${fit}`} /> : null
+  src ? <img src={fileUrl(src)} alt="" loading="lazy" decoding="async" draggable={false} className={`size-full ${fit} in-data-drawn:hidden`} /> : null
 
 /** A recording's still; its video plays while the tile is hovered or focused. */
 function AnimationMedia({ a, live }: { a: Extract<CanvasItem, { kind: "animation" }>["animation"]; live: boolean }) {
@@ -105,7 +105,7 @@ function AnimationMedia({ a, live }: { a: Extract<CanvasItem, { kind: "animation
       {still ? (
         thumb(still, stillFit)
       ) : (
-        <video src={fileUrl(a.gifKey)} muted playsInline preload="metadata" className={cn(img, fit)} />
+        <video src={fileUrl(a.gifKey)} muted playsInline preload="metadata" className={cn(img, fit, "in-data-drawn:hidden")} />
       )}
       {live && isVideoKey(a.gifKey) && <video src={fileUrl(a.gifKey)} autoPlay muted loop playsInline className={cn(img, fit, "absolute inset-0")} />}
     </>
@@ -118,6 +118,31 @@ function AnimationMedia({ a, live }: { a: Extract<CanvasItem, { kind: "animation
  * and the page viewer ever show.
  */
 const sectionSrc = (s: SectionItem, home?: boolean) => (home && s.thumbKey) || s.key
+
+/**
+ * The image a home tile shows and how it fits, for the far view, which draws the same file on a canvas (see far-layer.ts):
+ * "top" is object-cover object-top, "center" object-cover, "contain" a small hover recording letterboxed in its tile.
+ */
+export function homeImage(item: CanvasItem): { src: string; fit: "top" | "center" | "contain" } | null {
+  const image = (key: string | null | undefined, fit: "top" | "center" | "contain") => {
+    const src = key ? fileUrl(key) : undefined
+    return src ? { src, fit } : null
+  }
+  switch (item.kind) {
+    case "page":
+      return image(item.page.desktopThumbKey ?? item.page.mobileThumbKey, "top")
+    case "section":
+      return image(sectionSrc(item.section, true), "top")
+    case "animation": {
+      const a = item.animation
+      return image(a.meta?.frames[0]?.key ?? (isVideoKey(a.gifKey) ? null : a.gifKey), a.kind === "hover" && a.width < 480 ? "contain" : "top")
+    }
+    case "image":
+      return image(item.image.thumbKey, "center")
+    case "website":
+      return image(item.reference.coverKey ?? item.reference.previewKeys[0], "top")
+  }
+}
 
 function Media({ item, live, home }: { item: CanvasItem; live: boolean; home?: boolean }) {
   switch (item.kind) {
@@ -271,7 +296,10 @@ const SelectBadge = ({ on }: { on: boolean }) => (
 const HOME_FACE =
   "absolute cursor-pointer overflow-hidden rounded-md bg-ink-3 text-left shadow-card select-none transition-[scale] duration-150 ease-out active:scale-[0.99] motion-reduce:active:scale-100 " +
   "after:pointer-events-none after:absolute after:inset-0 after:bg-black/0 after:transition-colors after:duration-150 after:ease-out hover:after:bg-black/[0.03] " +
-  "in-data-far:shadow-[0_0_0_1px_var(--ink-5)] in-data-far:transition-none in-data-far:after:hidden in-data-far:rounded-none in-data-far:overflow-visible"
+  "in-data-far:shadow-[0_0_0_1px_var(--ink-5)] in-data-far:transition-none in-data-far:after:hidden in-data-far:rounded-none in-data-far:overflow-visible " +
+  // Below reading size the far view draws the tiles (see far-layer.ts): the button stays, invisible, for focus and screen
+  // readers. Just past it the drawing stays under the tiles while their images load, so they need no placeholder.
+  "in-data-drawn:pointer-events-none in-data-drawn:opacity-0! in-data-drawn:bg-transparent in-data-drawn:shadow-none in-data-band:bg-transparent"
 
 /**
  * A tile of the home field. It positions itself and is a link or button holding just its image: two DOM elements
@@ -384,7 +412,7 @@ export const HomeTile = memo(function HomeTile({
   return (
     <>
       {tile}
-      <div className="pointer-events-none absolute in-data-far:hidden" style={{ left: x, top: y, width: w, height: h }}>
+      <div className="pointer-events-none absolute in-data-far:hidden in-data-drawn:hidden" style={{ left: x, top: y, width: w, height: h }}>
         <div className="absolute inset-x-2 bottom-2 flex motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200">
           <SourceChip src={src} scoped={scoped} ref={chip} onLeave={leave} />
         </div>

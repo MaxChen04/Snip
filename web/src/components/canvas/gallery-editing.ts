@@ -134,5 +134,5 @@ export function useGalleryEditing(
     },
     hitGroup: (point, zoom, lingering) => !!groupBounds && Math.abs(edge(point, groupBounds)) <= (lingering ? 10 : 7) / zoom,
   }
-  return { gallery, field, moving, selected, selectedTiles, select, nudge }
+  return { gallery, field, moving, selected, selectedTiles, select, changeSelection, nudge }
 }

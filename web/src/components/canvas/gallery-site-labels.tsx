@@ -2,8 +2,8 @@ import { memo } from "react"
 import { SiteIcon } from "@/components/site-icon"
 import { boundsOf } from "./gallery-editing"
 import { MAX_ZOOM, type InfiniteCanvasHandle, type WorldRect } from "./infinite-canvas"
-import { COLUMN, SITE_GAP, type Placement } from "./home-layout"
-import { LENS_TILE_PX } from "./fisheye"
+import type { Placement } from "./home-layout"
+import { apart, clustersOf } from "./far-view"
 import type { CanvasItem } from "./types"
 
 export const SITE_LABEL_ZOOM = 0.3
@@ -15,49 +15,10 @@ export function frameGallery(canvas: InfiniteCanvasHandle, area: WorldRect | und
   canvas.setView({ x: area.x + area.w / 2, y: area.y + area.h / 2, zoom }, { animate })
 }
 
-/** The zoom a lens-on click goes to at least: tiles there are past the lens (see lensGate), so the next click opens. */
-export const OPEN_ZOOM = (LENS_TILE_PX * 1.1) / COLUMN
-
-/**
- * A click on a cluster, or on its label, with the lens on: frame the cluster when it fits at OPEN_ZOOM or closer, else
- * zoom to OPEN_ZOOM on what was clicked (the tile, or the cluster's centre for its label), kept inside the cluster.
- * With the lens off a label click frames the cluster, as it always did.
- */
-export function frameCluster(canvas: InfiniteCanvasHandle, area: WorldRect, focus: { x: number; y: number }, animate: boolean, lens: boolean) {
-  if (!lens) return frameGallery(canvas, area, animate)
-  const { width, height } = canvas.getView()
-  const fit = Math.min(MAX_ZOOM, (width * 0.86) / area.w, (height * 0.74) / area.h)
-  if (fit >= OPEN_ZOOM) return canvas.setView({ x: area.x + area.w / 2, y: area.y + area.h / 2, zoom: fit }, { animate })
-  const inside = (p: number, lo: number, size: number, screen: number) => {
-    const half = screen / 2 / OPEN_ZOOM
-    return size <= 2 * half ? lo + size / 2 : Math.min(lo + size - half, Math.max(lo + half, p))
-  }
-  canvas.setView({ x: inside(focus.x, area.x, area.w, width), y: inside(focus.y, area.y, area.h, height), zoom: OPEN_ZOOM }, { animate })
-}
-
 const siteOfTile = (item: CanvasItem | undefined) => {
   if (!item || item.kind === "image") return null
   const r = item.kind === "website" ? item.reference : item.kind === "page" ? item.page.reference : item.kind === "section" ? item.section.reference : item.animation.reference
   return { key: r.domain || r.id, name: r.title || r.domain || "Website", domain: r.domain, icon: r.favicon }
-}
-
-/** A site's tiles in clusters: tiles within SITE_GAP of each other belong to one. */
-function clustersOf(tiles: readonly Placement[]) {
-  const remaining = new Set(tiles)
-  const out: Placement[][] = []
-  for (const start of remaining) {
-    remaining.delete(start)
-    const cluster = [start]
-    for (const tile of cluster) {
-      for (const other of remaining) {
-        if (apart(tile, other) > SITE_GAP) continue
-        remaining.delete(other)
-        cluster.push(other)
-      }
-    }
-    out.push(cluster)
-  }
-  return out
 }
 
 /** The area of the cluster a tile is in, as its label frames it; uploads cluster with each other. */
@@ -75,15 +36,13 @@ type SitePin = {
   domain: string
   icon: string | null
   count: number
+  /** A tile of its main cluster: the label frames that tile's disc. */
+  tile: string
   anchorX: number
   width: number
   area: WorldRect
 }
 
-const apart = (a: WorldRect, b: WorldRect) => Math.hypot(
-  Math.max(0, a.x - b.x - b.w, b.x - a.x - a.w),
-  Math.max(0, a.y - b.y - b.h, b.y - a.y - a.h),
-)
 
 export function gallerySitePins(tiles: readonly Placement[], items: readonly CanvasItem[]): SitePin[] {
   const sites = new Map<string, { name: string; domain: string; icon: string | null; tiles: Placement[] }>()
@@ -99,7 +58,7 @@ export function gallerySitePins(tiles: readonly Placement[], items: readonly Can
     const main = clustersOf(tiles).reduce((a, b) => (b.length > a.length ? b : a))
     const top = main.reduce((a, b) => b.y < a.y ? b : a)
     const area = boundsOf(main)!
-    pins.push({ key, name, domain, icon, count: main.length, anchorX: top.x + top.w / 2, width: Math.min(164, Math.max(64, 44 + name.length * 7)), area })
+    pins.push({ key, name, domain, icon, count: main.length, tile: top.key, anchorX: top.x + top.w / 2, width: Math.min(164, Math.max(64, 44 + name.length * 7)), area })
   }
   return pins.sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
 }
@@ -183,16 +142,17 @@ export const GallerySiteLabels = memo(function GallerySiteLabels({ labels, zoom,
   zoom: number
   height: number
   visible: WorldRect
-  onFrame: (area: WorldRect, animate: boolean) => void
+  /** Look inside the disc of a label's site (by one of its tiles). */
+  onFrame: (tile: string) => void
 }) {
-  return labels.filter(({ box }) => intersects(box, visible)).map(({ key, name, domain, icon, box, width, area }) => (
+  return labels.filter(({ box }) => intersects(box, visible)).map(({ key, name, domain, icon, box, width, tile, count }) => (
     <button
       key={key}
       type="button"
       data-no-pan
-      aria-label={`Frame ${name} cluster`}
+      aria-label={`Look inside ${name}, ${count} ${count === 1 ? "save" : "saves"}`}
       title={domain && domain !== name ? `${name} · ${domain}` : name}
-      onClick={(event) => onFrame(area, event.detail > 0)}
+      onClick={() => onFrame(tile)}
       className="tactile press absolute z-20 flex items-center gap-1.5 rounded-full px-2 text-xs text-foreground peer-data-reflowing:hidden peer-data-settling:hidden"
       style={{
         left: box.x,

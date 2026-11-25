@@ -3,16 +3,16 @@
 // only number to change for more or less bounce (0 is none; above .3 it starts to wobble).
 // CSS gets the same spring as --spring-ease (a linear() curve) and --spring-duration, set on :root when this loads.
 
-export const SPRING = { bounce: 0.25, duration: 400 }
-
-const omega = (2 * Math.PI) / SPRING.duration
-const zeta = 1 - SPRING.bounce
+export type Spring = { bounce: number; duration: number }
+export const SPRING: Spring = { bounce: 0.25, duration: 400 }
 
 /**
  * Where something on the spring is after dt ms: x is its distance from where it is heading, v its velocity (per ms).
  * Exact for any dt, so a long frame never overshoots further than a short one.
  */
-export function springStep(x: number, v: number, dt: number): [number, number] {
+export function springStep(x: number, v: number, dt: number, spring: Spring = SPRING): [number, number] {
+  const omega = (2 * Math.PI) / spring.duration
+  const zeta = 1 - spring.bounce
   const decay = Math.exp(-zeta * omega * dt)
   if (zeta >= 1) {
     const b = v + omega * x
