@@ -45,6 +45,8 @@ class Thumbnails {
   private queue: { src: string; fit: string; aspect: number; key: string }[] = []
   private queued = new Set<string>()
   private active = 0
+  /** Bumped when the atlas starts over, so a load that began before lands nowhere. */
+  private generation = 0
   constructor(private onReady: () => void) {}
 
   private place(w: number, h: number): Small {
@@ -91,11 +93,13 @@ class Thumbnails {
   private pump() {
     while (this.active < LOADING && this.queue.length) {
       const job = this.queue.shift()!
+      const generation = this.generation
       this.active++
       const img = new Image()
       img.decoding = "async"
       img.src = job.src
       img.decode().then(async () => {
+        if (generation !== this.generation) return
         const w = SMALL_W, h = Math.max(1, Math.round(SMALL_W / job.aspect))
         const small = this.place(w, h)
         const ctx = this.pages[small.page]!.getContext("2d")!
@@ -117,8 +121,8 @@ class Thumbnails {
             bitmap.close()
           } else ctx.drawImage(img, c.sx, c.sy, c.sw, c.sh, small.x, small.y, w, h)
         }
-        this.entries.set(job.key, { small })
-      }, () => this.entries.set(job.key, { failed: true })).finally(() => {
+        if (generation === this.generation) this.entries.set(job.key, { small })
+      }, () => { if (generation === this.generation) this.entries.set(job.key, { failed: true }) }).finally(() => {
         this.queued.delete(job.key)
         this.active--
         this.onReady()
@@ -169,6 +173,7 @@ class Thumbnails {
     let stale = 0
     for (const id of this.entries.keys()) if (!srcs.has(id.slice(0, id.lastIndexOf("|")))) stale++
     if (stale <= Math.max(PRUNE_AT, srcs.size)) return
+    this.generation++
     this.pages = []
     this.shelves = []
     this.bottom = 0
@@ -451,9 +456,11 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     if (Math.abs(st.floor.zoom - f.zoom) > f.zoom * 0.002) st.setFloor(f.zoom)
     st.floor = f
     if (st.flight && (now > st.flight.until || (Math.abs(k / st.flight.zoom - 1) < 0.002 && Math.hypot(view.x - st.flight.x, view.y - st.flight.y) * k < 1))) st.flight = null
-    // Zooming out onto the floor is asking for the whole library: once the zoom rests there, the camera centres it.
+    // Zooming out onto the floor is asking for the whole library: once the zoom rests there, the camera centres it. A
+    // view the camera was sent to (Back restoring a panned overview, F, recenter) stays where it was sent.
     const atFloor = k <= f.zoom * 1.002
-    if (atFloor && st.atFloor === false && st.disc < 0 && !st.flight) {
+    if (framed) clearTimeout(st.settle)
+    else if (atFloor && st.atFloor === false && st.disc < 0 && !st.flight) {
       clearTimeout(st.settle)
       st.settle = window.setTimeout(() => {
         const now = state.current, v = cam.getView()
