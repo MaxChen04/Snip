@@ -27,8 +27,9 @@ type SitePin = {
   domain: string
   icon: string | null
   count: number
-  /** A tile of its main cluster: the label frames that tile's disc. */
+  /** A tile of its main cluster, and all of them: the label frames the disc that holds most of them. */
   tile: string
+  keys: string[]
   anchorX: number
   width: number
   area: WorldRect
@@ -49,7 +50,7 @@ export function gallerySitePins(tiles: readonly Placement[], items: readonly Can
     const main = clustersOf(tiles).reduce((a, b) => (b.length > a.length ? b : a))
     const top = main.reduce((a, b) => b.y < a.y ? b : a)
     const area = boundsOf(main)!
-    pins.push({ key, name, domain, icon, count: main.length, tile: top.key, anchorX: top.x + top.w / 2, width: Math.min(164, Math.max(64, 44 + name.length * 7)), area })
+    pins.push({ key, name, domain, icon, count: main.length, tile: top.key, keys: main.map((t) => t.key), anchorX: top.x + top.w / 2, width: Math.min(164, Math.max(64, 44 + name.length * 7)), area })
   }
   return pins.sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
 }

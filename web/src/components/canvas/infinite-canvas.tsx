@@ -98,8 +98,11 @@ export function InfiniteCanvas({
   tiled?: boolean
   /** The farthest zoom out (MIN_ZOOM unless the home gallery fits a larger library). */
   minZoom?: number
-  /** Called in every frame the canvas draws, after the world moved, and on requestFrame. */
-  onFrame?: (view: CanvasView) => void
+  /**
+   * Called in every frame the canvas draws, after the world moved, and on requestFrame. `framed` is true while the
+   * camera is going to a view it was given (setView, recenter, F), rather than zooming around a point or following input.
+   */
+  onFrame?: (view: CanvasView, framed: boolean) => void
   /** Drawn under the world, in screen space (the home gallery's far view). */
   underlay?: ReactNode
   gallery?: GalleryGestures
@@ -151,6 +154,7 @@ export function InfiniteCanvas({
     const vel = { x: 0, y: 0, z: 0 }
     // The running spring's target (and its anchor, for a zoom around a point), so shift() can move it.
     let reported: CanvasView | null = null
+    let framed = false
     let flight: { goal: { x: number; y: number }; held?: { wx: number; wy: number } } | null = null
 
     const getView = (): CanvasView => {
@@ -204,7 +208,7 @@ export function InfiniteCanvas({
       // A frame drawn only for onFrame (the far view's springs) leaves the view as it was: no view change to report.
       if (!reported || reported.x !== now.x || reported.y !== now.y || reported.zoom !== now.zoom || reported.width !== now.width || reported.height !== now.height) onViewRef.current?.(now)
       reported = now
-      onFrameRef.current?.(now)
+      onFrameRef.current?.(now, framed)
       galleryInput.current?.refresh()
     }
     const schedule = () => {
@@ -226,6 +230,7 @@ export function InfiniteCanvas({
 
     /** New input takes the view where it is: any spring or glide stops, and its velocity with it. */
     const stop = () => {
+      framed = false
       targetK = null
       flight = null
       cancelAnimationFrame(anim)
@@ -295,6 +300,7 @@ export function InfiniteCanvas({
     /** Move to a centre world point and zoom, at once or on the spring. */
     const go = (cx: number, cy: number, k: number, animate = false, spring?: Spring) => {
       stop()
+      framed = true
       k = clampZoom(k)
       const p = limit(cx, cy, k)
       if (animate && !reducedMotion()) return springTo(p.x, p.y, k, undefined, spring)
@@ -308,6 +314,7 @@ export function InfiniteCanvas({
       const v = view.current
       const p = around ? local(around) : { x: v.w / 2, y: v.h / 2 }
       const next = clampZoom(k)
+      framed = false
       // A zoom that retargets the running spring keeps its velocity, so clicks in a row compound smoothly.
       if (opts?.animate && !reducedMotion()) return springTo(0, 0, next, p)
       stop()

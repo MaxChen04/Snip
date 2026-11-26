@@ -16,7 +16,7 @@ import { boundsOf, useGalleryEditing } from "@/components/canvas/gallery-editing
 import { tilePosition, useGalleryPositions } from "@/components/canvas/gallery-positions"
 import { useGalleryReflow } from "@/components/canvas/gallery-reflow"
 import { frameGallery, GallerySiteLabels, gallerySitePins, placeSiteLabels, SITE_LABEL_ZOOM } from "@/components/canvas/gallery-site-labels"
-import { FAR, isFar, tileToward } from "@/components/canvas/far-view"
+import { FAR, isFar, tileToward, type Disc } from "@/components/canvas/far-view"
 import { DISC_HIT, useFarView } from "@/components/canvas/far-layer"
 import { InfiniteCanvas, type CanvasView, type InfiniteCanvasHandle, type WorldRect } from "@/components/canvas/infinite-canvas"
 import type { GalleryTool } from "@/components/canvas/gallery-gestures"
@@ -658,8 +658,21 @@ export function CanvasHome({ login }: { login: string }) {
         const from = keys?.indexOf(focused) ?? -1
         if (g && keys && from >= 0) {
           const to = tileToward(g, from, e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0, e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0)
-          const el = to >= 0 ? fieldEl?.querySelector<HTMLElement>(`[data-gallery-tile="${CSS.escape(keys[to]!)}"]`) : null
-          el?.focus({ preventScroll: true })
+          const find = (key: string) => fieldEl?.querySelector<HTMLElement>(`[data-gallery-tile="${CSS.escape(key)}"]`)
+          const target = to >= 0 ? keys[to]! : null
+          const el = target ? find(target) : null
+          if (el) el.focus({ preventScroll: true })
+          else if (target && canvas.current) {
+            // Not mounted (out of view): the camera goes to it at once, and it takes the focus once it mounts.
+            canvas.current.setView({ x: g.x[to]!, y: g.y[to]!, zoom: canvas.current.getView().zoom })
+            let tries = 0
+            const later = () => {
+              const mounted = find(target)
+              if (mounted) mounted.focus({ preventScroll: true })
+              else if (++tries < 20) requestAnimationFrame(later)
+            }
+            requestAnimationFrame(later)
+          }
           e.preventDefault()
           e.stopPropagation()
           return
@@ -667,7 +680,7 @@ export function CanvasHome({ login }: { login: string }) {
       }
       const key = e.key.toLowerCase()
       // Not while tiles are carried: the lens owning clicks would end the drag.
-      if (key === "l" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && view === "canvas" && feedFilter && !reducedMotion && !edit.moving.length) {
+      if (key === "l" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && farEnabled && feedFilter && !reducedMotion && !edit.moving.length) {
         setLensPref(!lensPref)
         e.preventDefault()
         return
@@ -685,7 +698,7 @@ export function CanvasHome({ login }: { login: string }) {
     }
     window.addEventListener("keydown", onKey, true)
     return () => window.removeEventListener("keydown", onKey, true)
-  }, [site, picking, doneSelecting, view, feedFilter, free, edit, open, storage, lensPref, setLensPref, reducedMotion, disc, leaveDisc, far, fieldEl])
+  }, [site, picking, doneSelecting, view, feedFilter, free, edit, open, storage, lensPref, setLensPref, reducedMotion, disc, leaveDisc, far, fieldEl, farEnabled])
 
   const list = items ?? []
   // Each feed stops at CAP items. Say so, or a big library looks like it lost its older saves.
@@ -788,17 +801,24 @@ export function CanvasHome({ login }: { login: string }) {
   const siteLabels = useMemo(() => sitePins.length && !moving.length
     ? placeSiteLabels(sitePins, plazaBounds ? [...labelTiles, plazaBounds] : labelTiles, labelView.zoom, labelView.height)
     : [], [sitePins, labelTiles, labelView, plazaBounds, moving.length])
+  // A label frames the disc that holds most of its saves: on the lattice a stray save can sit beside its site's disc.
   const frameSite = useCallback((tile: string, animate: boolean) => {
     const fv = farRef.current
-    const d = fv?.discOf(tile)
-    if (!d || !fv) return
+    if (!fv) return
+    const held = new Map<Disc, number>()
+    for (const key of sitePins.find((p) => p.tile === tile)?.keys ?? [tile]) {
+      const of = fv.discOf(key)
+      if (of) held.set(of, (held.get(of) ?? 0) + 1)
+    }
+    const d = [...held].reduce<[Disc, number] | null>((a, b) => (!a || b[1] > a[1] ? b : a), null)?.[0]
+    if (!d) return
     if (farEnabled) {
       setDisc(d.key)
       return fv.enter(d, animate)
     }
     const area = boundsOf(d.tiles.map((i) => galleryTiles[i]!))
     if (area && canvas.current) frameGallery(canvas.current, area, animate)
-  }, [farEnabled, galleryTiles])
+  }, [farEnabled, galleryTiles, sitePins])
   // Enter on a focused save (and a keyboard click) follows the click rule of the far view.
   const fieldOpen = useCallback((item: CanvasItem) => (farEnabled && !picking && (far || disc) ? inspectTile(keyOf(item), false) : tileOpen(item)), [farEnabled, picking, far, disc, inspectTile, tileOpen])
   const keyboardSelect = useCallback((key: string, toggle: boolean) => {
@@ -940,7 +960,7 @@ export function CanvasHome({ login }: { login: string }) {
       )}
       {chrome && (
         <>
-          {view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} min={farView.floor} tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={{ on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) }} />}
+          {view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} min={farView.floor} tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />}
           {view === "canvas" && caption && (
             <p className={cn("absolute left-6 z-50 flex h-10 max-w-[calc(50vw-320px)] items-center rounded-full bg-control px-4 text-2xs text-ink-11 shadow-button max-lg:hidden", site ? "bottom-[72px]" : "bottom-6")}>{caption}</p>
           )}

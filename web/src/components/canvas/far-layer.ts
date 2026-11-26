@@ -19,13 +19,15 @@ const ATLAS = 2048
 const LOADING = 12
 const LARGE_KEEP = 48
 const FRESH_PER_FRAME = 3
+/** Small copies of saves no longer loaded that are kept before the atlas starts over. */
+const PRUNE_AT = 256
 /** A save draws its full image once it is drawn this many times wider than its small copy. */
 const LARGE_AT = 2
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
 type Small = { page: number; x: number; y: number; w: number; h: number }
 type Entry = { small?: Small; failed?: boolean; loading?: boolean }
-type Large = { img: HTMLImageElement; ready: boolean; shown: boolean }
+type Large = { img: HTMLImageElement; ready: boolean; failed: boolean; shown: boolean; used: number }
 
 /**
  * The thumbnails the far view draws. Each save's stored thumbnail (the file its DOM tile shows) is loaded once, cropped
@@ -126,28 +128,52 @@ class Thumbnails {
   }
   /** Full images drawn for the first time this frame: each is a texture upload, so a few per frame at most. */
   fresh = 0
-  /** The full image, once it has loaded and its turn to be uploaded has come (null until then; asking starts the load). */
-  full(src: string): HTMLImageElement | null {
+  /** The draw this is: a full image asked for in this draw is never evicted to make room for another. */
+  frame = 0
+  /**
+   * The full image, once it has loaded and its turn to be uploaded has come; null while it is on its way (asking starts
+   * the load), false when it will not come (it failed, or this draw already holds as many full images as are kept).
+   */
+  full(src: string): HTMLImageElement | null | false {
     const hit = this.large.get(src)
     if (hit) {
       this.large.delete(src)
       this.large.set(src, hit)
+      hit.used = this.frame
+      if (hit.failed) return false
       if (!hit.ready || (!hit.shown && this.fresh >= FRESH_PER_FRAME)) return null
       if (!hit.shown) this.fresh++
       hit.shown = true
       return hit.img
     }
+    if (this.large.size >= LARGE_KEEP) {
+      const [oldest, entry] = this.large.entries().next().value!
+      if (entry.used === this.frame) return false
+      this.large.delete(oldest)
+    }
     const img = new Image()
     img.decoding = "async"
-    const entry = { img, ready: false, shown: false }
+    const entry: Large = { img, ready: false, failed: false, shown: false, used: this.frame }
     img.src = src
     img.decode().then(() => {
       entry.ready = true
       this.onReady()
-    }, () => {})
+    }, () => {
+      entry.failed = true
+    })
     this.large.set(src, entry)
-    while (this.large.size > LARGE_KEEP) this.large.delete(this.large.keys().next().value!)
     return null
+  }
+  /** Lets go of the small copies once most of them belong to saves no longer loaded (other filters, recaptures). */
+  prune(srcs: ReadonlySet<string>) {
+    let stale = 0
+    for (const id of this.entries.keys()) if (!srcs.has(id.slice(0, id.lastIndexOf("|")))) stale++
+    if (stale <= Math.max(PRUNE_AT, srcs.size)) return
+    this.pages = []
+    this.shelves = []
+    this.bottom = 0
+    this.entries.clear()
+    this.large.clear()
   }
 }
 
@@ -225,6 +251,9 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     setFloor,
     enabled,
     thumbs: null as Thumbnails | null,
+    /** Whether the zoom was on the floor last frame (null before the first frame). */
+    atFloor: null as boolean | null,
+    settle: 0,
   })
   const s = state.current
   s.thumbs ??= new Thumbnails(() => canvas.current?.requestFrame())
@@ -246,6 +275,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     s.morph = -1
     s.geometry = geometryAt(far, s.view ? morphAt(s.view.zoom) : 0)
   }
+  if (s.images !== images) s.thumbs.prune(new Set(images.flatMap((image) => (image ? [image.src] : []))))
   s.images = images
   s.index = index
   s.discIndex = discIndex
@@ -308,6 +338,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     const band = k >= HANDOVER_ZOOM
     let pending = false
     thumbs.fresh = 0
+    thumbs.frame++
     const rect = (i: number) => {
       const o = i * STRIDE, sc = sp[o + 4]!
       const w = g.w[i]! * sc * k, h = g.h[i]! * sc * k
@@ -336,9 +367,9 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       const image = st.images[i]
       const entry = image ? thumbs.get(image, aspect) : undefined
       if (image && !entry) thumbs.request(st.keys[i]!, image, aspect)
-      const large = !!image && image.fit !== "contain" && w * dpr > SMALL_W * LARGE_AT
+      const large = !band && !!image && image.fit !== "contain" && w * dpr > SMALL_W * LARGE_AT
       const full = large ? thumbs.full(image.src) : null
-      if (large && !full) pending = true
+      if (large && full === null) pending = true
       if (full) {
         const crop = Thumbnails.crop(full, aspect, image!.fit)
         c.drawImage(full, crop.sx + fx * crop.sw, crop.sy, fw * crop.sw, fh * crop.sh, x, y, w, h)
@@ -393,7 +424,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
   }, [])
 
   /** One frame: the morph, the anchor, the lens and dim springs, the drawing, and the DOM tiles' dim at reading size. */
-  const frame = useCallback((view: CanvasView) => {
+  const frame = useCallback((view: CanvasView, framed: boolean) => {
     const st = state.current
     const cam = canvas.current
     st.view = view
@@ -420,13 +451,26 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     if (Math.abs(st.floor.zoom - f.zoom) > f.zoom * 0.002) st.setFloor(f.zoom)
     st.floor = f
     if (st.flight && (now > st.flight.until || (Math.abs(k / st.flight.zoom - 1) < 0.002 && Math.hypot(view.x - st.flight.x, view.y - st.flight.y) * k < 1))) st.flight = null
+    // Zooming out onto the floor is asking for the whole library: once the zoom rests there, the camera centres it.
+    const atFloor = k <= f.zoom * 1.002
+    if (atFloor && st.atFloor === false && st.disc < 0 && !st.flight) {
+      clearTimeout(st.settle)
+      st.settle = window.setTimeout(() => {
+        const now = state.current, v = cam.getView()
+        if (v.zoom > now.floor.zoom * 1.002 || now.disc >= 0 || now.flight) return
+        const animate = !matchMedia("(prefers-reduced-motion: reduce)").matches
+        now.flight = animate ? { ...now.floor.centre, zoom: now.floor.zoom, until: performance.now() + 1400 } : null
+        cam.setView({ ...now.floor.centre, zoom: now.floor.zoom }, { animate, spring: CAMERA_SPRING })
+      }, 200)
+    }
+    st.atFloor = atFloor
     // The morph: zooming eases the even thumbnails into the saved layout. The save under the pointer (or the focused
     // one) stays where it is on the screen, so the reflow happens around what the user is looking at.
     const m = morphAt(k)
     if (m !== st.morph) {
       const prev = st.morph
       let anchor = -1
-      if (prev >= 0 && !st.flight) {
+      if (prev >= 0 && !st.flight && !framed) {
         if (st.pointer) {
           const p = toWorld(st.pointer)
           anchor = pickTile(st.geometry, p, k, st.current, { pad: ghostPad(k), width: lerp(FAR.uniform, COLUMN, prev) })

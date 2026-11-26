@@ -50,6 +50,8 @@ async function overview(opts: { lens?: boolean; width?: number } = {}) {
   await until("at the overview's floor", async () => !(await out.isEnabled()))
   await page.emulateMedia({ reducedMotion: "no-preference" })
   await sleep(400)
+  // Arriving on the floor, the camera centres the library.
+  await settled(page)
   return t
 }
 
@@ -320,5 +322,25 @@ test("box-select in the far view takes the drawn saves it touches, and the selec
   await page.keyboard.press("l")
   await sleep(400)
   assert.equal(await pressed(), selected, "the selection survives the toggle")
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+test("zooming out onto the floor from anywhere ends with the whole library centred", async () => {
+  const t = await overview()
+  const { page } = t
+  const floor = await zoomOf(page)
+  const offset = () => worldOf(page).evaluate((el) => { const m = new DOMMatrix((el as HTMLElement).style.transform); return { x: m.e, y: m.f } })
+  const home = await offset()
+  await canvasOf(page).focus()
+  for (let i = 0; i < 3; i++) await page.keyboard.press("=")
+  for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowLeft")
+  for (let i = 0; i < 3; i++) await page.keyboard.press("Shift+ArrowUp")
+  assert.notDeepEqual(await offset(), home, "the view moved off the overview")
+  while (await page.getByRole("button", { name: "Zoom out" }).isEnabled()) await page.keyboard.press("-")
+  await until("back on the floor", async () => Math.abs((await zoomOf(page)) / floor - 1) < 0.01)
+  await until("the camera centres the library", async () => {
+    const now = await offset()
+    return Math.abs(now.x - home.x) < 2 && Math.abs(now.y - home.y) < 2
+  })
   assert.deepEqual(t.consoleErrors, [])
 })
