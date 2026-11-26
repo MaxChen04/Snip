@@ -18,11 +18,14 @@ const SMALL_W = 128
 const ATLAS = 2048
 const LOADING = 12
 const LARGE_KEEP = 48
+const FRESH_PER_FRAME = 3
+/** A save draws its full image once it is drawn this many times wider than its small copy. */
+const LARGE_AT = 2
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
 type Small = { page: number; x: number; y: number; w: number; h: number }
 type Entry = { small?: Small; failed?: boolean; loading?: boolean }
-type Large = { img: HTMLImageElement; ready: boolean }
+type Large = { img: HTMLImageElement; ready: boolean; shown: boolean }
 
 /**
  * The thumbnails the far view draws. Each save's stored thumbnail (the file its DOM tile shows) is loaded once, cropped
@@ -121,17 +124,22 @@ class Thumbnails {
       })
     }
   }
-  /** The full image, once it has loaded (null until then; asking starts the load). */
+  /** Full images drawn for the first time this frame: each is a texture upload, so a few per frame at most. */
+  fresh = 0
+  /** The full image, once it has loaded and its turn to be uploaded has come (null until then; asking starts the load). */
   full(src: string): HTMLImageElement | null {
     const hit = this.large.get(src)
     if (hit) {
       this.large.delete(src)
       this.large.set(src, hit)
-      return hit.ready ? hit.img : null
+      if (!hit.ready || (!hit.shown && this.fresh >= FRESH_PER_FRAME)) return null
+      if (!hit.shown) this.fresh++
+      hit.shown = true
+      return hit.img
     }
     const img = new Image()
     img.decoding = "async"
-    const entry = { img, ready: false }
+    const entry = { img, ready: false, shown: false }
     img.src = src
     img.decode().then(() => {
       entry.ready = true
@@ -298,6 +306,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     const sp = st.springs
     const band = k >= HANDOVER_ZOOM
     let pending = false
+    thumbs.fresh = 0
     const rect = (i: number) => {
       const o = i * STRIDE, sc = sp[o + 4]!
       const w = g.w[i]! * sc * k, h = g.h[i]! * sc * k
@@ -326,8 +335,9 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       const image = st.images[i]
       const entry = image ? thumbs.get(image, aspect) : undefined
       if (image && !entry) thumbs.request(st.keys[i]!, image, aspect)
-      const full = image && image.fit !== "contain" && w * dpr > SMALL_W * 1.25 ? thumbs.full(image.src) : null
-      if (image && w * dpr > SMALL_W * 1.25 && !full) pending = true
+      const large = !!image && image.fit !== "contain" && w * dpr > SMALL_W * LARGE_AT
+      const full = large ? thumbs.full(image.src) : null
+      if (large && !full) pending = true
       if (full) {
         const crop = Thumbnails.crop(full, aspect, image!.fit)
         c.drawImage(full, crop.sx + fx * crop.sw, crop.sy, fw * crop.sw, fh * crop.sh, x, y, w, h)
