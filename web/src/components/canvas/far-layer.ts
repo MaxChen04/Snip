@@ -220,7 +220,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     flight: null as { x: number; y: number; zoom: number; until: number } | null,
     cleared: true,
     attrs: "",
-    colors: null as null | { key: string; tile: string; ring: string; hover: string; focus: string },
+    colors: null as null | { key: string; tile: string; edge: string; ring: string; hover: string; focus: string },
     onLeave,
     setFloor,
     enabled,
@@ -275,7 +275,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     const key = document.documentElement.className
     if (st.colors?.key === key) return st.colors
     const cs = getComputedStyle(document.documentElement)
-    st.colors = { key, tile: cs.getPropertyValue("--ink-3").trim() || "#eee", ring: cs.getPropertyValue("--ink-12").trim() || "#111", hover: cs.getPropertyValue("--ink-9").trim() || "#888", focus: cs.getPropertyValue("--focus-ring").trim() || "#888" }
+    st.colors = { key, tile: cs.getPropertyValue("--ink-3").trim() || "#eee", edge: cs.getPropertyValue("--ink-5").trim() || "#ddd", ring: cs.getPropertyValue("--ink-12").trim() || "#111", hover: cs.getPropertyValue("--ink-9").trim() || "#888", focus: cs.getPropertyValue("--focus-ring").trim() || "#888" }
     return st.colors
   }
 
@@ -349,8 +349,14 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         c.fillStyle = colors.tile
         c.fillRect(x, y, w, h)
       }
-      if (round) c.restore()
+      if (round) {
+        c.lineWidth = 2
+        c.stroke()
+        c.restore()
+      } else if (w > 6) c.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
     }
+    c.strokeStyle = colors.edge
+    c.lineWidth = 1
     const big: number[] = []
     for (let i = 0; i < st.keys.length; i++) {
       if (sp[i * STRIDE + 4]! > 1.001) big.push(i)
