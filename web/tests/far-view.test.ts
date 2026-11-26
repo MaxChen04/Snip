@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { BAND_ZOOM, discRadius, discZoom, FAR, farLayout, floorZoom, geometryAt, HANDOVER_ZOOM, lensGate, morphAt, tilePx, tileToward } from "../src/components/canvas/far-view.ts"
-import { layoutHome, PLAZA, type HomeItem, type Placement } from "../src/components/canvas/home-layout.ts"
+import { BAND_ZOOM, discZoom, FAR, farLayout, floorZoom, HANDOVER_ZOOM, lensGate, SHARP_SIZES, SMALL_W, sourceFor, tileToward } from "../src/components/canvas/far-view.ts"
+import { COLUMN, layoutHome, PLAZA, type HomeItem, type Placement } from "../src/components/canvas/home-layout.ts"
 
 // A library like the fixtures: one big site, a long tail of small ones, a few uploads.
 function library(size: number): HomeItem[] {
@@ -17,73 +17,75 @@ function library(size: number): HomeItem[] {
 }
 const siteOf = (items: HomeItem[]) => (t: Placement) => items[t.index]!.site ?? "uploads"
 const plaza = { x: -PLAZA.w / 2, y: -PLAZA.h / 2, w: PLAZA.w, h: PLAZA.h }
-const square = (f: ReturnType<typeof farLayout>, i: number) => ({ x: f.ux[i]! - FAR.uniform / 2, y: f.uy[i]! - FAR.uniform / 2, w: FAR.uniform, h: FAR.uniform })
+const drawn = (f: ReturnType<typeof farLayout>, i: number) => ({ x: f.geometry.x[i]! - f.geometry.w[i]! / 2, y: f.geometry.y[i]! - f.geometry.h[i]! / 2, w: f.geometry.w[i]!, h: f.geometry.h[i]! })
 const overlaps = (a: { x: number; y: number; w: number; h: number }, b: typeof a) => a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y
 
 for (const size of [40, 400, 1200]) {
-  test(`${size} saves: every save has an even thumbnail of its own, clear of the plaza, in its site's disc`, () => {
+  test(`${size} saves: every save is drawn whole at its saved place and size, in its site's disc, clear of the plaza`, () => {
     const items = library(size)
     const { tiles } = layoutHome(items, PLAZA)
-    const f = farLayout(tiles, siteOf(items), plaza)
-    assert.equal(f.ux.length, tiles.length)
+    const f = farLayout(tiles, siteOf(items))
+    assert.equal(f.geometry.x.length, tiles.length)
     for (let i = 0; i < tiles.length; i++) {
-      const a = square(f, i)
-      assert.ok(!overlaps(a, plaza), `${tiles[i]!.key} is clear of the plaza`)
+      const t = tiles[i]!, a = drawn(f, i)
+      // The rect the DOM tile has at reading size: nothing reflows at the handover, and no save is cropped to a square.
+      for (const [got, saved] of [[a.x, t.x], [a.y, t.y], [a.w, t.w], [a.h, t.h]]) assert.ok(Math.abs(got - saved) < 1e-9, `${t.key} is drawn at its saved rect`)
+      assert.ok(Math.abs(a.w / a.h - items[i]!.aspect) < 1e-9, `${t.key} keeps its real shape`)
+      assert.ok(!overlaps(a, plaza), `${t.key} is clear of the plaza`)
       const d = f.discs[f.disc[i]!]!
-      assert.ok(Math.hypot(f.ux[i]! - d.cx, f.uy[i]! - d.cy) + FAR.uniform / 2 <= d.uniformR + 1e-6)
+      for (const [x, y] of [[a.x, a.y], [a.x + a.w, a.y], [a.x, a.y + a.h], [a.x + a.w, a.y + a.h]] as const) assert.ok(Math.hypot(x - d.cx, y - d.cy) <= d.r + 1e-6)
     }
-    // No two even thumbnails overlap, in one disc or across neighbouring discs.
-    for (let i = 0; i < tiles.length; i++) for (let j = i + 1; j < tiles.length; j++) assert.ok(!overlaps(square(f, i), square(f, j)), `${tiles[i]!.key} and ${tiles[j]!.key} do not overlap`)
-    // The same library gives the same picture on every load.
-    const again = farLayout(tiles, siteOf(items), plaza)
-    assert.deepEqual([...again.ux], [...f.ux])
+    for (let i = 0; i < tiles.length; i++) for (let j = i + 1; j < tiles.length; j++) assert.ok(!overlaps(drawn(f, i), drawn(f, j)), `${tiles[i]!.key} and ${tiles[j]!.key} do not overlap`)
   })
 }
 
-test("the morph runs from the even layout to the saved one, and is done at the handover", () => {
-  const items = library(40)
-  const { tiles } = layoutHome(items, PLAZA)
-  const f = farLayout(tiles, siteOf(items), plaza)
-  assert.equal(morphAt(0.1), 0)
-  assert.equal(morphAt(HANDOVER_ZOOM), 1)
-  const even = geometryAt(f, 0), saved = geometryAt(f, 1)
-  for (let i = 0; i < tiles.length; i++) {
-    const t = tiles[i]!
-    assert.equal(even.w[i], FAR.uniform)
-    assert.deepEqual([saved.x[i], saved.y[i], saved.w[i], saved.h[i]], [t.x + t.w / 2, t.y + t.h / 2, t.w, t.h])
-  }
+test("the lens follows the on-screen tile size: full while tiles are small, gone at the handover", () => {
+  assert.equal(lensGate(0.2), 1)
+  assert.ok(COLUMN * 0.2 < FAR.fullPx)
+  assert.equal(lensGate(HANDOVER_ZOOM), 0)
+  assert.ok(COLUMN * HANDOVER_ZOOM >= FAR.readPx)
+  assert.ok(lensGate(0.6) > 0 && lensGate(0.6) < 1)
   assert.ok(BAND_ZOOM > HANDOVER_ZOOM)
 })
 
-test("the lens follows the on-screen tile size: full under 48 px, gone at reading size", () => {
-  assert.equal(lensGate(0.2), 1)
-  assert.ok(tilePx(0.2) < FAR.fullPx)
-  assert.equal(lensGate(HANDOVER_ZOOM), 0)
-  assert.ok(tilePx(HANDOVER_ZOOM) >= FAR.readPx)
-  assert.ok(lensGate(0.4) > 0 && lensGate(0.4) < 1)
-})
-
-test("the overview fits the whole library, and is never closer than 25%", () => {
-  for (const [size, most] of [[40, 0.25], [400, 0.16], [1200, 0.1]] as const) {
+test("the overview fits the library when its tiles stay legible, and is panned past that", () => {
+  const legible = FAR.overviewPx / COLUMN
+  const floors: number[] = []
+  for (const size of [40, 400, 1200]) {
     const items = library(size)
     const { tiles } = layoutHome(items, PLAZA)
-    const f = farLayout(tiles, siteOf(items), plaza)
+    const f = farLayout(tiles, siteOf(items))
     const { zoom, centre } = floorZoom(f.discs, plaza, 1440, 900)
-    assert.ok(zoom <= most, `${size} saves: ${(zoom * 100).toFixed(1)}%`)
+    floors.push(zoom)
+    assert.ok(zoom >= legible - 1e-9 && zoom <= 0.25, `${size} saves: ${(zoom * 100).toFixed(1)}%`)
+    if (zoom <= legible + 1e-9) continue
     for (const d of f.discs) {
-      assert.ok(Math.abs(d.cx - centre.x) + d.uniformR <= (1440 * 0.5) / zoom + 1e-6)
-      assert.ok(Math.abs(d.cy - centre.y) + d.uniformR <= (900 * 0.5) / zoom + 1e-6)
+      assert.ok(Math.abs(d.cx - centre.x) + d.r <= (1440 * 0.5) / zoom + 1e-6)
+      assert.ok(Math.abs(d.cy - centre.y) + d.r <= (900 * 0.5) / zoom + 1e-6)
     }
+  }
+  assert.equal(floors.at(-1), legible, "1,200 saves do not fit at a legible size: the overview stops there")
+})
+
+test("a framed disc fills 84% of the screen's shorter side, or shows a big site's saves at a recognisable size", () => {
+  const items = library(400)
+  const { tiles } = layoutHome(items, PLAZA)
+  const f = farLayout(tiles, siteOf(items))
+  const big = f.discs.reduce((a, b) => (b.tiles.length > a.tiles.length ? b : a))
+  assert.equal(discZoom(big, 1440, 900, 0.05, 2), FAR.insidePx / COLUMN)
+  for (const d of f.discs) {
+    const k = discZoom(d, 1440, 900, 0.05, 2)
+    assert.ok(COLUMN * k >= FAR.insidePx - 1e-9 && COLUMN * k <= FAR.insideMaxPx + 1e-9)
+    if (COLUMN * k > FAR.insidePx + 1e-6 && COLUMN * k < FAR.insideMaxPx - 1e-6) assert.ok(Math.abs(2 * d.r * k - 900 * FAR.fill) < 1)
   }
 })
 
-test("a framed disc fills 84% of the screen's shorter side", () => {
-  const items = library(400)
-  const { tiles } = layoutHome(items, PLAZA)
-  const f = farLayout(tiles, siteOf(items), plaza)
-  const d = f.discs.reduce((a, b) => (b.tiles.length > a.tiles.length ? b : a))
-  const k = discZoom(d, 1440, 900, 0.05, 2)
-  assert.ok(Math.abs(2 * discRadius(d, morphAt(k)) * k - 900 * FAR.fill) < 2)
+test("a save is drawn from a copy at least as wide as it is on the screen in device px", () => {
+  assert.equal(sourceFor(SMALL_W), 0, "the atlas copy covers a small tile")
+  for (let px = SMALL_W + 1; px <= SHARP_SIZES.at(-1)!; px += 7) assert.ok(sourceFor(px) >= px, `${px} device px`)
+  assert.equal(sourceFor(129), SHARP_SIZES[0])
+  assert.equal(sourceFor(480), 512)
+  assert.equal(sourceFor(4000), SHARP_SIZES.at(-1))
 })
 
 test("a stray cluster of a site is a disc of its own", () => {
@@ -96,12 +98,6 @@ test("a stray cluster of a site is a disc of its own", () => {
   assert.equal(f.discs[0]!.key, "domain:a.com")
   assert.equal(f.discs[0]!.tiles.length, 6)
   assert.equal(f.discs[1]!.key, "domain:a.com~stray")
-})
-
-test("discs whose saves interleave (moved by hand) still draw without overlapping", () => {
-  const tiles: Placement[] = Array.from({ length: 30 }, (_, i) => ({ key: `t${i}`, index: i, x: (i % 6) * 256, y: Math.floor(i / 6) * 200, w: 240, h: 150 }))
-  const f = farLayout(tiles, (t) => (t.index % 2 ? "domain:a.com" : "domain:b.com"))
-  for (let i = 0; i < tiles.length; i++) for (let j = i + 1; j < tiles.length; j++) assert.ok(!overlaps(square(f, i), square(f, j)), `${i} and ${j}`)
 })
 
 test("arrow keys move to the nearest save that way", () => {
