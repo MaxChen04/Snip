@@ -7,7 +7,7 @@ import { fileUrl } from "@/lib/api"
 import { enterSite, siteHref } from "@/lib/scope"
 import { cn } from "@/lib/utils"
 import { isVideoKey, type RefSummary, type SectionItem } from "../../../shared/types"
-import type { CanvasItem } from "@/components/canvas/types"
+import { CUT_FADE_FROM, isCutPage, type CanvasItem } from "@/components/canvas/types"
 
 /** The website an item belongs to. Uploaded images have none. */
 export function siteOf(item: CanvasItem): string | null {
@@ -123,14 +123,16 @@ const sectionSrc = (s: SectionItem, home?: boolean) => (home && s.thumbKey) || s
  * The image a home tile shows and how it fits, for the far view, which draws the same file on a canvas (see far-layer.ts):
  * "top" is object-cover object-top, "center" object-cover, "contain" a small hover recording letterboxed in its tile.
  */
-export function homeImage(item: CanvasItem): { src: string; fit: "top" | "center" | "contain" } | null {
+export function homeImage(item: CanvasItem): { src: string; fit: "top" | "center" | "contain"; fade?: boolean } | null {
   const image = (key: string | null | undefined, fit: "top" | "center" | "contain") => {
     const src = key ? fileUrl(key) : undefined
     return src ? { src, fit } : null
   }
   switch (item.kind) {
-    case "page":
-      return image(item.page.desktopThumbKey ?? item.page.mobileThumbKey, "top")
+    case "page": {
+      const shown = image(item.page.desktopThumbKey ?? item.page.mobileThumbKey, "top")
+      return shown && isCutPage(item) ? { ...shown, fade: true } : shown
+    }
     case "section":
       return image(sectionSrc(item.section, true), "top")
     case "animation": {
@@ -293,6 +295,8 @@ const SelectBadge = ({ on }: { on: boolean }) => (
 // tile is a few dozen px wide, so its three blurred shadows, hover wash and transitions are paid for and unseen. Only
 // `scale` (the press) transitions: with box-shadow in the list, zooming back in past FAR_ZOOM started a 150 ms shadow
 // transition on each of the 320 or so mounted tiles, and style recalculation took 154 ms in that frame, against 14 ms.
+const CUT_FADE = `linear-gradient(to bottom, #000 ${CUT_FADE_FROM * 100}%, transparent)`
+
 const HOME_FACE =
   "absolute cursor-pointer overflow-hidden rounded-md bg-ink-3 text-left shadow-card select-none transition-[scale] duration-150 ease-out active:scale-[0.99] motion-reduce:active:scale-100 " +
   "after:pointer-events-none after:absolute after:inset-0 after:bg-black/0 after:transition-colors after:duration-150 after:ease-out hover:after:bg-black/[0.03] " +
@@ -353,7 +357,7 @@ export const HomeTile = memo(function HomeTile({
   const shared = {
     "aria-label": name,
     "aria-description": warning || undefined,
-    style: { left: x, top: y, width: w, height: h, cursor: galleryKey ? "inherit" : undefined },
+    style: { left: x, top: y, width: w, height: h, cursor: galleryKey ? "inherit" : undefined, maskImage: isCutPage(item) ? CUT_FADE : undefined },
     className: cn(
       HOME_FACE,
       galleryKey && "group active:scale-100",

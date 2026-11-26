@@ -6,18 +6,15 @@ export type Point = { x: number; y: number }
 /** Tiles as the far view draws them at rest: centres and sizes in world px, by tile index. */
 export type Geometry = { x: Float64Array; y: Float64Array; w: Float64Array; h: Float64Array }
 
-/** Magnification at the lens's centre inside a disc, and in the overview, where it is a light preview. */
-export const LENS_MAGNIFY = 5.5
 /**
- * The centre save's longer side on screen, in px: inside a framed disc it grows to its reading size (a page's headline
- * reads), and the overview's preview to about two thirds of that. It is never grown under LENS_MIN: the lens always
- * grows the save it is on.
+ * How big the lens makes the save under it, in one place to tune: its width on screen inside a framed disc and in the
+ * overview's preview, and the share of the canvas's shorter side it never exceeds in either dimension (a page two screens
+ * tall reaches that bound at its own aspect instead of narrowing). It may grow past its 100% size: it is drawn from the
+ * full capture.
  */
-export const LENS_CENTRE_PX = 240
-export const LENS_PREVIEW_PX = 168
-/** However small the size budget, the lens grows the save it is on at least this much (within its 100% size and the screen). */
+export const LENS_SIZE = { disc: 400, overview: 280, bound: 0.45 } as const
+/** However small the room, the lens grows the save it is on at least this much (within the screen). */
 export const LENS_MIN = 1.3
-export const LENS_PREVIEW = 3
 /** Radius of influence in tile pitches, inside a disc and in the overview. */
 export const LENS_RADIUS = 3
 export const LENS_PREVIEW_RADIUS = 2
@@ -27,8 +24,8 @@ const PROXY_PX = 28
 export const PROXY_KEEP = 1.25
 /** Other discs' opacity while one is framed. */
 export const LENS_DIM = 0.12
-/** The lens's motion: no bounce, so 5.5x tiles never wobble. */
-export const LENS_SPRING = { bounce: 0, duration: 320 }
+/** The lens's motion: no bounce, so a save grown several times never wobbles, and a little longer than a third of a second for the travel. */
+export const LENS_SPRING = { bounce: 0, duration: 380 }
 
 /**
  * The save the pointer means, as a tile index or -1. Each tile has a ghost box at its resting place, grown by pad so the
@@ -86,24 +83,28 @@ export type LensInput = {
   target: number
   /** 0 to 1: the toggle's and the zoom's share of the lens. */
   strength: number
-  magnify: number
+  /** The width the centre save grows to on screen, in px (LENS_SIZE.disc or LENS_SIZE.overview). */
+  centre: number
+  /**
+   * In a framed disc: how far the disc's rim is from the save (world px), and how much further it may be pushed and stay
+   * on the screen. The centre grows only as much as keeps the outer ring in view.
+   */
+  room?: { rim: number; margin: number }
   /** Radius of influence in world px. */
   radius: number
   zoom: number
-  /** The viewport in screen px: the centre save is never drawn larger than 60% of it, nor larger than at 100% zoom. */
+  /** The canvas in screen px: the centre save never exceeds LENS_SIZE.bound of its shorter side. */
   width: number
   height: number
-  /** The largest the centre save's longer side may be on screen, in px (LENS_CENTRE_PX or LENS_PREVIEW_PX). */
-  centrePx?: number
 }
 
 /**
  * Each tile's drawn offset (world px) and scale: x, y and s in runs of three. Tiles at rest are 0, 0, 1. The centre save's
- * magnification is chosen for the screen (magnify, clamped to its 100% size, the viewport and centrePx), and every ring
+ * magnification is chosen for the screen (its centre width, within the viewport bound and the disc's room), and every ring
  * scales from it on the same falloff, so the centre is always the largest and each ring steps down.
  */
 export function lensTargets(input: LensInput, out = new Float64Array(input.geometry.x.length * 3)): Float64Array {
-  const { geometry: g, cluster, centres, target, strength, radius: rw, zoom, width, height, centrePx } = input
+  const { geometry: g, cluster, centres, target, strength, radius: rw, zoom, width, height, centre, room } = input
   const n = g.x.length
   for (let i = 0; i < n; i++) {
     out[i * 3] = 0
@@ -115,17 +116,31 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
   const cy = g.y[target]!
   const own = cluster[target]!
   const tw = g.w[target]! * zoom, th = g.h[target]! * zoom
-  const wanted = Math.max(Math.min(LENS_MIN, input.magnify), Math.min(input.magnify, centrePx ? centrePx / Math.max(tw, th) : Infinity))
-  const magnify = Math.max(1, Math.min(wanted, 1 / zoom, (0.6 * height) / th, (0.6 * width) / tw))
+  const bound = LENS_SIZE.bound * Math.min(width, height)
   // The push keeps area: a ring at radius r moves out to g(r), with g(r)^2 = r^2 + C(r) and C the extra area inside r.
   const area = new Float64Array(TABLE + 1)
-  for (let j = 1; j <= TABLE; j++) {
-    const s0 = 1 + (magnify - 1) * FALLOFF[j - 1]! * strength
-    const s1 = 1 + (magnify - 1) * FALLOFF[j]! * strength
-    area[j] = area[j - 1]! + (((j - 1) / TABLE) * (s0 * s0 - 1) + (j / TABLE) * (s1 * s1 - 1)) / TABLE
+  const grow = (magnify: number) => {
+    for (let j = 1; j <= TABLE; j++) {
+      const s0 = 1 + (magnify - 1) * FALLOFF[j - 1]! * strength
+      const s1 = 1 + (magnify - 1) * FALLOFF[j]! * strength
+      area[j] = area[j - 1]! + (((j - 1) / TABLE) * (s0 * s0 - 1) + (j / TABLE) * (s1 * s1 - 1)) / TABLE
+    }
   }
   const moat = 0.06 * rw
   const shift = (u: number) => rw * (Math.sqrt(u * u + sample(area, u)) - u) + moat * strength * Math.min(1, u / 0.35)
+  let magnify = Math.max(1, Math.min(Math.max(LENS_MIN, Math.min(centre / tw, bound / tw, bound / th)), (0.6 * height) / th, (0.6 * width) / tw))
+  grow(magnify)
+  // In a framed disc, the most growth that pushes its rim no further than the margin (the push grows with it).
+  if (room && shift(room.rim / rw) > room.margin) {
+    let lo = Math.min(magnify, LENS_MIN), hi = magnify
+    for (let step = 0; step < 24; step++) {
+      grow((lo + hi) / 2)
+      if (shift(room.rim / rw) > room.margin) hi = (lo + hi) / 2
+      else lo = (lo + hi) / 2
+    }
+    magnify = lo
+    grow(magnify)
+  }
   // Neighbouring discs slide away as whole units, so they keep their shape.
   const slide = centres.map((c, k) => {
     if (k === own) return [0, 0] as const

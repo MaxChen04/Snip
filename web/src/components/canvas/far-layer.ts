@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react"
-import { LENS_CENTRE_PX, LENS_DIM, LENS_MAGNIFY, LENS_PREVIEW, LENS_PREVIEW_PX, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
-import { BAND_ZOOM, CAMERA_SPRING, discZoom, farLayout, floorZoom, frameCentre, GHOST_PAD, HANDOVER_ZOOM, isFar, LEAVE_SHARE, lensGate, PITCH, SHARP_SIZES, SMALL_W, sourceFor, type Disc } from "./far-view"
+import { LENS_DIM, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SIZE, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
+import { BAND_ZOOM, CAMERA_SPRING, discRoom, discZoom, farLayout, floorZoom, frameCentre, GHOST_PAD, HANDOVER_ZOOM, isFar, LEAVE_SHARE, lensGate, PITCH, SHARP_SIZES, SMALL_W, sourceFor, type Disc } from "./far-view"
 import { COLUMN, type Placement, type Rect } from "./home-layout"
+import { CUT_FADE_FROM } from "./types"
 import { MAX_ZOOM, type CanvasView, type InfiniteCanvasHandle } from "./infinite-canvas"
 
-export type FarImage = { src: string; fit: "top" | "center" | "contain" } | null
+/** fade: a page cut at its tile's height, which fades out at the bottom as its DOM tile does (see isCutPage). */
+export type FarImage = { src: string; fit: "top" | "center" | "contain"; fade?: boolean } | null
 /** A hit on a disc but not on one of its saves (the gap between them, its rim). */
 export const DISC_HIT = "disc:"
 
@@ -314,7 +316,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     flight: null as { x: number; y: number; zoom: number; until: number } | null,
     cleared: true,
     attrs: "",
-    colors: null as null | { key: string; tile: string; edge: string; ring: string; hover: string; focus: string },
+    colors: null as null | { key: string; tile: string; edge: string; ring: string; hover: string; focus: string; canvas: string; clear: string },
     onLeave,
     setFloor,
     enabled,
@@ -371,7 +373,9 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     const key = document.documentElement.className
     if (st.colors?.key === key) return st.colors
     const cs = getComputedStyle(document.documentElement)
-    st.colors = { key, tile: cs.getPropertyValue("--ink-3").trim() || "#eee", edge: cs.getPropertyValue("--ink-5").trim() || "#ddd", ring: cs.getPropertyValue("--ink-12").trim() || "#111", hover: cs.getPropertyValue("--ink-9").trim() || "#888", focus: cs.getPropertyValue("--focus-ring").trim() || "#888" }
+    // A cut page fades into the canvas behind it, from the canvas colour at no opacity so the fade never greys.
+    const canvas = cs.getPropertyValue("--background").trim() || "#fff"
+    st.colors = { key, tile: cs.getPropertyValue("--ink-3").trim() || "#eee", edge: cs.getPropertyValue("--ink-5").trim() || "#ddd", ring: cs.getPropertyValue("--ink-12").trim() || "#111", hover: cs.getPropertyValue("--ink-9").trim() || "#888", focus: cs.getPropertyValue("--focus-ring").trim() || "#888", canvas, clear: `color-mix(in srgb, ${canvas} 0%, transparent)` }
     return st.colors
   }
 
@@ -461,8 +465,15 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       if (round) {
         c.lineWidth = 2
         c.stroke()
-        c.restore()
       } else if (w > 6) c.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
+      if (image?.fade) {
+        const fade = c.createLinearGradient(0, y + h * CUT_FADE_FROM, 0, y + h)
+        fade.addColorStop(0, colors.clear)
+        fade.addColorStop(1, colors.canvas)
+        c.fillStyle = fade
+        c.fillRect(x - 1, y + h * CUT_FADE_FROM, w + 2, h * (1 - CUT_FADE_FROM) + 1)
+      }
+      if (round) c.restore()
     }
     c.strokeStyle = colors.edge
     c.lineWidth = 1
@@ -580,12 +591,12 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       centres: st.far.discs.map((dd) => ({ x: dd.cx, y: dd.cy })),
       target: inside && target >= 0 && st.far.disc[target] !== st.disc ? -1 : target,
       strength,
-      magnify: inside ? LENS_MAGNIFY : LENS_PREVIEW,
+      centre: inside ? LENS_SIZE.disc : LENS_SIZE.overview,
+      room: inside && target >= 0 ? discRoom(st.far.discs[st.disc]!, st.geometry!.x[target]!, st.geometry!.y[target]!, k, view.width, view.height) : undefined,
       radius: (inside ? LENS_RADIUS : LENS_PREVIEW_RADIUS) * PITCH,
       zoom: k,
       width: view.width,
       height: view.height,
-      centrePx: inside ? LENS_CENTRE_PX : LENS_PREVIEW_PX,
     }, st.out)
     const sp = st.springs, out = st.out
     for (let i = 0; i < st.keys.length; i++) {

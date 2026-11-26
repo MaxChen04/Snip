@@ -11,7 +11,7 @@ import { TopBar } from "@/components/top-bar"
 import { CaptureCard } from "@/components/canvas/capture-card"
 import { DropOverlay } from "@/components/canvas/drop-overlay"
 import { countOf, FilterDock } from "@/components/canvas/filter-dock"
-import { GAP, layoutHome, onColumnGrid, PLAZA, stageTiles, visibleTiles, type HomeItem, type HomeLayout, type Placement, type Plaza, type Slot } from "@/components/canvas/home-layout"
+import { GAP, layoutHome, placedByHand, onColumnGrid, PLAZA, settleKept, stageTiles, visibleTiles, type HomeItem, type HomeLayout, type Placement, type Plaza, type Slot } from "@/components/canvas/home-layout"
 import { boundsOf, useGalleryEditing } from "@/components/canvas/gallery-editing"
 import { tilePosition, useGalleryPositions } from "@/components/canvas/gallery-positions"
 import { useGalleryReflow } from "@/components/canvas/gallery-reflow"
@@ -154,7 +154,7 @@ type Pending = { label: string }
 const PENDING_KEY = "pending:"
 const siteKey = ({ domain, id }: { domain: string; id: string }) => domain ? `domain:${domain}` : `reference:${id}`
 function homeItem(item: CanvasItem): HomeItem {
-  const base = { key: keyOf(item), aspect: itemAspect(item) }
+  const base = { key: keyOf(item), aspect: itemAspect(item, true) }
   switch (item.kind) {
     case "page": return { ...base, site: siteKey(item.page.reference) }
     case "section": return { ...base, site: siteKey(item.section.reference), parent: `page:${item.section.pageId}` }
@@ -498,11 +498,16 @@ export function CanvasHome({ login }: { login: string }) {
   const place = `${site ?? ""}|${feedFilter}|${q}`
   const free = view === "canvas" && !site && feedFilter === "all" && !q
   const storage = useGalleryPositions(free)
-  // Until a library laid out in columns is repacked, only its tiles moved by hand (off the column grid) hold their place.
+  // Until a library is repacked, only its tiles the user moved hold their place: in a library laid out in columns those off
+  // the column grid; once page tiles grew, those marked placed and those moved since the repack into discs.
   const fixed = useMemo(() => {
     if (!free || !storage.loaded) return undefined
-    return storage.repackDue ? new Map([...storage.positions].filter(([, p]) => !onColumnGrid(p.x))) : storage.positions
-  }, [free, storage.loaded, storage.repackDue, storage.positions])
+    if (storage.repackDue === "discs") return new Map([...storage.positions].filter(([, p]) => !onColumnGrid(p.x)))
+    if (storage.repackDue !== "tall") return storage.positions
+    const before = new Map((storage.discs ?? []).map((p) => [`${p.kind}:${p.id}`, p]))
+    const moved = placedByHand((items ?? []).map((item) => ({ ...homeItem(item), aspect: itemAspect(item) })), before, storage.positions)
+    return settleKept((items ?? []).map(homeItem), new Map([...storage.positions].filter(([key, p]) => p.placed || moved.has(key))))
+  }, [free, items, storage.loaded, storage.repackDue, storage.discs, storage.positions])
   const pendingSite = reference ? siteKey(reference) : undefined
   const layout = useMemo(() => {
     const next = layoutHome(
@@ -510,7 +515,7 @@ export function CanvasHome({ login }: { login: string }) {
       plazaRect,
       free ? undefined : slotCache.get(place),
       fixed,
-      free && storage.repackDue,
+      free && !!storage.repackDue,
     )
     if (items && !free) cache(slotCache, place, new Map([...next.slots].filter(([key]) => !key.startsWith(PENDING_KEY))))
     return next
@@ -518,9 +523,9 @@ export function CanvasHome({ login }: { login: string }) {
   const unseeded = useMemo(() => fixed ? layout.tiles.filter((t) => !fixed.has(t.key)) : [], [fixed, layout])
   useEffect(() => {
     if (!free || plazaH === null || !items) return
-    if (storage.repackDue) void storage.repack(layout.tiles.filter((t) => !t.key.startsWith(PENDING_KEY)).map((t) => tilePosition(t.key, t)))
+    if (storage.repackDue) void storage.repack(layout.tiles.filter((t) => !t.key.startsWith(PENDING_KEY)).map((t) => tilePosition(t.key, t)), [...fixed!].map(([key, p]) => tilePosition(key, p)))
     else if (unseeded.length) void storage.seed(unseeded.map((t) => tilePosition(t.key, t)))
-  }, [free, plazaH, items, unseeded, layout, storage.repackDue, storage.repack, storage.seed])
+  }, [free, plazaH, items, unseeded, layout, fixed, storage.repackDue, storage.repack, storage.seed])
   const showingTiles = !free || ((storage.loaded || storage.failed) && plazaH !== null)
   const galleryTiles = useMemo(() => showingTiles ? layout.tiles.filter((t) => !t.key.startsWith(PENDING_KEY)) : [], [layout, showingTiles])
   const plazaBounds = useMemo(() => plazaH ? { x: -PLAZA.w / 2, y: -plazaH / 2, w: PLAZA.w, h: plazaH } : undefined, [plazaH])

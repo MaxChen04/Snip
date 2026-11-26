@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { LENS_CENTRE_PX, LENS_MAGNIFY, LENS_MIN, LENS_PREVIEW, lensTargets, pickTile, PROXY_KEEP, springCoefficients, type Geometry } from "../src/components/canvas/fisheye.ts"
+import { LENS_MIN, LENS_SIZE, lensTargets, pickTile, PROXY_KEEP, springCoefficients, type Geometry } from "../src/components/canvas/fisheye.ts"
 import { COLUMN, GAP } from "../src/components/canvas/home-layout.ts"
 
 // A disc of 4 x 4 tiles on the column pitch, and a second disc to its right, as the far view draws them (centres).
@@ -20,24 +20,41 @@ const zoom = 0.1
 const pad = GAP / 2
 const opts = { pad, width: COLUMN }
 const radius = 3 * (COLUMN + GAP)
-const lens = (target: number, strength = 1, magnify = LENS_MAGNIFY) => lensTargets({ geometry, cluster, centres, target, strength, magnify, radius, zoom, width: 1440, height: 900 })
+const lens = (target: number, strength = 1, centre: number = LENS_SIZE.disc) => lensTargets({ geometry, cluster, centres, target, strength, centre, radius, zoom, width: 1440, height: 900 })
+const close = (a: number, b: number) => Math.abs(a - b) < 1e-9
 
-test("the save under the proxy is the one the lens grows, 5.5x inside a disc and 2.4x in the overview", () => {
+test("the save under the proxy is the one the lens grows, to the disc's centre width inside a disc and the overview's in the overview", () => {
   const i = pickTile(geometry, points[5]!, zoom, -1, opts)
   assert.equal(i, 5)
   const out = lens(5)
   const scale = (j: number) => out[j * 3 + 2]!
-  assert.equal(scale(5), LENS_MAGNIFY)
-  for (let j = 0; j < 16; j++) if (j !== 5) assert.ok(scale(j) < LENS_MAGNIFY, `${j} is smaller than the lensed save`)
+  assert.ok(close(scale(5) * COLUMN * zoom, LENS_SIZE.disc), `the centre save is ${LENS_SIZE.disc} px wide`)
+  for (let j = 0; j < 16; j++) if (j !== 5) assert.ok(scale(j) < scale(5), `${j} is smaller than the lensed save`)
   assert.equal(scale(16), 1, "other discs keep their size")
-  assert.equal(lens(5, 1, LENS_PREVIEW)[5 * 3 + 2], LENS_PREVIEW)
+  assert.ok(close(lens(5, 1, LENS_SIZE.overview)[5 * 3 + 2]! * COLUMN * zoom, LENS_SIZE.overview))
   // The next ring is well short of the centre: a gaussian, not a plateau.
-  assert.ok(scale(6) > 2.5 && scale(6) < 4.5, `one tile out is ${scale(6).toFixed(2)}x`)
+  const share = (scale(6) - 1) / (scale(5) - 1)
+  assert.ok(share > 0.45 && share < 0.75, `one tile out takes ${share.toFixed(2)} of the centre's growth`)
 })
 
-test("never larger than the save at 100%, nor than 60% of the screen", () => {
-  const near = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, magnify: LENS_MAGNIFY, radius, zoom: 0.5, width: 1440, height: 900 })
-  assert.equal(near[5 * 3 + 2], 2)
+test("it grows past the save's 100% size, but never past the bound of the canvas's shorter side in either dimension", () => {
+  const near = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, centre: LENS_SIZE.disc, radius, zoom: 0.5, width: 1440, height: 900 })
+  assert.ok(near[5 * 3 + 2]! > 2, "larger than at 100%")
+  assert.ok(close(near[5 * 3 + 2]! * COLUMN * 0.5, LENS_SIZE.disc))
+  // A page two screens tall reaches the bound by its height and keeps its aspect, rather than narrowing.
+  const tall: Geometry = { ...geometry, h: Float64Array.from(points, () => COLUMN * 1.25) }
+  const out = lensTargets({ geometry: tall, cluster, centres, target: 5, strength: 1, centre: LENS_SIZE.disc, radius, zoom: 0.4, width: 1440, height: 900 })
+  const s = out[5 * 3 + 2]!
+  assert.ok(close(s * COLUMN * 1.25 * 0.4, LENS_SIZE.bound * 900), `${Math.round(s * COLUMN * 0.4)} x ${Math.round(s * COLUMN * 1.25 * 0.4)} px`)
+  assert.ok(s * COLUMN * 0.4 > 300, "and is wider than 300 px")
+  const small = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, centre: LENS_SIZE.disc, radius, zoom: 0.4, width: 800, height: 500 })
+  assert.ok(small[5 * 3 + 2]! * COLUMN * 0.4 <= LENS_SIZE.bound * 500 + 1e-9, "a small window bounds it by its shorter side")
+})
+
+test("in a framed disc the centre save grows only as far as keeps the rim within its margin", () => {
+  const free = lens(5)[5 * 3 + 2]!
+  const capped = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, centre: LENS_SIZE.disc, room: { rim: 400, margin: 60 }, radius, zoom, width: 1440, height: 900 })
+  assert.ok(capped[5 * 3 + 2]! < free && capped[5 * 3 + 2]! >= LENS_MIN, `${capped[5 * 3 + 2]!.toFixed(2)}x, against ${free.toFixed(2)}x with room to spare`)
 })
 
 test("a slow sweep across a boundary never flips back, and the gap between tiles still belongs to one", () => {
@@ -94,7 +111,7 @@ test("strength 0 is rest, so turning the lens off returns every tile to its plac
   for (let i = 0; i < points.length; i++) assert.deepEqual([...out.subarray(i * 3, i * 3 + 3)], [0, 0, 1])
 })
 
-test("the lens spring has no bounce and settles 99% in about a third of a second", () => {
+test("the lens spring has no bounce and settles 99% in about two fifths of a second", () => {
   const [a, b, c, d] = springCoefficients(4)
   let x = 1, v = 0, t = 0
   while (Math.abs(x) > 0.01) {
@@ -102,7 +119,7 @@ test("the lens spring has no bounce and settles 99% in about a third of a second
     assert.ok(x >= -1e-9, "never past the target")
     t += 4
   }
-  assert.ok(t > 250 && t < 400, `99% at ${t} ms`)
+  assert.ok(t > 300 && t < 480, `99% at ${t} ms`)
 })
 
 test("inside a framed disc the centre save is the largest and each ring steps down, at any framing zoom", () => {
@@ -121,21 +138,21 @@ test("inside a framed disc the centre save is the largest and each ring steps do
   // Framed, a disc's saves rest between 96 and 120 px wide, whatever zoom that takes.
   const sizes: number[] = []
   for (const zoom of [0.4, 0.45, 0.5]) {
-    const out = lensTargets({ geometry: g, cluster: cells.map(() => 0), centres: [{ x: 0, y: 0 }], target, strength: 1, magnify: LENS_MAGNIFY, radius: 3 * pitch, zoom, width: 1440, height: 900, centrePx: LENS_CENTRE_PX })
+    const out = lensTargets({ geometry: g, cluster: cells.map(() => 0), centres: [{ x: 0, y: 0 }], target, strength: 1, centre: LENS_SIZE.disc, radius: 3 * pitch, zoom, width: 1440, height: 900 })
     const largest = [0, 1, 2, 3].map((n) => Math.max(...cells.map((c, i) => (ring(c) === n ? out[i * 3 + 2]! : 0))))
     const at = `at ${zoom * 100}% (tiles rest at ${Math.round(side * zoom)} px): ${largest.map((s) => s.toFixed(2)).join(" > ")}`
     for (let n = 1; n < 4; n++) assert.ok(largest[n - 1]! > largest[n]!, `ring ${n - 1} is strictly larger than ring ${n} ${at}`)
     const share = (largest[1]! - 1) / (largest[0]! - 1)
     assert.ok(share > 0.55 && share < 0.75, `the next ring keeps the falloff's share of the centre's growth (${share.toFixed(2)}) ${at}`)
     sizes.push(largest[0]! * side * zoom)
-    assert.ok(sizes.at(-1)! <= LENS_CENTRE_PX + 0.5, `the centre save is at most ${LENS_CENTRE_PX} px across ${at}`)
+    assert.ok(sizes.at(-1)! <= LENS_SIZE.disc + 0.5, `the centre save is at most ${LENS_SIZE.disc} px across ${at}`)
   }
   assert.ok(Math.abs(sizes[0]! - sizes[2]!) < 1, `a big disc framed far and a smaller one framed closer magnify the centre to the same size: ${sizes.map(Math.round).join(", ")} px`)
 })
 
 
-test("however small the size budget, the lens still grows the save it is on", () => {
-  const out = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, magnify: LENS_MAGNIFY, radius, zoom: 0.25, width: 1440, height: 620, centrePx: 20 })
+test("however little room, the lens still grows the save it is on", () => {
+  const out = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, centre: LENS_SIZE.disc, room: { rim: 10, margin: 0 }, radius, zoom: 0.25, width: 1440, height: 620 })
   assert.equal(out[5 * 3 + 2], LENS_MIN)
   assert.ok(out[6 * 3 + 2]! > 1 && out[6 * 3 + 2]! < LENS_MIN, "its neighbour grows less")
 })
