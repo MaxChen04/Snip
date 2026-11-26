@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { LENS_MAGNIFY, LENS_PREVIEW, lensTargets, pickTile, PROXY_KEEP, springCoefficients, type Geometry } from "../src/components/canvas/fisheye.ts"
+import { LENS_DISC_SHARE, LENS_MAGNIFY, LENS_PREVIEW, lensTargets, pickTile, PROXY_KEEP, springCoefficients, type Geometry } from "../src/components/canvas/fisheye.ts"
 import { COLUMN, GAP } from "../src/components/canvas/home-layout.ts"
 
 // A disc of 4 x 4 tiles on the column pitch, and a second disc to its right, as the far view draws them (centres).
@@ -104,3 +104,33 @@ test("the lens spring has no bounce and settles 99% in about a third of a second
   }
   assert.ok(t > 250 && t < 400, `99% at ${t} ms`)
 })
+
+test("inside a framed disc the centre save is the largest and each ring steps down, at any framing zoom", () => {
+  // A disc of even thumbnails on a hexagonal lattice, four rings out, as the far view draws it in the overview.
+  const side = 200, pitch = side * 1.28
+  const cells: { q: number; r: number }[] = []
+  for (let q = -4; q <= 4; q++) for (let r = -4; r <= 4; r++) if (Math.abs(q + r) <= 4) cells.push({ q, r })
+  const ring = (c: { q: number; r: number }) => Math.max(Math.abs(c.q), Math.abs(c.r), Math.abs(c.q + c.r))
+  const g: Geometry = {
+    x: Float64Array.from(cells, (c) => pitch * (c.q + c.r / 2)),
+    y: Float64Array.from(cells, (c) => pitch * (Math.sqrt(3) / 2) * c.r),
+    w: Float64Array.from(cells, () => side),
+    h: Float64Array.from(cells, () => side),
+  }
+  const target = cells.findIndex((c) => c.q === 0 && c.r === 0)
+  // Framed, the disc fills 84% of a 900 px screen's height, whatever zoom that takes.
+  const diameter = 0.84 * 900
+  const sizes: number[] = []
+  for (const zoom of [0.14, 0.24, 0.35]) {
+    const out = lensTargets({ geometry: g, cluster: cells.map(() => 0), centres: [{ x: 0, y: 0 }], target, strength: 1, magnify: LENS_MAGNIFY, radius: 3 * pitch, zoom, width: 1440, height: 900, centrePx: LENS_DISC_SHARE * diameter })
+    const largest = [0, 1, 2, 3].map((n) => Math.max(...cells.map((c, i) => (ring(c) === n ? out[i * 3 + 2]! : 0))))
+    const at = `at ${zoom * 100}% (tiles rest at ${Math.round(side * zoom)} px): ${largest.map((s) => s.toFixed(2)).join(" > ")}`
+    for (let n = 1; n < 4; n++) assert.ok(largest[n - 1]! > largest[n]!, `ring ${n - 1} is strictly larger than ring ${n} ${at}`)
+    const share = (largest[1]! - 1) / (largest[0]! - 1)
+    assert.ok(share > 0.55 && share < 0.75, `the next ring keeps the falloff's share of the centre's growth (${share.toFixed(2)}) ${at}`)
+    sizes.push(largest[0]! * side * zoom)
+    assert.ok(sizes.at(-1)! <= LENS_DISC_SHARE * diameter + 0.5, `the centre save is at most ${LENS_DISC_SHARE} of the disc across ${at}`)
+  }
+  assert.ok(Math.abs(sizes[0]! - sizes[1]!) < 1, `a big disc framed far and a smaller one framed closer magnify the centre to the same size: ${sizes.map(Math.round).join(", ")} px`)
+})
+

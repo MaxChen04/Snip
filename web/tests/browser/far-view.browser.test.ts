@@ -14,11 +14,11 @@ after(async () => app?.stop())
 const canvasOf = (page: Page) => page.locator('[aria-roledescription="canvas"]')
 const worldOf = (page: Page) => canvasOf(page).locator(":scope > div").first()
 const zoomOf = (page: Page) => worldOf(page).evaluate((el) => new DOMMatrix((el as HTMLElement).style.transform).a)
-/** What the far view says it shows: the save a click takes, the lens's save and scale, the framed disc. */
+/** What the far view says it shows: the save a click takes, the lens's save, its scale and its size on screen, the framed disc. */
 const far = (page: Page) => canvasOf(page).locator("canvas").evaluate((el) => {
   const d = (el as HTMLElement).dataset
-  const [lens, scale] = (d.lens ?? "").split(" ")
-  return { hover: d.hover ?? "", lens: lens ?? "", scale: scale ? Number(scale) : 1, disc: d.disc ?? "" }
+  const [lens, scale, px] = (d.lens ?? "").split(" ")
+  return { hover: d.hover ?? "", lens: lens ?? "", scale: scale ? Number(scale) : 1, px: px ? Number(px) : 0, disc: d.disc ?? "" }
 })
 const drawn = (page: Page) => worldOf(page).evaluate((el) => el.hasAttribute("data-drawn"))
 const positions = (page: Page) => page.evaluate(() => Object.fromEntries([...document.querySelectorAll<HTMLElement>("[data-gallery-tile]")].map((el) => [el.dataset.galleryTile, `${el.style.left},${el.style.top}`])))
@@ -105,7 +105,7 @@ test("the overview: every save is drawn in its disc, the lens is a light preview
   const writes = () => t.requests.filter((r) => r.method !== "GET" && r.path.startsWith("/api/library-positions")).length
   const written = writes()
   const p = await hoverSite(page, "Judgment Labs")
-  await until("the lens previews the save", async () => (await far(page)).scale >= 2)
+  await until("the lens previews the save", async () => (await far(page)).scale >= 1.2)
   const preview = await far(page)
   assert.ok(preview.scale <= 2.45, `the overview lens is light: ${preview.scale}x`)
   assert.equal(preview.lens, preview.hover, "the save that grows is the save a click takes")
@@ -123,7 +123,7 @@ test("a click frames the disc, the lens is full inside it, a click opens, and ev
   const t = await overview()
   const { page } = t
   const floor = await zoomOf(page)
-  const preview = await (async () => { await hoverSite(page, "Judgment Labs"); await until("previewed", async () => (await far(page)).scale >= 2); return (await far(page)).scale })()
+  const preview = await (async () => { await hoverSite(page, "Judgment Labs"); await until("previewed", async () => (await far(page)).scale >= 1.2); return (await far(page)).px })()
   assert.equal(await cursor(page), "zoom-in", "a save in a disc that is not framed zooms in")
   await page.mouse.down()
   await page.mouse.up()
@@ -132,7 +132,7 @@ test("a click frames the disc, the lens is full inside it, a click opens, and ev
   assert.equal(open(page), null, "the first click does not open")
   assert.ok((await zoomOf(page)) > floor * 1.3, "the camera moved in")
   const p = await hoverFramed(page)
-  await until("the lens is full inside the disc", async () => (await far(page)).scale > preview + 0.2)
+  await until("the lens is full inside the disc: the save grows larger on screen than the overview's preview", async () => (await far(page)).px > preview * 1.3)
   const key = (await far(page)).hover
   await page.mouse.move(p.x, p.y)
   await page.mouse.down()
@@ -260,7 +260,7 @@ test("the toggle eases both ways mid-hover, is kept across a reload; reduced mot
   const t = await overview()
   const { page } = t
   await hoverSite(page, "Judgment Labs")
-  await until("lensed", async () => (await far(page)).scale >= 2.3)
+  await until("lensed", async () => (await far(page)).scale >= 1.2)
   await page.evaluate(`(() => {
     const el = document.querySelector('[aria-roledescription="canvas"] canvas')
     window.__s = []
@@ -280,7 +280,7 @@ test("the toggle eases both ways mid-hover, is kept across a reload; reduced mot
   assert.ok(off.filter((s) => s > 1.1 && s < 2.2).length >= 3, "it eases through the sizes in between")
   assert.equal(await lensButton(page).getAttribute("aria-pressed"), "false")
   await page.keyboard.press("l")
-  await until("on again", async () => (await far(page)).scale >= 2.3)
+  await until("on again", async () => (await far(page)).scale >= 1.2)
 
   // A trip to Grid view and back: the far view binds to the new canvas.
   const setView = (v: string) => page.evaluate((v) => { localStorage.setItem("rs.view", v); window.dispatchEvent(new Event("rs:view")) }, v)

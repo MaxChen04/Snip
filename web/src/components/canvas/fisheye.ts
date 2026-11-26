@@ -8,6 +8,10 @@ export type Geometry = { x: Float64Array; y: Float64Array; w: Float64Array; h: F
 
 /** Magnification at the lens's centre inside a disc, and in the overview, where it is a light preview. */
 export const LENS_MAGNIFY = 5.5
+/** Inside a framed disc the centre save is never wider on screen than this share of the disc's diameter (r3: 150 px on 1,100). */
+export const LENS_DISC_SHARE = 0.14
+/** The overview's preview is never more than this share of the centre save's size inside a framed disc. */
+export const LENS_PREVIEW_SHARE = 0.6
 export const LENS_PREVIEW = 2.4
 /** Radius of influence in tile pitches, inside a disc and in the overview. */
 export const LENS_RADIUS = 3
@@ -52,10 +56,13 @@ export function pickTile(g: Geometry, world: Point, zoom: number, current: numbe
 }
 
 const TABLE = 256
-/** Gaussian falloff, measured from the reference: exp(-4u²), shifted and scaled to run from 1 at the centre to 0 at the edge. */
+/**
+ * Gaussian falloff, measured from the reference: exp(-4u²), shifted and scaled to run from 1 at the centre to 0 at the edge,
+ * and raised to 1.2 so the next ring takes 58% of the centre's growth (3.6x beside a 5.5x centre, as in the reference).
+ */
 const FALLOFF = Float64Array.from({ length: TABLE + 1 }, (_, i) => {
   const u = i / TABLE
-  return (Math.exp(-4 * u * u) - Math.exp(-4)) / (1 - Math.exp(-4))
+  return ((Math.exp(-4 * u * u) - Math.exp(-4)) / (1 - Math.exp(-4))) ** 1.2
 })
 const sample = (table: Float64Array, u: number) => {
   if (u >= 1) return table[TABLE]!
@@ -78,14 +85,20 @@ export type LensInput = {
   /** Radius of influence in world px. */
   radius: number
   zoom: number
-  /** The viewport in screen px: a tile is never drawn larger than 60% of it, nor larger than at 100% zoom. */
+  /** The viewport in screen px: the centre save is never drawn larger than 60% of it, nor larger than at 100% zoom. */
   width: number
   height: number
+  /** The largest the centre save may be on screen, in px (inside a framed disc: a share of the disc's diameter). */
+  centrePx?: number
 }
 
-/** Each tile's drawn offset (world px) and scale: x, y and s in runs of three. Tiles at rest are 0, 0, 1. */
+/**
+ * Each tile's drawn offset (world px) and scale: x, y and s in runs of three. Tiles at rest are 0, 0, 1. The centre save's
+ * magnification is chosen for the screen (magnify, clamped to its 100% size, the viewport and centrePx), and every ring
+ * scales from it on the same falloff, so the centre is always the largest and each ring steps down.
+ */
 export function lensTargets(input: LensInput, out = new Float64Array(input.geometry.x.length * 3)): Float64Array {
-  const { geometry: g, cluster, centres, target, strength, magnify, radius: rw, zoom, width, height } = input
+  const { geometry: g, cluster, centres, target, strength, radius: rw, zoom, width, height, centrePx } = input
   const n = g.x.length
   for (let i = 0; i < n; i++) {
     out[i * 3] = 0
@@ -96,6 +109,8 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
   const cx = g.x[target]!
   const cy = g.y[target]!
   const own = cluster[target]!
+  const tw = g.w[target]! * zoom, th = g.h[target]! * zoom
+  const magnify = Math.max(1, Math.min(input.magnify, 1 / zoom, (0.6 * height) / th, (0.6 * width) / tw, centrePx ? centrePx / Math.max(tw, th) : Infinity))
   // The push keeps area: a ring at radius r moves out to g(r), with g(r)^2 = r^2 + C(r) and C the extra area inside r.
   const area = new Float64Array(TABLE + 1)
   for (let j = 1; j <= TABLE; j++) {
@@ -123,11 +138,7 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
     }
     const dx = g.x[i]! - cx, dy = g.y[i]! - cy
     const r = Math.hypot(dx, dy), u = r / rw
-    let s = 1
-    if (u < 1) {
-      const cap = Math.max(1, Math.min(1 / zoom, (0.6 * height) / (g.h[i]! * zoom), (0.6 * width) / (g.w[i]! * zoom)))
-      s = Math.min(cap, 1 + (magnify - 1) * sample(FALLOFF, u) * strength)
-    }
+    const s = u < 1 ? 1 + (magnify - 1) * sample(FALLOFF, u) * strength : 1
     const d = r > 1e-6 ? shift(u) : 0
     out[i * 3] = r > 1e-6 ? (dx / r) * d : 0
     out[i * 3 + 1] = r > 1e-6 ? (dy / r) * d : 0

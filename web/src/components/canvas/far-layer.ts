@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react"
-import { LENS_DIM, LENS_MAGNIFY, LENS_PREVIEW, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
+import { LENS_DIM, LENS_DISC_SHARE, LENS_MAGNIFY, LENS_PREVIEW, LENS_PREVIEW_SHARE, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
 import { BAND_ZOOM, CAMERA_SPRING, discRadius, discZoom, farLayout, floorZoom, geometryAt, ghostPad, HANDOVER_ZOOM, isFar, LEAVE_SHARE, lensGate, morphAt, pitchAt, FAR, type Disc } from "./far-view"
 import { COLUMN, type Placement, type Rect } from "./home-layout"
 import { MAX_ZOOM, type CanvasView, type InfiniteCanvasHandle } from "./infinite-canvas"
@@ -19,6 +19,8 @@ const ATLAS = 2048
 const LOADING = 12
 const LARGE_KEEP = 48
 const FRESH_PER_FRAME = 3
+/** A save under the lens shows its real shape, uncropped, once it is drawn this many times its resting size. */
+const REVEAL_AT = 1.5
 /** Small copies of saves no longer loaded that are kept before the atlas starts over. */
 const PRUNE_AT = 256
 /** A save draws its full image once it is drawn this many times wider than its small copy. */
@@ -26,7 +28,7 @@ const LARGE_AT = 2
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
 type Small = { page: number; x: number; y: number; w: number; h: number }
-type Entry = { small?: Small; failed?: boolean; loading?: boolean }
+type Entry = { small?: Small; square?: boolean; failed?: boolean; loading?: boolean }
 type Large = { img: HTMLImageElement; ready: boolean; failed: boolean; shown: boolean; used: number }
 
 /**
@@ -80,6 +82,17 @@ class Thumbnails {
     return { sx: 0, sy: fit === "center" ? (ih - sh) / 2 : 0, sw: iw, sh }
   }
 
+  /**
+   * What a save's copy holds, in source px. A wide tile whose capture is a tall page holds the page's top as a square, so
+   * the even thumbnail shows the top of the page uncropped across (logo and headline in frame) and the tile's own crop is
+   * the top of that square; anything else holds the tile's own crop.
+   */
+  static region(img: HTMLImageElement, aspect: number, fit: string) {
+    const iw = img.naturalWidth, ih = img.naturalHeight
+    if (fit === "top" && aspect >= 1 && iw && ih >= iw) return { sx: 0, sy: 0, sw: iw, sh: iw, square: true }
+    return { ...Thumbnails.crop(img, aspect, fit), square: false }
+  }
+
   request(key: string, image: NonNullable<FarImage>, aspect: number) {
     const id = `${image.src}|${aspect.toFixed(3)}`
     if (this.entries.has(id) || this.queued.has(id)) return
@@ -100,7 +113,9 @@ class Thumbnails {
       img.src = job.src
       img.decode().then(async () => {
         if (generation !== this.generation) return
-        const w = SMALL_W, h = Math.max(1, Math.round(SMALL_W / job.aspect))
+        const c = Thumbnails.region(img, job.aspect, job.fit)
+        const square = job.fit !== "contain" && c.square
+        const w = SMALL_W, h = square ? SMALL_W : Math.max(1, Math.round(SMALL_W / job.aspect))
         const small = this.place(w, h)
         const ctx = this.pages[small.page]!.getContext("2d")!
         ctx.imageSmoothingQuality = "high"
@@ -111,7 +126,6 @@ class Thumbnails {
           const dw = img.naturalWidth * s, dh = img.naturalHeight * s
           ctx.drawImage(img, small.x + (w - dw) / 2, small.y + (h - dh) / 2, dw, dh)
         } else {
-          const c = Thumbnails.crop(img, job.aspect, job.fit)
           // A resize that averages, not samples: a 600 px capture drawn at 128 px otherwise shimmers.
           const bitmap = typeof createImageBitmap === "function"
             ? await createImageBitmap(img, c.sx, c.sy, c.sw, c.sh, { resizeWidth: w, resizeHeight: h, resizeQuality: "high" }).catch(() => null)
@@ -121,7 +135,7 @@ class Thumbnails {
             bitmap.close()
           } else ctx.drawImage(img, c.sx, c.sy, c.sw, c.sh, small.x, small.y, w, h)
         }
-        if (generation === this.generation) this.entries.set(job.key, { small })
+        if (generation === this.generation) this.entries.set(job.key, { small, square })
       }, () => { if (generation === this.generation) this.entries.set(job.key, { failed: true }) }).finally(() => {
         this.queued.delete(job.key)
         this.active--
@@ -344,23 +358,18 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     let pending = false
     thumbs.fresh = 0
     thumbs.frame++
+    // A save the lens grows eases from the even square to its real shape: its own morph is at least how far it has grown.
     const rect = (i: number) => {
       const o = i * STRIDE, sc = sp[o + 4]!
-      const w = g.w[i]! * sc * k, h = g.h[i]! * sc * k
-      return { x: (g.x[i]! + sp[o]!) * k + tx - w / 2, y: (g.y[i]! + sp[o + 2]!) * k + ty - h / 2, w, h, sc, op: sp[o + 6]! }
+      const mi = Math.max(m, Math.min(1, Math.max(0, (sc - 1) / (REVEAL_AT - 1))))
+      const w = lerp(FAR.uniform, st.far.rw[i]!, mi) * sc * k, h = lerp(FAR.uniform, st.far.rh[i]!, mi) * sc * k
+      return { x: (g.x[i]! + sp[o]!) * k + tx - w / 2, y: (g.y[i]! + sp[o + 2]!) * k + ty - h / 2, w, h, sc, mi, op: sp[o + 6]! }
     }
     const drawOne = (i: number) => {
-      const { x, y, w, h, sc, op } = rect(i)
+      const { x, y, w, h, sc, mi, op } = rect(i)
       if (x > view.width || y > view.height || x + w < 0 || y + h < 0) return
       if (band && st.moving.has(st.keys[i]!)) return
       const aspect = st.far.rw[i]! / st.far.rh[i]!
-      // The even thumbnail is the tile's top square (its centre for a wide one), growing to the whole tile as it morphs.
-      let fx = 0, fw = 1, fh = 1
-      if (m < 1) {
-        fx = (aspect > 1 ? (1 - 1 / aspect) / 2 : 0) * (1 - m)
-        fw = lerp(aspect > 1 ? 1 / aspect : 1, 1, m)
-        fh = lerp(aspect < 1 ? aspect : 1, 1, m)
-      }
       c.globalAlpha = op
       const round = w > 64
       if (round) {
@@ -375,10 +384,20 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       const large = !band && !!image && image.fit !== "contain" && w * dpr > SMALL_W * LARGE_AT
       const full = large ? thumbs.full(image.src) : null
       if (large && full === null) pending = true
-      if (full) {
-        const crop = Thumbnails.crop(full, aspect, image!.fit)
-        c.drawImage(full, crop.sx + fx * crop.sw, crop.sy, fw * crop.sw, fh * crop.sh, x, y, w, h)
-      } else if (entry?.small) {
+      const region = full ? Thumbnails.region(full, aspect, image!.fit) : null
+      // The even thumbnail grows into the whole tile as the save morphs: from the page's top square (see region), or else
+      // the tile's top square, left-anchored on a wide capture (where logos and headlines start) and centred on an image.
+      let fx = 0, fw = 1, fh = 1
+      if (mi < 1) {
+        if (region ? region.square : entry?.square) fh = lerp(1, 1 / aspect, mi)
+        else {
+          fw = lerp(aspect > 1 ? 1 / aspect : 1, 1, mi)
+          fh = lerp(aspect < 1 ? aspect : 1, 1, mi)
+          if (image?.fit === "center") fx = (1 - fw) / 2
+        }
+      }
+      if (full && region) c.drawImage(full, region.sx + fx * region.sw, region.sy, fw * region.sw, fh * region.sh, x, y, w, h)
+      else if (entry?.small) {
         const a = entry.small
         c.drawImage(thumbs.pages[a.page]!, a.x + fx * a.w, a.y, fw * a.w, fh * a.h, x, y, w, h)
       } else {
@@ -535,6 +554,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       zoom: k,
       width: view.width,
       height: view.height,
+      centrePx: LENS_DISC_SHARE * (inside ? 2 * discRadius(st.far.discs[st.disc]!, st.morph) * k : LENS_PREVIEW_SHARE * FAR.fill * Math.min(view.width, view.height)),
     }, st.out)
     const sp = st.springs, out = st.out
     for (let i = 0; i < st.keys.length; i++) {
@@ -573,11 +593,17 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         e.style.opacity = css
       }
     }
-    // What the canvas shows, said on it: the save a click takes, the lens's save and its scale, the framed disc.
+    // What the canvas shows, said on it: the save a click takes, the lens's save with its scale and its longer side on
+    // screen, the framed disc.
     if (st.canvasEl) {
+      const lensSaid = (i: number) => {
+        const sc = sp[i * STRIDE + 4]!, mi = Math.max(st.morph, Math.min(1, Math.max(0, (sc - 1) / (REVEAL_AT - 1))))
+        const px = Math.max(lerp(FAR.uniform, st.far.rw[i]!, mi), lerp(FAR.uniform, st.far.rh[i]!, mi)) * sc * k
+        return `${st.keys[i]} ${sc.toFixed(1)} ${Math.round(px)}`
+      }
       let big = -1
       for (let i = 0; i < st.keys.length; i++) if (sp[i * STRIDE + 4]! > 1.05 && (big < 0 || sp[i * STRIDE + 4]! > sp[big * STRIDE + 4]!)) big = i
-      const said = [st.current >= 0 ? st.keys[st.current]! : "", big >= 0 ? `${st.keys[big]} ${sp[big * STRIDE + 4]!.toFixed(1)}` : "", st.disc >= 0 ? st.far.discs[st.disc]!.key : ""]
+      const said = [st.current >= 0 ? st.keys[st.current]! : "", big >= 0 ? lensSaid(big) : "", st.disc >= 0 ? st.far.discs[st.disc]!.key : ""]
       const ds = st.canvasEl.dataset
       ;(["hover", "lens", "disc"] as const).forEach((name, i) => {
         if ((ds[name] ?? "") === said[i]) return
