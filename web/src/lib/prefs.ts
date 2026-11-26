@@ -56,6 +56,41 @@ export function useHomeView(): [HomeView, (v: HomeView) => void] {
   ]
 }
 
+const LENS_EVENT = "rs:lens"
+
+/** The fisheye lens on the zoomed-out home canvas: on unless the user turned it off; shared by every hook user. */
+export function useLensPref(): [boolean, (on: boolean) => void] {
+  const [on, setOn] = useState(() => readPref("rs.lens", "on") === "on")
+  useEffect(() => {
+    const sync = () => setOn(readPref("rs.lens", "on") === "on")
+    window.addEventListener(LENS_EVENT, sync)
+    window.addEventListener("storage", sync)
+    return () => {
+      window.removeEventListener(LENS_EVENT, sync)
+      window.removeEventListener("storage", sync)
+    }
+  }, [])
+  return [
+    on,
+    (next) => {
+      writePref("rs.lens", next ? "on" : "off")
+      window.dispatchEvent(new Event(LENS_EVENT))
+    },
+  ]
+}
+
+/** Whether the system asks for reduced motion, kept current. */
+export function useReducedMotion() {
+  const [reduced, setReduced] = useState(() => matchMedia("(prefers-reduced-motion: reduce)").matches)
+  useEffect(() => {
+    const query = matchMedia("(prefers-reduced-motion: reduce)")
+    const sync = () => setReduced(query.matches)
+    query.addEventListener("change", sync)
+    return () => query.removeEventListener("change", sync)
+  }, [])
+  return reduced
+}
+
 export const masonryCols: Record<GridSize, string> = {
   s: "columns-2 sm:columns-3 lg:columns-5 2xl:columns-6",
   m: "columns-1 sm:columns-2 lg:columns-4 2xl:columns-5",

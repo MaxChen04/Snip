@@ -3,7 +3,10 @@ import { toast } from "sonner"
 import { api, type LibraryPosition, type LibraryPositionsSnapshot } from "@/lib/api"
 import type { Point } from "./gallery-placement"
 
-type LayoutMove = { before: LibraryPosition[]; after: LibraryPosition[] }
+/** One Cmd-Z step. created: positions the step gave saves that had none (the repack's), taken away again by its undo. */
+type LayoutMove = { before: LibraryPosition[]; after: LibraryPosition[]; created?: LibraryPosition[] }
+type Write = { positions: LibraryPosition[]; remove: LibraryPosition[] }
+const keyOf = (p: Pick<LibraryPosition, "kind" | "id">) => `${p.kind}:${p.id}`
 
 export function tilePosition(key: string, point: Point): LibraryPosition {
   const i = key.indexOf(":")
@@ -13,10 +16,10 @@ export function tilePosition(key: string, point: Point): LibraryPosition {
 export function useGalleryPositions(enabled: boolean) {
   const [snapshot, setSnapshot] = useState<LibraryPositionsSnapshot | null>(null)
   const [failed, setFailed] = useState(false)
-  const [optimistic, setOptimistic] = useState<LibraryPosition[]>([])
+  const [optimistic, setOptimistic] = useState<Write[]>([])
   const saved = useRef<LibraryPositionsSnapshot | null>(null)
   const busy = useRef(false)
-  const queue = useRef<LibraryPosition[][]>([])
+  const queue = useRef<Write[]>([])
   const undo = useRef<LayoutMove[]>([])
   const redo = useRef<LayoutMove[]>([])
 
@@ -66,17 +69,46 @@ export function useGalleryPositions(enabled: boolean) {
     busy.current = false
   }, [accept, failed, refresh, snapshot])
 
-  const send = (positions: LibraryPosition[]) => {
-    queue.current.push(positions)
-    setOptimistic(queue.current.flat())
+  // The one-time repack into site discs (migration 0022). What it moved is one step for Cmd-Z, like any move.
+  const repack = useCallback(async (positions: LibraryPosition[]) => {
+    if (!snapshot?.repack || saved.current !== snapshot || busy.current || failed) return
+    busy.current = true
+    try {
+      const next = await api.repackLibraryPositions(snapshot.version, positions)
+      const old = new Map(snapshot.positions.map((p) => [keyOf(p), p]))
+      const after = next.positions.filter((p) => {
+        const o = old.get(keyOf(p))
+        return o && (o.x !== p.x || o.y !== p.y)
+      })
+      const created = next.positions.filter((p) => !old.has(keyOf(p)))
+      if (after.length || created.length) {
+        undo.current.push({ before: after.map((p) => old.get(keyOf(p))!), after, created })
+        redo.current = []
+      }
+      accept(next)
+    } catch (error) {
+      if ((error as { status?: number }).status !== 409) setFailed(true)
+      else {
+        busy.current = false
+        void refresh()
+        return
+      }
+    }
+    busy.current = false
+  }, [accept, failed, refresh, snapshot])
+
+  const send = (positions: LibraryPosition[], remove: LibraryPosition[] = []) => {
+    queue.current.push({ positions, remove })
+    setOptimistic([...queue.current])
     if (busy.current) return
     busy.current = true
     void (async () => {
       try {
         while (queue.current.length) {
-          accept(await api.moveLibraryPositions(saved.current!.version, queue.current[0]!))
+          const write = queue.current[0]!
+          accept(await api.moveLibraryPositions(saved.current!.version, write.positions, write.remove))
           queue.current.shift()
-          setOptimistic(queue.current.flat())
+          setOptimistic([...queue.current])
         }
       } catch (error) {
         queue.current = []
@@ -108,15 +140,19 @@ export function useGalleryPositions(enabled: boolean) {
     const action = from.current.pop()
     if (!action) return false
     to.current.push(action)
-    send(forward ? action.after : action.before)
+    if (forward) send([...action.after, ...(action.created ?? [])])
+    else send(action.before, action.created)
     return true
   }
 
   const positions = useMemo(() => {
     const fixed = new Map<string, LibraryPosition>()
-    for (const p of snapshot?.positions ?? []) fixed.set(`${p.kind}:${p.id}`, p)
-    for (const p of optimistic) fixed.set(`${p.kind}:${p.id}`, p)
+    for (const p of snapshot?.positions ?? []) fixed.set(keyOf(p), p)
+    for (const write of optimistic) {
+      for (const p of write.remove) fixed.delete(keyOf(p))
+      for (const p of write.positions) fixed.set(keyOf(p), p)
+    }
     return fixed
   }, [snapshot, optimistic])
-  return { loaded: snapshot !== null, positions, failed, seed, move, step, refresh }
+  return { loaded: snapshot !== null, positions, failed, seed, move, step, refresh, repackDue: !!snapshot?.repack, repack }
 }

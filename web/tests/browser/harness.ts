@@ -10,7 +10,7 @@ import { spawn, type ChildProcess } from "node:child_process"
 import net from "node:net"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { chromium, type Browser, type Page } from "playwright"
+import { chromium, type Browser, type Locator, type Page } from "playwright"
 import type { BoardCanvas, BoardGroup, BoardItem, Collection, LibraryPosition, LibraryPositionsSnapshot, Page as SavedPage, Reference, SavedImage } from "../../shared/types.ts"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -139,6 +139,24 @@ export async function until<T>(label: string, fn: () => T | Promise<T>, timeout 
     if (Date.now() > end) throw new Error(`timed out waiting for: ${label}`)
     await sleep(25)
   }
+}
+
+/**
+ * Puts a home tile on the screen at 100%. Each site is a disc of its own, so a tile of a site that is not next to the
+ * first view is not mounted there: zoom out with the keyboard until it is, focus it (focus pans it to the middle) and
+ * go back to 100% around the middle.
+ */
+export async function revealTile(page: Page, tile: Locator) {
+  const canvas = page.locator('[aria-roledescription="canvas"]')
+  await canvas.locator("[data-gallery-tile]").first().waitFor()
+  for (let i = 0; i < 8 && !(await tile.count()); i++) {
+    await canvas.press("-")
+    await sleep(120)
+  }
+  await tile.focus()
+  await page.getByRole("button", { name: /^Zoom \d+%/ }).click()
+  await until("back at 100%", async () => (await page.getByRole("button", { name: /^Zoom \d+%/ }).getAttribute("aria-label"))?.startsWith("Zoom 100%"))
+  await sleep(500)
 }
 
 export type Req = { method: string; path: string; query: URLSearchParams; body: any; url: URL }

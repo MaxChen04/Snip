@@ -4,10 +4,20 @@ import { image, reference, savedPage, startApp, until, type App } from "./harnes
 import { mockLibrary, oneSite } from "./site-library.ts"
 
 let app: App
+/** How many drawn pixels of the far view are under a box on the screen. */
+const drawnUnder = (page: import("playwright").Page, box: { x: number; y: number; width: number; height: number }) => page.evaluate((b) => {
+  const el = document.querySelector<HTMLCanvasElement>('[aria-roledescription="canvas"] canvas')!
+  const r = el.getBoundingClientRect(), s = el.width / r.width
+  const x = Math.round((b.x - r.left + 2) * s), y = Math.round((b.y - r.top + 2) * s)
+  const data = el.getContext("2d")!.getImageData(x, y, Math.max(1, Math.round((b.width - 4) * s)), Math.max(1, Math.round((b.height - 4) * s))).data
+  let n = 0
+  for (let i = 3; i < data.length; i += 4) if (data[i]! > 0) n++
+  return n
+}, box)
 before(async () => { app = await startApp() })
 after(async () => app?.stop())
 
-test("zoomed-out site labels frame the main cluster, and F frames a selection or recenters", async () => {
+test("zoomed-out site labels frame the main cluster's disc, and F frames a selection or recenters", async () => {
   const r = reference({ domain: "atlas.example", title: "Atlas Studio", pageCount: 3 })
   const t = await app.session({
     viewport: { width: 1440, height: 900 },
@@ -30,7 +40,7 @@ test("zoomed-out site labels frame the main cluster, and F frames a selection or
   const { page } = t
   const canvas = page.locator('[aria-roledescription="canvas"]')
   const tile = (id: string) => canvas.locator(`[data-gallery-tile="page:${id}"]`)
-  const label = canvas.getByRole("button", { name: "Frame Atlas Studio cluster" })
+  const label = canvas.getByRole("button", { name: "Look inside Atlas Studio, 2 saves" })
   const view = () => canvas.locator(":scope > div").first().evaluate((el) => {
     const { a, e, f } = new DOMMatrix(getComputedStyle(el).transform)
     return { zoom: a, x: e, y: f }
@@ -55,17 +65,27 @@ test("zoomed-out site labels frame the main cluster, and F frames a selection or
     return new DOMMatrix(world.style.transform).a
   })
   assert.ok(beforeSpring < 0.3, "pointer framing starts a spring instead of jumping immediately")
-  await until("the cluster fills the view", async () => (await view()).zoom === 2)
+  const disc = () => canvas.locator("canvas").evaluate((el) => (el as HTMLElement).dataset.disc ?? "")
+  await until("the main cluster's disc is framed", async () => (await disc()) === "domain:atlas.example")
   await label.waitFor({ state: "detached" })
+  let settledAt = 0
+  await until("the camera is at rest", async () => {
+    const z = (await view()).zoom
+    const same = z === settledAt
+    settledAt = z
+    await new Promise((r) => setTimeout(r, 120))
+    return same
+  })
   for (const id of ["one", "two"]) {
     const box = (await tile(id).boundingBox())!
     assert.ok(box.x > 0 && box.x + box.width < 1440, `${id} is inside the framed region`)
   }
-  assert.equal(await tile("outlier").count(), 0)
+  // The outlier is a disc of its own: framing the main cluster dims it.
+  if (await tile("outlier").count()) assert.ok(Number(await tile("outlier").evaluate((el) => getComputedStyle(el).opacity)) < 0.2)
 
   for (const key of ["Enter", "Space"]) {
     await page.emulateMedia({ reducedMotion: "reduce" })
-    for (let i = 0; i < 10; i++) await zoomOut.click()
+    for (let i = 0; i < 10 && (await zoomOut.isEnabled()); i++) await zoomOut.click()
     await label.waitFor()
     await page.emulateMedia({ reducedMotion: "no-preference" })
     await label.evaluate((button) => {
@@ -100,7 +120,7 @@ test("overview labels have phone-sized text and hit areas at 700px", async () =>
   t.on("GET", /^\/api\//, mockLibrary(oneSite(ref, [savedPage()])))
   await t.page.emulateMedia({ reducedMotion: "reduce" })
   await t.goto("/")
-  const label = t.page.getByRole("button", { name: "Frame Atlas cluster" })
+  const label = t.page.getByRole("button", { name: "Look inside Atlas, 1 save" })
   await t.page.locator("[data-gallery-tile]").first().waitFor()
   for (let i = 0; i < 6; i++) await t.page.getByRole("button", { name: "Zoom out" }).click()
   await label.waitFor()
@@ -138,7 +158,7 @@ test("stacked sites use clear sides at overview zoom without covering tiles or a
   await t.goto("/")
   const canvas = t.page.locator('[aria-roledescription="canvas"]')
   const tiles = canvas.locator("[data-gallery-tile]")
-  const labels = canvas.getByRole("button", { name: /^Frame .* cluster$/ })
+  const labels = canvas.getByRole("button", { name: /^Look inside .*, \d+ saves?$/ })
   await tiles.first().waitFor()
   const zoomOut = t.page.getByRole("button", { name: "Zoom out" })
   for (let i = 0; i < 6; i++) await zoomOut.click()
@@ -147,13 +167,12 @@ test("stacked sites use clear sides at overview zoom without covering tiles or a
     await t.page.getByRole("button", { name: `Zoom ${zoom}%, reset to 100%` }).waitFor()
     await until("each site has a label in a clear spot", async () => (await labels.count()) === 4)
     assert.equal(await tiles.count(), 8)
-    const tileBoxes = await Promise.all((await tiles.all()).map((tile) => tile.boundingBox()))
     const labelBoxes = await Promise.all((await labels.all()).map((label) => label.boundingBox()))
-    const overlaps = (a: NonNullable<(typeof labelBoxes)[number]>, b: NonNullable<(typeof tileBoxes)[number]>) =>
+    const overlaps = (a: NonNullable<(typeof labelBoxes)[number]>, b: NonNullable<(typeof labelBoxes)[number]>) =>
       a.x < b.x + b.width && a.x + a.width > b.x && a.y < b.y + b.height && a.y + a.height > b.y
     for (const [i, label] of labelBoxes.entries()) {
       assert.ok(label)
-      assert.ok(tileBoxes.every((tile) => tile && !overlaps(label, tile)), `label ${i + 1} covers no tile at ${zoom}%`)
+      assert.equal(await drawnUnder(t.page, label), 0, `label ${i + 1} covers no drawn save at ${zoom}%`)
       assert.ok(labelBoxes.slice(i + 1).every((other) => other && !overlaps(label, other)), `label ${i + 1} covers no other label at ${zoom}%`)
     }
     if (zoom === 26) await zoomOut.click()
@@ -162,7 +181,7 @@ test("stacked sites use clear sides at overview zoom without covering tiles or a
   await t.page.context().close()
 })
 
-test("an overview label stays hidden when uploaded images block all sides", async () => {
+test("a site whose saves sit among uploaded images still draws clear of them, with a label in a clear spot", async () => {
   const r = reference({ title: "Enclosed site", pageCount: 1 })
   const lib = oneSite(r, [savedPage()])
   const surroundings = [
@@ -190,7 +209,9 @@ test("an overview label stays hidden when uploaded images block all sides", asyn
   for (let i = 0; i < 6; i++) await zoomOut.click()
   await t.page.getByRole("button", { name: "Zoom 26%, reset to 100%" }).waitFor()
   await until("the enclosed page and its obstacles are rendered", async () => (await tiles.count()) === 9)
-  assert.equal(await canvas.getByRole("button", { name: "Frame Enclosed site cluster" }).count(), 0)
+  const label = canvas.getByRole("button", { name: "Look inside Enclosed site, 1 save" })
+  await label.waitFor()
+  assert.equal(await drawnUnder(t.page, (await label.boundingBox())!), 0, "the label covers no drawn save")
   assert.deepEqual(t.consoleErrors, [])
   await t.page.context().close()
 })

@@ -50,7 +50,7 @@ test("library position migration adds empty storage without affecting old librar
   const { db, request } = await setup(t)
   await applyMigrations(db, (file) => file < migration)
   await db.prepare("INSERT INTO collections (id, name, created_at) VALUES ('legacy', 'Old board', '2026-01-01')").run()
-  await applyMigrations(db, (file) => file === migration)
+  await applyMigrations(db, (file) => file >= migration)
   assert.deepEqual(await request(), { version: 0, positions: [] })
   assert.equal(await db.prepare("SELECT name FROM collections WHERE id = 'legacy'").first("name"), "Old board")
 })

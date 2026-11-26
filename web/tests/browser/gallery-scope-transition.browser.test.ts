@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
-import { gate, image, reference, savedPage, startApp, until, type App } from "./harness.ts"
+import { gate, image, reference, revealTile, savedPage, startApp, until, type App } from "./harness.ts"
 import { crawlStep, library, mockLibrary, oneSite } from "./site-library.ts"
 
 let app: App
@@ -36,6 +36,7 @@ for (const via of ["inspector", "hover chip", "Pages dock"] as const) {
     const tile = page.locator('[data-gallery-tile="page:ando-p3"]')
     const viewport = page.locator('[aria-roledescription="canvas"]')
     await session.goto(dock ? "/?site=ando&filter=all" : "/")
+    if (!dock) await revealTile(page, tile)
     await tile.waitFor()
     await until("the shared thumbnail is decoded", () => tile.locator("img").evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
     const action = via === "inspector" ? page.getByRole("dialog").getByRole("link", { name: /ando\.so/ })

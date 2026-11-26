@@ -1,0 +1,162 @@
+// The fisheye lens on the home canvas's far view: which save the pointer means, and where every tile is drawn while the
+// lens works. Pure and free of "@/" imports, so web/tests/fisheye.test.ts runs it under node. The lens never writes a
+// position: it only computes where a tile is drawn, relative to where the far view draws it at rest (see far-view.ts).
+
+export type Point = { x: number; y: number }
+/** Tiles as the far view draws them at rest: centres and sizes in world px, by tile index. */
+export type Geometry = { x: Float64Array; y: Float64Array; w: Float64Array; h: Float64Array }
+
+/** Magnification at the lens's centre inside a disc, and in the overview, where it is a light preview. */
+export const LENS_MAGNIFY = 5.5
+/**
+ * Inside a framed disc the centre save is no wider on screen than this share of the disc's diameter (r3: 150 px on 1,100),
+ * unless that would leave it under LENS_MIN: the lens always grows the save it is on.
+ */
+export const LENS_DISC_SHARE = 0.14
+/** The overview's preview is never more than this share of the centre save's size inside a framed disc. */
+export const LENS_PREVIEW_SHARE = 0.6
+/** However small the size budget, the lens grows the save it is on at least this much (within its 100% size and the screen). */
+export const LENS_MIN = 1.3
+export const LENS_PREVIEW = 2.4
+/** Radius of influence in tile pitches, inside a disc and in the overview. */
+export const LENS_RADIUS = 3
+export const LENS_PREVIEW_RADIUS = 2
+/** The cursor's proxy: a square this wide on screen, never wider than half a tile. */
+const PROXY_PX = 28
+/** The save the lens is on keeps it until another's ghost box takes this much more of the proxy. */
+export const PROXY_KEEP = 1.25
+/** Other discs' opacity while one is framed. */
+export const LENS_DIM = 0.12
+/** The lens's motion: no bounce, so 5.5x tiles never wobble. */
+export const LENS_SPRING = { bounce: 0, duration: 320 }
+
+/**
+ * The save the pointer means, as a tile index or -1. Each tile has a ghost box at its resting place, grown by pad so the
+ * boxes of a disc meet; the pointer is a proxy square; the tile whose ghost box covers most of the proxy wins. The ghost
+ * boxes never move, so a tile the lens draws larger cannot take the pointer from its neighbours. The current tile keeps
+ * the lens until another covers PROXY_KEEP times as much, so a pointer on a boundary does not flicker. width is a resting
+ * tile's width (the proxy is never wider than half of it); allow leaves out the tiles the pointer may not mean.
+ */
+export function pickTile(g: Geometry, world: Point, zoom: number, current: number, opts: { pad: number; width: number; allow?: (i: number) => boolean }): number {
+  const half = Math.min(PROXY_PX / zoom, opts.width / 2) / 2
+  const x0 = world.x - half, x1 = world.x + half, y0 = world.y - half, y1 = world.y + half
+  let best = -1
+  let bestArea = 0
+  let currentArea = 0
+  for (let i = 0; i < g.x.length; i++) {
+    const hw = g.w[i]! / 2 + opts.pad
+    const w = Math.min(x1, g.x[i]! + hw) - Math.max(x0, g.x[i]! - hw)
+    if (w <= 0) continue
+    const hh = g.h[i]! / 2 + opts.pad
+    const h = Math.min(y1, g.y[i]! + hh) - Math.max(y0, g.y[i]! - hh)
+    if (h <= 0 || (opts.allow && !opts.allow(i))) continue
+    const area = w * h
+    if (i === current) currentArea = area
+    if (area > bestArea) {
+      bestArea = area
+      best = i
+    }
+  }
+  return current >= 0 && currentArea > 0 && currentArea * PROXY_KEEP >= bestArea ? current : best
+}
+
+const TABLE = 256
+/**
+ * Gaussian falloff, measured from the reference: exp(-4u²), shifted and scaled to run from 1 at the centre to 0 at the edge,
+ * and raised to 1.2 so the next ring takes 58% of the centre's growth (3.6x beside a 5.5x centre, as in the reference).
+ */
+const FALLOFF = Float64Array.from({ length: TABLE + 1 }, (_, i) => {
+  const u = i / TABLE
+  return ((Math.exp(-4 * u * u) - Math.exp(-4)) / (1 - Math.exp(-4))) ** 1.2
+})
+const sample = (table: Float64Array, u: number) => {
+  if (u >= 1) return table[TABLE]!
+  const p = u * TABLE
+  const i = Math.floor(p)
+  return table[i]! + (table[i + 1]! - table[i]!) * (p - i)
+}
+
+export type LensInput = {
+  geometry: Geometry
+  /** Each tile's disc, by tile index. */
+  cluster: ArrayLike<number>
+  /** Each disc's centre. */
+  centres: readonly Point[]
+  /** The tile under the lens, or -1. */
+  target: number
+  /** 0 to 1: the toggle's and the zoom's share of the lens. */
+  strength: number
+  magnify: number
+  /** Radius of influence in world px. */
+  radius: number
+  zoom: number
+  /** The viewport in screen px: the centre save is never drawn larger than 60% of it, nor larger than at 100% zoom. */
+  width: number
+  height: number
+  /** The largest the centre save may be on screen, in px (inside a framed disc: a share of the disc's diameter). */
+  centrePx?: number
+}
+
+/**
+ * Each tile's drawn offset (world px) and scale: x, y and s in runs of three. Tiles at rest are 0, 0, 1. The centre save's
+ * magnification is chosen for the screen (magnify, clamped to its 100% size, the viewport and centrePx), and every ring
+ * scales from it on the same falloff, so the centre is always the largest and each ring steps down.
+ */
+export function lensTargets(input: LensInput, out = new Float64Array(input.geometry.x.length * 3)): Float64Array {
+  const { geometry: g, cluster, centres, target, strength, radius: rw, zoom, width, height, centrePx } = input
+  const n = g.x.length
+  for (let i = 0; i < n; i++) {
+    out[i * 3] = 0
+    out[i * 3 + 1] = 0
+    out[i * 3 + 2] = 1
+  }
+  if (target < 0 || strength <= 0) return out
+  const cx = g.x[target]!
+  const cy = g.y[target]!
+  const own = cluster[target]!
+  const tw = g.w[target]! * zoom, th = g.h[target]! * zoom
+  const wanted = Math.max(Math.min(LENS_MIN, input.magnify), Math.min(input.magnify, centrePx ? centrePx / Math.max(tw, th) : Infinity))
+  const magnify = Math.max(1, Math.min(wanted, 1 / zoom, (0.6 * height) / th, (0.6 * width) / tw))
+  // The push keeps area: a ring at radius r moves out to g(r), with g(r)^2 = r^2 + C(r) and C the extra area inside r.
+  const area = new Float64Array(TABLE + 1)
+  for (let j = 1; j <= TABLE; j++) {
+    const s0 = 1 + (magnify - 1) * FALLOFF[j - 1]! * strength
+    const s1 = 1 + (magnify - 1) * FALLOFF[j]! * strength
+    area[j] = area[j - 1]! + (((j - 1) / TABLE) * (s0 * s0 - 1) + (j / TABLE) * (s1 * s1 - 1)) / TABLE
+  }
+  const moat = 0.06 * rw
+  const shift = (u: number) => rw * (Math.sqrt(u * u + sample(area, u)) - u) + moat * strength * Math.min(1, u / 0.35)
+  // Neighbouring discs slide away as whole units, so they keep their shape.
+  const slide = centres.map((c, k) => {
+    if (k === own) return [0, 0] as const
+    const dx = c.x - cx, dy = c.y - cy, r = Math.hypot(dx, dy), u = r / rw
+    if (u >= 6 || r < 1e-6) return [0, 0] as const
+    const fade = Math.min(1, Math.max(0, (u - 3) / 3))
+    const d = shift(u) * (1 - fade * fade * (3 - 2 * fade))
+    return [(dx / r) * d, (dy / r) * d] as const
+  })
+  for (let i = 0; i < n; i++) {
+    if (cluster[i] !== own) {
+      const [ox, oy] = slide[cluster[i]!]!
+      out[i * 3] = ox
+      out[i * 3 + 1] = oy
+      continue
+    }
+    const dx = g.x[i]! - cx, dy = g.y[i]! - cy
+    const r = Math.hypot(dx, dy), u = r / rw
+    const s = u < 1 ? 1 + (magnify - 1) * sample(FALLOFF, u) * strength : 1
+    const d = r > 1e-6 ? shift(u) : 0
+    out[i * 3] = r > 1e-6 ? (dx / r) * d : 0
+    out[i * 3 + 1] = r > 1e-6 ? (dy / r) * d : 0
+    out[i * 3 + 2] = s
+  }
+  return out
+}
+
+/** A spring, exact for any dt: [a, b, c, d] with x' = a x + b v and v' = c x + d v. */
+export function springCoefficients(dt: number, spring = LENS_SPRING): [number, number, number, number] {
+  const w = (2 * Math.PI) / spring.duration, z = 1 - spring.bounce, decay = Math.exp(-z * w * dt)
+  if (z >= 1) return [decay * (1 + w * dt), decay * dt, -decay * w * w * dt, decay * (1 - w * dt)]
+  const wd = w * Math.sqrt(1 - z * z), cos = Math.cos(wd * dt), sin = Math.sin(wd * dt)
+  return [decay * (cos + ((z * w) / wd) * sin), (decay * sin) / wd, (-decay * sin * w * w) / wd, decay * (cos - ((z * w) / wd) * sin)]
+}

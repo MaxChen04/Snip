@@ -1,7 +1,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ReactNode, type Ref } from "react"
 import { cullRect, FAR_ZOOM } from "@/components/canvas/cull"
 import { attachGalleryGestures, type GalleryGestures } from "@/components/canvas/gallery-gestures"
-import { settled, springStep } from "@/lib/spring"
+import { settled, SPRING, springStep, type Spring } from "@/lib/spring"
 import { cn } from "@/lib/utils"
 
 /** A rectangle in world px. */
@@ -9,7 +9,7 @@ export type WorldRect = { x: number; y: number; w: number; h: number }
 /** x and y are the world point at the viewport's centre; width and height are the viewport's size in screen px. */
 export type CanvasView = { x: number; y: number; zoom: number; width: number; height: number }
 type Around = { clientX: number; clientY: number }
-type Animate = { animate?: boolean }
+type Animate = { animate?: boolean; spring?: Spring }
 
 export interface InfiniteCanvasHandle {
   /** Centre the viewport on a world point. */
@@ -23,6 +23,10 @@ export interface InfiniteCanvasHandle {
   setView(view: { x: number; y: number; zoom: number }, opts?: Animate): void
   screenToWorld(clientX: number, clientY: number): { x: number; y: number }
   getView(): CanvasView
+  /** Run onFrame on the next frame, with the view drawn that frame (a layer drawn outside the world, kept in step). */
+  requestFrame(): void
+  /** Move the view's centre by world px at once, keeping any gesture or spring in progress (and its target) in step. */
+  shift(dx: number, dy: number): void
 }
 
 export const MIN_ZOOM = 0.25
@@ -30,7 +34,7 @@ export const MIN_ZOOM = 0.25
 const KEEP_IN_VIEW = 0.25
 export const MAX_ZOOM = 2
 
-const clampZoom = (k: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, k))
+
 const reducedMotion = () => matchMedia("(prefers-reduced-motion: reduce)").matches
 // Presses on these never pan, so typing, selecting and form buttons keep working.
 const NO_PAN = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [data-no-pan], form button'
@@ -58,6 +62,9 @@ export function InfiniteCanvas({
   onViewChange,
   content,
   tiled = false,
+  minZoom = MIN_ZOOM,
+  onFrame,
+  underlay,
   gallery,
   className,
   "aria-label": label,
@@ -89,6 +96,15 @@ export function InfiniteCanvas({
    *   without re-rendering.
    */
   tiled?: boolean
+  /** The farthest zoom out (MIN_ZOOM unless the home gallery fits a larger library). */
+  minZoom?: number
+  /**
+   * Called in every frame the canvas draws, after the world moved, and on requestFrame. `framed` is true while the
+   * camera is going to a view it was given (setView, recenter, F), rather than zooming around a point or following input.
+   */
+  onFrame?: (view: CanvasView, framed: boolean) => void
+  /** Drawn under the world, in screen space (the home gallery's far view). */
+  underlay?: ReactNode
   gallery?: GalleryGestures
   className?: string
   "aria-label"?: string
@@ -112,6 +128,11 @@ export function InfiniteCanvas({
   onViewRef.current = onViewChange
   const contentRef = useRef(content)
   contentRef.current = content
+  const minZoomRef = useRef(minZoom)
+  minZoomRef.current = minZoom
+  const onFrameRef = useRef(onFrame)
+  onFrameRef.current = onFrame
+  const clampZoom = (k: number) => Math.min(MAX_ZOOM, Math.max(minZoomRef.current, k))
 
   // One object of imperative helpers, created once; they read only refs.
   const api = useRef<ReturnType<typeof makeApi> | null>(null)
@@ -131,6 +152,10 @@ export function InfiniteCanvas({
     let anchor: { x: number; y: number } | null = null
     // The spring's velocity, kept when it retargets: the centre in world px per ms, the zoom in log units per ms.
     const vel = { x: 0, y: 0, z: 0 }
+    // The running spring's target (and its anchor, for a zoom around a point), so shift() can move it.
+    let reported: CanvasView | null = null
+    let framed = false
+    let flight: { goal: { x: number; y: number }; held?: { wx: number; wy: number } } | null = null
 
     const getView = (): CanvasView => {
       const { tx, ty, k, w, h } = view.current
@@ -179,7 +204,11 @@ export function InfiniteCanvas({
       if (tiledRef.current) world.current?.toggleAttribute("data-far", k < FAR_ZOOM)
       const next = cullRect(view.current, tiledRef.current)
       setVisible((r) => (r.x === next.x && r.y === next.y && r.w === next.w && r.h === next.h ? r : next))
-      onViewRef.current?.(getView())
+      const now = getView()
+      // A frame drawn only for onFrame (the far view's springs) leaves the view as it was: no view change to report.
+      if (!reported || reported.x !== now.x || reported.y !== now.y || reported.zoom !== now.zoom || reported.width !== now.width || reported.height !== now.height) onViewRef.current?.(now)
+      reported = now
+      onFrameRef.current?.(now, framed)
       galleryInput.current?.refresh()
     }
     const schedule = () => {
@@ -201,7 +230,9 @@ export function InfiniteCanvas({
 
     /** New input takes the view where it is: any spring or glide stops, and its velocity with it. */
     const stop = () => {
+      framed = false
       targetK = null
+      flight = null
       cancelAnimationFrame(anim)
       clearTimeout(idle)
       vel.x = vel.y = vel.z = 0
@@ -216,7 +247,7 @@ export function InfiniteCanvas({
      * Spring to a centre and zoom. With an anchor (a screen point) the world point under it stays put while the zoom
      * springs, as a zoom around the pointer should. Ends inside the limits: a target past them springs on to the edge.
      */
-    const springTo = (x: number, y: number, k: number, around?: { x: number; y: number }) => {
+    const springTo = (x: number, y: number, k: number, around?: { x: number; y: number }, spring = SPRING) => {
       cancelAnimationFrame(anim)
       const v = view.current
       free = true
@@ -226,20 +257,23 @@ export function InfiniteCanvas({
         x = held.wx - (held.sx - v.w / 2) / k
         y = held.wy - (held.sy - v.h / 2) / k
       }
+      const goal = { x, y }
+      flight = { goal, held }
       let last = performance.now()
       const step = (now: number) => {
         const dt = Math.min(64, now - last)
         last = now
+        ;({ x, y } = goal)
         const c = getView()
-        const [dz, vz] = springStep(Math.log(c.zoom / k), vel.z, dt)
+        const [dz, vz] = springStep(Math.log(c.zoom / k), vel.z, dt, spring)
         vel.z = vz
         const nk = k * Math.exp(dz)
         let rest = settled(dz, vz, 0.001)
         if (held) {
           place(held.wx - (held.sx - v.w / 2) / nk, held.wy - (held.sy - v.h / 2) / nk, nk)
         } else {
-          const [dx, vx] = springStep(c.x - x, vel.x, dt)
-          const [dy, vy] = springStep(c.y - y, vel.y, dt)
+          const [dx, vx] = springStep(c.x - x, vel.x, dt, spring)
+          const [dy, vy] = springStep(c.y - y, vel.y, dt, spring)
           vel.x = vx
           vel.y = vy
           rest &&= settled(dx * nk, vx * nk) && settled(dy * nk, vy * nk)
@@ -252,9 +286,10 @@ export function InfiniteCanvas({
         }
         place(x, y, k)
         targetK = null
+        flight = null
         vel.x = vel.y = vel.z = 0
         const p = limit(x, y, k)
-        if (p.x !== x || p.y !== y) return springTo(p.x, p.y, k)
+        if (p.x !== x || p.y !== y) return springTo(p.x, p.y, k, undefined, spring)
         free = false
         flush()
         sharpen()
@@ -263,11 +298,12 @@ export function InfiniteCanvas({
     }
 
     /** Move to a centre world point and zoom, at once or on the spring. */
-    const go = (cx: number, cy: number, k: number, animate = false) => {
+    const go = (cx: number, cy: number, k: number, animate = false, spring?: Spring) => {
       stop()
+      framed = true
       k = clampZoom(k)
       const p = limit(cx, cy, k)
-      if (animate && !reducedMotion()) return springTo(p.x, p.y, k)
+      if (animate && !reducedMotion()) return springTo(p.x, p.y, k, undefined, spring)
       free = false
       place(p.x, p.y, k)
       flush()
@@ -278,6 +314,7 @@ export function InfiniteCanvas({
       const v = view.current
       const p = around ? local(around) : { x: v.w / 2, y: v.h / 2 }
       const next = clampZoom(k)
+      framed = false
       // A zoom that retargets the running spring keeps its velocity, so clicks in a row compound smoothly.
       if (opts?.animate && !reducedMotion()) return springTo(0, 0, next, p)
       stop()
@@ -292,7 +329,7 @@ export function InfiniteCanvas({
     // ---- Direct manipulation: drag, wheel pan, pinch ----
     // The view follows the input 1:1 inside the limits, and with growing resistance past them (rubber band).
     const band = (d: number, size: number) => Math.sign(d) * size * (1 - 1 / ((Math.abs(d) * 0.55) / size + 1))
-    const softZoom = (k: number) => (k > MAX_ZOOM ? MAX_ZOOM * (k / MAX_ZOOM) ** 0.3 : k < MIN_ZOOM ? MIN_ZOOM * (k / MIN_ZOOM) ** 0.3 : k)
+    const softZoom = (k: number) => (k > MAX_ZOOM ? MAX_ZOOM * (k / MAX_ZOOM) ** 0.3 : k < minZoomRef.current ? minZoomRef.current * (k / minZoomRef.current) ** 0.3 : k)
 
     /** Start (or keep) following the input from where the view is now. */
     const hold = () => {
@@ -427,13 +464,32 @@ export function InfiniteCanvas({
       zoomBy: (factor, around, opts) => { if (!owns()) zoomTo((targetK ?? view.current.k) * factor, around, opts) },
       setZoom: (zoom, around, opts) => { if (!owns()) zoomTo(zoom, around, opts) },
       recenter: (opts) => { if (!owns()) go(homeRef.current.x, homeRef.current.y, homeRef.current.zoom ?? 1, opts?.animate) },
-      setView: (v, opts) => { if (!owns()) go(v.x, v.y, v.zoom, opts?.animate) },
+      setView: (v, opts) => { if (!owns()) go(v.x, v.y, v.zoom, opts?.animate, opts?.spring) },
       screenToWorld: (clientX, clientY) => {
         const p = local({ clientX, clientY })
         const { tx, ty, k } = view.current
         return { x: (p.x - tx) / k, y: (p.y - ty) / k }
       },
       getView,
+      requestFrame: schedule,
+      shift: (dx, dy) => {
+        const v = view.current
+        v.tx -= dx * v.k
+        v.ty -= dy * v.k
+        if (raw) {
+          raw.x += dx
+          raw.y += dy
+        }
+        if (flight) {
+          flight.goal.x += dx
+          flight.goal.y += dy
+          if (flight.held) {
+            flight.held.wx += dx
+            flight.held.wy += dy
+          }
+        }
+        schedule()
+      },
     }
     const galleryCamera = {
       getView,
@@ -672,8 +728,8 @@ export function InfiniteCanvas({
       aria-label={label}
       aria-keyshortcuts={hasGallery ? "ArrowUp ArrowDown ArrowLeft ArrowRight + - 0 V H Space" : "ArrowUp ArrowDown ArrowLeft ArrowRight + - 0"}
       className={cn(
-        "relative touch-none overflow-clip overscroll-none outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus-ring)] data-panning:cursor-grabbing data-panning:select-none",
-        hasGallery ? "cursor-default data-gallery-pressed:select-none data-[gallery-cursor=grab]:cursor-grab data-[gallery-cursor=grabbing]:cursor-grabbing" : "cursor-grab",
+        "relative isolate touch-none overflow-clip overscroll-none outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus-ring)] data-panning:cursor-grabbing data-panning:select-none",
+        hasGallery ? "cursor-default data-gallery-pressed:select-none data-[gallery-cursor=grab]:cursor-grab data-[gallery-cursor=grabbing]:cursor-grabbing data-[gallery-cursor=zoom-in]:cursor-zoom-in data-[gallery-cursor=pointer]:cursor-pointer" : "cursor-grab",
         className,
       )}
       onPointerDown={hasGallery ? undefined : onPointerDown}
@@ -694,6 +750,7 @@ export function InfiniteCanvas({
       <div ref={world} className={cn("absolute top-0 left-0 origin-top-left", !tiled && "will-change-transform")}>
         {children(visible)}
       </div>
+      {underlay}
       {hasGallery && <div ref={marquee} hidden aria-hidden className="pointer-events-none absolute border border-ink-8" />}
     </div>
   )

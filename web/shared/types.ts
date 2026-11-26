@@ -598,4 +598,5 @@ export interface BoardItemPlacement {
 
 export type LibraryPositionKind = "page" | "section" | "animation" | "image" | "website"
 export type LibraryPosition = { kind: LibraryPositionKind; id: string; x: number; y: number }
-export type LibraryPositionsSnapshot = { version: number; positions: LibraryPosition[] }
+/** `repack`: this library's saved tiles are still in columns and are due one repack into site discs (migration 0022). */
+export type LibraryPositionsSnapshot = { version: number; positions: LibraryPosition[]; repack?: true }

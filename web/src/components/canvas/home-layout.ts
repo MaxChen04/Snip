@@ -36,11 +36,87 @@ function nearestTop(blocked: [number, number][], target: number): number {
   return bottom - target <= target - top ? bottom : top
 }
 
-/** Pack each site together. Subsequent feeds fill gaps near their own site (or parent), without shifting saved tiles. */
-export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: ReadonlyMap<string, Slot>, fixed?: ReadonlyMap<string, { x: number; y: number }>): HomeLayout {
+/** Room between two sites' discs, in world px. */
+const DISC_GAP = 120
+type Disc = { x: number; y: number; r: number }
+
+/** The radius a disc of these items needs when its columns are packed. */
+const discRadius = (items: readonly HomeItem[]) =>
+  Math.sqrt(items.reduce((area, item) => area + PITCH * (COLUMN / item.aspect + GAP), 0) / Math.PI) * 1.1 + COLUMN / 2
+
+const rectDistance = (x: number, y: number, r: Rect) =>
+  Math.hypot(Math.max(r.x - x, 0, x - r.x - r.w), Math.max(r.y - y, 0, y - r.y - r.h))
+
+/** Rects (or discs, by their bounding squares) in buckets of a coarse grid, so a check visits only what is near. */
+function grid<T>(bounds: (item: T) => Rect) {
+  const CELL = 512
+  const cells = new Map<string, T[]>()
+  const span = (lo: number, hi: number) => [Math.floor(lo / CELL), Math.floor(hi / CELL)] as const
+  const each = (r: Rect, fn: (key: string) => void) => {
+    const [x0, x1] = span(r.x, r.x + r.w), [y0, y1] = span(r.y, r.y + r.h)
+    for (let cx = x0; cx <= x1; cx++) for (let cy = y0; cy <= y1; cy++) fn(`${cx},${cy}`)
+  }
+  return {
+    add(item: T) {
+      each(bounds(item), (key) => {
+        const cell = cells.get(key)
+        if (cell) cell.push(item)
+        else cells.set(key, [item])
+      })
+    },
+    some(area: Rect, test: (item: T) => boolean) {
+      let hit = false
+      each(area, (key) => { hit ||= !!cells.get(key)?.some(test) })
+      return hit
+    },
+  }
+}
+
+type DiscField = {
+  discs: ReturnType<typeof grid<Disc>>
+  /** Every tile placed before the discs: saved and kept positions. */
+  tiles: ReturnType<typeof grid<Slot>>
+  /**
+   * For each ring, the smallest radius the discs alone left no room for on it. Discs only accumulate, so a disc as large
+   * never fits there again: the search skips the ring. This keeps a library of hundreds of one-page sites linear.
+   */
+  full: Map<number, number>
+}
+
+/**
+ * The centre nearest the origin for a disc of radius r, clear of every other disc and of the tiles of other sites.
+ * Candidates run out in rings, a little wider than tall like the screen.
+ */
+function placeDisc(r: number, field: DiscField, site: string | undefined): { x: number; y: number } {
+  const reach = r + DISC_GAP, near = r + SITE_GAP
+  for (let ring = 0; ; ring += 64) {
+    if ((field.full.get(ring) ?? Infinity) <= r) continue
+    const steps = ring ? Math.max(8, Math.round((2 * Math.PI * ring) / 96)) : 1
+    let crowded = true
+    for (let a = 0; a < steps; a++) {
+      const angle = (a / steps) * 2 * Math.PI + ring * 0.01
+      const x = Math.cos(angle) * ring * 1.25
+      const y = Math.sin(angle) * ring * 0.85
+      if (field.discs.some({ x: x - reach, y: y - reach, w: 2 * reach, h: 2 * reach }, (d) => Math.hypot(d.x - x, d.y - y) < d.r + reach)) continue
+      crowded = false
+      if (field.tiles.some({ x: x - near, y: y - near, w: 2 * near, h: 2 * near }, (t) => t.site !== site && rectDistance(x, y, t) < near)) continue
+      return { x, y }
+    }
+    if (crowded) field.full.set(ring, Math.min(field.full.get(ring) ?? Infinity, r))
+  }
+}
+
+/**
+ * Pack each site into a disc of columns. A site whose tiles are already placed grows around them; a new site gets a
+ * disc of its own, as near the middle as it fits, the largest first. Sections and recordings sit beside their page.
+ * Subsequent feeds fill gaps near their own site (or parent), without shifting saved tiles.
+ */
+/** repacking: fixed holds only the tiles moved by hand in a library laid out in columns (see repackIntoDiscs). */
+export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: ReadonlyMap<string, Slot>, fixed?: ReadonlyMap<string, { x: number; y: number }>, repacking = false): HomeLayout {
   const slots = new Map<string, Slot>()
   const columns = new Map<number, Slot[]>()
-  const anchors = new Map<string | undefined, Slot>()
+  const centres = new Map<string | undefined, { x: number; y: number }>()
+  const fresh = new Set<string | undefined>()
   const groups = new Map<string | undefined, HomeItem[]>()
   const byKey = new Map<string, HomeItem>()
   const children = new Map<string, HomeItem[]>()
@@ -50,7 +126,6 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
     const column = columns.get(c) ?? []
     column.push(tile)
     columns.set(c, column)
-    if (!anchors.has(tile.site)) anchors.set(tile.site, tile)
   }
   for (const item of items) {
     if (byKey.has(item.key)) continue
@@ -81,19 +156,22 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
   const place = ({ key, aspect, site, parent }: HomeItem) => {
     if (slots.has(key)) return
     const previous = keep?.get(key)
-    const familyTile = children.get(parent ?? key)?.find((item) => item.site === site && slots.has(item.key))
-    const relative = (parent ? slots.get(parent) : undefined) ?? (familyTile ? slots.get(familyTile.key) : undefined)
+    // In a site's new disc, a relative left where it was moved by hand does not pull the rest out of the disc.
+    const near = (k: string) => !fresh.has(site) || !fixed?.has(k)
+    const familyTile = children.get(parent ?? key)?.find((item) => item.site === site && slots.has(item.key) && near(item.key))
+    const relative = (parent && near(parent) ? slots.get(parent) : undefined) ?? (familyTile ? slots.get(familyTile.key) : undefined)
     const h = COLUMN / aspect
     const anchor = previous && previous.site === site ? { ...previous, h }
-      : relative && relative.site === site ? relative : anchors.get(site)
-    const cx = anchor ? anchor.x + COLUMN / 2 : 0
-    const cy = anchor ? anchor.y + anchor.h / 2 : 0
+      : relative && relative.site === site ? relative : undefined
+    const centre = centres.get(site)
+    const cx = anchor ? anchor.x + COLUMN / 2 : centre?.x ?? 0
+    const cy = anchor ? anchor.y + anchor.h / 2 : centre?.y ?? 0
     const start = Math.round(cx / PITCH)
     let best = Infinity
     let bestX = 0
     let bestY = 0
     const tryColumn = (c: number) => {
-      const dx = ((c * PITCH - cx) / 1.3) ** 2
+      const dx = (c * PITCH - cx) ** 2
       if (dx > best) return false
       const x = c * PITCH - COLUMN / 2
       const target = cy - h / 2
@@ -125,6 +203,27 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
     }
     put(key, { site, x: bestX, y: bestY, w: COLUMN, h })
   }
+  const field: DiscField = { discs: grid<Disc>((d) => ({ x: d.x - d.r, y: d.y - d.r, w: 2 * d.r, h: 2 * d.r })), tiles: grid<Slot>((t) => t), full: new Map() }
+  const placed = [...slots.values()]
+  for (const tile of placed) field.tiles.add(tile)
+  const order = [...groups].map(([site, group], first) => ({ site, group, first, r: discRadius(group) }))
+  order.sort((a, b) => b.r - a.r || a.first - b.first)
+  for (const { site, group, r } of order) {
+    const own = placed.filter((t) => t.site === site)
+    // A site grows around the tiles it has. In the repack those are its tiles moved by hand: they hold the site when they
+    // are most of it, or enough of it, but a stray or two don't pull the rest out to wherever they were dragged.
+    const total = own.length + group.length
+    if (own.length && (!repacking || own.length * 2 > total || own.length >= Math.max(3, total / 4))) {
+      const x = own.reduce((s, t) => s + t.x + t.w / 2, 0) / own.length
+      const y = own.reduce((s, t) => s + t.y + t.h / 2, 0) / own.length
+      centres.set(site, { x, y })
+      continue
+    }
+    const centre = placeDisc(r, field, site)
+    field.discs.add({ ...centre, r })
+    centres.set(site, centre)
+    fresh.add(site)
+  }
   for (const group of groups.values()) {
     for (const item of group) {
       if (slots.has(item.key)) continue
@@ -144,6 +243,14 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
     return [{ key, index, x, y, w, h }]
   })
   return { tiles, slots }
+}
+
+/** Seeded tiles always sit on the column grid, so a tile off it was moved by hand. A drag that ends flush against a tile on the grid lands on it too. */
+export const onColumnGrid = (x: number) => Math.abs((x + COLUMN / 2) / PITCH - Math.round((x + COLUMN / 2) / PITCH)) < 1e-9
+
+/** The one-time repack of a library laid out in columns: tiles moved by hand stay exactly where they are, and every other tile is packed into its site's disc around them. */
+export function repackIntoDiscs(items: HomeItem[], plaza: Plaza, stored: ReadonlyMap<string, { x: number; y: number }>): HomeLayout {
+  return layoutHome(items, plaza, undefined, new Map([...stored].filter(([, p]) => !onColumnGrid(p.x))), true)
 }
 
 /** The tiles that intersect a world rect, newest first. */

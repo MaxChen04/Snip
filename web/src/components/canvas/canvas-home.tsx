@@ -11,16 +11,18 @@ import { TopBar } from "@/components/top-bar"
 import { CaptureCard } from "@/components/canvas/capture-card"
 import { DropOverlay } from "@/components/canvas/drop-overlay"
 import { countOf, FilterDock } from "@/components/canvas/filter-dock"
-import { GAP, layoutHome, PLAZA, stageTiles, visibleTiles, type HomeItem, type HomeLayout, type Placement, type Plaza, type Slot } from "@/components/canvas/home-layout"
+import { GAP, layoutHome, onColumnGrid, PLAZA, stageTiles, visibleTiles, type HomeItem, type HomeLayout, type Placement, type Plaza, type Slot } from "@/components/canvas/home-layout"
 import { boundsOf, useGalleryEditing } from "@/components/canvas/gallery-editing"
 import { tilePosition, useGalleryPositions } from "@/components/canvas/gallery-positions"
 import { useGalleryReflow } from "@/components/canvas/gallery-reflow"
 import { frameGallery, GallerySiteLabels, gallerySitePins, placeSiteLabels, SITE_LABEL_ZOOM } from "@/components/canvas/gallery-site-labels"
+import { FAR, isFar, tileToward, type Disc } from "@/components/canvas/far-view"
+import { DISC_HIT, useFarView } from "@/components/canvas/far-layer"
 import { InfiniteCanvas, type CanvasView, type InfiniteCanvasHandle, type WorldRect } from "@/components/canvas/infinite-canvas"
 import type { GalleryTool } from "@/components/canvas/gallery-gestures"
 import { ItemInspector, type PagePrompt } from "@/components/canvas/item-inspector"
 import { CapturePill, isBusy, SiteScopeDetails, useSite, type SiteDetail } from "@/components/canvas/site-scope"
-import { CanvasTile, HomeTile } from "@/components/canvas/tiles"
+import { CanvasTile, HomeTile, homeImage } from "@/components/canvas/tiles"
 import { itemAspect, RELOAD_EVENT, reloadCanvas, type CanvasFilter, type CanvasItem, type SiteFilter } from "@/components/canvas/types"
 import { ZoomControls } from "@/components/canvas/zoom-controls"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -28,11 +30,11 @@ import { Spinner } from "@/components/ui/spinner"
 import { api, type Filters, type LibraryTypeCounts, type Paged } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
-import { masonryCols, useGridSize, useHomeView } from "@/lib/prefs"
+import { masonryCols, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
 import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
 import { cn } from "@/lib/utils"
-import { Cursor02Icon, HandIcon } from "@hugeicons/core-free-icons"
+import { Cursor02Icon, HandIcon, ZoomInAreaIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 
 const FILTERS: CanvasFilter[] = ["all", "websites", "pages", "sections", "animations", "images"]
@@ -290,12 +292,16 @@ const Ghosts = memo(function Ghosts({ loading, plaza }: { loading: boolean; plaz
 })
 
 /** Zoom pill with its own state, so zooming re-renders only the pill. */
-export function Zoom({ canvas, sink, tool, onToolChange, movable }: {
+export function Zoom({ canvas, sink, min, tool, onToolChange, movable, lens }: {
   canvas: RefObject<InfiniteCanvasHandle | null>
+  /** The farthest zoom out. */
+  min?: number
   sink: RefObject<((zoom: number) => void) | null>
   tool?: GalleryTool
   onToolChange?: (tool: GalleryTool) => void
   movable?: boolean
+  /** The fisheye lens's toggle (home only). Unavailable under reduced motion, where the lens is always off. */
+  lens?: { on: boolean; available: boolean; onToggle: () => void }
 }) {
   const [zoom, setZoom] = useState(() => canvas.current?.getView().zoom ?? 1)
   useEffect(() => {
@@ -324,9 +330,26 @@ export function Zoom({ canvas, sink, tool, onToolChange, movable }: {
           ))}
         </div>
       )}
+      {lens && (
+        <div className="flex h-10 items-center rounded-full bg-control p-1 shadow-button max-sm:h-auto">
+          <button
+            type="button"
+            aria-label="Lens"
+            aria-pressed={lens.on && lens.available}
+            aria-keyshortcuts="L"
+            disabled={!lens.available}
+            title={!lens.available ? "Lens (L) · Off while your system reduces motion" : lens.on ? "Lens (L) · On: zoomed out, saves grow under the pointer" : "Lens (L) · Off: saves keep their size under the pointer"}
+            className="press grid size-8 place-items-center rounded-full text-ink-11 hover:bg-ink-3 hover:text-foreground disabled:opacity-40 aria-pressed:bg-ink-4 aria-pressed:text-foreground max-sm:size-11"
+            onClick={lens.onToggle}
+          >
+            <HugeiconsIcon icon={ZoomInAreaIcon} className="size-4" />
+          </button>
+        </div>
+      )}
       <ZoomControls
         className={tool ? "max-sm:hidden" : undefined}
         zoom={zoom}
+        min={min}
         onZoom={(f) => canvas.current?.zoomBy(f, undefined, { animate: true })}
         onReset={() => canvas.current?.setZoom(1, undefined, { animate: true })}
         onRecenter={() => canvas.current?.recenter({ animate: true })}
@@ -475,7 +498,11 @@ export function CanvasHome({ login }: { login: string }) {
   const place = `${site ?? ""}|${feedFilter}|${q}`
   const free = view === "canvas" && !site && feedFilter === "all" && !q
   const storage = useGalleryPositions(free)
-  const fixed = free && storage.loaded ? storage.positions : undefined
+  // Until a library laid out in columns is repacked, only its tiles moved by hand (off the column grid) hold their place.
+  const fixed = useMemo(() => {
+    if (!free || !storage.loaded) return undefined
+    return storage.repackDue ? new Map([...storage.positions].filter(([, p]) => !onColumnGrid(p.x))) : storage.positions
+  }, [free, storage.loaded, storage.repackDue, storage.positions])
   const pendingSite = reference ? siteKey(reference) : undefined
   const layout = useMemo(() => {
     const next = layoutHome(
@@ -483,23 +510,88 @@ export function CanvasHome({ login }: { login: string }) {
       plazaRect,
       free ? undefined : slotCache.get(place),
       fixed,
+      free && storage.repackDue,
     )
     if (items && !free) cache(slotCache, place, new Map([...next.slots].filter(([key]) => !key.startsWith(PENDING_KEY))))
     return next
-  }, [items, pending, plazaRect, place, pendingSite, free, fixed])
+  }, [items, pending, plazaRect, place, pendingSite, free, fixed, storage.repackDue])
   const unseeded = useMemo(() => fixed ? layout.tiles.filter((t) => !fixed.has(t.key)) : [], [fixed, layout])
   useEffect(() => {
-    if (free && plazaH !== null && items && unseeded.length) void storage.seed(unseeded.map((t) => tilePosition(t.key, t)))
-  }, [free, plazaH, items, unseeded, storage.seed])
+    if (!free || plazaH === null || !items) return
+    if (storage.repackDue) void storage.repack(layout.tiles.filter((t) => !t.key.startsWith(PENDING_KEY)).map((t) => tilePosition(t.key, t)))
+    else if (unseeded.length) void storage.seed(unseeded.map((t) => tilePosition(t.key, t)))
+  }, [free, plazaH, items, unseeded, layout, storage.repackDue, storage.repack, storage.seed])
   const showingTiles = !free || ((storage.loaded || storage.failed) && plazaH !== null)
   const galleryTiles = useMemo(() => showingTiles ? layout.tiles.filter((t) => !t.key.startsWith(PENDING_KEY)) : [], [layout, showingTiles])
   const plazaBounds = useMemo(() => plazaH ? { x: -PLAZA.w / 2, y: -plazaH / 2, w: PLAZA.w, h: plazaH } : undefined, [plazaH])
-  const editable = free && !picking && storage.loaded && !storage.failed && unseeded.length === 0
-  const inspectTile = useCallback((key: string) => {
+  // ---- The fisheye lens (see fisheye.ts): on the canvas view, unless the user turned it off or the system reduces motion ----
+  const [lensPref, setLensPref] = useLensPref()
+  const reducedMotion = useReducedMotion()
+  const lensOn = lensPref && !reducedMotion && !picking && view === "canvas"
+  // ---- The far view (see far-view.ts) on the home canvas: below reading size saves are drawn in round discs per site,
+  // with two levels, the overview and a framed disc. A site's own canvas keeps its DOM tiles at every zoom. ----
+  const farEnabled = !site && view === "canvas"
+  // Whether tiles are under reading size; held while tiles are dragged, so a pinch mid-drag never drops them.
+  const [farOut, setFarOut] = useState(false)
+  const dragging = useRef(false)
+  const far = farEnabled && farOut
+  // The framed disc, or null in the overview.
+  const [disc, setDisc] = useState<string | null>(null)
+  useEffect(() => setDisc(null), [place, view])
+  // Tiles move only at reading size, lens on or off.
+  const editable = free && !picking && storage.loaded && !storage.failed && unseeded.length === 0 && !far
+  const canvas = useRef<InfiniteCanvasHandle>(null)
+  const farRef = useRef<ReturnType<typeof useFarView> | null>(null)
+  // A click (or Enter) on a save: in the far view a save in a disc that is not framed frames it, and so does a disc's
+  // rim; in the framed disc it opens. At reading size inside a framed disc, a save of a dimmed one frames that one.
+  const inspectTile = useCallback((key: string, animate = true) => {
+    const fv = farRef.current
+    if (fv && farEnabled) {
+      const d = key.startsWith(DISC_HIT) ? fv.disc(key.slice(DISC_HIT.length)) : fv.discOf(key)
+      if (d && (far || disc) && d.key !== disc) {
+        setDisc(d.key)
+        return fv.enter(d, animate)
+      }
+      if (key.startsWith(DISC_HIT)) return
+    }
     const item = items?.find((t) => keyOf(t) === key)
     if (item) tileOpen(item)
-  }, [items, tileOpen])
+  }, [items, tileOpen, far, disc, farEnabled])
+  const leaveDisc = useCallback((animate = true) => {
+    setDisc(null)
+    if (far) farRef.current?.overview(animate)
+  }, [far])
   const edit = useGalleryEditing(`${view}|${place}`, galleryTiles, plazaBounds, editable, storage, inspectTile)
+  dragging.current = edit.moving.length > 0
+  const clusterOf = useCallback((t: Placement) => (items?.[t.index] ? homeItem(items[t.index]!).site : undefined) ?? "uploads", [items])
+  const imageOf = useCallback((t: Placement) => (items?.[t.index] ? homeImage(items[t.index]!) : null), [items])
+  // The field's element, so the far view binds to the canvas each time it mounts (it unmounts in Grid view).
+  const [fieldEl, setFieldEl] = useState<HTMLDivElement | null>(null)
+  const editField = edit.field
+  const fieldRef = useCallback((el: HTMLDivElement | null) => {
+    editField.current = el
+    setFieldEl(el)
+  }, [editField])
+  const movingKeys = useMemo(() => new Set(edit.moving.map((t) => t.key)), [edit.moving])
+  const farView = useFarView({
+    enabled: farEnabled,
+    canvas,
+    field: fieldEl,
+    tiles: galleryTiles,
+    imageOf,
+    siteOf: clusterOf,
+    plaza: plazaBounds,
+    lens: lensOn,
+    suspended: edit.moving.length > 0,
+    selected: edit.selected,
+    moving: movingKeys,
+    disc,
+    onLeave: () => setDisc(null),
+  })
+  farRef.current = farView
+  useEffect(() => {
+    if (!edit.moving.length && canvas.current) setFarOut(isFar(canvas.current.getView().zoom))
+  }, [edit.moving.length])
   const newest = layout.tiles[0]
   const home = newest && !newest.key.startsWith(PENDING_KEY) && (Math.abs(newest.x + newest.w / 2) > 256 || Math.abs(newest.y + newest.h / 2) > 240)
     ? { x: newest.x + newest.w / 2, y: newest.y + newest.h / 2 }
@@ -514,7 +606,6 @@ export function CanvasHome({ login }: { login: string }) {
     return rects.length ? rects : undefined
   }, [items, error, layout, plazaBounds, showingTiles])
 
-  const canvas = useRef<InfiniteCanvasHandle>(null)
   // Keep the entry's position current, so browser Back, ⌘[ and Forward all find it.
   const savePosition = useRef<ReturnType<typeof setTimeout>>(undefined)
   useLayoutEffect(() => clearTimeout(savePosition.current), [place])
@@ -536,6 +627,7 @@ export function CanvasHome({ login }: { login: string }) {
   const labelViewRef = useRef(labelView)
   const onViewChange = useCallback((v: CanvasView) => {
     zoomSink.current?.(v.zoom)
+    if (!dragging.current) setFarOut(isFar(v.zoom))
     const zoom = v.zoom < SITE_LABEL_ZOOM ? Math.floor(v.zoom * 200) / 200 : 0
     const height = v.width < 768 ? 44 : 28
     if (zoom !== labelViewRef.current.zoom || height !== labelViewRef.current.height) {
@@ -555,11 +647,45 @@ export function CanvasHome({ login }: { login: string }) {
       if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
         if (edit.selected.size) edit.select(null, false)
         else if (picking) doneSelecting()
+        else if (disc) leaveDisc(false)
         else if (site) leaveSite()
         return
       }
-      if (view !== "canvas" || !feedFilter || !canvas.current || edit.moving.length || picking || open) return
+      // In the far view the saves are drawn, not laid out: the arrow keys move the focus to the nearest save that way.
+      const focused = t?.closest?.<HTMLElement>("[data-gallery-tile]")?.dataset.galleryTile
+      if (far && focused && e.key.startsWith("Arrow") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+        const g = farRef.current?.geometry(), keys = farRef.current?.keys()
+        const from = keys?.indexOf(focused) ?? -1
+        if (g && keys && from >= 0) {
+          const to = tileToward(g, from, e.key === "ArrowLeft" ? -1 : e.key === "ArrowRight" ? 1 : 0, e.key === "ArrowUp" ? -1 : e.key === "ArrowDown" ? 1 : 0)
+          const find = (key: string) => fieldEl?.querySelector<HTMLElement>(`[data-gallery-tile="${CSS.escape(key)}"]`)
+          const target = to >= 0 ? keys[to]! : null
+          const el = target ? find(target) : null
+          if (el) el.focus({ preventScroll: true })
+          else if (target && canvas.current) {
+            // Not mounted (out of view): the camera goes to it at once, and it takes the focus once it mounts.
+            canvas.current.setView({ x: g.x[to]!, y: g.y[to]!, zoom: canvas.current.getView().zoom })
+            let tries = 0
+            const later = () => {
+              const mounted = find(target)
+              if (mounted) mounted.focus({ preventScroll: true })
+              else if (++tries < 20) requestAnimationFrame(later)
+            }
+            requestAnimationFrame(later)
+          }
+          e.preventDefault()
+          e.stopPropagation()
+          return
+        }
+      }
       const key = e.key.toLowerCase()
+      // Not while tiles are carried: the lens owning clicks would end the drag.
+      if (key === "l" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && farEnabled && feedFilter && !reducedMotion && !edit.moving.length) {
+        setLensPref(!lensPref)
+        e.preventDefault()
+        return
+      }
+      if (view !== "canvas" || !feedFilter || !canvas.current || edit.moving.length || picking || open) return
       if (free && (e.metaKey || e.ctrlKey) && !e.altKey && key === "z") {
         if (storage.step(e.shiftKey)) e.preventDefault()
       } else if (!e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && key === "f") {
@@ -572,7 +698,7 @@ export function CanvasHome({ login }: { login: string }) {
     }
     window.addEventListener("keydown", onKey, true)
     return () => window.removeEventListener("keydown", onKey, true)
-  }, [site, picking, doneSelecting, view, feedFilter, free, edit, open, storage])
+  }, [site, picking, doneSelecting, view, feedFilter, free, edit, open, storage, lensPref, setLensPref, reducedMotion, disc, leaveDisc, far, fieldEl, farEnabled])
 
   const list = items ?? []
   // Each feed stops at CAP items. Say so, or a big library looks like it lost its older saves.
@@ -662,15 +788,39 @@ export function CanvasHome({ login }: { login: string }) {
     [items, q, site, error, plazaRect, showingTiles],
   )
   const pickState = picking ? sel : null
-  const { field, selected, moving } = edit
-  const far = labelView.zoom > 0
-  const sitePins = useMemo(() => far && items ? gallerySitePins(galleryTiles, items) : [], [far, items, galleryTiles])
+  const { selected, moving } = edit
+  const labelsShown = labelView.zoom > 0
+  // In the far view the labels sit by the drawn discs: the even thumbnails (the overview's zoom is under the morph).
+  const labelTiles = useMemo(() => {
+    if (!labelsShown || !farEnabled) return galleryTiles
+    const { ux, uy } = farView.layout
+    const half = FAR.uniform / 2
+    return galleryTiles.map((t, i) => ({ ...t, x: ux[i]! - half, y: uy[i]! - half, w: FAR.uniform, h: FAR.uniform }))
+  }, [labelsShown, farEnabled, galleryTiles, farView.layout])
+  const sitePins = useMemo(() => labelsShown && items ? gallerySitePins(labelTiles, items) : [], [labelsShown, items, labelTiles])
   const siteLabels = useMemo(() => sitePins.length && !moving.length
-    ? placeSiteLabels(sitePins, plazaBounds ? [...layout.tiles, plazaBounds] : layout.tiles, labelView.zoom, labelView.height)
-    : [], [sitePins, layout.tiles, labelView, plazaBounds, moving.length])
-  const frameSite = useCallback((area: WorldRect, animate: boolean) => {
-    if (canvas.current) frameGallery(canvas.current, area, animate)
-  }, [])
+    ? placeSiteLabels(sitePins, plazaBounds ? [...labelTiles, plazaBounds] : labelTiles, labelView.zoom, labelView.height)
+    : [], [sitePins, labelTiles, labelView, plazaBounds, moving.length])
+  // A label frames the disc that holds most of its saves: on the lattice a stray save can sit beside its site's disc.
+  const frameSite = useCallback((tile: string, animate: boolean) => {
+    const fv = farRef.current
+    if (!fv) return
+    const held = new Map<Disc, number>()
+    for (const key of sitePins.find((p) => p.tile === tile)?.keys ?? [tile]) {
+      const of = fv.discOf(key)
+      if (of) held.set(of, (held.get(of) ?? 0) + 1)
+    }
+    const d = [...held].reduce<[Disc, number] | null>((a, b) => (!a || b[1] > a[1] ? b : a), null)?.[0]
+    if (!d) return
+    if (farEnabled) {
+      setDisc(d.key)
+      return fv.enter(d, animate)
+    }
+    const area = boundsOf(d.tiles.map((i) => galleryTiles[i]!))
+    if (area && canvas.current) frameGallery(canvas.current, area, animate)
+  }, [farEnabled, galleryTiles, sitePins])
+  // Enter on a focused save (and a keyboard click) follows the click rule of the far view.
+  const fieldOpen = useCallback((item: CanvasItem) => (farEnabled && !picking && (far || disc) ? inspectTile(keyOf(item), false) : tileOpen(item)), [farEnabled, picking, far, disc, inspectTile, tileOpen])
   const keyboardSelect = useCallback((key: string, toggle: boolean) => {
     if (toggle || edit.gallery.tool === "arrow") edit.select(key, toggle)
   }, [edit.gallery.tool, edit.select])
@@ -679,8 +829,8 @@ export function CanvasHome({ login }: { login: string }) {
     (rect: WorldRect) => (
       <>
         {plaza}
-        <div ref={field} className="peer group/field">
-          {items && showingTiles && <Field place={place} layout={layout} items={items} rect={rect} onOpen={tileOpen} scoped={!!site} pick={pickState} pending={pending} selected={selected} moving={moving} onGallerySelect={keyboardSelect} />}
+        <div ref={fieldRef} className="peer group/field">
+          {items && showingTiles && <Field place={place} layout={layout} items={items} rect={rect} onOpen={fieldOpen} scoped={!!site} pick={pickState} pending={pending} selected={selected} moving={moving} onGallerySelect={keyboardSelect} />}
           {moving.map((t) => (
             <div key={t.key} aria-hidden style={at(t)} className="pointer-events-none absolute hidden [translate:var(--landing-at)] rounded-md bg-ink-8/30 group-data-collision/field:block" />
           ))}
@@ -689,7 +839,7 @@ export function CanvasHome({ login }: { login: string }) {
         {ghosts}
       </>
     ),
-    [place, items, layout, tileOpen, site, pickState, pending, ghosts, plaza, field, selected, moving, keyboardSelect, showingTiles, siteLabels, labelView, frameSite],
+    [place, items, layout, fieldOpen, site, pickState, pending, ghosts, plaza, fieldRef, selected, moving, keyboardSelect, showingTiles, siteLabels, labelView, frameSite],
   )
   const canvasPlace = view === "canvas" && feedFilter !== null && !(site && !detail && siteData.error)
   const ready = canvasPlace && (!site || !!detail) && (!!items || !!error) && showingTiles
@@ -697,6 +847,31 @@ export function CanvasHome({ login }: { login: string }) {
   const presented = useRef<typeof scene | null>(null)
   const holding = canvasPlace && !ready && presented.current !== null
   const visibleScene = holding ? presented.current! : scene
+  // In the far view the gallery hits what is drawn: a click on empty canvas leaves a framed disc, and box-select takes
+  // the saves whose drawn thumbnails it touches.
+  const gallery = {
+    ...edit.gallery,
+    enabled: !open && !picking && !holding,
+    lensHit: far ? farView.hit : undefined,
+    lensHold: far && lensOn ? farView.hold : undefined,
+    lensCursor: far ? farView.cursor : undefined,
+    onSelect: (id: string | null, toggle: boolean) => {
+      if (id?.startsWith(DISC_HIT)) return
+      if (id === null && !toggle && disc) leaveDisc()
+      edit.gallery.onSelect(id, toggle)
+    },
+    onMarquee: (r: WorldRect, add: boolean) => {
+      const g = far ? farView.geometry() : null
+      if (!g) return edit.gallery.onMarquee(r, add)
+      const keys = farView.keys()
+      const next = new Set(add ? edit.selected : [])
+      for (let i = 0; i < keys.length; i++) {
+        const hw = g.w[i]! / 2, hh = g.h[i]! / 2
+        if (g.x[i]! - hw <= r.x + r.w && g.x[i]! + hw >= r.x && g.y[i]! - hh <= r.y + r.h && g.y[i]! + hh >= r.y) next.add(keys[i]!)
+      }
+      edit.changeSelection(next)
+    },
+  }
   const [positioned, setPositioned] = useState<string | null>(null)
   useLayoutEffect(() => {
     if (!canvasPlace) presented.current = null
@@ -785,7 +960,7 @@ export function CanvasHome({ login }: { login: string }) {
       )}
       {chrome && (
         <>
-          {view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} />}
+          {view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} min={farView.floor} tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />}
           {view === "canvas" && caption && (
             <p className={cn("absolute left-6 z-50 flex h-10 max-w-[calc(50vw-320px)] items-center rounded-full bg-control px-4 text-2xs text-ink-11 shadow-button max-lg:hidden", site ? "bottom-[72px]" : "bottom-6")}>{caption}</p>
           )}
@@ -893,7 +1068,10 @@ export function CanvasHome({ login }: { login: string }) {
             home={visibleScene.home}
             onViewChange={onViewChange}
             content={holding || positioned === place ? visibleScene.content : undefined}
-            gallery={{ ...edit.gallery, enabled: !open && !picking && !holding }}
+            minZoom={farView.floor}
+            onFrame={farView.frame}
+            underlay={farEnabled ? <canvas ref={farView.canvasRef} role="presentation" className="pointer-events-none absolute inset-0 -z-10 size-full" /> : undefined}
+            gallery={gallery}
           >
             {visibleScene.renderWorld}
           </InfiniteCanvas>
