@@ -8,7 +8,10 @@ export type Geometry = { x: Float64Array; y: Float64Array; w: Float64Array; h: F
 
 /** Magnification at the lens's centre inside a disc, and in the overview, where it is a light preview. */
 export const LENS_MAGNIFY = 5.5
-/** Inside a framed disc the centre save is never wider on screen than this share of the disc's diameter (r3: 150 px on 1,100). */
+/**
+ * Inside a framed disc the centre save is no wider on screen than this share of the disc's diameter (r3: 150 px on 1,100),
+ * unless that would leave it under LENS_MIN: the lens always grows the save it is on.
+ */
 export const LENS_DISC_SHARE = 0.14
 /** The overview's preview is never more than this share of the centre save's size inside a framed disc. */
 export const LENS_PREVIEW_SHARE = 0.6
