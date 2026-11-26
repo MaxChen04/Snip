@@ -158,6 +158,8 @@ test("the canvas groups two references from the same domain without broadening t
   await tile("Alpha Docs").focus()
   await canvas.getByRole("link", { name: "Show everything from alpha.example" }).click()
   await until("opens the individual reference scope", () => new URL(page.url()).searchParams.get("site") === "docs")
+  // Until the scope's own feed arrives, the canvas holds the previous scene (with its Alpha Docs tile) on screen.
+  await until("the scope's saves have loaded", async () => (await page.getByRole("status", { name: "Loading" }).count()) === 0)
   await tile("Alpha Docs").waitFor()
   assert.equal(await tile("Alpha Home").count(), 0)
   assert.deepEqual(t.consoleErrors, [])
