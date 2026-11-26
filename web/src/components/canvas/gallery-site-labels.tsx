@@ -3,7 +3,7 @@ import { SiteIcon } from "@/components/site-icon"
 import { boundsOf } from "./gallery-editing"
 import { MAX_ZOOM, type InfiniteCanvasHandle, type WorldRect } from "./infinite-canvas"
 import type { Placement } from "./home-layout"
-import { apart, clustersOf } from "./far-view"
+import { clustersOf } from "./far-view"
 import type { CanvasItem } from "./types"
 
 export const SITE_LABEL_ZOOM = 0.3
@@ -19,15 +19,6 @@ const siteOfTile = (item: CanvasItem | undefined) => {
   if (!item || item.kind === "image") return null
   const r = item.kind === "website" ? item.reference : item.kind === "page" ? item.page.reference : item.kind === "section" ? item.section.reference : item.animation.reference
   return { key: r.domain || r.id, name: r.title || r.domain || "Website", domain: r.domain, icon: r.favicon }
-}
-
-/** The area of the cluster a tile is in, as its label frames it; uploads cluster with each other. */
-export function clusterArea(tiles: readonly Placement[], items: readonly CanvasItem[], key: string): WorldRect | undefined {
-  const tile = tiles.find((t) => t.key === key)
-  if (!tile) return
-  const site = siteOfTile(items[tile.index])?.key ?? null
-  const same = tiles.filter((t) => (siteOfTile(items[t.index])?.key ?? null) === site)
-  return boundsOf(clustersOf(same).find((c) => c.includes(tile))!)
 }
 
 type SitePin = {

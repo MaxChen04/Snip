@@ -37,7 +37,7 @@ function nearestTop(blocked: [number, number][], target: number): number {
 }
 
 /** Room between two sites' discs, in world px. */
-export const DISC_GAP = 120
+const DISC_GAP = 120
 type Disc = { x: number; y: number; r: number }
 
 /** The radius a disc of these items needs when its columns are packed. */

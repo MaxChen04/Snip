@@ -3,7 +3,7 @@
 // size, where the DOM tiles take over. Pure and free of "@/" imports, so web/tests/far-view.test.ts runs it under node.
 // Nothing here writes a position: the uniform layout is only where a save is drawn while zoomed out.
 
-import type { Geometry, Point } from "./fisheye"
+import type { Geometry } from "./fisheye"
 import { COLUMN, GAP, SITE_GAP, type Placement, type Rect } from "./home-layout"
 
 /** The reference's numbers, in world px (uniform, the even thumbnail's side) and screen px (the rest). */
@@ -32,7 +32,7 @@ export const BAND_ZOOM = HANDOVER_ZOOM * 1.25
 /** Zooming out below this share of a framed disc's zoom returns to the overview. */
 export const LEAVE_SHARE = 0.7
 /** The overview never needs to be closer than this to fit a library. */
-export const FLOOR_MAX = 0.25
+const FLOOR_MAX = 0.25
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
 const smooth = (t: number) => {
@@ -53,7 +53,7 @@ export const pitchAt = (zoom: number) => lerp(FAR.uniform * FAR.cell, COLUMN + G
 export const ghostPad = (zoom: number) => lerp((FAR.uniform * (FAR.cell - 1)) / 2, GAP / 2, morphAt(zoom))
 export const isFar = (zoom: number) => zoom < HANDOVER_ZOOM
 
-export const apart = (a: Rect, b: Rect) => Math.hypot(
+const apart = (a: Rect, b: Rect) => Math.hypot(
   Math.max(0, a.x - b.x - b.w, b.x - a.x - a.w),
   Math.max(0, a.y - b.y - b.h, b.y - a.y - a.h),
 )
@@ -270,4 +270,3 @@ export function tileToward(g: Geometry, from: number, dx: number, dy: number): n
   return best
 }
 
-export const centreOf = (g: Geometry, i: number): Point => ({ x: g.x[i]!, y: g.y[i]! })

@@ -13,7 +13,7 @@ export const LENS_PREVIEW = 2.4
 export const LENS_RADIUS = 3
 export const LENS_PREVIEW_RADIUS = 2
 /** The cursor's proxy: a square this wide on screen, never wider than half a tile. */
-export const PROXY_PX = 28
+const PROXY_PX = 28
 /** The save the lens is on keeps it until another's ghost box takes this much more of the proxy. */
 export const PROXY_KEEP = 1.25
 /** Other discs' opacity while one is framed. */

@@ -1,15 +1,15 @@
 // The column layout every library was seeded with before site discs (web/src/components/canvas/home-layout.ts at
 // ef6252c). Tests use it to build libraries as they exist on disk today, to repack them into discs.
-export const COLUMN = 240
-export const GAP = 16
-export const SITE_GAP = 72
+const COLUMN = 240
+const GAP = 16
+const SITE_GAP = 72
 const PITCH = COLUMN + GAP
-export const PLAZA = { w: 528, h: 260 }
+const PLAZA = { w: 528, h: 260 }
 export type Plaza = { w: number; h: number }
 
-export type Rect = { x: number; y: number; w: number; h: number }
+type Rect = { x: number; y: number; w: number; h: number }
 /** A tile in world px. `index` points into the items passed to layoutHome; `key` is the item's. */
-export type Placement = Rect & { key: string; index: number }
+type Placement = Rect & { key: string; index: number }
 export type Slot = Rect & { site?: string }
 export type HomeLayout = {
   tiles: Placement[]
