@@ -338,7 +338,7 @@ export function Zoom({ canvas, sink, min, tool, onToolChange, movable, lens }: {
             aria-pressed={lens.on && lens.available}
             aria-keyshortcuts="L"
             disabled={!lens.available}
-            title={!lens.available ? "Lens (L) · Off while your system reduces motion" : lens.on ? "Lens (L) · On: zoomed out, saves grow under the pointer and a click zooms in" : "Lens (L) · Off: zoomed out, a click opens a save"}
+            title={!lens.available ? "Lens (L) · Off while your system reduces motion" : lens.on ? "Lens (L) · On: zoomed out, saves grow under the pointer" : "Lens (L) · Off: saves keep their size under the pointer"}
             className="press grid size-8 place-items-center rounded-full text-ink-11 hover:bg-ink-3 hover:text-foreground disabled:opacity-40 aria-pressed:bg-ink-4 aria-pressed:text-foreground max-sm:size-11"
             onClick={lens.onToggle}
           >
