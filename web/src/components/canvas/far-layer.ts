@@ -499,6 +499,18 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         e.style.opacity = css
       }
     }
+    // What the canvas shows, said on it: the save a click takes, the lens's save and its scale, the framed disc.
+    if (st.canvasEl) {
+      let big = -1
+      for (let i = 0; i < st.keys.length; i++) if (sp[i * STRIDE + 4]! > 1.05 && (big < 0 || sp[i * STRIDE + 4]! > sp[big * STRIDE + 4]!)) big = i
+      const said = [st.current >= 0 ? st.keys[st.current]! : "", big >= 0 ? `${st.keys[big]} ${sp[big * STRIDE + 4]!.toFixed(1)}` : "", st.disc >= 0 ? st.far.discs[st.disc]!.key : ""]
+      const ds = st.canvasEl.dataset
+      ;(["hover", "lens", "disc"] as const).forEach((name, i) => {
+        if ((ds[name] ?? "") === said[i]) return
+        if (said[i]) ds[name] = said[i]
+        else delete ds[name]
+      })
+    }
     if (draw(st, view, strength)) moving = true
     // Hovering keeps the lens awake: the camera can move under a still pointer.
     if (moving || (st.pointer && farOut)) cam.requestFrame()
@@ -605,16 +617,16 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         if (!p) st.current = -1
         kick()
       },
-      /** Frame a disc: the camera springs to it and the lens becomes full inside it. */
-      enter: (d: Disc) => {
+      /** Frame a disc: the camera springs to it (moves at once from the keyboard) and the lens becomes full inside it. */
+      enter: (d: Disc, animate = true) => {
         const st = state.current
         const cam = canvas.current
         if (!cam) return
         const v = cam.getView()
         const zoom = discZoom(d, v.width, v.height, st.floor.zoom, MAX_ZOOM)
         st.frameK = zoom
-        st.flight = { x: d.cx, y: d.cy, zoom, until: performance.now() + 1400 }
-        cam.setView({ x: d.cx, y: d.cy, zoom }, { animate: true, spring: CAMERA_SPRING })
+        st.flight = animate ? { x: d.cx, y: d.cy, zoom, until: performance.now() + 1400 } : null
+        cam.setView({ x: d.cx, y: d.cy, zoom }, { animate, spring: CAMERA_SPRING })
       },
       /** Back to the overview: the whole library on the screen. */
       overview: (animate: boolean) => {
@@ -623,7 +635,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         if (!cam) return
         st.frameK = 0
         const { zoom, centre } = st.floor
-        st.flight = { ...centre, zoom, until: performance.now() + 1400 }
+        st.flight = animate ? { ...centre, zoom, until: performance.now() + 1400 } : null
         cam.setView({ ...centre, zoom }, { animate, spring: CAMERA_SPRING })
       },
       /** Where each save is drawn at rest now (box-select and arrow-key focus in the far view use it). */

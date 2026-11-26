@@ -143,7 +143,7 @@ export const GallerySiteLabels = memo(function GallerySiteLabels({ labels, zoom,
   height: number
   visible: WorldRect
   /** Look inside the disc of a label's site (by one of its tiles). */
-  onFrame: (tile: string) => void
+  onFrame: (tile: string, animate: boolean) => void
 }) {
   return labels.filter(({ box }) => intersects(box, visible)).map(({ key, name, domain, icon, box, width, tile, count }) => (
     <button
@@ -152,7 +152,7 @@ export const GallerySiteLabels = memo(function GallerySiteLabels({ labels, zoom,
       data-no-pan
       aria-label={`Look inside ${name}, ${count} ${count === 1 ? "save" : "saves"}`}
       title={domain && domain !== name ? `${name} · ${domain}` : name}
-      onClick={() => onFrame(tile)}
+      onClick={(event) => onFrame(tile, event.detail > 0)}
       className="tactile press absolute z-20 flex items-center gap-1.5 rounded-full px-2 text-xs text-foreground peer-data-reflowing:hidden peer-data-settling:hidden"
       style={{
         left: box.x,

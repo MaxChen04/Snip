@@ -156,20 +156,26 @@ export function farLayout(tiles: readonly Placement[], siteOf: (tile: Placement)
       discs.push({ key: c === 0 ? site : `${site}~${cluster[0]!.key}`, site, tiles: ids, cx, cy, realR, uniformR: 0 })
     })
   }
-  const U = FAR.uniform, P = U * FAR.cell
+  // One hexagonal lattice for every disc, so discs whose saved tiles interleave (moved by hand) still never overlap:
+  // the biggest disc takes its spots first, and the others take the free spots nearest their own centres.
+  const U = FAR.uniform, P = U * FAR.cell, RH = P * 0.866
   const blocked = (x: number, y: number) => !!plaza && plaza.w > 0 && Math.abs(x - (plaza.x + plaza.w / 2)) < plaza.w / 2 + P / 2 && Math.abs(y - (plaza.y + plaza.h / 2)) < plaza.h / 2 + P / 2
-  for (const d of discs) {
+  const taken = new Set<string>()
+  for (const d of discs.slice().sort((p, q) => q.tiles.length - p.tiles.length || (p.key < q.key ? -1 : 1))) {
     const count = d.tiles.length
-    let pts: { x: number; y: number; r: number; a: number }[] = []
+    const row0 = Math.round(d.cy / RH)
+    const col0 = Math.round(d.cx / P - (row0 & 1 ? 0.5 : 0))
+    let pts: { x: number; y: number; r: number; a: number; id: string }[] = []
     for (let ring = Math.ceil(Math.sqrt(count / 2.6)) + 3; pts.length < count; ring += 2) {
       pts = []
-      for (let row = -ring; row <= ring; row++) for (let col = -ring; col <= ring; col++) {
-        const x = (col + (row & 1 ? 0.5 : 0)) * P, y = row * P * 0.866
-        if (!blocked(d.cx + x, d.cy + y)) pts.push({ x, y, r: Math.hypot(x, y), a: Math.atan2(y, x) })
+      for (let row = row0 - ring; row <= row0 + ring; row++) for (let col = col0 - ring; col <= col0 + ring; col++) {
+        const id = `${row},${col}`
+        const x = (col + (row & 1 ? 0.5 : 0)) * P, y = row * RH
+        if (!taken.has(id) && !blocked(x, y)) pts.push({ x, y, r: Math.hypot(x - d.cx, y - d.cy), a: Math.atan2(y - d.cy, x - d.cx), id })
       }
     }
-    pts.sort((a, b) => a.r - b.r || a.a - b.a)
-    const order = d.tiles.slice().sort((a, b) => Math.hypot(rx[a]! - d.cx, ry[a]! - d.cy) - Math.hypot(rx[b]! - d.cx, ry[b]! - d.cy))
+    pts.sort((p, q) => p.r - q.r || p.a - q.a)
+    const order = d.tiles.slice().sort((p, q) => Math.hypot(rx[p]! - d.cx, ry[p]! - d.cy) - Math.hypot(rx[q]! - d.cx, ry[q]! - d.cy))
     const used = new Uint8Array(pts.length)
     let first = 0
     order.forEach((i, rank) => {
@@ -188,10 +194,11 @@ export function farLayout(tiles: readonly Placement[], siteOf: (tile: Placement)
         }
       }
       used[best] = 1
+      taken.add(pts[best]!.id)
       const jitter = rank === 0 ? 0 : U * 0.06
       const h = hash(tiles[i]!.key)
-      ux[i] = d.cx + pts[best]!.x + (h - 0.5) * jitter
-      uy[i] = d.cy + pts[best]!.y + (((h * 7919) % 1) - 0.5) * jitter
+      ux[i] = pts[best]!.x + (h - 0.5) * jitter
+      uy[i] = pts[best]!.y + (((h * 7919) % 1) - 0.5) * jitter
       d.uniformR = Math.max(d.uniformR, pts[best]!.r + U * 0.72)
     })
   }

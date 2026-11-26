@@ -98,6 +98,12 @@ test("a stray cluster of a site is a disc of its own", () => {
   assert.equal(f.discs[1]!.key, "domain:a.com~stray")
 })
 
+test("discs whose saves interleave (moved by hand) still draw without overlapping", () => {
+  const tiles: Placement[] = Array.from({ length: 30 }, (_, i) => ({ key: `t${i}`, index: i, x: (i % 6) * 256, y: Math.floor(i / 6) * 200, w: 240, h: 150 }))
+  const f = farLayout(tiles, (t) => (t.index % 2 ? "domain:a.com" : "domain:b.com"))
+  for (let i = 0; i < tiles.length; i++) for (let j = i + 1; j < tiles.length; j++) assert.ok(!overlaps(square(f, i), square(f, j)), `${i} and ${j}`)
+})
+
 test("arrow keys move to the nearest save that way", () => {
   const g = { x: Float64Array.from([0, 300, 0, 300]), y: Float64Array.from([0, 0, 300, 300]), w: new Float64Array(4).fill(200), h: new Float64Array(4).fill(200) }
   assert.equal(tileToward(g, 0, 1, 0), 1)

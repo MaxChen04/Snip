@@ -721,7 +721,7 @@ export function InfiniteCanvas({
       aria-label={label}
       aria-keyshortcuts={hasGallery ? "ArrowUp ArrowDown ArrowLeft ArrowRight + - 0 V H Space" : "ArrowUp ArrowDown ArrowLeft ArrowRight + - 0"}
       className={cn(
-        "relative touch-none overflow-clip overscroll-none outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus-ring)] data-panning:cursor-grabbing data-panning:select-none",
+        "relative isolate touch-none overflow-clip overscroll-none outline-none focus-visible:shadow-[inset_0_0_0_2px_var(--focus-ring)] data-panning:cursor-grabbing data-panning:select-none",
         hasGallery ? "cursor-default data-gallery-pressed:select-none data-[gallery-cursor=grab]:cursor-grab data-[gallery-cursor=grabbing]:cursor-grabbing data-[gallery-cursor=zoom-in]:cursor-zoom-in data-[gallery-cursor=pointer]:cursor-pointer" : "cursor-grab",
         className,
       )}
@@ -740,10 +740,10 @@ export function InfiniteCanvas({
       onKeyDown={onKeyDown}
       onFocus={onFocus}
     >
-      {underlay}
       <div ref={world} className={cn("absolute top-0 left-0 origin-top-left", !tiled && "will-change-transform")}>
         {children(visible)}
       </div>
+      {underlay}
       {hasGallery && <div ref={marquee} hidden aria-hidden className="pointer-events-none absolute border border-ink-8" />}
     </div>
   )

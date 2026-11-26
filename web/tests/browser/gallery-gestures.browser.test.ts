@@ -82,7 +82,8 @@ for (const mac of [false, true]) {
     }
     await page.emulateMedia({ colorScheme: mac ? "dark" : "light", reducedMotion: "reduce" })
     const target = tile(page)
-    for (const [height, resize] of [[150, "0"], [60, "-"], [60, "-"], [60, "="]] as const) {
+    // Tiles move only at reading size (80% here, after one step out); further out the far view draws them.
+    for (const [height, resize] of [[150, "0"], [60, "-"], [60, "="], [60, "-"]] as const) {
       await target.evaluate((node, h) => { (node as HTMLElement).style.height = h + "px" }, height)
       await page.locator(selector).press(resize)
       await frame(page)

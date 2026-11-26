@@ -544,22 +544,22 @@ export function CanvasHome({ login }: { login: string }) {
   const farRef = useRef<ReturnType<typeof useFarView> | null>(null)
   // A click (or Enter) on a save: in the far view a save in a disc that is not framed frames it, and so does a disc's
   // rim; in the framed disc it opens. At reading size inside a framed disc, a save of a dimmed one frames that one.
-  const inspectTile = useCallback((key: string) => {
+  const inspectTile = useCallback((key: string, animate = true) => {
     const fv = farRef.current
     if (fv && farEnabled) {
       const d = key.startsWith(DISC_HIT) ? fv.disc(key.slice(DISC_HIT.length)) : fv.discOf(key)
       if (d && (far || disc) && d.key !== disc) {
         setDisc(d.key)
-        return fv.enter(d)
+        return fv.enter(d, animate)
       }
       if (key.startsWith(DISC_HIT)) return
     }
     const item = items?.find((t) => keyOf(t) === key)
     if (item) tileOpen(item)
   }, [items, tileOpen, far, disc, farEnabled])
-  const leaveDisc = useCallback(() => {
+  const leaveDisc = useCallback((animate = true) => {
     setDisc(null)
-    if (far) farRef.current?.overview(true)
+    if (far) farRef.current?.overview(animate)
   }, [far])
   const edit = useGalleryEditing(`${view}|${place}`, galleryTiles, plazaBounds, editable, storage, inspectTile)
   dragging.current = edit.moving.length > 0
@@ -647,7 +647,7 @@ export function CanvasHome({ login }: { login: string }) {
       if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
         if (edit.selected.size) edit.select(null, false)
         else if (picking) doneSelecting()
-        else if (disc) leaveDisc()
+        else if (disc) leaveDisc(false)
         else if (site) leaveSite()
         return
       }
@@ -788,19 +788,19 @@ export function CanvasHome({ login }: { login: string }) {
   const siteLabels = useMemo(() => sitePins.length && !moving.length
     ? placeSiteLabels(sitePins, plazaBounds ? [...labelTiles, plazaBounds] : labelTiles, labelView.zoom, labelView.height)
     : [], [sitePins, labelTiles, labelView, plazaBounds, moving.length])
-  const frameSite = useCallback((tile: string) => {
+  const frameSite = useCallback((tile: string, animate: boolean) => {
     const fv = farRef.current
     const d = fv?.discOf(tile)
     if (!d || !fv) return
     if (farEnabled) {
       setDisc(d.key)
-      return fv.enter(d)
+      return fv.enter(d, animate)
     }
     const area = boundsOf(d.tiles.map((i) => galleryTiles[i]!))
-    if (area && canvas.current) frameGallery(canvas.current, area, true)
+    if (area && canvas.current) frameGallery(canvas.current, area, animate)
   }, [farEnabled, galleryTiles])
   // Enter on a focused save (and a keyboard click) follows the click rule of the far view.
-  const fieldOpen = useCallback((item: CanvasItem) => (farEnabled && !picking && (far || disc) ? inspectTile(keyOf(item)) : tileOpen(item)), [farEnabled, picking, far, disc, inspectTile, tileOpen])
+  const fieldOpen = useCallback((item: CanvasItem) => (farEnabled && !picking && (far || disc) ? inspectTile(keyOf(item), false) : tileOpen(item)), [farEnabled, picking, far, disc, inspectTile, tileOpen])
   const keyboardSelect = useCallback((key: string, toggle: boolean) => {
     if (toggle || edit.gallery.tool === "arrow") edit.select(key, toggle)
   }, [edit.gallery.tool, edit.select])
@@ -1050,7 +1050,7 @@ export function CanvasHome({ login }: { login: string }) {
             content={holding || positioned === place ? visibleScene.content : undefined}
             minZoom={farView.floor}
             onFrame={farView.frame}
-            underlay={farEnabled ? <canvas ref={farView.canvasRef} aria-hidden className="pointer-events-none absolute inset-0 size-full" /> : undefined}
+            underlay={farEnabled ? <canvas ref={farView.canvasRef} role="presentation" className="pointer-events-none absolute inset-0 -z-10 size-full" /> : undefined}
             gallery={gallery}
           >
             {visibleScene.renderWorld}
