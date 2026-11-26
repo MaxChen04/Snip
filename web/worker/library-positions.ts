@@ -108,8 +108,10 @@ libraryPositions.post("/seed", limitBody, async (c) => {
  * each repack that is due first, then writes the new positions. Tiles the user placed keep their positions whatever the
  * request says: rows marked placed, and while the disc repack is due rows off the column grid (a library laid out in
  * columns marked nothing). Those, and the tiles in `keep`, end up marked placed; every other row the request places is
- * not. Unplaced rows the request leaves out (saves the app has not loaded) are dropped, to be placed in their disc when
- * they load. A second repack, or one in a library that never needed it, changes nothing.
+ * not. A kept tile takes the request's position, which only ever nudges it down off a page that grew into it. While the
+ * disc repack is due, unplaced rows the request leaves out (saves the app has not loaded) are dropped, to be placed in
+ * their disc when they load; the tall repack leaves them as they are, since a save it can't see may have been moved by
+ * hand. A second repack, or one in a library that never needed it, changes nothing.
  */
 libraryPositions.post("/repack", limitBody, async (c) => {
   const parsed = repackBody.safeParse(await c.req.json().catch(() => null))
@@ -119,8 +121,9 @@ libraryPositions.post("/repack", limitBody, async (c) => {
   const ready = (v: string) => `${currentVersion} = ${v} AND ${repackPending}`
   const offGrid = `(${discsPending} AND NOT ${onGrid("library_positions")})`
   const handMoved = `(library_positions.placed = 1 OR ${offGrid})`
-  // A kept tile takes the request's position (the app may nudge it off a tile that grew into it); an off-grid one never moves.
-  const frozen = `(${offGrid} OR (library_positions.placed = 1 AND excluded.placed = 0))`
+  // A kept tile takes the request's position (the app may nudge it off a tile that grew into it); any other off-grid or
+  // placed one never moves.
+  const frozen = `(excluded.placed = 0 AND ${handMoved})`
   const kept = `kept AS (SELECT value ->> '$.kind' AS kind, value ->> '$.id' AS id FROM json_each(?3))`
   const [before, , , , , , , read] = await db.batch<SnapshotRow>([
     db.prepare(`SELECT ${currentVersion} AS version`),
@@ -128,7 +131,7 @@ libraryPositions.post("/repack", limitBody, async (c) => {
       SELECT kind, id, x, y FROM library_positions WHERE ${ready("?1")} AND ${discsPending}`).bind(version),
     db.prepare(`INSERT OR IGNORE INTO library_positions_before_tall (kind, id, x, y, placed)
       SELECT kind, id, x, y, placed FROM library_positions WHERE ${ready("?1")} AND ${tallPending}`).bind(version),
-    db.prepare(`${incoming} DELETE FROM library_positions WHERE ${ready("?2")} AND NOT ${handMoved}
+    db.prepare(`${incoming} DELETE FROM library_positions WHERE ${ready("?2")} AND ${discsPending} AND NOT ${handMoved}
       AND NOT EXISTS (SELECT 1 FROM incoming i WHERE i.kind = library_positions.kind AND i.id = library_positions.id)`).bind(JSON.stringify(positions), version),
     db.prepare(`${incoming}, ${kept} INSERT INTO library_positions (kind, id, x, y, placed)
       SELECT kind, id, x, y, EXISTS (SELECT 1 FROM kept k WHERE k.kind = incoming.kind AND k.id = incoming.id) FROM incoming WHERE ${ready("?2")}
@@ -146,7 +149,8 @@ libraryPositions.post("/repack", limitBody, async (c) => {
 
 /**
  * Puts back every position a repack replaced: the disc repack's (from "discs", the default) or the one for taller page
- * tiles ("tall"). A safety net for support: the app has no control that calls it.
+ * tiles ("tall"), which also takes away the positions it gave saves that had none, so they are placed afresh rather than
+ * left on top of restored tiles. A safety net for support: the app has no control that calls it.
  */
 libraryPositions.post("/repack/restore", async (c) => {
   const parsed = restoreBody.safeParse(await c.req.json().catch(() => null))
@@ -158,8 +162,12 @@ libraryPositions.post("/repack/restore", async (c) => {
       WHERE ${currentVersion} = ?1 ON CONFLICT (kind, id) DO UPDATE SET x = excluded.x, y = excluded.y, placed = excluded.placed`
     : `INSERT INTO library_positions (kind, id, x, y) SELECT kind, id, x, y FROM library_positions_before_discs
       WHERE ${currentVersion} = ?1 ON CONFLICT (kind, id) DO UPDATE SET x = excluded.x, y = excluded.y`
-  const [before, , , read] = await db.batch<SnapshotRow>([
+  const [before, , , , read] = await db.batch<SnapshotRow>([
     db.prepare(`SELECT ${currentVersion} AS version`),
+    db.prepare(from === "tall"
+      ? `DELETE FROM library_positions WHERE ${currentVersion} = ?1 AND EXISTS (SELECT 1 FROM library_positions_before_tall)
+        AND NOT EXISTS (SELECT 1 FROM library_positions_before_tall b WHERE b.kind = library_positions.kind AND b.id = library_positions.id)`
+      : `SELECT 1 WHERE ?1 IS NULL`).bind(version),
     db.prepare(restore).bind(version),
     db.prepare(`${advanceVersion} WHERE ${currentVersion} = ?1 AND changes() > 0 ${setVersion}`).bind(version),
     readSnapshot(db),

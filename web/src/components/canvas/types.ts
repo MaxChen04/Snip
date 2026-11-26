@@ -28,7 +28,7 @@ const SCREEN = 16 / 10
 export const PAGE_SCREENS = 2
 
 /** How many screens tall a page's desktop capture is (1 when its size is unknown). */
-const pageScreens = (page: PageWithRef) => (page.desktopWidth && page.desktopHeight ? (page.desktopHeight * SCREEN) / page.desktopWidth : 1)
+export const pageScreens = (page: PageWithRef) => (page.desktopWidth && page.desktopHeight ? (page.desktopHeight * SCREEN) / page.desktopWidth : 1)
 
 /** A page the home canvas cuts at PAGE_SCREENS: its tile fades out into the canvas from this far down (the DOM tile and the far view alike). */
 export const isCutPage = (item: CanvasItem) => item.kind === "page" && pageScreens(item.page) > PAGE_SCREENS

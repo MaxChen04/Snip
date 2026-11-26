@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactElement, type RefObject } from "react"
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactElement, type RefObject } from "react"
 import { useLocation, useSearch } from "wouter"
 import { navigate as go, useHistoryState } from "wouter/use-browser-location"
 import { AgentBanner } from "@/components/agent-banner"
@@ -23,6 +23,7 @@ import type { GalleryTool } from "@/components/canvas/gallery-gestures"
 import { ItemInspector, type PagePrompt } from "@/components/canvas/item-inspector"
 import { CapturePill, isBusy, SiteScopeDetails, useSite, type SiteDetail } from "@/components/canvas/site-scope"
 import { CanvasTile, HomeTile, homeImage } from "@/components/canvas/tiles"
+import { pageScreensVersion, subscribePageScreens } from "@/components/canvas/page-screens"
 import { itemAspect, RELOAD_EVENT, reloadCanvas, type CanvasFilter, type CanvasItem, type SiteFilter } from "@/components/canvas/types"
 import { ZoomControls } from "@/components/canvas/zoom-controls"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -502,7 +503,7 @@ export function CanvasHome({ login }: { login: string }) {
   // the column grid; once page tiles grew, those marked placed and those moved since the repack into discs.
   const fixed = useMemo(() => {
     if (!free || !storage.loaded) return undefined
-    if (storage.repackDue === "discs") return new Map([...storage.positions].filter(([, p]) => !onColumnGrid(p.x)))
+    if (storage.repackDue === "discs") return settleKept((items ?? []).map(homeItem), new Map([...storage.positions].filter(([, p]) => !onColumnGrid(p.x))))
     if (storage.repackDue !== "tall") return storage.positions
     const before = new Map((storage.discs ?? []).map((p) => [`${p.kind}:${p.id}`, p]))
     const moved = placedByHand((items ?? []).map((item) => ({ ...homeItem(item), aspect: itemAspect(item) })), before, storage.positions)
@@ -569,7 +570,9 @@ export function CanvasHome({ login }: { login: string }) {
   const edit = useGalleryEditing(`${view}|${place}`, galleryTiles, plazaBounds, editable, storage, inspectTile)
   dragging.current = edit.moving.length > 0
   const clusterOf = useCallback((t: Placement) => (items?.[t.index] ? homeItem(items[t.index]!).site : undefined) ?? "uploads", [items])
-  const imageOf = useCallback((t: Placement) => (items?.[t.index] ? homeImage(items[t.index]!) : null), [items])
+  // A long page's far-view image changes once its first screens are cut (see page-screens.ts).
+  const screens = useSyncExternalStore(subscribePageScreens, pageScreensVersion)
+  const imageOf = useCallback((t: Placement) => (items?.[t.index] ? homeImage(items[t.index]!) : null), [items, screens])
   // The field's element, so the far view binds to the canvas each time it mounts (it unmounts in Grid view).
   const [fieldEl, setFieldEl] = useState<HTMLDivElement | null>(null)
   const editField = edit.field

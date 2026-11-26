@@ -261,8 +261,9 @@ const PLAZA_HEIGHTS = [0, 260, 280, 320, 360, 400]
  * The tiles the user placed: those the repack into discs kept because they were moved by hand in columns (off the grid
  * in `before`, its backup), and those moved since. Those are found by running that repack again from `before` and the
  * items' aspects then (pages 16:10): a tile still where it put it was not moved, a tile elsewhere was. The plaza height it ran with was not stored, so the one that rebuilds the most tiles exactly is
- * taken. A site whose tiles mostly don't match was rebuilt wrongly (a save deleted since shifts its disc), so its tiles,
- * and saves added since the repack, fall back to the column grid test: off the grid is moved.
+ * taken. A site whose tiles mostly don't match was most likely rebuilt wrongly (a save deleted since shifts its disc), so
+ * its tiles fall back to the column grid test, off the grid is moved, as do saves added since the repack. A site of one
+ * or two tiles has no majority to trust, so its tiles are kept where they are rather than risk losing a move.
  */
 export function placedByHand(items: HomeItem[], before: ReadonlyMap<string, Point>, now: ReadonlyMap<string, Point>): Set<string> {
   const repacked = items.filter((item) => before.has(item.key))
@@ -293,7 +294,7 @@ export function placedByHand(items: HomeItem[], before: ReadonlyMap<string, Poin
     }
     const slot = rebuilt?.slots.get(item.key), site = sites.get(item.site)
     const trusted = slot && site && site.same * 2 >= site.tiles
-    if (trusted ? p.x !== slot.x || p.y !== slot.y : !onColumnGrid(p.x)) moved.add(item.key)
+    if (trusted ? p.x !== slot.x || p.y !== slot.y : site && site.tiles <= 2 ? true : !onColumnGrid(p.x)) moved.add(item.key)
   }
   return moved
 }

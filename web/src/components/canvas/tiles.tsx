@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type AnchorHTMLAttributes, type CSSProperties, type FocusEvent, type PointerEvent, type Ref } from "react"
+import { memo, useRef, useState, useSyncExternalStore, type AnchorHTMLAttributes, type CSSProperties, type FocusEvent, type PointerEvent, type Ref } from "react"
 import { CheckIcon, ChevronRightIcon, TriangleAlertIcon } from "@/components/icons"
 import { warningText } from "@/lib/page-warnings"
 import { captureLabel } from "@/components/capture-controls"
@@ -8,6 +8,7 @@ import { enterSite, siteHref } from "@/lib/scope"
 import { cn } from "@/lib/utils"
 import { isVideoKey, type RefSummary, type SectionItem } from "../../../shared/types"
 import { CUT_FADE_FROM, isCutPage, type CanvasItem } from "@/components/canvas/types"
+import { pageScreensSrc, subscribePageScreens } from "@/components/canvas/page-screens"
 
 /** The website an item belongs to. Uploaded images have none. */
 export function siteOf(item: CanvasItem): string | null {
@@ -130,7 +131,8 @@ export function homeImage(item: CanvasItem): { src: string; fit: "top" | "center
   }
   switch (item.kind) {
     case "page": {
-      const shown = image(item.page.desktopThumbKey ?? item.page.mobileThumbKey, "top")
+      const screens = pageScreensSrc(item.page)
+      const shown = screens ? { src: screens, fit: "top" as const } : image(item.page.desktopThumbKey ?? item.page.mobileThumbKey, "top")
       return shown && isCutPage(item) ? { ...shown, fade: true } : shown
     }
     case "section":
@@ -147,9 +149,13 @@ export function homeImage(item: CanvasItem): { src: string; fit: "top" | "center
 }
 
 function Media({ item, live, home }: { item: CanvasItem; live: boolean; home?: boolean }) {
+  // On the home canvas a long page shows its first screens, cut from the full capture (see page-screens.ts).
+  const screens = useSyncExternalStore(subscribePageScreens, () => (home && item.kind === "page" ? pageScreensSrc(item.page) : undefined))
   switch (item.kind) {
-    case "page":
+    case "page": {
+      if (screens) return <img src={screens} alt="" decoding="async" draggable={false} className="size-full object-cover object-top in-data-drawn:hidden" />
       return thumb(item.page.desktopThumbKey ?? item.page.mobileThumbKey, "object-cover object-top")
+    }
     case "section":
       return thumb(sectionSrc(item.section, home), "object-cover object-top")
     case "animation":

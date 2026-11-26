@@ -13,7 +13,7 @@ export type Geometry = { x: Float64Array; y: Float64Array; w: Float64Array; h: F
  * full capture.
  */
 export const LENS_SIZE = { disc: 400, overview: 280, bound: 0.45 } as const
-/** However small the room, the lens grows the save it is on at least this much (within the screen). */
+/** However small the room, the lens grows the save it is on at least this much (within the viewport bound). */
 export const LENS_MIN = 1.3
 /** Radius of influence in tile pitches, inside a disc and in the overview. */
 export const LENS_RADIUS = 3
@@ -132,7 +132,7 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
   }
   const moat = 0.06 * rw
   const shift = (u: number) => rw * (Math.sqrt(u * u + sample(area, u)) - u) + moat * strength * Math.min(1, u / 0.35)
-  let magnify = Math.max(1, Math.min(Math.max(LENS_MIN, Math.min(centre / tw, bound / tw, bound / th)), (0.6 * height) / th, (0.6 * width) / tw))
+  let magnify = Math.max(1, Math.min(Math.max(LENS_MIN, centre / tw), bound / tw, bound / th))
   grow(magnify)
   // In a framed disc, the most growth that pushes its rim no further than the margin (the push grows with it).
   if (room && shift(room.rim / rw) > room.margin) {

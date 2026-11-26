@@ -49,6 +49,10 @@ test("it grows past the save's 100% size, but never past the bound of the canvas
   assert.ok(s * COLUMN * 0.4 > 300, "and is wider than 300 px")
   const small = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, centre: LENS_SIZE.disc, radius, zoom: 0.4, width: 800, height: 500 })
   assert.ok(small[5 * 3 + 2]! * COLUMN * 0.4 <= LENS_SIZE.bound * 500 + 1e-9, "a small window bounds it by its shorter side")
+  // LENS_MIN never pushes it past the bound: a save already near it grows only to it.
+  const near2 = lensTargets({ geometry: tall, cluster, centres, target: 5, strength: 1, centre: LENS_SIZE.disc, radius, zoom: 0.65, width: 800, height: 500 })
+  assert.ok(near2[5 * 3 + 2]! * COLUMN * 1.25 * 0.65 <= LENS_SIZE.bound * 500 + 1e-9, `${(near2[5 * 3 + 2]! * COLUMN * 1.25 * 0.65).toFixed(0)} px tall in a 500 px window`)
+  assert.ok(near2[5 * 3 + 2]! < LENS_MIN)
 })
 
 test("in a framed disc the centre save grows only as far as keeps the rim within its margin", () => {

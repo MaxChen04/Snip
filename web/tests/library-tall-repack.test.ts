@@ -50,6 +50,41 @@ test("a page tile shows up to two screens of the page on the home canvas, and it
   assert.equal(itemAspect(section, true), itemAspect(section), "sections keep their own shape")
 })
 
+test("a vertical nudge in a site of one or two tiles is kept: there is no majority to trust the rebuild by", () => {
+  const items: HomeItem[] = [
+    { key: "page:solo", site: "solo", aspect: 1.6 },
+    ...Array.from({ length: 2 }, (_, i): HomeItem => ({ key: `page:pair-${i}`, site: "pair", aspect: 1.6 })),
+    ...Array.from({ length: 6 }, (_, i): HomeItem => ({ key: `page:big-${i}`, site: "big", aspect: 1.6 })),
+  ]
+  const before = new Map([...columnLayout(items, PLAZA).slots].map(([key, s]) => [key, { x: s.x, y: s.y }]))
+  const repacked = new Map([...repackIntoDiscs(items, { w: 0, h: 0 }, before).slots].map(([key, s]) => [key, { x: s.x, y: s.y }]))
+  const now = new Map(repacked)
+  const nudge = (key: string, dy: number) => now.set(key, { x: repacked.get(key)!.x, y: repacked.get(key)!.y + dy })
+  nudge("page:solo", 16)
+  nudge("page:pair-0", 16)
+  nudge("page:pair-1", -16)
+  nudge("page:big-2", 16)
+  assert.deepEqual([...placedByHand(items, before, now)].sort(), ["page:big-2", "page:pair-0", "page:pair-1", "page:solo"])
+})
+
+test("when both repacks run together, a kept page nudged off a page that grew into it is saved where the app put it", async (t) => {
+  const { db, request } = await setup(t)
+  await applyMigrations(db, (f) => f < "0022")
+  await db.batch([
+    db.prepare("INSERT INTO library_positions (kind, id, x, y) VALUES ('page', 'upper', 100.5, 0), ('page', 'lower', 100.5, 166), ('page', 'other', 700.5, 0)"),
+  ])
+  await applyMigrations(db, (f) => f >= "0022")
+  const before = await request()
+  assert.equal(before.repack, "discs")
+  const kept = settleKept([{ key: "page:upper", aspect: 0.8 }, { key: "page:lower", aspect: 1.6 }], new Map([["page:upper", { x: 100.5, y: 0 }], ["page:lower", { x: 100.5, y: 166 }]]))
+  const keep = [...kept].map(([key, p]) => toPosition(key, p))
+  const after = await request("POST", `${base}/repack`, { version: before.version, positions: [...keep, { kind: "page", id: "other", x: 0, y: 0 }], keep })
+  const row = (id: string) => after.positions.find((p) => p.id === id)
+  assert.deepEqual(row("lower"), { kind: "page", id: "lower", x: 100.5, y: COLUMN / 0.8 + GAP, placed: true }, "nudged straight down off the page above")
+  assert.deepEqual(row("upper"), { kind: "page", id: "upper", x: 100.5, y: 0, placed: true })
+  assert.deepEqual(row("other"), { kind: "page", id: "other", x: 700.5, y: 0, placed: true }, "an off-grid tile the app did not keep still never moves")
+})
+
 // A library like Chebbers': 6 sites with 40 pages of 1 to 12 screens and about 300 sections between them, a few uploads.
 function library() {
   let seed = 7
@@ -122,6 +157,9 @@ test("the tall repack keeps exactly the tiles moved since the disc repack, packs
   const seeded = layoutHome(as(items, "legacy"), PLAZA, undefined, now)
   for (const key of added.slice(0, 2)) now.set(key, seeded.slots.get(key)!)
   const handMoved = [...columnMoves, free, snapped, upper, lower]
+  // A save the feed doesn't load (past its 400 newest), which may have been moved by hand: the app can't tell.
+  const unloaded = "section:older-0"
+  now.set(unloaded, { x: 9999.5, y: 50.25 })
 
   await db.batch([
     ...[...columns].map(([key, p]) => { const { kind, id } = toPosition(key, p); return db.prepare("INSERT INTO library_positions_before_discs (kind, id, x, y) VALUES (?, ?, ?, ?)").bind(kind, id, p.x, p.y) }),
@@ -149,7 +187,8 @@ test("the tall repack keeps exactly the tiles moved since the disc repack, packs
   assert.equal(after.repack, undefined)
   assert.equal(after.version, before.version + 1)
   const rows = new Map(after.positions.map((p) => [keyOf(p), p]))
-  assert.equal(rows.size, items.length, "every save has one row, the unplaced one included")
+  assert.equal(rows.size, items.length + 1, "every save has one row, the unplaced one included")
+  assert.deepEqual(rows.get(unloaded), { kind: "section", id: "older-0", x: 9999.5, y: 50.25 }, "a save the app has not loaded keeps its position")
   for (const key of handMoved) {
     const row = rows.get(key)!
     assert.equal(row.placed, true, `${key} is marked placed`)
@@ -171,7 +210,7 @@ test("the tall repack keeps exactly the tiles moved since the disc repack, packs
 
   assert.deepEqual(await request("POST", `${base}/repack`, { version: after.version, positions: positions.map((p) => ({ ...p, x: p.x + 5 })), keep: [] }), after, "a second repack changes nothing")
   const again = layoutHome(as(items, "tall"), PLAZA, undefined, new Map(after.positions.map((p) => [keyOf(p), p])))
-  assert.deepEqual(again.tiles.map((tile) => toPosition(tile.key, tile)).sort((a, b) => keyOf(a) < keyOf(b) ? -1 : 1), after.positions.map(({ placed, ...p }) => p), "loading again lays every tile where it is stored")
+  assert.deepEqual(again.tiles.map((tile) => toPosition(tile.key, tile)).sort((a, b) => keyOf(a) < keyOf(b) ? -1 : 1), after.positions.filter((p) => keyOf(p) !== unloaded).map(({ placed, ...p }) => p), "loading again lays every tile where it is stored")
 
   // From now on a move marks its tile, and its undo takes the mark away again.
   const row = after.positions.find((p) => !p.placed)!
@@ -182,6 +221,7 @@ test("the tall repack keeps exactly the tiles moved since the disc repack, packs
 
   const restored = await request("POST", `${base}/repack/restore`, { version: undone.version, from: "tall" })
   for (const p of before.positions) assert.deepEqual(restored.positions.find((q) => keyOf(q) === keyOf(p)), p, `${keyOf(p)} is restored`)
+  assert.equal(restored.positions.length, before.positions.length, "and the saves the repack placed for the first time are unplaced again, not left on top")
   assert.equal(restored.repack, undefined, "a restored library is not repacked again")
 
   console.log(JSON.stringify({
