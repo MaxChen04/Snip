@@ -24,6 +24,8 @@ const PROXY_PX = 28
 export const PROXY_KEEP = 1.25
 /** Other discs' opacity while one is framed. */
 export const LENS_DIM = 0.12
+/** Inside a framed disc, the most of a save near the lens that a grown neighbour may cover (a quarter of it always shows); past it the centre grows less. */
+export const LENS_COVER = 0.75
 /** The lens's motion: no bounce, so a save grown several times never wobbles, and a little longer than a third of a second for the travel. */
 export const LENS_SPRING = { bounce: 0, duration: 380 }
 
@@ -60,7 +62,7 @@ export function pickTile(g: Geometry, world: Point, zoom: number, current: numbe
 const TABLE = 256
 /**
  * Gaussian falloff, measured from the reference: exp(-4u²), shifted and scaled to run from 1 at the centre to 0 at the edge,
- * and raised to 1.2 so the next ring takes 58% of the centre's growth (3.6x beside a 5.5x centre, as in the reference).
+ * and raised to 1.2 so the next ring takes 58% of the centre's growth, as in the reference.
  */
 const FALLOFF = Float64Array.from({ length: TABLE + 1 }, (_, i) => {
   const u = i / TABLE
@@ -90,6 +92,8 @@ export type LensInput = {
    * on the screen. The centre grows only as much as keeps the outer ring in view.
    */
   room?: { rim: number; margin: number }
+  /** In a framed disc (LENS_COVER): the most of a save near the lens a grown neighbour may cover, so neighbours part. */
+  cover?: number
   /** Radius of influence in world px. */
   radius: number
   zoom: number
@@ -104,7 +108,7 @@ export type LensInput = {
  * scales from it on the same falloff, so the centre is always the largest and each ring steps down.
  */
 export function lensTargets(input: LensInput, out = new Float64Array(input.geometry.x.length * 3)): Float64Array {
-  const { geometry: g, cluster, centres, target, strength, radius: rw, zoom, width, height, centre, room } = input
+  const { geometry: g, cluster, centres, target, strength, radius: rw, zoom, width, height, centre, room, cover } = input
   const n = g.x.length
   for (let i = 0; i < n; i++) {
     out[i * 3] = 0
@@ -137,6 +141,35 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
       grow((lo + hi) / 2)
       if (shift(room.rim / rw) > room.margin) hi = (lo + hi) / 2
       else lo = (lo + hi) / 2
+    }
+    magnify = lo
+    grow(magnify)
+  }
+  // Neighbours part, never cover: the most of any save near the lens that a grown neighbour covers.
+  const near: number[] = []
+  if (cover !== undefined) for (let i = 0; i < n; i++) if (cluster[i] === own && Math.hypot(g.x[i]! - cx, g.y[i]! - cy) < rw * 1.6) near.push(i)
+  const rects = new Float64Array(near.length * 4)
+  const covered = () => {
+    near.forEach((i, a) => {
+      const dx = g.x[i]! - cx, dy = g.y[i]! - cy, r = Math.hypot(dx, dy), u = r / rw
+      const s = u < 1 ? 1 + (magnify - 1) * sample(FALLOFF, u) * strength : 1, d = r > 1e-6 ? shift(u) / r : 0
+      rects.set([g.x[i]! + dx * d, g.y[i]! + dy * d, (g.w[i]! * s) / 2, (g.h[i]! * s) / 2], a * 4)
+    })
+    let worst = 0
+    for (let a = 0; a < near.length; a++) for (let b = a + 1; b < near.length; b++) {
+      const ox = Math.min(rects[a * 4]! + rects[a * 4 + 2]!, rects[b * 4]! + rects[b * 4 + 2]!) - Math.max(rects[a * 4]! - rects[a * 4 + 2]!, rects[b * 4]! - rects[b * 4 + 2]!)
+      const oy = Math.min(rects[a * 4 + 1]! + rects[a * 4 + 3]!, rects[b * 4 + 1]! + rects[b * 4 + 3]!) - Math.max(rects[a * 4 + 1]! - rects[a * 4 + 3]!, rects[b * 4 + 1]! - rects[b * 4 + 3]!)
+      if (ox > 0 && oy > 0) worst = Math.max(worst, (ox * oy) / (4 * Math.min(rects[a * 4 + 2]! * rects[a * 4 + 3]!, rects[b * 4 + 2]! * rects[b * 4 + 3]!)))
+    }
+    return worst
+  }
+  if (cover !== undefined && covered() > cover) {
+    let lo = Math.min(magnify, LENS_MIN), hi = magnify
+    for (let step = 0; step < 16; step++) {
+      magnify = (lo + hi) / 2
+      grow(magnify)
+      if (covered() > cover) hi = magnify
+      else lo = magnify
     }
     magnify = lo
     grow(magnify)

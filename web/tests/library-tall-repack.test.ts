@@ -5,7 +5,7 @@ import type { LibraryPosition, LibraryPositionsSnapshot } from "../shared/types"
 import type { PageWithRef } from "../src/lib/api"
 import { app } from "../worker/app"
 import { COLUMN, GAP, layoutHome, placedByHand, onColumnGrid, PLAZA, repackIntoDiscs, settleKept, type HomeItem, type Rect } from "../src/components/canvas/home-layout"
-import { itemAspect, type CanvasItem } from "../src/components/canvas/types"
+import { isCutPage, itemAspect, type CanvasItem } from "../src/components/canvas/types"
 import { layoutHome as columnLayout } from "./fixtures/column-layout"
 import { applyMigrations } from "./helpers/d1"
 
@@ -39,10 +39,11 @@ const page = (id: string, height: number | null): CanvasItem => ({ kind: "page",
 
 test("a page tile shows up to two screens of the page on the home canvas, and its first screen everywhere else", () => {
   const screen = 900
-  const cases: [number | null, number][] = [[null, 1.6], [600, 1.6], [screen, 1.6], [screen * 1.5, 1.6 / 1.5], [screen * 2, 0.8], [screen * 9, 0.8]]
-  for (const [height, aspect] of cases) {
+  const cases: [number | null, number, boolean][] = [[null, 1.6, false], [600, 1.6, false], [screen, 1.6, false], [screen * 1.5, 1.6 / 1.5, false], [screen * 2, 0.8, false], [screen * 9, 0.8, true]]
+  for (const [height, aspect, cut] of cases) {
     const item = page("p", height)
     assert.ok(Math.abs(itemAspect(item, true) - aspect) < 1e-12, `a ${height ?? "unknown"} px page is ${aspect} on the home canvas`)
+    assert.equal(isCutPage(item), cut, `a ${height ?? "unknown"} px page ${cut ? "is" : "is not"} cut and faded, in its DOM tile and the far view alike`)
     assert.equal(itemAspect(item), 1.6, "boards, the Grid view and the inspector keep the first screen")
   }
   const section: CanvasItem = { kind: "section", id: "s", section: { width: 1440, height: 360 } as Extract<CanvasItem, { kind: "section" }>["section"] }

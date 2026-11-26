@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { LENS_MIN, LENS_SIZE, lensTargets, pickTile, PROXY_KEEP, springCoefficients, type Geometry } from "../src/components/canvas/fisheye.ts"
+import { LENS_COVER, LENS_MIN, LENS_SIZE, lensTargets, pickTile, PROXY_KEEP, springCoefficients, type Geometry } from "../src/components/canvas/fisheye.ts"
 import { COLUMN, GAP } from "../src/components/canvas/home-layout.ts"
 
 // A disc of 4 x 4 tiles on the column pitch, and a second disc to its right, as the far view draws them (centres).
@@ -55,6 +55,24 @@ test("in a framed disc the centre save grows only as far as keeps the rim within
   const free = lens(5)[5 * 3 + 2]!
   const capped = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, centre: LENS_SIZE.disc, room: { rim: 400, margin: 60 }, radius, zoom, width: 1440, height: 900 })
   assert.ok(capped[5 * 3 + 2]! < free && capped[5 * 3 + 2]! >= LENS_MIN, `${capped[5 * 3 + 2]!.toFixed(2)}x, against ${free.toFixed(2)}x with room to spare`)
+})
+
+test("in a framed disc the centre save grows only as far as leaves every neighbour mostly uncovered", () => {
+  const worst = (out: Float64Array) => {
+    const r = (i: number) => { const s = out[i * 3 + 2]!; return { x: points[i]!.x + out[i * 3]!, y: points[i]!.y + out[i * 3 + 1]!, w: (COLUMN * s) / 2, h: (H * s) / 2 } }
+    let most = 0
+    for (let i = 0; i < 16; i++) for (let j = i + 1; j < 16; j++) {
+      const a = r(i), b = r(j)
+      const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x - a.w, b.x - b.w), oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y - a.h, b.y - b.h)
+      if (ox > 0 && oy > 0) most = Math.max(most, (ox * oy) / (4 * Math.min(a.w * a.h, b.w * b.h)))
+    }
+    return most
+  }
+  const free = lens(5)
+  const parted = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, centre: LENS_SIZE.disc, cover: LENS_COVER, radius, zoom, width: 1440, height: 900 })
+  assert.ok(worst(free) > LENS_COVER, `at ${free[5 * 3 + 2]!.toFixed(1)}x a neighbour is ${worst(free).toFixed(2)} covered`)
+  assert.ok(worst(parted) <= LENS_COVER + 1e-6, `at ${parted[5 * 3 + 2]!.toFixed(1)}x the most covered is ${worst(parted).toFixed(2)}`)
+  assert.ok(parted[5 * 3 + 2]! >= LENS_MIN && parted[5 * 3 + 2]! < free[5 * 3 + 2]!)
 })
 
 test("a slow sweep across a boundary never flips back, and the gap between tiles still belongs to one", () => {

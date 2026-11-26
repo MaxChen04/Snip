@@ -43,13 +43,13 @@ export function itemAspect(item: CanvasItem, tall = false): number {
     case "page":
       return tall ? SCREEN / Math.min(PAGE_SCREENS, Math.max(1, pageScreens(item.page))) : SCREEN
     case "section":
-      return item.section.width && item.section.height ? Math.max(0.4, Math.min(4, item.section.width / item.section.height)) : 16 / 10
+      return item.section.width && item.section.height ? Math.max(0.4, Math.min(4, item.section.width / item.section.height)) : SCREEN
     case "animation":
-      return item.animation.width && item.animation.height ? Math.max(0.4, Math.min(4, item.animation.width / item.animation.height)) : 16 / 10
+      return item.animation.width && item.animation.height ? Math.max(0.4, Math.min(4, item.animation.width / item.animation.height)) : SCREEN
     case "image":
       return item.image.width && item.image.height ? Math.max(0.4, Math.min(4, item.image.width / item.image.height)) : 1
     case "website":
-      return 16 / 10
+      return SCREEN
   }
 }
 

@@ -2,7 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import { BAND_ZOOM, discRoom, discZoom, FAR, farLayout, floorZoom, frameCentre, HANDOVER_ZOOM, lensGate, SHARP_SIZES, SMALL_W, sourceFor, tileToward } from "../src/components/canvas/far-view.ts"
 import { COLUMN, layoutHome, PLAZA, type HomeItem, type Placement } from "../src/components/canvas/home-layout.ts"
-import { LENS_RADIUS, LENS_SIZE, lensTargets } from "../src/components/canvas/fisheye.ts"
+import { LENS_COVER, LENS_RADIUS, LENS_SIZE, lensTargets } from "../src/components/canvas/fisheye.ts"
 import { PITCH } from "../src/components/canvas/far-view.ts"
 
 // A library like the fixtures: one big site, a long tail of small ones, a few uploads.
@@ -139,10 +139,10 @@ for (const size of [12, 30, 60]) {
     const away = (i: number) => Math.hypot(g.x[i]! - d.cx, g.y[i]! - d.cy)
     const outer = Math.max(...d.tiles.map(away))
     const middle = d.tiles.reduce((a, b) => (away(b) < away(a) ? b : a))
-    let worst = 1, grown = 0
+    let worst = 1, grown = 0, covered = 0
     const fits = 2 * d.r * k <= 900
     for (const target of d.tiles) {
-      const out = lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, g.x[target]!, g.y[target]!, k, 1440, 900), radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
+      const out = lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, g.x[target]!, g.y[target]!, k, 1440, 900), cover: LENS_COVER, radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
       const rect = (i: number) => {
         const s = out[i * 3 + 2]!, w = g.w[i]! * s * k, h = g.h[i]! * s * k
         return { x: (g.x[i]! + out[i * 3]! - d.cx) * k + 720 - w / 2, y: (g.y[i]! + out[i * 3 + 1]! - d.cy) * k + 450 - h / 2, w, h }
@@ -154,6 +154,11 @@ for (const size of [12, 30, 60]) {
         const r = rect(i)
         const shrunk = { x: r.x + 1, y: r.y + 1, w: r.w - 2, h: r.h - 2 }
         assert.ok(!overlaps(shrunk, centre), `save ${i} is pushed clear of the grown save ${target}`)
+        if (Math.hypot(g.x[i]! - g.x[target]!, g.y[i]! - g.y[target]!) < LENS_RADIUS * PITCH) for (const j of d.tiles) {
+          if (j === i || j === target) continue
+          const o = rect(j), area = (Math.max(0, Math.min(r.x + r.w, o.x + o.w) - Math.max(r.x, o.x)) * Math.max(0, Math.min(r.y + r.h, o.y + o.h) - Math.max(r.y, o.y))) / Math.min(r.w * r.h, o.w * o.h)
+          covered = Math.max(covered, area)
+        }
         if (target !== middle || !fits || Math.hypot(g.x[i]! - d.cx, g.y[i]! - d.cy) < outer - PITCH) continue
         const shown = (Math.min(r.x + r.w, 1440) - Math.max(r.x, 0)) * (Math.min(r.y + r.h, 900) - Math.max(r.y, 0)) / (r.w * r.h)
         worst = Math.min(worst, shown)
@@ -161,6 +166,7 @@ for (const size of [12, 30, 60]) {
     }
     if (fits) assert.ok(worst >= 0.25, `at least a quarter of every outer save shows around the middle one (${worst.toFixed(2)})`)
     assert.ok(grown > 240, `and the middle save still grows past its old 240 px (${grown} px)`)
-    console.log(JSON.stringify({ saves: size, middleSaveWidth: grown, outerShown: +worst.toFixed(2) }))
+    assert.ok(covered <= LENS_COVER + 0.01, `no save in the lens is more than ${LENS_COVER * 100}% under a neighbour (${covered.toFixed(2)})`)
+    console.log(JSON.stringify({ saves: size, middleSaveWidth: grown, outerShown: +worst.toFixed(2), mostCovered: +covered.toFixed(2) }))
   })
 }

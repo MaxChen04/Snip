@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react"
-import { LENS_DIM, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SIZE, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
+import { LENS_COVER, LENS_DIM, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SIZE, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
 import { BAND_ZOOM, CAMERA_SPRING, discRoom, discZoom, farLayout, floorZoom, frameCentre, GHOST_PAD, HANDOVER_ZOOM, isFar, LEAVE_SHARE, lensGate, PITCH, SHARP_SIZES, SMALL_W, sourceFor, type Disc } from "./far-view"
 import { COLUMN, type Placement, type Rect } from "./home-layout"
 import { CUT_FADE_FROM } from "./types"
@@ -41,6 +41,29 @@ function crop(iw: number, ih: number, aspect: number, fit: string) {
   }
   const sh = iw / aspect
   return { sx: 0, sy: fit === "center" ? (ih - sh) / 2 : 0, sw: iw, sh }
+}
+
+/** A file's size in px, from its header: an image's load event comes before any decode. */
+function sizeOf(src: string) {
+  return new Promise<{ w: number; h: number }>((resolve, reject) => {
+    const img = new Image()
+    img.onload = () => resolve({ w: img.naturalWidth, h: img.naturalHeight })
+    img.onerror = reject
+    img.src = src
+  })
+}
+
+/**
+ * A copy of the part of a file a tile of this aspect shows, at most width px wide, and the width of that part in the
+ * file. Decoded from the file's bytes, off the main thread: a bitmap cut from an image element decodes it again on the
+ * main thread, which for a long page's capture takes a frame or three.
+ */
+async function cutFrom(src: string, aspect: number, fit: string, width: number) {
+  const [size, blob] = await Promise.all([sizeOf(src), fetch(src).then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))])
+  const c = crop(size.w, size.h, aspect, fit)
+  const w = Math.min(width, Math.round(c.sw)), h = Math.max(1, Math.round((w * c.sh) / c.sw))
+  const bitmap = await createImageBitmap(blob, Math.round(c.sx), Math.round(c.sy), Math.round(c.sw), Math.round(c.sh), { resizeWidth: w, resizeHeight: h, resizeQuality: "high" })
+  return { bitmap, natural: Math.round(c.sw) }
 }
 
 /**
@@ -110,31 +133,32 @@ class Thumbnails {
       const job = this.queue.shift()!
       const generation = this.generation
       this.active++
-      const img = new Image()
-      img.decoding = "async"
-      img.src = job.src
-      img.decode().then(async () => {
-        if (generation !== this.generation) return
-        const c = crop(img.naturalWidth, img.naturalHeight, job.aspect, job.fit)
-        const w = SMALL_W, h = Math.max(1, Math.round(SMALL_W / job.aspect))
+      const w = SMALL_W, h = Math.max(1, Math.round(SMALL_W / job.aspect))
+      const load = job.fit === "contain"
+        ? (() => {
+            const img = new Image()
+            img.decoding = "async"
+            img.src = job.src
+            return img.decode().then(() => ({ img, bitmap: null, natural: SMALL_W }))
+          })()
+        : cutFrom(job.src, job.aspect, job.fit, w).then(({ bitmap, natural }) => ({ img: null, bitmap, natural }))
+      load.then(({ img, bitmap, natural }) => {
+        if (generation !== this.generation) return bitmap?.close()
         const small = this.place(w, h)
         const ctx = this.pages[small.page]!.getContext("2d")!
         ctx.imageSmoothingQuality = "high"
-        if (job.fit === "contain") {
+        if (img) {
           // A small hover recording sits letterboxed with 16 px of padding, as in its DOM tile.
           const pad = (16 * w) / COLUMN
           const s = Math.min((w - 2 * pad) / img.naturalWidth, (h - 2 * pad) / img.naturalHeight)
           const dw = img.naturalWidth * s, dh = img.naturalHeight * s
           ctx.drawImage(img, small.x + (w - dw) / 2, small.y + (h - dh) / 2, dw, dh)
-        } else {
-          // A resize that averages, not samples: a 960 px capture drawn at 128 px otherwise shimmers.
-          const bitmap = await createImageBitmap(img, c.sx, c.sy, c.sw, c.sh, { resizeWidth: w, resizeHeight: h, resizeQuality: "high" }).catch(() => null)
-          if (bitmap) {
-            ctx.drawImage(bitmap, small.x, small.y)
-            bitmap.close()
-          } else ctx.drawImage(img, c.sx, c.sy, c.sw, c.sh, small.x, small.y, w, h)
+        } else if (bitmap) {
+          // Resized by averaging, not sampling: a 960 px capture drawn at 128 px otherwise shimmers.
+          ctx.drawImage(bitmap, small.x, small.y, w, h)
+          bitmap.close()
         }
-        if (generation === this.generation) this.entries.set(job.key, { small, natural: job.fit === "contain" ? SMALL_W : Math.round(c.sw) })
+        this.entries.set(job.key, { small, natural })
       }, () => { if (generation === this.generation) this.entries.set(job.key, { failed: true }) }).finally(() => {
         this.queued.delete(job.key)
         this.active--
@@ -193,16 +217,8 @@ class Thumbnails {
       this.sharpPixels += pixels
       this.sharpLoading++
       const generation = this.generation
-      const img = new Image()
-      img.decoding = "async"
-      img.src = ask.src
-      img.decode()
-        .then(() => {
-          const c = crop(img.naturalWidth, img.naturalHeight, ask.aspect, ask.fit)
-          const w = Math.min(ask.width, Math.round(c.sw))
-          return createImageBitmap(img, c.sx, c.sy, c.sw, c.sh, { resizeWidth: w, resizeHeight: Math.max(1, Math.round((w * c.sh) / c.sw)), resizeQuality: "high" })
-        })
-        .then((bitmap) => {
+      cutFrom(ask.src, ask.aspect, ask.fit, ask.width)
+        .then(({ bitmap }) => {
           if (generation !== this.generation || this.sharp.get(key) !== entry) return bitmap.close()
           entry.bitmap = bitmap
         }, () => {
@@ -373,9 +389,13 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     const key = document.documentElement.className
     if (st.colors?.key === key) return st.colors
     const cs = getComputedStyle(document.documentElement)
-    // A cut page fades into the canvas behind it, from the canvas colour at no opacity so the fade never greys.
-    const canvas = cs.getPropertyValue("--background").trim() || "#fff"
-    st.colors = { key, tile: cs.getPropertyValue("--ink-3").trim() || "#eee", edge: cs.getPropertyValue("--ink-5").trim() || "#ddd", ring: cs.getPropertyValue("--ink-12").trim() || "#111", hover: cs.getPropertyValue("--ink-9").trim() || "#888", focus: cs.getPropertyValue("--focus-ring").trim() || "#888", canvas, clear: `color-mix(in srgb, ${canvas} 0%, transparent)` }
+    // A cut page fades into the canvas behind it, from the canvas colour at no opacity so the fade never greys. Resolved
+    // to rgb once, since a gradient stop parses its colour each frame for every cut page drawn.
+    const probe = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!
+    probe.fillStyle = cs.getPropertyValue("--background").trim() || "#fff"
+    probe.fillRect(0, 0, 1, 1)
+    const [r, gr, b] = probe.getImageData(0, 0, 1, 1).data
+    st.colors = { key, tile: cs.getPropertyValue("--ink-3").trim() || "#eee", edge: cs.getPropertyValue("--ink-5").trim() || "#ddd", ring: cs.getPropertyValue("--ink-12").trim() || "#111", hover: cs.getPropertyValue("--ink-9").trim() || "#888", focus: cs.getPropertyValue("--focus-ring").trim() || "#888", canvas: `rgb(${r},${gr},${b})`, clear: `rgba(${r},${gr},${b},0)` }
     return st.colors
   }
 
@@ -466,7 +486,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         c.lineWidth = 2
         c.stroke()
       } else if (w > 6) c.strokeRect(x + 0.5, y + 0.5, w - 1, h - 1)
-      if (image?.fade) {
+      if (image?.fade && h * (1 - CUT_FADE_FROM) >= 2) {
         const fade = c.createLinearGradient(0, y + h * CUT_FADE_FROM, 0, y + h)
         fade.addColorStop(0, colors.clear)
         fade.addColorStop(1, colors.canvas)
@@ -593,6 +613,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       strength,
       centre: inside ? LENS_SIZE.disc : LENS_SIZE.overview,
       room: inside && target >= 0 ? discRoom(st.far.discs[st.disc]!, st.geometry!.x[target]!, st.geometry!.y[target]!, k, view.width, view.height) : undefined,
+      cover: inside ? LENS_COVER : undefined,
       radius: (inside ? LENS_RADIUS : LENS_PREVIEW_RADIUS) * PITCH,
       zoom: k,
       width: view.width,
