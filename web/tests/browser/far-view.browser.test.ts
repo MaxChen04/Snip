@@ -218,12 +218,12 @@ const measure = (page: Page) => canvasOf(page).locator("canvas").evaluate(async 
   return out
 })
 
-async function sharpEverywhere(page: Page, label: string) {
+async function sharpEverywhere(page: Page, label: string, least: number) {
   await until("the lens is at rest", async () => (await far(page)).scale === 1 || label.includes("lens"))
   let last: Awaited<ReturnType<typeof measure>> = []
   await until(`${label}: every save is drawn as sharp as the screen allows, whole at its tile's rect`, async () => {
     last = await measure(page)
-    return last.length > 0 && last.every((m) => m.sharpness >= 0.6 && m.difference < 30)
+    return last.length >= least && last.every((m) => m.sharpness >= 0.6 && m.difference < 30)
   }, 12000).catch((e) => { if (!process.env.FAR_LOG) throw new Error(`${e.message}: ${JSON.stringify(last.filter((m) => m.sharpness < 0.6 || m.difference >= 30).slice(0, 4))} of ${last.length}`) })
   if (process.env.FAR_LOG) {
     const q = (f: (m: (typeof last)[number]) => number) => { const v = last.map(f).sort((a, b) => a - b); return [v[0], v[v.length >> 1], v.at(-1)].map((x) => x?.toFixed(2)).join("/") }
@@ -236,18 +236,16 @@ test("at 2x, every save is drawn whole at its DOM tile's rect from a copy as sha
   const t = await overview({ dpr: 2, files: textFiles })
   const { page } = t
   await page.mouse.move(-1, 450)
-  const atFloor = await sharpEverywhere(page, "the overview")
-  assert.ok(atFloor.length >= 8, `measured ${atFloor.length} saves`)
+  await sharpEverywhere(page, "the overview", 20)
   await canvasOf(page).getByRole("button", { name: /^Look inside Judgment Labs/ }).click()
   await until("framed", async () => (await far(page)).disc !== "")
   await settled(page)
   await page.mouse.move(-1, 450)
-  await sharpEverywhere(page, "inside a disc")
+  await sharpEverywhere(page, "inside a disc", 20)
   await hoverFramed(page)
   await until("the lens has grown its save", async () => (await far(page)).px >= 200)
   await sleep(500)
-  const lensed = await sharpEverywhere(page, "under the lens")
-  assert.equal(lensed.length, 1)
+  const lensed = await sharpEverywhere(page, "under the lens", 1)
   assert.ok(lensed[0]!.px >= 200, `the lens's save is ${lensed[0]!.px} px`)
   await page.mouse.move(-1, 450)
   await canvasOf(page).focus()
@@ -256,7 +254,7 @@ test("at 2x, every save is drawn whole at its DOM tile's rect from a copy as sha
     await settled(page)
   }
   assert.ok(await worldOf(page).evaluate((el) => el.hasAttribute("data-band")), "in the handover band")
-  await sharpEverywhere(page, "in the handover band")
+  await sharpEverywhere(page, "in the handover band", 12)
   assert.deepEqual(t.consoleErrors, [])
 })
 

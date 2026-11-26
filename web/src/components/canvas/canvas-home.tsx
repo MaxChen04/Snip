@@ -550,7 +550,7 @@ export function CanvasHome({ login }: { login: string }) {
       const d = key.startsWith(DISC_HIT) ? fv.disc(key.slice(DISC_HIT.length)) : fv.discOf(key)
       if (d && (far || disc) && d.key !== disc) {
         setDisc(d.key)
-        return fv.enter(d, animate)
+        return fv.enter(d, animate, key.startsWith(DISC_HIT) ? undefined : key)
       }
       if (key.startsWith(DISC_HIT)) return
     }

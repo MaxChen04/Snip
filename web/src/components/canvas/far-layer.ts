@@ -26,7 +26,8 @@ const PRUNE_AT = 256
 type Small = { page: number; x: number; y: number; w: number; h: number }
 /** A save's small copy, and the width of its tile's crop in the stored file (the sharpest source there is). */
 type Entry = { small?: Small; natural?: number; failed?: boolean }
-type Sharp = { bitmap: ImageBitmap | null; width: number; failed: boolean; shown: boolean; used: number }
+/** A sharper copy, and the decoded pixels it holds against the budget (none once it failed). */
+type Sharp = { bitmap: ImageBitmap | null; width: number; pixels: number; failed: boolean; shown: boolean; used: number }
 type Ask = { src: string; fit: string; aspect: number; width: number; priority: number }
 
 /** The crop of a source image a tile of this aspect shows, in source px (as its DOM tile crops it). */
@@ -185,7 +186,7 @@ class Thumbnails {
       if (this.sharpLoading >= SHARP_LOADING) break
       const pixels = ask.width * (ask.width / ask.aspect)
       if (!this.makeRoom(pixels)) break
-      const entry: Sharp = { bitmap: null, width: ask.width, failed: false, shown: false, used: this.frame }
+      const entry: Sharp = { bitmap: null, width: ask.width, pixels, failed: false, shown: false, used: this.frame }
       this.sharp.set(key, entry)
       this.sharpPixels += pixels
       this.sharpLoading++
@@ -202,7 +203,11 @@ class Thumbnails {
         .then((bitmap) => {
           if (generation !== this.generation || this.sharp.get(key) !== entry) return bitmap.close()
           entry.bitmap = bitmap
-        }, () => { entry.failed = true })
+        }, () => {
+          entry.failed = true
+          this.sharpPixels -= entry.pixels
+          entry.pixels = 0
+        })
         .finally(() => {
           this.sharpLoading--
           this.onReady()
@@ -213,8 +218,8 @@ class Thumbnails {
   /** Lets go of the least recently used copies not drawn this frame until `pixels` more fit the budget. */
   private makeRoom(pixels: number) {
     if (this.sharpPixels + pixels <= SHARP_BUDGET) return true
-    for (const [key, entry] of this.sharp) {
-      if (entry.used === this.frame || !entry.bitmap) continue
+    const idle = [...this.sharp].filter(([, entry]) => entry.used !== this.frame && entry.bitmap).sort((a, b) => a[1].used - b[1].used)
+    for (const [key, entry] of idle) {
       this.drop(key, entry)
       if (this.sharpPixels + pixels <= SHARP_BUDGET) return true
     }
@@ -223,7 +228,7 @@ class Thumbnails {
   private drop(key: string, entry: Sharp) {
     entry.bitmap?.close()
     this.sharp.delete(key)
-    this.sharpPixels -= entry.width * (entry.width / Number(key.split("|")[1]))
+    this.sharpPixels -= entry.pixels
   }
 
   /** Lets go of the small copies once most of them belong to saves no longer loaded (other filters, recaptures). */
@@ -741,16 +746,27 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         if (!p) st.current = -1
         kick()
       },
-      /** Frame a disc: the camera springs to it (moves at once from the keyboard) and the lens becomes full inside it. */
-      enter: (d: Disc, animate = true) => {
+      /**
+       * Frame a disc: the camera springs to it (moves at once from the keyboard) and the lens becomes full inside it. A big
+       * site framed around its centre keeps the save that framed it (`from`) on the screen, so its focus stays.
+       */
+      enter: (d: Disc, animate = true, from?: string) => {
         const st = state.current
         const cam = canvas.current
         if (!cam) return
         const v = cam.getView()
         const zoom = discZoom(d, v.width, v.height, st.floor.zoom, MAX_ZOOM)
+        let x = d.cx, y = d.cy
+        const i = from === undefined ? undefined : st.index.get(from)
+        if (i !== undefined && st.geometry) {
+          const g = st.geometry, margin = 24 / zoom
+          const rx = Math.max(0, v.width / 2 / zoom - g.w[i]! / 2 - margin), ry = Math.max(0, v.height / 2 / zoom - g.h[i]! / 2 - margin)
+          x = Math.min(g.x[i]! + rx, Math.max(g.x[i]! - rx, x))
+          y = Math.min(g.y[i]! + ry, Math.max(g.y[i]! - ry, y))
+        }
         st.frameK = zoom
-        st.flight = animate ? { x: d.cx, y: d.cy, zoom, until: performance.now() + 1400 } : null
-        cam.setView({ x: d.cx, y: d.cy, zoom }, { animate, spring: CAMERA_SPRING })
+        st.flight = animate ? { x, y, zoom, until: performance.now() + 1400 } : null
+        cam.setView({ x, y, zoom }, { animate, spring: CAMERA_SPRING })
       },
       /** Back to the overview: the whole library on the screen. */
       overview: (animate: boolean) => {
