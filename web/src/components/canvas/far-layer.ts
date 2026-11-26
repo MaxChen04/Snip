@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react"
-import { LENS_COVER, LENS_DIM, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SIZE, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
+import { LENS_DIM, LENS_SHOWN, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SIZE, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
 import { BAND_ZOOM, CAMERA_SPRING, discRoom, discZoom, farLayout, floorZoom, frameCentre, GHOST_PAD, HANDOVER_ZOOM, isFar, LEAVE_SHARE, lensGate, PITCH, SHARP_SIZES, SMALL_W, sourceFor, type Disc } from "./far-view"
 import { COLUMN, type Placement, type Rect } from "./home-layout"
 import { CUT_FADE_FROM } from "./types"
@@ -322,6 +322,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     frameK: 0,
     geometry: null as Geometry | null,
     out: new Float64Array(0),
+    lensKey: "",
     field,
     canvasEl: null as HTMLCanvasElement | null,
     elements: null as Map<string, HTMLElement> | null,
@@ -357,6 +358,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     s.keys = tiles.map((t) => t.key)
     s.current = currentKey !== undefined ? (index.get(currentKey) ?? -1) : -1
     s.out = new Float64Array(tiles.length * 3)
+    s.lensKey = ""
     s.far = far
     s.geometry = far.geometry
   }
@@ -605,20 +607,24 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       if (strength > 0.001) target = i
     } else st.current = -1
     const inside = st.disc >= 0
-    lensTargets({
+    const lensed = inside && target >= 0 && st.far.disc[target] !== st.disc ? -1 : target
+    // The targets change only with these; parting a disc's neighbours is not free, so a still lens is not recomputed.
+    const lensKey = `${lensed} ${strength.toFixed(4)} ${k} ${view.width}x${view.height} ${st.disc}`
+    if (st.lensKey !== lensKey) lensTargets({
       geometry: st.geometry,
       cluster: st.far.disc,
       centres: st.far.discs.map((dd) => ({ x: dd.cx, y: dd.cy })),
-      target: inside && target >= 0 && st.far.disc[target] !== st.disc ? -1 : target,
+      target: lensed,
       strength,
       centre: inside ? LENS_SIZE.disc : LENS_SIZE.overview,
-      room: inside && target >= 0 ? discRoom(st.far.discs[st.disc]!, st.geometry!.x[target]!, st.geometry!.y[target]!, k, view.width, view.height) : undefined,
-      cover: inside ? LENS_COVER : undefined,
+      room: inside && target >= 0 ? discRoom(st.far.discs[st.disc]!, k, view.width, view.height) : undefined,
+      shown: inside ? LENS_SHOWN : undefined,
       radius: (inside ? LENS_RADIUS : LENS_PREVIEW_RADIUS) * PITCH,
       zoom: k,
       width: view.width,
       height: view.height,
     }, st.out)
+    st.lensKey = lensKey
     const sp = st.springs, out = st.out
     for (let i = 0; i < st.keys.length; i++) {
       const o = i * STRIDE

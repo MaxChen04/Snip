@@ -1,8 +1,8 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { BAND_ZOOM, discRoom, discZoom, FAR, farLayout, floorZoom, frameCentre, HANDOVER_ZOOM, lensGate, SHARP_SIZES, SMALL_W, sourceFor, tileToward } from "../src/components/canvas/far-view.ts"
+import { BAND_ZOOM, discRoom, discZoom, FAR, farLayout, floorZoom, frameCentre, GHOST_PAD, HANDOVER_ZOOM, lensGate, SHARP_SIZES, SMALL_W, sourceFor, tileToward } from "../src/components/canvas/far-view.ts"
 import { COLUMN, layoutHome, PLAZA, type HomeItem, type Placement } from "../src/components/canvas/home-layout.ts"
-import { LENS_COVER, LENS_RADIUS, LENS_SIZE, lensTargets } from "../src/components/canvas/fisheye.ts"
+import { LENS_SHOWN, LENS_RADIUS, LENS_SIZE, lensTargets, pickTile } from "../src/components/canvas/fisheye.ts"
 import { PITCH } from "../src/components/canvas/far-view.ts"
 
 // A library like the fixtures: one big site, a long tail of small ones, a few uploads.
@@ -142,7 +142,7 @@ for (const size of [12, 30, 60]) {
     let worst = 1, grown = 0, covered = 0
     const fits = 2 * d.r * k <= 900
     for (const target of d.tiles) {
-      const out = lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, g.x[target]!, g.y[target]!, k, 1440, 900), cover: LENS_COVER, radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
+      const out = lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, k, 1440, 900), shown: LENS_SHOWN, radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
       const rect = (i: number) => {
         const s = out[i * 3 + 2]!, w = g.w[i]! * s * k, h = g.h[i]! * s * k
         return { x: (g.x[i]! + out[i * 3]! - d.cx) * k + 720 - w / 2, y: (g.y[i]! + out[i * 3 + 1]! - d.cy) * k + 450 - h / 2, w, h }
@@ -164,9 +164,30 @@ for (const size of [12, 30, 60]) {
         worst = Math.min(worst, shown)
       }
     }
-    if (fits) assert.ok(worst >= 0.25, `at least a quarter of every outer save shows around the middle one (${worst.toFixed(2)})`)
+    if (fits) assert.ok(worst >= LENS_SHOWN - 0.01, `an edge of every outer save stays on the screen around the middle one (${worst.toFixed(2)})`)
     assert.ok(grown > 240, `and the middle save still grows past its old 240 px (${grown} px)`)
-    assert.ok(covered <= LENS_COVER + 0.01, `no save in the lens is more than ${LENS_COVER * 100}% under a neighbour (${covered.toFixed(2)})`)
+    assert.ok(covered <= 1 - LENS_SHOWN + 0.01, `no save in the lens is more than ${(1 - LENS_SHOWN) * 100}% under a neighbour (${covered.toFixed(2)})`)
     console.log(JSON.stringify({ saves: size, middleSaveWidth: grown, outerShown: +worst.toFixed(2), mostCovered: +covered.toFixed(2) }))
   })
 }
+
+test("in a dense disc like Linear's the middle save grows to about 360 px or more, and a slow sweep still reaches every save", () => {
+  // Long pages cut at two screens and wide section strips, as a docs site saves them.
+  const aspects = [0.8, 2.4, 0.8, 3.2, 1.2, 0.8, 2.8, 0.8, 1.6, 3.6, 0.8, 2.0, 0.8, 1.4, 3.0, 0.8, 2.2, 1.6, 0.8, 2.6]
+  const items: HomeItem[] = aspects.map((aspect, k) => ({ key: `page:${k}`, aspect, site: "domain:linear.app" }))
+  const f = farLayout(layoutHome(items, PLAZA).tiles, siteOf(items))
+  const d = f.discs[0]!, g = f.geometry, k = discZoom(d, 1440, 900, 0.05, 2)
+  const middle = d.tiles.reduce((a, b) => (Math.hypot(g.x[b]! - d.cx, g.y[b]! - d.cy) < Math.hypot(g.x[a]! - d.cx, g.y[a]! - d.cy) ? b : a))
+  const lens = (target: number) => lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, k, 1440, 900), shown: LENS_SHOWN, radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
+  const s = lens(middle)[middle * 3 + 2]!
+  const side = Math.max(g.w[middle]!, g.h[middle]!) * s * k
+  assert.ok(side >= 355, `the middle save is ${Math.round(g.w[middle]! * s * k)} x ${Math.round(g.h[middle]! * s * k)} px`)
+  // The pointer picks from where saves rest (their ghost boxes), so however far the lens parts them each stays reachable.
+  const reached = new Set<number>()
+  let current = -1
+  for (let y = d.cy - d.r; y <= d.cy + d.r; y += 4 / k) for (let x = d.cx - d.r; x <= d.cx + d.r; x += 4 / k) {
+    current = pickTile(g, { x, y }, k, current, { pad: GHOST_PAD, width: COLUMN, allow: (i) => f.disc[i] === f.disc[middle] })
+    if (current >= 0) reached.add(current)
+  }
+  assert.deepEqual([...reached].sort((a, b) => a - b), [...d.tiles].sort((a, b) => a - b))
+})

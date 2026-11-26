@@ -170,14 +170,13 @@ export function floorZoom(discs: readonly Disc[], plaza: Rect | undefined, width
 }
 
 /**
- * The lens's room in a framed disc that fits the screen (see LensInput.room): the rim nearest the save, and how far past
- * it the outer ring may be pushed while part of it still shows on the screen's shorter side. A disc larger than the
- * screen shows no rim to keep, so the lens has no such limit there.
+ * The lens's room in a framed disc (see LensInput.room): the screen in world px, the disc framed at its centre, when the
+ * whole disc fits on it. A disc larger than the screen shows no rim to keep, so the lens has no such limit there.
  */
-export function discRoom(d: Disc, x: number, y: number, zoom: number, width: number, height: number) {
-  const side = Math.min(width, height) / 2 / zoom
-  if (d.r > side) return undefined
-  return { rim: Math.max(PITCH, d.r - Math.hypot(x - d.cx, y - d.cy)), margin: side - d.r + PITCH * 0.75 }
+export function discRoom(d: Disc, zoom: number, width: number, height: number) {
+  if (d.r > Math.min(width, height) / 2 / zoom) return undefined
+  const hw = width / 2 / zoom, hh = height / 2 / zoom
+  return { x0: d.cx - hw, y0: d.cy - hh, x1: d.cx + hw, y1: d.cy + hh }
 }
 
 /**
