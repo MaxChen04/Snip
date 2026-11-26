@@ -16,7 +16,7 @@ import { boundsOf, useGalleryEditing } from "@/components/canvas/gallery-editing
 import { tilePosition, useGalleryPositions } from "@/components/canvas/gallery-positions"
 import { useGalleryReflow } from "@/components/canvas/gallery-reflow"
 import { frameGallery, GallerySiteLabels, gallerySitePins, placeSiteLabels, SITE_LABEL_ZOOM } from "@/components/canvas/gallery-site-labels"
-import { FAR, isFar, tileToward, type Disc } from "@/components/canvas/far-view"
+import { isFar, tileToward, type Disc } from "@/components/canvas/far-view"
 import { DISC_HIT, useFarView } from "@/components/canvas/far-layer"
 import { InfiniteCanvas, type CanvasView, type InfiniteCanvasHandle, type WorldRect } from "@/components/canvas/infinite-canvas"
 import type { GalleryTool } from "@/components/canvas/gallery-gestures"
@@ -550,7 +550,7 @@ export function CanvasHome({ login }: { login: string }) {
       const d = key.startsWith(DISC_HIT) ? fv.disc(key.slice(DISC_HIT.length)) : fv.discOf(key)
       if (d && (far || disc) && d.key !== disc) {
         setDisc(d.key)
-        return fv.enter(d, animate)
+        return fv.enter(d, animate, key.startsWith(DISC_HIT) ? undefined : key)
       }
       if (key.startsWith(DISC_HIT)) return
     }
@@ -790,18 +790,11 @@ export function CanvasHome({ login }: { login: string }) {
   const pickState = picking ? sel : null
   const { selected, moving } = edit
   const labelsShown = labelView.zoom > 0
-  // In the far view the labels sit by the drawn discs: the even thumbnails (the overview's zoom is under the morph).
-  const labelTiles = useMemo(() => {
-    if (!labelsShown || !farEnabled) return galleryTiles
-    const { ux, uy } = farView.layout
-    const half = FAR.uniform / 2
-    return galleryTiles.map((t, i) => ({ ...t, x: ux[i]! - half, y: uy[i]! - half, w: FAR.uniform, h: FAR.uniform }))
-  }, [labelsShown, farEnabled, galleryTiles, farView.layout])
-  const sitePins = useMemo(() => labelsShown && items ? gallerySitePins(labelTiles, items) : [], [labelsShown, items, labelTiles])
+  const sitePins = useMemo(() => labelsShown && items ? gallerySitePins(galleryTiles, items) : [], [labelsShown, items, galleryTiles])
   const siteLabels = useMemo(() => sitePins.length && !moving.length
-    ? placeSiteLabels(sitePins, plazaBounds ? [...labelTiles, plazaBounds] : labelTiles, labelView.zoom, labelView.height)
-    : [], [sitePins, labelTiles, labelView, plazaBounds, moving.length])
-  // A label frames the disc that holds most of its saves: on the lattice a stray save can sit beside its site's disc.
+    ? placeSiteLabels(sitePins, plazaBounds ? [...galleryTiles, plazaBounds] : galleryTiles, labelView.zoom, labelView.height)
+    : [], [sitePins, galleryTiles, labelView, plazaBounds, moving.length])
+  // A label frames the disc that holds most of its saves: a stray save can sit apart from its site's disc.
   const frameSite = useCallback((tile: string, animate: boolean) => {
     const fv = farRef.current
     if (!fv) return

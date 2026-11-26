@@ -88,6 +88,7 @@ test("zoomed-out site labels frame the main cluster's disc, and F frames a selec
     for (let i = 0; i < 10 && (await zoomOut.isEnabled()); i++) await zoomOut.click()
     await label.waitFor()
     await page.emulateMedia({ reducedMotion: "no-preference" })
+    const from = (await view()).zoom
     await label.evaluate((button) => {
       const world = button.parentElement!
       delete document.body.dataset.zoomOnLabelActivation
@@ -96,7 +97,7 @@ test("zoomed-out site labels frame the main cluster's disc, and F frames a selec
       }, { once: true })
     })
     await label.press(key)
-    assert.ok(Number(await page.locator("body").getAttribute("data-zoom-on-label-activation")) > 1, `${key} frames before the next animation frame`)
+    assert.ok(Number(await page.locator("body").getAttribute("data-zoom-on-label-activation")) > from * 1.5, `${key} frames before the next animation frame`)
   }
 
   await page.emulateMedia({ reducedMotion: "reduce" })
@@ -181,7 +182,7 @@ test("stacked sites use clear sides at overview zoom without covering tiles or a
   await t.page.context().close()
 })
 
-test("a site whose saves sit among uploaded images still draws clear of them, with a label in a clear spot", async () => {
+test("a site whose save was moved in among uploaded images keeps its place: its label covers no save, and the save frames its disc", async () => {
   const r = reference({ title: "Enclosed site", pageCount: 1 })
   const lib = oneSite(r, [savedPage()])
   const surroundings = [
@@ -190,11 +191,13 @@ test("a site whose saves sit among uploaded images still draws clear of them, wi
     [-376, 91], [-120, 91], [136, 91],
   ]
   const images = surroundings.map((_, i) => image({ id: `wall${i}`, title: `Wall ${i}` }))
+  const AWAY = 1400
   const t = await app.session({
     state: {
       libraryPositions: { version: 1, positions: [
-        { kind: "page", id: "page1", x: -120, y: -75 },
-        ...surroundings.map(([x, y], i) => ({ kind: "image" as const, id: images[i]!.id, x: x!, y: y! })),
+        // Off to the side, clear of the plaza.
+        { kind: "page", id: "page1", x: AWAY - 120, y: -75 },
+        ...surroundings.map(([x, y], i) => ({ kind: "image" as const, id: images[i]!.id, x: AWAY + x!, y: y! })),
       ] },
     },
   })
@@ -209,9 +212,12 @@ test("a site whose saves sit among uploaded images still draws clear of them, wi
   for (let i = 0; i < 6; i++) await zoomOut.click()
   await t.page.getByRole("button", { name: "Zoom 26%, reset to 100%" }).waitFor()
   await until("the enclosed page and its obstacles are rendered", async () => (await tiles.count()) === 9)
+  // The far view draws the save where it was put, so with no clear side next to it the site has no label.
   const label = canvas.getByRole("button", { name: "Look inside Enclosed site, 1 save" })
-  await label.waitFor()
-  assert.equal(await drawnUnder(t.page, (await label.boundingBox())!), 0, "the label covers no drawn save")
+  if (await label.count()) assert.equal(await drawnUnder(t.page, (await label.boundingBox())!), 0, "the label covers no drawn save")
+  const box = (await canvas.locator('[data-gallery-tile="page:page1"]').boundingBox())!
+  await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+  await until("a click on the save frames its disc", async () => (await canvas.locator("canvas").evaluate((el) => (el as HTMLElement).dataset.disc ?? "")) !== "")
   assert.deepEqual(t.consoleErrors, [])
   await t.page.context().close()
 })

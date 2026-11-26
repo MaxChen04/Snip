@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react"
-import { LENS_DIM, LENS_DISC_SHARE, LENS_MAGNIFY, LENS_PREVIEW, LENS_PREVIEW_SHARE, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
-import { BAND_ZOOM, CAMERA_SPRING, discRadius, discZoom, farLayout, floorZoom, geometryAt, ghostPad, HANDOVER_ZOOM, isFar, LEAVE_SHARE, lensGate, morphAt, pitchAt, FAR, type Disc } from "./far-view"
+import { LENS_CENTRE_PX, LENS_DIM, LENS_MAGNIFY, LENS_PREVIEW, LENS_PREVIEW_PX, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
+import { BAND_ZOOM, CAMERA_SPRING, discZoom, farLayout, floorZoom, frameCentre, GHOST_PAD, HANDOVER_ZOOM, isFar, LEAVE_SHARE, lensGate, PITCH, SHARP_SIZES, SMALL_W, sourceFor, type Disc } from "./far-view"
 import { COLUMN, type Placement, type Rect } from "./home-layout"
 import { MAX_ZOOM, type CanvasView, type InfiniteCanvasHandle } from "./infinite-canvas"
 
@@ -13,42 +13,60 @@ const CHANNELS = 4
 const STRIDE = CHANNELS * 2
 const REST = [0, 0, 1, 1] as const
 const EPSILON = [0.05, 0.05, 0.0005, 0.002] as const
-/** The small copies the far view draws from: this many device px wide, packed on pages of ATLAS px. */
-const SMALL_W = 128
+/** The small copies are packed on pages of ATLAS px. */
 const ATLAS = 2048
 const LOADING = 12
-const LARGE_KEEP = 48
-const FRESH_PER_FRAME = 3
-/** A save under the lens shows its real shape, uncropped, once it is drawn this many times its resting size. */
-const REVEAL_AT = 1.5
+/** Sharper copies: at most this many decoded pixels kept, this many loading at once, and this many px uploaded a frame. */
+const SHARP_BUDGET = 24e6
+const SHARP_LOADING = 6
+const UPLOAD_PER_FRAME = 1.5e6
 /** Small copies of saves no longer loaded that are kept before the atlas starts over. */
 const PRUNE_AT = 256
-/** A save draws its full image once it is drawn this many times wider than its small copy. */
-const LARGE_AT = 2
-const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
 type Small = { page: number; x: number; y: number; w: number; h: number }
-type Entry = { small?: Small; square?: boolean; failed?: boolean; loading?: boolean }
-type Large = { img: HTMLImageElement; ready: boolean; failed: boolean; shown: boolean; used: number }
+/** A save's small copy, and the width of its tile's crop in the stored file (the sharpest source there is). */
+type Entry = { small?: Small; natural?: number; failed?: boolean }
+/** A sharper copy, and the decoded pixels it holds against the budget (none once it failed). */
+type Sharp = { bitmap: ImageBitmap | null; width: number; pixels: number; failed: boolean; shown: boolean; used: number }
+type Ask = { src: string; fit: string; aspect: number; width: number; priority: number }
+
+/** The crop of a source image a tile of this aspect shows, in source px (as its DOM tile crops it). */
+function crop(iw: number, ih: number, aspect: number, fit: string) {
+  if (fit === "contain" || !iw || !ih) return { sx: 0, sy: 0, sw: iw, sh: ih }
+  if (iw / ih > aspect) {
+    const sw = ih * aspect
+    return { sx: (iw - sw) / 2, sy: 0, sw, sh: ih }
+  }
+  const sh = iw / aspect
+  return { sx: 0, sy: fit === "center" ? (ih - sh) / 2 : 0, sw: iw, sh }
+}
 
 /**
- * The thumbnails the far view draws. Each save's stored thumbnail (the file its DOM tile shows) is loaded once, cropped
- * to its tile as the tile crops it, and kept as a SMALL_W copy on a few atlas pages: hundreds of saves draw from a
- * handful of textures, and the full images are not kept. A save drawn larger than its copy (under the lens, in a
- * framed disc) draws its full image, from a small cache of recent ones. Keyed by file, so a recapture (a new file)
- * loads anew.
+ * The images the far view draws, from the file each DOM tile shows, cropped as the tile crops it. Every save keeps a
+ * SMALL_W copy on a few atlas pages, so hundreds of saves draw from a handful of textures. A save drawn wider than that
+ * in device px draws from a sharper copy, made at the smallest size that covers it (see sourceFor), up to the file's
+ * own: the lens's save and the saves nearest the pointer are made first, and the copies off screen are let go first
+ * when the budget is full. Keyed by file, so a recapture (a new file) loads anew.
  */
 class Thumbnails {
   pages: HTMLCanvasElement[] = []
   private shelves: { page: number; y: number; h: number; x: number }[] = []
   private bottom = 0
   entries = new Map<string, Entry>()
-  large = new Map<string, Large>()
+  private sharp = new Map<string, Sharp>()
+  private sharpPixels = 0
+  private sharpLoading = 0
+  private asks = new Map<string, Ask>()
   private queue: { src: string; fit: string; aspect: number; key: string }[] = []
   private queued = new Set<string>()
   private active = 0
   /** Bumped when the atlas starts over, so a load that began before lands nowhere. */
   private generation = 0
+  /** The draw this is, and the pixels uploaded in it: a copy used in this draw is never let go for another. */
+  frame = 0
+  uploaded = 0
+  /** Whether this draw left a ready copy for the next one (the uploads were full). */
+  deferred = false
   constructor(private onReady: () => void) {}
 
   private place(w: number, h: number): Small {
@@ -70,30 +88,12 @@ class Thumbnails {
     return at
   }
 
-  /** The crop of a source image a tile of this aspect shows, in source px. */
-  static crop(img: HTMLImageElement, aspect: number, fit: string) {
-    const iw = img.naturalWidth, ih = img.naturalHeight
-    if (fit === "contain" || !iw || !ih) return { sx: 0, sy: 0, sw: iw, sh: ih }
-    if (iw / ih > aspect) {
-      const sw = ih * aspect
-      return { sx: (iw - sw) / 2, sy: 0, sw, sh: ih }
-    }
-    const sh = iw / aspect
-    return { sx: 0, sy: fit === "center" ? (ih - sh) / 2 : 0, sw: iw, sh }
+  /** Bytes of decoded image the far view holds: the atlas pages and the sharper copies. */
+  bytes() {
+    return this.pages.length * ATLAS * ATLAS * 4 + this.sharpPixels * 4
   }
 
-  /**
-   * What a save's copy holds, in source px. A wide tile whose capture is a tall page holds the page's top as a square, so
-   * the even thumbnail shows the top of the page uncropped across (logo and headline in frame) and the tile's own crop is
-   * the top of that square; anything else holds the tile's own crop.
-   */
-  static region(img: HTMLImageElement, aspect: number, fit: string) {
-    const iw = img.naturalWidth, ih = img.naturalHeight
-    if (fit === "top" && aspect >= 1 && iw && ih >= iw) return { sx: 0, sy: 0, sw: iw, sh: iw, square: true }
-    return { ...Thumbnails.crop(img, aspect, fit), square: false }
-  }
-
-  request(key: string, image: NonNullable<FarImage>, aspect: number) {
+  request(image: NonNullable<FarImage>, aspect: number) {
     const id = `${image.src}|${aspect.toFixed(3)}`
     if (this.entries.has(id) || this.queued.has(id)) return
     this.queued.add(id)
@@ -113,9 +113,8 @@ class Thumbnails {
       img.src = job.src
       img.decode().then(async () => {
         if (generation !== this.generation) return
-        const c = Thumbnails.region(img, job.aspect, job.fit)
-        const square = job.fit !== "contain" && c.square
-        const w = SMALL_W, h = square ? SMALL_W : Math.max(1, Math.round(SMALL_W / job.aspect))
+        const c = crop(img.naturalWidth, img.naturalHeight, job.aspect, job.fit)
+        const w = SMALL_W, h = Math.max(1, Math.round(SMALL_W / job.aspect))
         const small = this.place(w, h)
         const ctx = this.pages[small.page]!.getContext("2d")!
         ctx.imageSmoothingQuality = "high"
@@ -126,16 +125,14 @@ class Thumbnails {
           const dw = img.naturalWidth * s, dh = img.naturalHeight * s
           ctx.drawImage(img, small.x + (w - dw) / 2, small.y + (h - dh) / 2, dw, dh)
         } else {
-          // A resize that averages, not samples: a 600 px capture drawn at 128 px otherwise shimmers.
-          const bitmap = typeof createImageBitmap === "function"
-            ? await createImageBitmap(img, c.sx, c.sy, c.sw, c.sh, { resizeWidth: w, resizeHeight: h, resizeQuality: "high" }).catch(() => null)
-            : null
+          // A resize that averages, not samples: a 960 px capture drawn at 128 px otherwise shimmers.
+          const bitmap = await createImageBitmap(img, c.sx, c.sy, c.sw, c.sh, { resizeWidth: w, resizeHeight: h, resizeQuality: "high" }).catch(() => null)
           if (bitmap) {
             ctx.drawImage(bitmap, small.x, small.y)
             bitmap.close()
           } else ctx.drawImage(img, c.sx, c.sy, c.sw, c.sh, small.x, small.y, w, h)
         }
-        if (generation === this.generation) this.entries.set(job.key, { small, square })
+        if (generation === this.generation) this.entries.set(job.key, { small, natural: job.fit === "contain" ? SMALL_W : Math.round(c.sw) })
       }, () => { if (generation === this.generation) this.entries.set(job.key, { failed: true }) }).finally(() => {
         this.queued.delete(job.key)
         this.active--
@@ -144,44 +141,97 @@ class Thumbnails {
       })
     }
   }
-  /** Full images drawn for the first time this frame: each is a texture upload, so a few per frame at most. */
-  fresh = 0
-  /** The draw this is: a full image asked for in this draw is never evicted to make room for another. */
-  frame = 0
+
   /**
-   * The full image, once it has loaded and its turn to be uploaded has come; null while it is on its way (asking starts
-   * the load), false when it will not come (it failed, or this draw already holds as many full images as are kept).
+   * The sharpest copy of a save that is ready and fits this draw's uploads, at least `width` px wide if one exists. Asks
+   * for the copy that would be (made after the draw, in priority order: lower first). Returns null for the small copy.
    */
-  full(src: string): HTMLImageElement | null | false {
-    const hit = this.large.get(src)
-    if (hit) {
-      this.large.delete(src)
-      this.large.set(src, hit)
-      hit.used = this.frame
-      if (hit.failed) return false
-      if (!hit.ready || (!hit.shown && this.fresh >= FRESH_PER_FRAME)) return null
-      if (!hit.shown) this.fresh++
-      hit.shown = true
-      return hit.img
+  best(image: NonNullable<FarImage>, aspect: number, width: number, priority: number): Sharp | null {
+    const base = `${image.src}|${aspect.toFixed(3)}|`
+    let found: Sharp | null = null
+    for (const w of [width, ...SHARP_SIZES.filter((s) => s !== width).sort((a, b) => b - a)]) {
+      const hit = this.sharp.get(base + w)
+      if (!hit?.bitmap || (w < width && found)) continue
+      if (!hit.shown && this.uploaded + w * (w / aspect) > UPLOAD_PER_FRAME) {
+        this.deferred = true
+        continue
+      }
+      if (!found || hit.width > found.width) found = hit
+      if (w >= width) break
     }
-    if (this.large.size >= LARGE_KEEP) {
-      const [oldest, entry] = this.large.entries().next().value!
-      if (entry.used === this.frame) return false
-      this.large.delete(oldest)
+    if (found) {
+      found.used = this.frame
+      if (!found.shown) this.uploaded += found.width * (found.width / aspect)
+      found.shown = true
     }
-    const img = new Image()
-    img.decoding = "async"
-    const entry: Large = { img, ready: false, failed: false, shown: false, used: this.frame }
-    img.src = src
-    img.decode().then(() => {
-      entry.ready = true
-      this.onReady()
-    }, () => {
-      entry.failed = true
-    })
-    this.large.set(src, entry)
-    return null
+    const want = this.sharp.get(base + width)
+    if (want) want.used = this.frame
+    else {
+      const ask = this.asks.get(base + width)
+      if (!ask || priority < ask.priority) this.asks.set(base + width, { src: image.src, fit: image.fit, aspect, width, priority })
+    }
+    return found && found.width >= SMALL_W ? found : null
   }
+
+  /** Whether a save has a copy ready that is at least `width` px wide. */
+  has(image: NonNullable<FarImage>, aspect: number, width: number) {
+    return !!this.sharp.get(`${image.src}|${aspect.toFixed(3)}|${width}`)?.bitmap
+  }
+
+  /** After a draw: make the copies it asked for, most wanted first, letting go of copies this draw did not use. */
+  flush() {
+    const asks = [...this.asks.entries()].sort((a, b) => a[1].priority - b[1].priority)
+    this.asks.clear()
+    for (const [key, ask] of asks) {
+      if (this.sharpLoading >= SHARP_LOADING) break
+      const pixels = ask.width * (ask.width / ask.aspect)
+      if (!this.makeRoom(pixels)) break
+      const entry: Sharp = { bitmap: null, width: ask.width, pixels, failed: false, shown: false, used: this.frame }
+      this.sharp.set(key, entry)
+      this.sharpPixels += pixels
+      this.sharpLoading++
+      const generation = this.generation
+      const img = new Image()
+      img.decoding = "async"
+      img.src = ask.src
+      img.decode()
+        .then(() => {
+          const c = crop(img.naturalWidth, img.naturalHeight, ask.aspect, ask.fit)
+          const w = Math.min(ask.width, Math.round(c.sw))
+          return createImageBitmap(img, c.sx, c.sy, c.sw, c.sh, { resizeWidth: w, resizeHeight: Math.max(1, Math.round((w * c.sh) / c.sw)), resizeQuality: "high" })
+        })
+        .then((bitmap) => {
+          if (generation !== this.generation || this.sharp.get(key) !== entry) return bitmap.close()
+          entry.bitmap = bitmap
+        }, () => {
+          entry.failed = true
+          if (this.sharp.get(key) !== entry) return
+          this.sharpPixels -= entry.pixels
+          entry.pixels = 0
+        })
+        .finally(() => {
+          this.sharpLoading--
+          this.onReady()
+        })
+    }
+  }
+
+  /** Lets go of the least recently used copies not drawn this frame until `pixels` more fit the budget. */
+  private makeRoom(pixels: number) {
+    if (this.sharpPixels + pixels <= SHARP_BUDGET) return true
+    const idle = [...this.sharp].filter(([, entry]) => entry.used !== this.frame && entry.bitmap).sort((a, b) => a[1].used - b[1].used)
+    for (const [key, entry] of idle) {
+      this.drop(key, entry)
+      if (this.sharpPixels + pixels <= SHARP_BUDGET) return true
+    }
+    return false
+  }
+  private drop(key: string, entry: Sharp) {
+    entry.bitmap?.close()
+    this.sharp.delete(key)
+    this.sharpPixels -= entry.pixels
+  }
+
   /** Lets go of the small copies once most of them belong to saves no longer loaded (other filters, recaptures). */
   prune(srcs: ReadonlySet<string>) {
     let stale = 0
@@ -192,7 +242,7 @@ class Thumbnails {
     this.shelves = []
     this.bottom = 0
     this.entries.clear()
-    this.large.clear()
+    for (const [key, entry] of this.sharp) this.drop(key, entry)
   }
 }
 
@@ -229,7 +279,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
   /** Zoomed out of the framed disc: back to the overview. */
   onLeave: () => void
 }) {
-  const far = useMemo(() => farLayout(tiles, siteOf, plaza), [tiles, siteOf, plaza])
+  const far = useMemo(() => farLayout(tiles, siteOf), [tiles, siteOf])
   const index = useMemo(() => new Map(tiles.map((t, i) => [t.key, i])), [tiles])
   const discIndex = useMemo(() => new Map(far.discs.map((d, i) => [d.key, i])), [far])
   const images = useMemo(() => tiles.map(imageOf), [tiles, imageOf])
@@ -253,7 +303,6 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     disc: -1,
     frameK: 0,
     geometry: null as Geometry | null,
-    morph: -1,
     out: new Float64Array(0),
     field,
     canvasEl: null as HTMLCanvasElement | null,
@@ -291,8 +340,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     s.current = currentKey !== undefined ? (index.get(currentKey) ?? -1) : -1
     s.out = new Float64Array(tiles.length * 3)
     s.far = far
-    s.morph = -1
-    s.geometry = geometryAt(far, s.view ? morphAt(s.view.zoom) : 0)
+    s.geometry = far.geometry
   }
   if (s.images !== images) s.thumbs.prune(new Set(images.flatMap((image) => (image ? [image.src] : []))))
   s.images = images
@@ -313,8 +361,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
   const pick = useCallback((world: Point, zoom: number) => {
     const st = state.current
     if (!st.geometry) return -1
-    const m = morphAt(zoom)
-    const opts = { pad: ghostPad(zoom), width: lerp(FAR.uniform, COLUMN, m) }
+    const opts = { pad: GHOST_PAD, width: COLUMN }
     const own = pickTile(st.geometry, world, zoom, st.current, { ...opts, allow: allowFor(st) })
     st.current = own >= 0 ? own : pickTile(st.geometry, world, zoom, -1, opts)
     return st.current
@@ -352,24 +399,27 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     c.clearRect(0, 0, view.width, view.height)
     c.imageSmoothingQuality = "high"
     const tx = view.width / 2 - view.x * k, ty = view.height / 2 - view.y * k
-    const m = st.morph
     const sp = st.springs
     const band = k >= HANDOVER_ZOOM
-    let pending = false
-    thumbs.fresh = 0
+    thumbs.uploaded = 0
+    thumbs.deferred = false
     thumbs.frame++
-    // A save the lens grows eases from the even square to its real shape: its own morph is at least how far it has grown.
+    const lensed = st.current
+    const pointer = st.pointer
+    // Every save is drawn whole at its saved place and size, as its DOM tile shows it, grown and pushed by the lens.
+    // On whole device px, so a small save is not softened by a sub-pixel offset.
+    const snap = (v: number) => Math.round(v * dpr) / dpr
     const rect = (i: number) => {
       const o = i * STRIDE, sc = sp[o + 4]!
-      const mi = Math.max(m, Math.min(1, Math.max(0, (sc - 1) / (REVEAL_AT - 1))))
-      const w = lerp(FAR.uniform, st.far.rw[i]!, mi) * sc * k, h = lerp(FAR.uniform, st.far.rh[i]!, mi) * sc * k
-      return { x: (g.x[i]! + sp[o]!) * k + tx - w / 2, y: (g.y[i]! + sp[o + 2]!) * k + ty - h / 2, w, h, sc, mi, op: sp[o + 6]! }
+      const w = g.w[i]! * sc * k, h = g.h[i]! * sc * k
+      const x = snap((g.x[i]! + sp[o]!) * k + tx - w / 2), y = snap((g.y[i]! + sp[o + 2]!) * k + ty - h / 2)
+      return { x, y, w: snap(x + w) - x, h: snap(y + h) - y, sc, op: sp[o + 6]! }
     }
     const drawOne = (i: number) => {
-      const { x, y, w, h, sc, mi, op } = rect(i)
+      const { x, y, w, h, sc, op } = rect(i)
       if (x > view.width || y > view.height || x + w < 0 || y + h < 0) return
       if (band && st.moving.has(st.keys[i]!)) return
-      const aspect = st.far.rw[i]! / st.far.rh[i]!
+      const aspect = g.w[i]! / g.h[i]!
       c.globalAlpha = op
       const round = w > 64
       if (round) {
@@ -380,24 +430,30 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       }
       const image = st.images[i]
       const entry = image ? thumbs.get(image, aspect) : undefined
-      if (image && !entry) thumbs.request(st.keys[i]!, image, aspect)
-      const large = !band && !!image && image.fit !== "contain" && w * dpr > SMALL_W * LARGE_AT
-      const full = large ? thumbs.full(image.src) : null
-      if (large && full === null) pending = true
-      const region = full ? Thumbnails.region(full, aspect, image!.fit) : null
-      // The even thumbnail grows into the whole tile as the save morphs: from the page's top square (see region), or else
-      // the tile's top square, left-anchored on a wide capture (where logos and headlines start) and centred on an image.
-      let fx = 0, fw = 1, fh = 1
-      if (region ? region.square : entry?.square) fh = lerp(1, 1 / aspect, mi)
-      else if (mi < 1) {
-        fw = lerp(aspect > 1 ? 1 / aspect : 1, 1, mi)
-        fh = lerp(aspect < 1 ? aspect : 1, 1, mi)
-        if (image?.fit === "center") fx = (1 - fw) / 2
+      if (image && !entry) thumbs.request(image, aspect)
+      // The copy covering the save's device px: the lens's save first, then the saves nearest the pointer.
+      const want = image && entry?.small ? sourceFor(w * dpr) : 0
+      const priority = i === lensed ? -1 : pointer ? Math.hypot(x + w / 2 - pointer.x, y + h / 2 - pointer.y) : Math.hypot(x + w / 2 - view.width / 2, y + h / 2 - view.height / 2)
+      const sharp = want ? thumbs.best(image!, aspect, want, priority) : null
+      if (image?.fit === "contain" && (sharp || !entry?.small)) {
+        c.fillStyle = colors.tile
+        c.fillRect(x, y, w, h)
       }
-      if (full && region) c.drawImage(full, region.sx + fx * region.sw, region.sy, fw * region.sw, fh * region.sh, x, y, w, h)
-      else if (entry?.small) {
+      // A copy about the save's size is drawn with plain bilinear filtering: the "high" filter's mipmaps blur a copy only a
+      // little larger than the screen. A copy much larger (the atlas copy of a save drawn small) keeps the high filter.
+      const source = sharp?.bitmap ? sharp.bitmap.width : entry?.small?.w ?? 0
+      c.imageSmoothingQuality = source < w * dpr * 1.5 ? "low" : "high"
+      if (sharp?.bitmap && image) {
+        const b = sharp.bitmap
+        if (image.fit === "contain") {
+          // A small hover recording sits letterboxed with 16 px of padding, as in its DOM tile.
+          const pad = 16 * k * sc
+          const s = Math.min((w - 2 * pad) / b.width, (h - 2 * pad) / b.height)
+          c.drawImage(b, x + (w - b.width * s) / 2, y + (h - b.height * s) / 2, b.width * s, b.height * s)
+        } else c.drawImage(b, x, y, w, h)
+      } else if (entry?.small) {
         const a = entry.small
-        c.drawImage(thumbs.pages[a.page]!, a.x + fx * a.w, a.y, fw * a.w, fh * a.h, x, y, w, h)
+        c.drawImage(thumbs.pages[a.page]!, a.x, a.y, a.w, a.h, x, y, w, h)
       } else {
         c.fillStyle = colors.tile
         c.fillRect(x, y, w, h)
@@ -437,7 +493,8 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       const fi = focused ? st.index.get(focused) : undefined
       if (fi !== undefined) ring(fi, colors.focus, 2, 4)
     }
-    return pending
+    thumbs.flush()
+    return thumbs.deferred
   }, [])
 
   const onCanvas = useCallback((p: { clientX: number; clientY: number }) => {
@@ -445,7 +502,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     return r ? { x: p.clientX - r.left, y: p.clientY - r.top } : null
   }, [])
 
-  /** One frame: the morph, the anchor, the lens and dim springs, the drawing, and the DOM tiles' dim at reading size. */
+  /** One frame: the floor, the lens and dim springs, the drawing, and the DOM tiles' dim at reading size. */
   const frame = useCallback((view: CanvasView, framed: boolean) => {
     const st = state.current
     const cam = canvas.current
@@ -488,34 +545,10 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       }, 200)
     }
     st.atFloor = atFloor
-    // The morph: zooming eases the even thumbnails into the saved layout. The save under the pointer (or the focused
-    // one) stays where it is on the screen, so the reflow happens around what the user is looking at.
-    const m = morphAt(k)
-    if (m !== st.morph) {
-      const prev = st.morph
-      let anchor = -1
-      if (prev >= 0 && !st.flight && !framed) {
-        if (st.pointer) {
-          const p = toWorld(st.pointer)
-          anchor = pickTile(st.geometry, p, k, st.current, { pad: ghostPad(k), width: lerp(FAR.uniform, COLUMN, prev) })
-        }
-        if (anchor < 0) {
-          const focused = (document.activeElement as HTMLElement | null)?.dataset?.galleryTile
-          anchor = focused ? (st.index.get(focused) ?? -1) : -1
-        }
-      }
-      const before = anchor >= 0 ? { x: st.geometry.x[anchor]!, y: st.geometry.y[anchor]! } : null
-      geometryAt(st.far, m, st.geometry)
-      st.morph = m
-      if (before && anchor >= 0) {
-        const dx = st.geometry.x[anchor]! - before.x, dy = st.geometry.y[anchor]! - before.y
-        if (Math.abs(dx) + Math.abs(dy) > 0.01) cam.shift(dx, dy)
-      }
-    }
     // Zooming well out of a framed disc, or panning it off the screen, goes back to the overview.
     if (st.disc >= 0 && !st.flight) {
       const d = st.far.discs[st.disc]!
-      const r = discRadius(d, m) * k
+      const r = d.r * k
       const sx = (d.cx - view.x) * k + view.width / 2, sy = (d.cy - view.y) * k + view.height / 2
       const away = sx + r < 0 || sy + r < 0 || sx - r > view.width || sy - r > view.height
       if ((st.frameK && k < st.frameK * LEAVE_SHARE) || away) {
@@ -548,11 +581,11 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       target: inside && target >= 0 && st.far.disc[target] !== st.disc ? -1 : target,
       strength,
       magnify: inside ? LENS_MAGNIFY : LENS_PREVIEW,
-      radius: (inside ? LENS_RADIUS : LENS_PREVIEW_RADIUS) * pitchAt(k),
+      radius: (inside ? LENS_RADIUS : LENS_PREVIEW_RADIUS) * PITCH,
       zoom: k,
       width: view.width,
       height: view.height,
-      centrePx: LENS_DISC_SHARE * (inside ? 2 * discRadius(st.far.discs[st.disc]!, st.morph) * k : LENS_PREVIEW_SHARE * FAR.fill * Math.min(view.width, view.height)),
+      centrePx: inside ? LENS_CENTRE_PX : LENS_PREVIEW_PX,
     }, st.out)
     const sp = st.springs, out = st.out
     for (let i = 0; i < st.keys.length; i++) {
@@ -592,18 +625,18 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       }
     }
     // What the canvas shows, said on it: the save a click takes, the lens's save with its scale and its longer side on
-    // screen, the framed disc.
+    // screen, the framed disc, and the MB of decoded copies the far view holds.
     if (st.canvasEl) {
       const lensSaid = (i: number) => {
-        const sc = sp[i * STRIDE + 4]!, mi = Math.max(st.morph, Math.min(1, Math.max(0, (sc - 1) / (REVEAL_AT - 1))))
-        const px = Math.max(lerp(FAR.uniform, st.far.rw[i]!, mi), lerp(FAR.uniform, st.far.rh[i]!, mi)) * sc * k
+        const sc = sp[i * STRIDE + 4]!
+        const px = Math.max(st.geometry!.w[i]!, st.geometry!.h[i]!) * sc * k
         return `${st.keys[i]} ${sc.toFixed(1)} ${Math.round(px)}`
       }
       let big = -1
       for (let i = 0; i < st.keys.length; i++) if (sp[i * STRIDE + 4]! > 1.05 && (big < 0 || sp[i * STRIDE + 4]! > sp[big * STRIDE + 4]!)) big = i
-      const said = [st.current >= 0 ? st.keys[st.current]! : "", big >= 0 ? lensSaid(big) : "", st.disc >= 0 ? st.far.discs[st.disc]!.key : ""]
+      const said = [st.current >= 0 ? st.keys[st.current]! : "", big >= 0 ? lensSaid(big) : "", st.disc >= 0 ? st.far.discs[st.disc]!.key : "", String(Math.round(st.thumbs!.bytes() / 1e6))]
       const ds = st.canvasEl.dataset
-      ;(["hover", "lens", "disc"] as const).forEach((name, i) => {
+      ;(["hover", "lens", "disc", "images"] as const).forEach((name, i) => {
         if ((ds[name] ?? "") === said[i]) return
         if (said[i]) ds[name] = said[i]
         else delete ds[name]
@@ -697,8 +730,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
           const sc = sp[j * STRIDE + 4]!
           if (Math.abs(world.x - g.x[j]! - sp[j * STRIDE]!) <= (g.w[j]! * sc) / 2 && Math.abs(world.y - g.y[j]! - sp[j * STRIDE + 2]!) <= (g.h[j]! * sc) / 2) return st.keys[j]!
         }
-        const m = morphAt(zoom)
-        for (const d of st.far.discs) if (Math.hypot(world.x - d.cx, world.y - d.cy) < discRadius(d, m) + 20 / zoom) return DISC_HIT + d.key
+        for (const d of st.far.discs) if (Math.hypot(world.x - d.cx, world.y - d.cy) < d.r + 20 / zoom) return DISC_HIT + d.key
         return null
       },
       /** The cursor for a hit: zoom in on a disc that is not framed, a pointer on a save in the framed one. */
@@ -715,16 +747,22 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         if (!p) st.current = -1
         kick()
       },
-      /** Frame a disc: the camera springs to it (moves at once from the keyboard) and the lens becomes full inside it. */
-      enter: (d: Disc, animate = true) => {
+      /**
+       * Frame a disc: the camera springs to it (moves at once from the keyboard) and the lens becomes full inside it. A big
+       * site framed around its centre keeps the save that framed it (`from`) on the screen, so its focus stays.
+       */
+      enter: (d: Disc, animate = true, from?: string) => {
         const st = state.current
         const cam = canvas.current
         if (!cam) return
         const v = cam.getView()
         const zoom = discZoom(d, v.width, v.height, st.floor.zoom, MAX_ZOOM)
+        const i = from === undefined ? undefined : st.index.get(from)
+        const g = st.geometry
+        const { x, y } = frameCentre(d, zoom, v.width, v.height, i !== undefined && g ? { x: g.x[i]!, y: g.y[i]!, w: g.w[i]!, h: g.h[i]! } : undefined)
         st.frameK = zoom
-        st.flight = animate ? { x: d.cx, y: d.cy, zoom, until: performance.now() + 1400 } : null
-        cam.setView({ x: d.cx, y: d.cy, zoom }, { animate, spring: CAMERA_SPRING })
+        st.flight = animate ? { x, y, zoom, until: performance.now() + 1400 } : null
+        cam.setView({ x, y, zoom }, { animate, spring: CAMERA_SPRING })
       },
       /** Back to the overview: the whole library on the screen. */
       overview: (animate: boolean) => {

@@ -37,9 +37,10 @@ async function settled(page: Page) {
   })
 }
 
-async function overview(opts: { lens?: boolean; width?: number } = {}) {
-  const t = await app.session({ viewport: { width: opts.width ?? 1440, height: 900 } })
+async function overview(opts: { lens?: boolean; width?: number; dpr?: number; files?: (page: Page) => Promise<void> } = {}) {
+  const t = await app.session({ viewport: { width: opts.width ?? 1440, height: 900 }, deviceScaleFactor: opts.dpr })
   t.on("GET", /^\/api\//, mockLibrary(library()))
+  await opts.files?.(t.page)
   await t.page.addInitScript((on) => { if (on !== undefined && !sessionStorage.getItem("seeded")) { localStorage.setItem("rs.lens", on ? "on" : "off"); sessionStorage.setItem("seeded", "1") } }, opts.lens)
   await t.page.emulateMedia({ reducedMotion: "reduce" })
   await t.goto("/")
@@ -97,7 +98,8 @@ test("the overview: every save is drawn in its disc, the lens is a light preview
   const t = await overview()
   const { page } = t
   assert.equal(await drawn(page), true, "below reading size the far view draws the saves")
-  assert.ok((await zoomOf(page)) < 0.25, "the floor fits the whole library")
+  const floor = await zoomOf(page)
+  assert.ok(floor <= 0.25 && floor * 240 >= 56 - 0.01, `the floor fits the whole library with its saves at least 56 px wide (${(floor * 100).toFixed(1)}%)`)
   assert.equal(await lensButton(page).getAttribute("aria-pressed"), "true", "the lens is on by default")
   const names = await canvasOf(page).locator("[data-gallery-tile]").evaluateAll((els) => els.map((el) => el.getAttribute("aria-label")))
   assert.ok(names.length > 20 && names.every(Boolean), "every save keeps a named button for keyboards and screen readers")
@@ -107,7 +109,7 @@ test("the overview: every save is drawn in its disc, the lens is a light preview
   const p = await hoverSite(page, "Judgment Labs")
   await until("the lens previews the save", async () => (await far(page)).scale >= 1.2)
   const preview = await far(page)
-  assert.ok(preview.scale <= 2.45, `the overview lens is light: ${preview.scale}x`)
+  assert.ok(preview.scale <= 3.05 && preview.px <= 169, `the overview lens is a preview: ${preview.scale}x, ${preview.px} px`)
   assert.equal(preview.lens, preview.hover, "the save that grows is the save a click takes")
   assert.equal(preview.disc, "", "no disc is framed yet")
   for (let i = 0; i < 20; i++) await page.mouse.move(p.x + (i % 5) * 6 - 12, p.y + (i % 4) * 5, { steps: 2 })
@@ -116,6 +118,143 @@ test("the overview: every save is drawn in its disc, the lens is a light preview
   await page.mouse.move(720, 2)
   await page.mouse.move(-1, 450)
   await until("the lens lets go when the pointer leaves", async () => (await far(page)).scale === 1)
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+/**
+ * Fixture captures with text (a tall light page, a tall dark one, a wide section), served for every save. The far view
+ * should draw each whole, as its DOM tile crops it, from a copy at least as wide as it is in device px.
+ */
+async function textFiles(page: Page) {
+  // The functions evaluated below have inner helpers, which tsx names with a helper the page lacks.
+  await page.addInitScript("globalThis.__name = (f) => f")
+  const gen = await page.context().newPage()
+  await gen.evaluate("globalThis.__name = (f) => f")
+  const files = await gen.evaluate(async () => {
+    const make = async (w: number, h: number, dark: boolean) => {
+      const c = new OffscreenCanvas(w, h), x = c.getContext("2d")!
+      x.fillStyle = dark ? "#111418" : "#ffffff"
+      x.fillRect(0, 0, w, h)
+      x.fillStyle = dark ? "#f2f2f2" : "#111111"
+      x.font = "bold 96px sans-serif"
+      x.fillText("Ship faster", 48, 140)
+      x.font = "44px sans-serif"
+      for (let y = 240; y < h; y += 64) x.fillText("Every page you save, readable at a glance.", 48, y)
+      const bytes = new Uint8Array(await (await c.convertToBlob({ type: "image/png" })).arrayBuffer())
+      let s = ""
+      for (const b of bytes) s += String.fromCharCode(b)
+      return btoa(s)
+    }
+    return { light: await make(960, 2400, false), dark: await make(960, 2400, true), wide: await make(1440, 600, false) }
+  })
+  await gen.close()
+  const png = (b64: string) => Buffer.from(b64, "base64")
+  await page.route(/\/files\//, (route) => {
+    const path = new URL(route.request().url()).pathname
+    const body = /\/s\d\.png$/.test(path) ? files.wide : Number(path.match(/\/(\d+)\/thumb\.png$/)?.[1] ?? 0) % 2 ? files.dark : files.light
+    return route.fulfill({ status: 200, contentType: "image/png", body: png(body) })
+  })
+}
+
+/**
+ * The drawn saves against a reference: each save's whole file, cropped as its DOM tile crops it, drawn on a canvas at its
+ * device px. sharpness is the drawn edge energy over the reference's (1 is as sharp as drawing the file itself; a copy
+ * stretched from fewer px than the screen has scores well under), difference the mean
+ * per-pixel difference (small when the save is drawn whole at its DOM tile's rect). A save the lens grows is measured
+ * at its drawn size around its tile's centre.
+ */
+const measure = (page: Page) => canvasOf(page).locator("canvas").evaluate(async (el) => {
+  const canvas = el as HTMLCanvasElement
+  const dpr = canvas.width / canvas.getBoundingClientRect().width
+  const box = canvas.getBoundingClientRect()
+  const ctx = canvas.getContext("2d")!
+  const [lensKey, , lensPx] = (canvas.dataset.lens ?? "").split(" ")
+  const energy = (d: Uint8ClampedArray, w: number, h: number) => {
+    let e = 0
+    const lum = (i: number) => 0.299 * d[i]! + 0.587 * d[i + 1]! + 0.114 * d[i + 2]!
+    for (let y = 0; y < h - 1; y++) for (let x = 0; x < w - 1; x++) {
+      const i = (y * w + x) * 4
+      e += Math.abs(lum(i) - lum(i + 4)) + Math.abs(lum(i) - lum(i + w * 4))
+    }
+    return e / (w * h)
+  }
+  const out: { key: string; px: number; sharpness: number; difference: number }[] = []
+  for (const tile of document.querySelectorAll<HTMLElement>("[data-gallery-tile]")) {
+    const src = tile.querySelector("img")?.getAttribute("src")
+    if (!src) continue
+    const key = tile.dataset.galleryTile!
+    const r = tile.getBoundingClientRect()
+    let x = r.left - box.left, y = r.top - box.top, w = r.width, h = r.height
+    if (key === lensKey) {
+      const long = Number(lensPx), s = long / Math.max(w, h)
+      x += (w - w * s) / 2
+      y += (h - h * s) / 2
+      w *= s
+      h *= s
+    } else if (lensKey) continue
+    // Inside the rounded corners and the edge stroke.
+    const inset = Math.max(3, w * 0.04)
+    const dx = Math.round((x + inset) * dpr), dy = Math.round((y + inset) * dpr)
+    const dw = Math.round((w - 2 * inset) * dpr), dh = Math.round((h - 2 * inset) * dpr)
+    if (dw < 24 || dh < 16 || dx < 0 || dy < 0 || dx + dw > canvas.width || dy + dh > canvas.height) continue
+    const img = new Image()
+    img.src = src
+    await img.decode()
+    const aspect = w / h
+    const sw = img.naturalWidth / img.naturalHeight > aspect ? img.naturalHeight * aspect : img.naturalWidth
+    const sh = sw / aspect
+    const sx = (img.naturalWidth - sw) / 2, sy = key.startsWith("image:") ? (img.naturalHeight - sh) / 2 : 0
+    const fw = Math.round(w * dpr), fh = Math.round(h * dpr)
+    const rc = new OffscreenCanvas(fw, fh).getContext("2d")!
+    rc.imageSmoothingQuality = "high"
+    rc.drawImage(img, sx, sy, sw, sh, 0, 0, fw, fh)
+    const ox = dx - Math.round(x * dpr), oy = dy - Math.round(y * dpr)
+    const want = rc.getImageData(ox, oy, dw, dh).data
+    const got = ctx.getImageData(dx, dy, dw, dh).data
+    let diff = 0
+    for (let i = 0; i < got.length; i += 4) diff += (Math.abs(got[i]! - want[i]!) + Math.abs(got[i + 1]! - want[i + 1]!) + Math.abs(got[i + 2]! - want[i + 2]!)) / 3
+    out.push({ key, px: Math.round(w), sharpness: energy(got, dw, dh) / Math.max(1e-6, energy(want, dw, dh)), difference: diff / (got.length / 4) })
+  }
+  return out
+})
+
+async function sharpEverywhere(page: Page, label: string, least: number) {
+  await until("the lens is at rest", async () => (await far(page)).scale === 1 || label.includes("lens"))
+  let last: Awaited<ReturnType<typeof measure>> = []
+  await until(`${label}: every save is drawn as sharp as the screen allows, whole at its tile's rect`, async () => {
+    last = await measure(page)
+    return last.length >= least && last.every((m) => m.sharpness >= 0.6 && m.difference < 30)
+  }, 12000).catch((e) => { if (!process.env.FAR_LOG) throw new Error(`${e.message}: ${JSON.stringify(last.filter((m) => m.sharpness < 0.6 || m.difference >= 30).slice(0, 4))} of ${last.length}`) })
+  if (process.env.FAR_LOG) {
+    const q = (f: (m: (typeof last)[number]) => number) => { const v = last.map(f).sort((a, b) => a - b); return [v[0], v[v.length >> 1], v.at(-1)].map((x) => x?.toFixed(2)).join("/") }
+    console.log(`FARLOG ${label}: n=${last.length} px=${q((m) => m.px)} sharpness=${q((m) => m.sharpness)} difference=${q((m) => m.difference)}`)
+  }
+  return last
+}
+
+test("at 2x, every save is drawn whole at its DOM tile's rect from a copy as sharp as the screen: overview, disc, lens, band", async () => {
+  const t = await overview({ dpr: 2, files: textFiles })
+  const { page } = t
+  await page.mouse.move(-1, 450)
+  await sharpEverywhere(page, "the overview", 20)
+  await canvasOf(page).getByRole("button", { name: /^Look inside Judgment Labs/ }).click()
+  await until("framed", async () => (await far(page)).disc !== "")
+  await settled(page)
+  await page.mouse.move(-1, 450)
+  await sharpEverywhere(page, "inside a disc", 20)
+  await hoverFramed(page)
+  await until("the lens has grown its save", async () => (await far(page)).px >= 200)
+  await sleep(500)
+  const lensed = await sharpEverywhere(page, "under the lens", 1)
+  assert.ok(lensed[0]!.px >= 200, `the lens's save is ${lensed[0]!.px} px`)
+  await page.mouse.move(-1, 450)
+  await canvasOf(page).focus()
+  for (let i = 0; i < 8 && !(await worldOf(page).evaluate((el) => el.hasAttribute("data-band"))); i++) {
+    await page.keyboard.press("=")
+    await settled(page)
+  }
+  assert.ok(await worldOf(page).evaluate((el) => el.hasAttribute("data-band")), "in the handover band")
+  await sharpEverywhere(page, "in the handover band", 12)
   assert.deepEqual(t.consoleErrors, [])
 })
 
@@ -261,6 +400,14 @@ test("the toggle eases both ways mid-hover, is kept across a reload; reduced mot
   const { page } = t
   await hoverSite(page, "Judgment Labs")
   await until("lensed", async () => (await far(page)).scale >= 1.2)
+  let grown = 0
+  await until("the lens has finished growing", async () => {
+    const now = (await far(page)).scale
+    const same = now === grown
+    grown = now
+    await sleep(120)
+    return same
+  })
   await page.evaluate(`(() => {
     const el = document.querySelector('[aria-roledescription="canvas"] canvas')
     window.__s = []
@@ -276,7 +423,7 @@ test("the toggle eases both ways mid-hover, is kept across a reload; reduced mot
   await until("off: the save is back to its size", async () => (await far(page)).scale === 1)
   const off = await page.evaluate<number[]>(`(() => { window.__on = false; return window.__s })()`)
   const steps = off.slice(1).map((s, i) => off[i]! - s)
-  assert.ok(steps.every((d) => d >= -0.11), "it shrinks without bouncing back")
+  assert.ok(steps.every((d) => d >= -0.11), `it shrinks without bouncing back: ${off.join(" ")}`)
   assert.ok(off.filter((s) => s > 1.1 && s < 2.2).length >= 3, "it eases through the sizes in between")
   assert.equal(await lensButton(page).getAttribute("aria-pressed"), "false")
   await page.keyboard.press("l")

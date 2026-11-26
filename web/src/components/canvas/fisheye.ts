@@ -9,15 +9,15 @@ export type Geometry = { x: Float64Array; y: Float64Array; w: Float64Array; h: F
 /** Magnification at the lens's centre inside a disc, and in the overview, where it is a light preview. */
 export const LENS_MAGNIFY = 5.5
 /**
- * Inside a framed disc the centre save is no wider on screen than this share of the disc's diameter (r3: 150 px on 1,100),
- * unless that would leave it under LENS_MIN: the lens always grows the save it is on.
+ * The centre save's longer side on screen, in px: inside a framed disc it grows to its reading size (a page's headline
+ * reads), and the overview's preview to about two thirds of that. It is never grown under LENS_MIN: the lens always
+ * grows the save it is on.
  */
-export const LENS_DISC_SHARE = 0.14
-/** The overview's preview is never more than this share of the centre save's size inside a framed disc. */
-export const LENS_PREVIEW_SHARE = 0.6
+export const LENS_CENTRE_PX = 240
+export const LENS_PREVIEW_PX = 168
 /** However small the size budget, the lens grows the save it is on at least this much (within its 100% size and the screen). */
 export const LENS_MIN = 1.3
-export const LENS_PREVIEW = 2.4
+export const LENS_PREVIEW = 3
 /** Radius of influence in tile pitches, inside a disc and in the overview. */
 export const LENS_RADIUS = 3
 export const LENS_PREVIEW_RADIUS = 2
@@ -93,7 +93,7 @@ export type LensInput = {
   /** The viewport in screen px: the centre save is never drawn larger than 60% of it, nor larger than at 100% zoom. */
   width: number
   height: number
-  /** The largest the centre save may be on screen, in px (inside a framed disc: a share of the disc's diameter). */
+  /** The largest the centre save's longer side may be on screen, in px (LENS_CENTRE_PX or LENS_PREVIEW_PX). */
   centrePx?: number
 }
 
