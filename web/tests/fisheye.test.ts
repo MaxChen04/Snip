@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { LENS_DISC_SHARE, LENS_MAGNIFY, LENS_PREVIEW, lensTargets, pickTile, PROXY_KEEP, springCoefficients, type Geometry } from "../src/components/canvas/fisheye.ts"
+import { LENS_DISC_SHARE, LENS_MAGNIFY, LENS_MIN, LENS_PREVIEW, lensTargets, pickTile, PROXY_KEEP, springCoefficients, type Geometry } from "../src/components/canvas/fisheye.ts"
 import { COLUMN, GAP } from "../src/components/canvas/home-layout.ts"
 
 // A disc of 4 x 4 tiles on the column pitch, and a second disc to its right, as the far view draws them (centres).
@@ -132,5 +132,12 @@ test("inside a framed disc the centre save is the largest and each ring steps do
     assert.ok(sizes.at(-1)! <= LENS_DISC_SHARE * diameter + 0.5, `the centre save is at most ${LENS_DISC_SHARE} of the disc across ${at}`)
   }
   assert.ok(Math.abs(sizes[0]! - sizes[1]!) < 1, `a big disc framed far and a smaller one framed closer magnify the centre to the same size: ${sizes.map(Math.round).join(", ")} px`)
+})
+
+
+test("however small the size budget, the lens still grows the save it is on", () => {
+  const out = lensTargets({ geometry, cluster, centres, target: 5, strength: 1, magnify: LENS_MAGNIFY, radius, zoom: 0.25, width: 1440, height: 620, centrePx: 20 })
+  assert.equal(out[5 * 3 + 2], LENS_MIN)
+  assert.ok(out[6 * 3 + 2]! > 1 && out[6 * 3 + 2]! < LENS_MIN, "its neighbour grows less")
 })
 

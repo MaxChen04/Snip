@@ -12,6 +12,8 @@ export const LENS_MAGNIFY = 5.5
 export const LENS_DISC_SHARE = 0.14
 /** The overview's preview is never more than this share of the centre save's size inside a framed disc. */
 export const LENS_PREVIEW_SHARE = 0.6
+/** However small the size budget, the lens grows the save it is on at least this much (within its 100% size and the screen). */
+export const LENS_MIN = 1.3
 export const LENS_PREVIEW = 2.4
 /** Radius of influence in tile pitches, inside a disc and in the overview. */
 export const LENS_RADIUS = 3
@@ -110,7 +112,8 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
   const cy = g.y[target]!
   const own = cluster[target]!
   const tw = g.w[target]! * zoom, th = g.h[target]! * zoom
-  const magnify = Math.max(1, Math.min(input.magnify, 1 / zoom, (0.6 * height) / th, (0.6 * width) / tw, centrePx ? centrePx / Math.max(tw, th) : Infinity))
+  const wanted = Math.max(Math.min(LENS_MIN, input.magnify), Math.min(input.magnify, centrePx ? centrePx / Math.max(tw, th) : Infinity))
+  const magnify = Math.max(1, Math.min(wanted, 1 / zoom, (0.6 * height) / th, (0.6 * width) / tw))
   // The push keeps area: a ring at radius r moves out to g(r), with g(r)^2 = r^2 + C(r) and C the extra area inside r.
   const area = new Float64Array(TABLE + 1)
   for (let j = 1; j <= TABLE; j++) {

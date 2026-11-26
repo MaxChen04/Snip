@@ -388,13 +388,11 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       // The even thumbnail grows into the whole tile as the save morphs: from the page's top square (see region), or else
       // the tile's top square, left-anchored on a wide capture (where logos and headlines start) and centred on an image.
       let fx = 0, fw = 1, fh = 1
-      if (mi < 1) {
-        if (region ? region.square : entry?.square) fh = lerp(1, 1 / aspect, mi)
-        else {
-          fw = lerp(aspect > 1 ? 1 / aspect : 1, 1, mi)
-          fh = lerp(aspect < 1 ? aspect : 1, 1, mi)
-          if (image?.fit === "center") fx = (1 - fw) / 2
-        }
+      if (region ? region.square : entry?.square) fh = lerp(1, 1 / aspect, mi)
+      else if (mi < 1) {
+        fw = lerp(aspect > 1 ? 1 / aspect : 1, 1, mi)
+        fh = lerp(aspect < 1 ? aspect : 1, 1, mi)
+        if (image?.fit === "center") fx = (1 - fw) / 2
       }
       if (full && region) c.drawImage(full, region.sx + fx * region.sw, region.sy, fw * region.sw, fh * region.sh, x, y, w, h)
       else if (entry?.small) {
@@ -434,7 +432,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         if (i !== undefined) ring(i, colors.ring, 2, 3)
       }
       // Without the lens (or with it weak), the save a click would take is outlined: a small target still reads.
-      if (st.current >= 0 && st.pointer && strength < 0.5 && !st.suspended) ring(st.current, colors.hover, 1.5, 2)
+      if (st.current >= 0 && st.pointer && sp[st.current * STRIDE + 4]! < 1.15 && !st.suspended) ring(st.current, colors.hover, 1.5, 2)
       const focused = (document.activeElement as HTMLElement | null)?.dataset?.galleryTile
       const fi = focused ? st.index.get(focused) : undefined
       if (fi !== undefined) ring(fi, colors.focus, 2, 4)
