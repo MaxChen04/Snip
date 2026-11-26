@@ -301,11 +301,12 @@ export function placedByHand(items: HomeItem[], before: ReadonlyMap<string, Poin
 
 /**
  * Kept tiles at the items' current heights: each is nudged straight down off any kept tile above it that it now
- * overlaps (a page that grew into the tile under it), and otherwise stays exactly where it is.
+ * overlaps (a page that grew into the tile under it), and otherwise stays exactly where it is. Positions of saves no
+ * longer loaded (deleted, or past the feed) are left out: they are not laid out, so they hold nothing up.
  */
 export function settleKept(items: HomeItem[], kept: ReadonlyMap<string, Point>): Map<string, Point> {
   const aspects = new Map(items.map((item) => [item.key, item.aspect]))
-  const tiles = [...kept].map(([key, p]) => ({ key, x: p.x, y: p.y, h: COLUMN / (aspects.get(key) ?? 16 / 10) })).sort((a, b) => a.y - b.y)
+  const tiles = [...kept].flatMap(([key, p]) => (aspects.has(key) ? [{ key, x: p.x, y: p.y, h: COLUMN / aspects.get(key)! }] : [])).sort((a, b) => a.y - b.y)
   for (let i = 0; i < tiles.length; i++) {
     const t = tiles[i]!
     for (let j = 0; j < i; j++) {

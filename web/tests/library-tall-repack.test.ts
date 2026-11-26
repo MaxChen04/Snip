@@ -85,6 +85,11 @@ test("when both repacks run together, a kept page nudged off a page that grew in
   assert.deepEqual(row("other"), { kind: "page", id: "other", x: 700.5, y: 0, placed: true }, "an off-grid tile the app did not keep still never moves")
 })
 
+test("a deleted save's old position holds nothing up: a page dragged into its space keeps exactly where it was put", () => {
+  const kept = settleKept([{ key: "page:live", aspect: 0.8 }], new Map([["page:gone", { x: 100.5, y: 0 }], ["page:live", { x: 100.5, y: 30 }]]))
+  assert.deepEqual([...kept], [["page:live", { x: 100.5, y: 30 }]])
+})
+
 // A library like Chebbers': 6 sites with 40 pages of 1 to 12 screens and about 300 sections between them, a few uploads.
 function library() {
   let seed = 7
@@ -219,9 +224,13 @@ test("the tall repack keeps exactly the tiles moved since the disc repack, packs
   const undone = await request("PUT", base, { version: dragged.version, positions: [{ ...row, placed: false }] })
   assert.deepEqual(undone.positions.find((p) => keyOf(p) === keyOf(row)), row)
 
-  const restored = await request("POST", `${base}/repack/restore`, { version: undone.version, from: "tall" })
+  // A save added after the repack and moved by hand is not the repack's to take back.
+  const later = { kind: "section" as const, id: "later-0", x: 5000.5, y: 120 }
+  const placedLater = await request("PUT", base, { version: undone.version, positions: [later] })
+  const restored = await request("POST", `${base}/repack/restore`, { version: placedLater.version, from: "tall" })
   for (const p of before.positions) assert.deepEqual(restored.positions.find((q) => keyOf(q) === keyOf(p)), p, `${keyOf(p)} is restored`)
-  assert.equal(restored.positions.length, before.positions.length, "and the saves the repack placed for the first time are unplaced again, not left on top")
+  assert.equal(restored.positions.length, before.positions.length + 1, "the saves the repack placed for the first time are unplaced again, not left on top")
+  assert.deepEqual(restored.positions.find((p) => p.id === later.id), { ...later, placed: true }, "and a save placed by hand since keeps its place")
   assert.equal(restored.repack, undefined, "a restored library is not repacked again")
 
   console.log(JSON.stringify({

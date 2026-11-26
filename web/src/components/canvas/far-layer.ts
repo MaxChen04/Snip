@@ -609,7 +609,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     const inside = st.disc >= 0
     const lensed = inside && target >= 0 && st.far.disc[target] !== st.disc ? -1 : target
     // The targets change only with these; parting a disc's neighbours is not free, so a still lens is not recomputed.
-    const lensKey = `${lensed} ${strength.toFixed(4)} ${k} ${view.width}x${view.height} ${st.disc}`
+    const lensKey = `${lensed} ${strength.toFixed(4)} ${k} ${view.width}x${view.height} ${Math.round(view.x)},${Math.round(view.y)} ${st.disc}`
     if (st.lensKey !== lensKey) lensTargets({
       geometry: st.geometry,
       cluster: st.far.disc,
@@ -617,7 +617,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       target: lensed,
       strength,
       centre: inside ? LENS_SIZE.disc : LENS_SIZE.overview,
-      room: inside && target >= 0 ? discRoom(st.far.discs[st.disc]!, k, view.width, view.height) : undefined,
+      room: inside && target >= 0 ? discRoom(st.far.discs[st.disc]!, view) : undefined,
       shown: inside ? LENS_SHOWN : undefined,
       radius: (inside ? LENS_RADIUS : LENS_PREVIEW_RADIUS) * PITCH,
       zoom: k,

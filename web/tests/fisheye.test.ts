@@ -56,20 +56,18 @@ test("it grows past the save's 100% size, but never past the bound of the canvas
 })
 
 // What shows of each of the 16 saves of the first disc: the share neither under a save drawn over it nor off the room.
-const visible = (out: Float64Array, room?: { x0: number; y0: number; x1: number; y1: number }) => {
-  const r = (i: number) => { const s = out[i * 3 + 2]!; return { x: points[i]!.x + out[i * 3]!, y: points[i]!.y + out[i * 3 + 1]!, w: (COLUMN * s) / 2, h: (H * s) / 2, s } }
+const visible = (out: Float64Array, room = { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity }) => {
+  const r = (i: number) => { const s = out[i * 3 + 2]!; return { l: points[i]!.x + out[i * 3]! - (COLUMN * s) / 2, r: points[i]!.x + out[i * 3]! + (COLUMN * s) / 2, t: points[i]!.y + out[i * 3 + 1]! - (H * s) / 2, b: points[i]!.y + out[i * 3 + 1]! + (H * s) / 2, s } }
+  const area = (...q: ReturnType<typeof r>[]) => Math.max(0, Math.min(room.x1, ...q.map((z) => z.r)) - Math.max(room.x0, ...q.map((z) => z.l))) * Math.max(0, Math.min(room.y1, ...q.map((z) => z.b)) - Math.max(room.y0, ...q.map((z) => z.t)))
   let least = 1
   for (let i = 0; i < 16; i++) {
     const a = r(i)
-    let under = 0
+    let shows = area(a)
     for (let j = 0; j < 16; j++) {
       const b = r(j)
-      if (j === i || b.s < a.s || (b.s === a.s && j < i)) continue
-      const ox = Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x - a.w, b.x - b.w), oy = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y - a.h, b.y - b.h)
-      if (ox > 0 && oy > 0) under += ox * oy
+      if (j !== i && (b.s > a.s || (b.s === a.s && j > i))) shows -= area(a, b)
     }
-    least = Math.min(least, 1 - under / (4 * a.w * a.h))
-    if (room) least = Math.min(least, (Math.max(0, Math.min(a.x + a.w, room.x1) - Math.max(a.x - a.w, room.x0)) * Math.max(0, Math.min(a.y + a.h, room.y1) - Math.max(a.y - a.h, room.y0))) / (4 * a.w * a.h))
+    least = Math.min(least, shows / ((a.r - a.l) * (a.b - a.t)))
   }
   return least
 }

@@ -142,7 +142,7 @@ for (const size of [12, 30, 60]) {
     let worst = 1, grown = 0, covered = 0
     const fits = 2 * d.r * k <= 900
     for (const target of d.tiles) {
-      const out = lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, k, 1440, 900), shown: LENS_SHOWN, radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
+      const out = lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, { x: d.cx, y: d.cy, zoom: k, width: 1440, height: 900 }), shown: LENS_SHOWN, radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
       const rect = (i: number) => {
         const s = out[i * 3 + 2]!, w = g.w[i]! * s * k, h = g.h[i]! * s * k
         return { x: (g.x[i]! + out[i * 3]! - d.cx) * k + 720 - w / 2, y: (g.y[i]! + out[i * 3 + 1]! - d.cy) * k + 450 - h / 2, w, h }
@@ -178,7 +178,7 @@ test("in a dense disc like Linear's the middle save grows to about 360 px or mor
   const f = farLayout(layoutHome(items, PLAZA).tiles, siteOf(items))
   const d = f.discs[0]!, g = f.geometry, k = discZoom(d, 1440, 900, 0.05, 2)
   const middle = d.tiles.reduce((a, b) => (Math.hypot(g.x[b]! - d.cx, g.y[b]! - d.cy) < Math.hypot(g.x[a]! - d.cx, g.y[a]! - d.cy) ? b : a))
-  const lens = (target: number) => lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, k, 1440, 900), shown: LENS_SHOWN, radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
+  const lens = (target: number) => lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, { x: d.cx, y: d.cy, zoom: k, width: 1440, height: 900 }), shown: LENS_SHOWN, radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
   const s = lens(middle)[middle * 3 + 2]!
   const side = Math.max(g.w[middle]!, g.h[middle]!) * s * k
   assert.ok(side >= 355, `the middle save is ${Math.round(g.w[middle]! * s * k)} x ${Math.round(g.h[middle]! * s * k)} px`)

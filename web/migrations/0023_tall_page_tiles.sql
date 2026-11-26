@@ -10,6 +10,13 @@ CREATE TABLE library_positions_before_tall (
   PRIMARY KEY (kind, id)
 ) WITHOUT ROWID;
 
+-- The saves that repack placed for the first time (they had no position), so a restore can take exactly those away.
+CREATE TABLE library_positions_tall_added (
+  kind TEXT NOT NULL,
+  id TEXT NOT NULL,
+  PRIMARY KEY (kind, id)
+) WITHOUT ROWID;
+
 -- Which repacks are due, in one row so one repack clears both: discs carries 0022's flag over, tall is this one's.
 CREATE TABLE library_repack (
   id INTEGER PRIMARY KEY CHECK (id = 1),

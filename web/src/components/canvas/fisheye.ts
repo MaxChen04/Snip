@@ -142,7 +142,8 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
   // disc fits the screen (`room`), on it. So the disc bulges past its resting edge but every save shows an edge.
   const mine: number[] = []
   if (shown !== undefined) for (let i = 0; i < n; i++) if (cluster[i] === own) mine.push(i)
-  const near = mine.map((i) => Math.hypot(g.x[i]! - cx, g.y[i]! - cy) < rw * PART_REACH)
+  // The saves the parting moves, by their place in `mine`: only these pairs are ever checked.
+  const near = mine.flatMap((i, a) => (Math.hypot(g.x[i]! - cx, g.y[i]! - cy) < rw * PART_REACH ? [a] : []))
   const rects = new Float64Array(mine.length * 5)
   const overlap = (a: number, b: number, axis: 0 | 1) =>
     Math.min(rects[a * 5 + axis]! + rects[a * 5 + 2 + axis]!, rects[b * 5 + axis]! + rects[b * 5 + 2 + axis]!) - Math.max(rects[a * 5 + axis]! - rects[a * 5 + 2 + axis]!, rects[b * 5 + axis]! - rects[b * 5 + 2 + axis]!)
@@ -186,35 +187,42 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
     })
     for (let pass = 0; pass < PART_PASSES; pass++) {
       let moved = false
-      for (let a = 0; a < mine.length; a++) for (let b = a + 1; b < mine.length; b++) {
-        if (near[a] && near[b] && part(a, b, mine[a] === target ? 0 : mine[b] === target ? 1 : 0.5)) moved = true
+      for (let p = 0; p < near.length; p++) for (let q = p + 1; q < near.length; q++) {
+        const a = near[p]!, b = near[q]!
+        if (part(a, b, mine[a] === target ? 0 : mine[b] === target ? 1 : 0.5)) moved = true
       }
       if (keepOn()) moved = true
       if (!moved) break
     }
     const t = mine.indexOf(target)
-    for (let a = 0; a < mine.length; a++) if (a !== t && near[a]) part(t, a, 0)
+    for (const a of near) if (a !== t) part(t, a, 0)
     keepOn()
   }
-  /** After placing: the most of any save that saves drawn over it (as large or larger) cover, or that is off the screen. */
+  /** After placing: the most of any save hidden, off the screen or, on it, under saves drawn over it (as large or larger). */
   const hidden = () => {
     place()
+    const parted = new Set(near)
+    const x0 = room?.x0 ?? -Infinity, x1 = room?.x1 ?? Infinity, y0 = room?.y0 ?? -Infinity, y1 = room?.y1 ?? Infinity
+    // The part of save a on the screen, and of that the part also inside save b.
+    const seen = (a: number, b = -1) => {
+      let l = Math.max(rects[a * 5]! - rects[a * 5 + 2]!, x0), r = Math.min(rects[a * 5]! + rects[a * 5 + 2]!, x1)
+      let t = Math.max(rects[a * 5 + 1]! - rects[a * 5 + 3]!, y0), u = Math.min(rects[a * 5 + 1]! + rects[a * 5 + 3]!, y1)
+      if (b >= 0) {
+        l = Math.max(l, rects[b * 5]! - rects[b * 5 + 2]!)
+        r = Math.min(r, rects[b * 5]! + rects[b * 5 + 2]!)
+        t = Math.max(t, rects[b * 5 + 1]! - rects[b * 5 + 3]!)
+        u = Math.min(u, rects[b * 5 + 1]! + rects[b * 5 + 3]!)
+      }
+      return Math.max(0, r - l) * Math.max(0, u - t)
+    }
     let worst = 0
     for (let a = 0; a < mine.length; a++) {
-      const area = 4 * rects[a * 5 + 2]! * rects[a * 5 + 3]!
-      if (room) {
-        const ox = Math.min(rects[a * 5]! + rects[a * 5 + 2]!, room.x1) - Math.max(rects[a * 5]! - rects[a * 5 + 2]!, room.x0)
-        const oy = Math.min(rects[a * 5 + 1]! + rects[a * 5 + 3]!, room.y1) - Math.max(rects[a * 5 + 1]! - rects[a * 5 + 3]!, room.y0)
-        worst = Math.max(worst, 1 - (Math.max(0, ox) * Math.max(0, oy)) / area)
+      let shows = seen(a)
+      if (parted.has(a)) for (const b of near) {
+        if (b === a || rects[b * 5 + 4]! < rects[a * 5 + 4]! || (rects[b * 5 + 4] === rects[a * 5 + 4] && b < a)) continue
+        shows -= seen(a, b)
       }
-      if (!near[a]) continue
-      let under = 0
-      for (let b = 0; b < mine.length; b++) {
-        if (b === a || !near[b] || rects[b * 5 + 4]! < rects[a * 5 + 4]! || (rects[b * 5 + 4] === rects[a * 5 + 4] && b < a)) continue
-        const ox = overlap(a, b, 0), oy = overlap(a, b, 1)
-        if (ox > 0 && oy > 0) under += ox * oy
-      }
-      worst = Math.max(worst, under / area)
+      worst = Math.max(worst, 1 - Math.max(0, shows) / (4 * rects[a * 5 + 2]! * rects[a * 5 + 3]!))
     }
     return worst
   }

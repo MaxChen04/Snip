@@ -572,7 +572,8 @@ export function CanvasHome({ login }: { login: string }) {
   const clusterOf = useCallback((t: Placement) => (items?.[t.index] ? homeItem(items[t.index]!).site : undefined) ?? "uploads", [items])
   // A long page's far-view image changes once its first screens are cut (see page-screens.ts).
   const screens = useSyncExternalStore(subscribePageScreens, pageScreensVersion)
-  const imageOf = useCallback((t: Placement) => (items?.[t.index] ? homeImage(items[t.index]!) : null), [items, screens])
+  // Only the canvas draws far: the Grid view resolves no images, so it starts no cuts of full captures.
+  const imageOf = useCallback((t: Placement) => (farEnabled && items?.[t.index] ? homeImage(items[t.index]!) : null), [farEnabled, items, screens])
   // The field's element, so the far view binds to the canvas each time it mounts (it unmounts in Grid view).
   const [fieldEl, setFieldEl] = useState<HTMLDivElement | null>(null)
   const editField = edit.field

@@ -125,12 +125,14 @@ libraryPositions.post("/repack", limitBody, async (c) => {
   // placed one never moves.
   const frozen = `(excluded.placed = 0 AND ${handMoved})`
   const kept = `kept AS (SELECT value ->> '$.kind' AS kind, value ->> '$.id' AS id FROM json_each(?3))`
-  const [before, , , , , , , read] = await db.batch<SnapshotRow>([
+  const [before, , , , , , , , read] = await db.batch<SnapshotRow>([
     db.prepare(`SELECT ${currentVersion} AS version`),
     db.prepare(`INSERT OR IGNORE INTO library_positions_before_discs (kind, id, x, y)
       SELECT kind, id, x, y FROM library_positions WHERE ${ready("?1")} AND ${discsPending}`).bind(version),
     db.prepare(`INSERT OR IGNORE INTO library_positions_before_tall (kind, id, x, y, placed)
       SELECT kind, id, x, y, placed FROM library_positions WHERE ${ready("?1")} AND ${tallPending}`).bind(version),
+    db.prepare(`${incoming} INSERT OR IGNORE INTO library_positions_tall_added (kind, id) SELECT kind, id FROM incoming i WHERE ${ready("?2")} AND ${tallPending}
+      AND NOT EXISTS (SELECT 1 FROM library_positions p WHERE p.kind = i.kind AND p.id = i.id)`).bind(JSON.stringify(positions), version),
     db.prepare(`${incoming} DELETE FROM library_positions WHERE ${ready("?2")} AND ${discsPending} AND NOT ${handMoved}
       AND NOT EXISTS (SELECT 1 FROM incoming i WHERE i.kind = library_positions.kind AND i.id = library_positions.id)`).bind(JSON.stringify(positions), version),
     db.prepare(`${incoming}, ${kept} INSERT INTO library_positions (kind, id, x, y, placed)
@@ -149,8 +151,8 @@ libraryPositions.post("/repack", limitBody, async (c) => {
 
 /**
  * Puts back every position a repack replaced: the disc repack's (from "discs", the default) or the one for taller page
- * tiles ("tall"), which also takes away the positions it gave saves that had none, so they are placed afresh rather than
- * left on top of restored tiles. A safety net for support: the app has no control that calls it.
+ * tiles ("tall"), which also takes away the positions it gave saves that had none and nobody has moved since, so they are
+ * placed afresh rather than left on top of restored tiles. A safety net for support: the app has no control that calls it.
  */
 libraryPositions.post("/repack/restore", async (c) => {
   const parsed = restoreBody.safeParse(await c.req.json().catch(() => null))
@@ -165,8 +167,8 @@ libraryPositions.post("/repack/restore", async (c) => {
   const [before, , , , read] = await db.batch<SnapshotRow>([
     db.prepare(`SELECT ${currentVersion} AS version`),
     db.prepare(from === "tall"
-      ? `DELETE FROM library_positions WHERE ${currentVersion} = ?1 AND EXISTS (SELECT 1 FROM library_positions_before_tall)
-        AND NOT EXISTS (SELECT 1 FROM library_positions_before_tall b WHERE b.kind = library_positions.kind AND b.id = library_positions.id)`
+      ? `DELETE FROM library_positions WHERE ${currentVersion} = ?1 AND placed = 0
+        AND EXISTS (SELECT 1 FROM library_positions_tall_added a WHERE a.kind = library_positions.kind AND a.id = library_positions.id)`
       : `SELECT 1 WHERE ?1 IS NULL`).bind(version),
     db.prepare(restore).bind(version),
     db.prepare(`${advanceVersion} WHERE ${currentVersion} = ?1 AND changes() > 0 ${setVersion}`).bind(version),
