@@ -179,6 +179,17 @@ export function discZoom(d: Disc, width: number, height: number, floor: number, 
   return clamp(fit, Math.max(floor, FAR.insidePx / COLUMN), Math.min(max, FAR.insideMaxPx / COLUMN))
 }
 
+/**
+ * Where the camera centres a framed disc: its centre, moved only as far as keeps the save that framed it (its centre and
+ * size in world px) on the screen with a 24 px margin, so a big site framed from an outer save keeps that save in view.
+ */
+export function frameCentre(d: Disc, zoom: number, width: number, height: number, save?: { x: number; y: number; w: number; h: number }) {
+  if (!save) return { x: d.cx, y: d.cy }
+  const margin = 24 / zoom
+  const rx = Math.max(0, width / 2 / zoom - save.w / 2 - margin), ry = Math.max(0, height / 2 / zoom - save.h / 2 - margin)
+  return { x: clamp(d.cx, save.x - rx, save.x + rx), y: clamp(d.cy, save.y - ry, save.y + ry) }
+}
+
 /** The tile nearest a point in one direction (arrow-key focus in the far view), or -1. */
 export function tileToward(g: Geometry, from: number, dx: number, dy: number): number {
   let best = -1, bestCost = Infinity

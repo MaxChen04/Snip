@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { BAND_ZOOM, discZoom, FAR, farLayout, floorZoom, HANDOVER_ZOOM, lensGate, SHARP_SIZES, SMALL_W, sourceFor, tileToward } from "../src/components/canvas/far-view.ts"
+import { BAND_ZOOM, discZoom, FAR, farLayout, floorZoom, frameCentre, HANDOVER_ZOOM, lensGate, SHARP_SIZES, SMALL_W, sourceFor, tileToward } from "../src/components/canvas/far-view.ts"
 import { COLUMN, layoutHome, PLAZA, type HomeItem, type Placement } from "../src/components/canvas/home-layout.ts"
 
 // A library like the fixtures: one big site, a long tail of small ones, a few uploads.
@@ -78,6 +78,25 @@ test("a framed disc fills 84% of the screen's shorter side, or shows a big site'
     assert.ok(COLUMN * k >= FAR.insidePx - 1e-9 && COLUMN * k <= FAR.insideMaxPx + 1e-9)
     if (COLUMN * k > FAR.insidePx + 1e-6 && COLUMN * k < FAR.insideMaxPx - 1e-6) assert.ok(Math.abs(2 * d.r * k - 900 * FAR.fill) < 1)
   }
+})
+
+test("a big site framed from an outer save keeps that save on the screen; a small one is framed at its centre", () => {
+  const items = library(400)
+  const { tiles } = layoutHome(items, PLAZA)
+  const f = farLayout(tiles, siteOf(items))
+  const big = f.discs.reduce((a, b) => (b.tiles.length > a.tiles.length ? b : a))
+  const k = discZoom(big, 1440, 900, 0.05, 2)
+  assert.ok(2 * big.r * k > 900, "the big site does not fit the screen")
+  const outer = big.tiles.reduce((a, b) => (Math.hypot(f.geometry.x[b]! - big.cx, f.geometry.y[b]! - big.cy) > Math.hypot(f.geometry.x[a]! - big.cx, f.geometry.y[a]! - big.cy) ? b : a))
+  const save = { x: f.geometry.x[outer]!, y: f.geometry.y[outer]!, w: f.geometry.w[outer]!, h: f.geometry.h[outer]! }
+  const at = frameCentre(big, k, 1440, 900, save)
+  const sx = (save.x - at.x) * k + 720, sy = (save.y - at.y) * k + 450
+  const hw = (save.w * k) / 2, hh = (save.h * k) / 2
+  assert.ok(sx - hw >= 23.9 && sx + hw <= 1440 - 23.9 && sy - hh >= 23.9 && sy + hh <= 900 - 23.9, `the outer save is on screen at ${Math.round(sx)}, ${Math.round(sy)}`)
+  assert.deepEqual(frameCentre(big, k, 1440, 900), { x: big.cx, y: big.cy }, "a label frames the centre")
+  const small = f.discs.find((d) => 2 * d.r * discZoom(d, 1440, 900, 0.05, 2) < 900 * 0.9)!
+  const i = small.tiles[0]!
+  assert.deepEqual(frameCentre(small, discZoom(small, 1440, 900, 0.05, 2), 1440, 900, { x: f.geometry.x[i]!, y: f.geometry.y[i]!, w: f.geometry.w[i]!, h: f.geometry.h[i]! }), { x: small.cx, y: small.cy }, "a site that fits stays centred")
 })
 
 test("a save is drawn from a copy at least as wide as it is on the screen in device px", () => {

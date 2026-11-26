@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react"
 import { LENS_CENTRE_PX, LENS_DIM, LENS_MAGNIFY, LENS_PREVIEW, LENS_PREVIEW_PX, LENS_PREVIEW_RADIUS, LENS_RADIUS, LENS_SPRING, lensTargets, pickTile, springCoefficients, type Geometry, type Point } from "./fisheye"
-import { BAND_ZOOM, CAMERA_SPRING, discZoom, farLayout, floorZoom, GHOST_PAD, HANDOVER_ZOOM, isFar, LEAVE_SHARE, lensGate, PITCH, SHARP_SIZES, SMALL_W, sourceFor, type Disc } from "./far-view"
+import { BAND_ZOOM, CAMERA_SPRING, discZoom, farLayout, floorZoom, frameCentre, GHOST_PAD, HANDOVER_ZOOM, isFar, LEAVE_SHARE, lensGate, PITCH, SHARP_SIZES, SMALL_W, sourceFor, type Disc } from "./far-view"
 import { COLUMN, type Placement, type Rect } from "./home-layout"
 import { MAX_ZOOM, type CanvasView, type InfiniteCanvasHandle } from "./infinite-canvas"
 
@@ -205,6 +205,7 @@ class Thumbnails {
           entry.bitmap = bitmap
         }, () => {
           entry.failed = true
+          if (this.sharp.get(key) !== entry) return
           this.sharpPixels -= entry.pixels
           entry.pixels = 0
         })
@@ -756,14 +757,9 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         if (!cam) return
         const v = cam.getView()
         const zoom = discZoom(d, v.width, v.height, st.floor.zoom, MAX_ZOOM)
-        let x = d.cx, y = d.cy
         const i = from === undefined ? undefined : st.index.get(from)
-        if (i !== undefined && st.geometry) {
-          const g = st.geometry, margin = 24 / zoom
-          const rx = Math.max(0, v.width / 2 / zoom - g.w[i]! / 2 - margin), ry = Math.max(0, v.height / 2 / zoom - g.h[i]! / 2 - margin)
-          x = Math.min(g.x[i]! + rx, Math.max(g.x[i]! - rx, x))
-          y = Math.min(g.y[i]! + ry, Math.max(g.y[i]! - ry, y))
-        }
+        const g = st.geometry
+        const { x, y } = frameCentre(d, zoom, v.width, v.height, i !== undefined && g ? { x: g.x[i]!, y: g.y[i]!, w: g.w[i]!, h: g.h[i]! } : undefined)
         st.frameK = zoom
         st.flight = animate ? { x, y, zoom, until: performance.now() + 1400 } : null
         cam.setView({ x, y, zoom }, { animate, spring: CAMERA_SPRING })
