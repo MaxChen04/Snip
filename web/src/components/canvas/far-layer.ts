@@ -193,7 +193,8 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
   const state = useRef({
     view: null as CanvasView | null,
     last: 0,
-    pointer: null as { clientX: number; clientY: number } | null,
+    /** The pointer on the canvas, in px from its top left (measured when it moves, so a frame never reads layout). */
+    pointer: null as { x: number; y: number } | null,
     current: -1,
     toggle: { x: lens ? 1 : 0, v: 0 },
     lens,
@@ -380,11 +381,17 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     return pending
   }, [])
 
+  const onCanvas = useCallback((p: { clientX: number; clientY: number }) => {
+    const r = state.current.canvasEl?.getBoundingClientRect()
+    return r ? { x: p.clientX - r.left, y: p.clientY - r.top } : null
+  }, [])
+
   /** One frame: the morph, the anchor, the lens and dim springs, the drawing, and the DOM tiles' dim at reading size. */
   const frame = useCallback((view: CanvasView) => {
     const st = state.current
     const cam = canvas.current
     st.view = view
+    const toWorld = (p: { x: number; y: number }) => ({ x: view.x + (p.x - view.width / 2) / view.zoom, y: view.y + (p.y - view.height / 2) / view.zoom })
     if (!cam || !st.geometry) return
     if (!st.enabled) {
       const world = st.field?.parentElement
@@ -415,7 +422,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       let anchor = -1
       if (prev >= 0 && !st.flight) {
         if (st.pointer) {
-          const p = cam.screenToWorld(st.pointer.clientX, st.pointer.clientY)
+          const p = toWorld(st.pointer)
           anchor = pickTile(st.geometry, p, k, st.current, { pad: ghostPad(k), width: lerp(FAR.uniform, COLUMN, prev) })
         }
         if (anchor < 0) {
@@ -456,7 +463,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     const strength = farOut ? st.toggle.x * lensGate(k) : 0
     let target = -1
     if (st.pointer && !st.suspended && farOut) {
-      const i = pick(cam.screenToWorld(st.pointer.clientX, st.pointer.clientY), k)
+      const i = pick(toWorld(st.pointer), k)
       if (strength > 0.001) target = i
     } else st.current = -1
     const inside = st.disc >= 0
@@ -555,7 +562,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     const st = state.current
     const move = (e: PointerEvent) => {
       if (e.pointerType === "touch") return
-      st.pointer = { clientX: e.clientX, clientY: e.clientY }
+      st.pointer = onCanvas(e)
       kick()
     }
     const leave = (e: PointerEvent) => {
@@ -576,7 +583,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       el.removeEventListener("focusin", kick)
       el.removeEventListener("focusout", kick)
     }
-  }, [field, kick])
+  }, [field, kick, onCanvas])
 
   const canvasRef = useCallback((el: HTMLCanvasElement | null) => {
     state.current.canvasEl = el
@@ -623,7 +630,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       /** A touch held on the field: the lens follows it (null when it lifts). */
       hold: (p: { clientX: number; clientY: number } | null) => {
         const st = state.current
-        st.pointer = p
+        st.pointer = p && onCanvas(p)
         if (!p) st.current = -1
         kick()
       },
@@ -652,5 +659,5 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
       geometry: () => state.current.geometry,
       keys: () => state.current.keys,
     }
-  }, [canvasRef, frame, kick, floor, pick, canvas, enabled, far])
+  }, [canvasRef, frame, kick, floor, pick, canvas, enabled, far, onCanvas])
 }
