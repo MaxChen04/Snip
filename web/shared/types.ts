@@ -120,10 +120,8 @@ export interface Reference {
   /** Last claim, heartbeat or progress time while capturing. */
   claimedAt: string | null
   /**
-   * Set while capturing when the agent's last heartbeat (that time) is older than 90 seconds, the same threshold at which
-   * `AgentPresence.freshness` turns stale: the agent has gone quiet, and the next agent that asks for work is given this capture.
-   * Null while it keeps beating and when not capturing.
-   * Worked out when the reference is read, so a page that wants it to appear on time has to read again.
+   * The last heartbeat, once it is over 90 s old (the threshold where `AgentPresence.freshness` turns stale) and the next
+   * agent asking for work will take this capture. Computed on read, so it only appears when the reference is read again.
    */
   quietSince: string | null
   /** Starts at 1; each Recapture adds one. An MCP task belongs to one run. */
@@ -191,17 +189,13 @@ export interface PageSection {
   /** JPEG of just this section, at desktop width. */
   key: string
   /**
-   * The same crop at 640 px wide (or 160 px tall, for a strip), which the home gallery draws instead: it zooms hundreds of
-   * sections, and decoding full crops at each zoom was its slowest frame. Absent for captures from before it, and for a crop
-   * too small to shrink; then `key` is what shows. Only the home tile uses it.
+   * The crop at 640 px wide (or 160 px tall, for a strip), for the home gallery, which zooms too many sections to decode
+   * full crops. Absent for older captures and crops too small to shrink; then `key` shows.
    */
   thumbKey?: string
   /**
-   * A short looping WebM of the section playing in real time (canvas and WebGL backgrounds, marquees, carousels),
-   * recorded only when something in it moved. It covers `height` CSS px from its own `y` (at most one viewport),
-   * at desktop width, with the page's fixed bars hidden so it lines up with the screenshot. Touching sections
-   * that move are recorded together, so neighbours can share one clip (same key and y). Absent when still.
-   * Clips from before sharing have no `y`: theirs is the section's.
+   * A looping WebM of the section, recorded only when something in it moved. It covers `height` CSS px from its own `y`
+   * (the section's when absent), with fixed bars hidden to line up with the screenshot; moving neighbours may share one clip.
    */
   live?: { key: string; y?: number; height: number; durationMs: number }
 }
@@ -241,11 +235,8 @@ export type AnimationKind = "scroll" | "hover"
 export const isVideoKey = (key: string) => key.toLowerCase().endsWith(".webm")
 
 /**
- * A page's HTML snapshot and styles file can be stored gzipped. That is written in the name, `.gz` before the extension
- * (snapshot.gz.html, styles.gz.json), so the extension still says what the file is and every copy, listing and size
- * check treats it as an ordinary object. `/files/*` and the Worker's readers unzip it (worker/files.ts). The capture
- * agent (capture/src/api.ts) and the provisioning engine (desktop/provision/transfer.cjs) keep their own copies of this
- * rule, because released apps ship them without this directory; web/tests/gzip-files.test.ts keeps them equal.
+ * A gzipped file has `.gz` before its extension (snapshot.gz.html), so copies and listings treat it as an ordinary object.
+ * capture/src/api.ts and desktop/provision/transfer.cjs keep their own copies of this rule; gzip-files.test.ts keeps them equal.
  */
 export const isGzipKey = (key: string) => /\.gz\.(html|json)$/.test(key)
 export const gzipKey = (key: string) => key.replace(/\.(html|json)$/, ".gz.$1")

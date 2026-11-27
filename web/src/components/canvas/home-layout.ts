@@ -258,12 +258,9 @@ type Point = { x: number; y: number }
 const PLAZA_HEIGHTS = [0, 260, 280, 320, 360, 400]
 
 /**
- * The tiles the user placed: those the repack into discs kept because they were moved by hand in columns (off the grid
- * in `before`, its backup), and those moved since. Those are found by running that repack again from `before` and the
- * items' aspects then (pages 16:10): a tile still where it put it was not moved, a tile elsewhere was. The plaza height it ran with was not stored, so the one that rebuilds the most tiles exactly is
- * taken. A site whose tiles mostly don't match was most likely rebuilt wrongly (a save deleted since shifts its disc), so
- * its tiles fall back to the column grid test, off the grid is moved, as do saves added since the repack. A site of one
- * or two tiles has no majority to trust, so its tiles are kept where they are rather than risk losing a move.
+ * The tiles the user placed: off the grid in `before`, or moved since the disc repack, found by rerunning it from `before`
+ * (pages 16:10) with whichever plaza height rebuilds the most tiles exactly, since that height was not stored. A site that
+ * mostly doesn't match falls back to the grid test; a site of one or two tiles is kept as is rather than risk losing a move.
  */
 export function placedByHand(items: HomeItem[], before: ReadonlyMap<string, Point>, now: ReadonlyMap<string, Point>): Set<string> {
   const repacked = items.filter((item) => before.has(item.key))
@@ -300,10 +297,8 @@ export function placedByHand(items: HomeItem[], before: ReadonlyMap<string, Poin
 }
 
 /**
- * Kept tiles at the items' current heights: each is nudged straight down off any kept tile above it that it now
- * overlaps (a page that grew into the tile under it), and otherwise stays exactly where it is. Positions of saves no
- * longer loaded (deleted, or past the feed) are left out: they are not laid out, so they hold nothing up. Pinned tiles
- * (placed by hand) never move: the others are nudged off them too.
+ * Kept tiles at the items' current heights: each is nudged straight down off any kept tile above it that it overlaps,
+ * and otherwise stays put. Pinned tiles (placed by hand) never move; saves not loaded hold nothing up.
  */
 export function settleKept(items: HomeItem[], kept: ReadonlyMap<string, Point>, pinned?: (key: string) => boolean): Map<string, Point> {
   const aspects = new Map(items.map((item) => [item.key, item.aspect]))
@@ -331,12 +326,8 @@ export function visibleTiles(layout: HomeLayout, r: Rect): Placement[] {
 export const MOUNT_PER_FRAME = 100
 
 /**
- * One step of a zoom can bring hundreds of tiles into view: one notch of a mouse wheel took the real library from 135
- * mounted tiles to 318, then 406, then 866. Mounting a tile (React's render and commit, then style, layout and paint)
- * costs the main thread about 0.13 ms in a build and 0.23 ms in development, so the last 549 of those were one 59 ms
- * frame in a build. So of the `wanted` tiles this returns every one that is mounted already and at most `limit` new
- * ones, nearest the middle of the rect first, in the order of `wanted`; `later` says some were held back for the next
- * frame. Tiles that left `wanted` are simply gone.
+ * A zoom step can bring hundreds of tiles into view, too many to mount in one frame. So of `wanted` this returns every
+ * tile already mounted and at most `limit` new ones, nearest the rect's middle first; `later` says some were held back.
  */
 export function stageTiles(wanted: Placement[], mounted: ReadonlySet<string>, r: Rect, limit = MOUNT_PER_FRAME): { tiles: Placement[]; later: boolean } {
   const fresh = wanted.filter((t) => !mounted.has(t.key))
