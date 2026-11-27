@@ -11,6 +11,8 @@ const WIDTH = 960
 /** Copies cut at once: each decodes a whole capture, up to 16,000 px tall. */
 const CUTTING = 2
 const NOTICE_MS = 250
+/** Copies kept in memory past the pages on the canvas: one feed's worth (CAP in canvas-home). */
+const KEEP = 400
 
 /** Copies shown, and copies cut since the last notice (shown with it, so every view switches together). */
 const shown = new Map<string, string>()
@@ -44,6 +46,16 @@ export const subscribePageScreens = (listener: () => void) => {
   return () => void listeners.delete(listener)
 }
 export const pageScreensVersion = () => version
+
+/** Once more than KEEP copies are held, frees those of files no longer on the canvas; they come back from the cache. */
+export function keepPageScreens(keys: ReadonlySet<string>) {
+  if (shown.size <= KEEP) return
+  for (const [key, src] of shown) {
+    if (keys.has(key)) continue
+    URL.revokeObjectURL(src)
+    shown.delete(key)
+  }
+}
 
 function pump() {
   while (cutting < CUTTING && queue.length) {

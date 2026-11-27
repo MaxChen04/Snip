@@ -687,7 +687,7 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
   }, [canvas, pick, draw, plaza])
 
   const kick = useCallback(() => canvas.current?.requestFrame(), [canvas])
-  useEffect(kick, [enabled, lens, suspended, far, selected, disc, moving, kick])
+  useEffect(kick, [enabled, lens, suspended, far, images, selected, disc, moving, kick])
 
   // The field mounts and unmounts tiles as the view moves: find them again for the dim at reading size.
   useLayoutEffect(() => {

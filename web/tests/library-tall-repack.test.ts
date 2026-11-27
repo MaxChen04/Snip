@@ -240,3 +240,10 @@ test("the tall repack keeps exactly the tiles moved since the disc repack, packs
     pagesTaller: items.filter((it) => it.key.startsWith("page:") && it.tall < it.legacy).length, versions: [before.version, after.version],
   }))
 })
+
+test("pinned tiles keep their place and the others are nudged off them", () => {
+  const items: HomeItem[] = [{ key: "page:pinned", aspect: 0.5 }, { key: "page:old", aspect: 1.6 }]
+  const kept = settleKept(items, new Map([["page:pinned", { x: 0, y: 100 }], ["page:old", { x: 0, y: 50 }]]), (key) => key === "page:pinned")
+  assert.deepEqual(kept.get("page:pinned"), { x: 0, y: 100 })
+  assert.ok(kept.get("page:old")!.y >= 100 + COLUMN / 0.5, "the unpinned tile moves below the pinned one")
+})

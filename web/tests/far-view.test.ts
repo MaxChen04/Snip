@@ -191,3 +191,22 @@ test("in a dense disc like Linear's the middle save grows to about 360 px or mor
   }
   assert.deepEqual([...reached].sort((a, b) => a - b), [...d.tiles].sort((a, b) => a - b))
 })
+
+test("a dense single-site disc of 320 saves parts around the lens within a frame's budget", () => {
+  const items: HomeItem[] = []
+  for (let p = 0; p < 40; p++) {
+    items.push({ key: `page:${p}`, aspect: 0.8, site: "domain:big.app" })
+    for (let s = 0; s < 7; s++) items.push({ key: `section:${p}-${s}`, aspect: [2.4, 3.2, 1.6, 2.8, 3.6, 2.0, 1.4][s]!, site: "domain:big.app" })
+  }
+  const f = farLayout(layoutHome(items, PLAZA).tiles, siteOf(items))
+  const d = f.discs[0]!, g = f.geometry
+  const nearest = [...d.tiles].sort((a, b) => Math.hypot(g.x[a]! - d.cx, g.y[a]! - d.cy) - Math.hypot(g.x[b]! - d.cx, g.y[b]! - d.cy)).slice(0, 8)
+  const times: number[] = []
+  for (const k of [0.1, 0.15, 0.2]) for (const target of nearest) {
+    const t0 = performance.now()
+    lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, { x: d.cx, y: d.cy, zoom: k, width: 1440, height: 900 }), shown: LENS_SHOWN, radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
+    times.push(performance.now() - t0)
+  }
+  const mean = times.slice(1).reduce((a, b) => a + b) / (times.length - 1)
+  assert.ok(mean < 40, `a hover in a 320-save disc takes ${mean.toFixed(1)} ms`)
+})

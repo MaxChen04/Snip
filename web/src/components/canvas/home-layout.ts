@@ -302,12 +302,15 @@ export function placedByHand(items: HomeItem[], before: ReadonlyMap<string, Poin
 /**
  * Kept tiles at the items' current heights: each is nudged straight down off any kept tile above it that it now
  * overlaps (a page that grew into the tile under it), and otherwise stays exactly where it is. Positions of saves no
- * longer loaded (deleted, or past the feed) are left out: they are not laid out, so they hold nothing up.
+ * longer loaded (deleted, or past the feed) are left out: they are not laid out, so they hold nothing up. Pinned tiles
+ * (placed by hand) never move: the others are nudged off them too.
  */
-export function settleKept(items: HomeItem[], kept: ReadonlyMap<string, Point>): Map<string, Point> {
+export function settleKept(items: HomeItem[], kept: ReadonlyMap<string, Point>, pinned?: (key: string) => boolean): Map<string, Point> {
   const aspects = new Map(items.map((item) => [item.key, item.aspect]))
-  const tiles = [...kept].flatMap(([key, p]) => (aspects.has(key) ? [{ key, x: p.x, y: p.y, h: COLUMN / aspects.get(key)! }] : [])).sort((a, b) => a.y - b.y)
-  for (let i = 0; i < tiles.length; i++) {
+  const all = [...kept].flatMap(([key, p]) => (aspects.has(key) ? [{ key, x: p.x, y: p.y, h: COLUMN / aspects.get(key)! }] : []))
+  const fixed = pinned ? all.filter((t) => pinned(t.key)) : []
+  const tiles = [...fixed, ...(pinned ? all.filter((t) => !pinned(t.key)) : all).sort((a, b) => a.y - b.y)]
+  for (let i = fixed.length; i < tiles.length; i++) {
     const t = tiles[i]!
     for (let j = 0; j < i; j++) {
       const u = tiles[j]!

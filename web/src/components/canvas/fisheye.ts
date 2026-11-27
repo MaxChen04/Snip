@@ -148,6 +148,30 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
   const overlap = (a: number, b: number, axis: 0 | 1) =>
     Math.min(rects[a * 5 + axis]! + rects[a * 5 + 2 + axis]!, rects[b * 5 + axis]! + rects[b * 5 + 2 + axis]!) - Math.max(rects[a * 5 + axis]! - rects[a * 5 + 2 + axis]!, rects[b * 5 + axis]! - rects[b * 5 + 2 + axis]!)
   const gap = rw * 0.02
+  // Pairs are found by sweeping the parted saves in order of their left edge, so only saves that meet across x are compared.
+  const order = Uint32Array.from(near)
+  const lefts = new Float64Array(near.length)
+  const sweep = (pair: (a: number, b: number) => void, reach: number) => {
+    // An insertion sort: between passes the order barely changes.
+    for (let p = 0; p < order.length; p++) {
+      const a = order[p]!, l = rects[a * 5]! - rects[a * 5 + 2]!
+      let q = p
+      for (; q > 0 && lefts[q - 1]! > l; q--) {
+        order[q] = order[q - 1]!
+        lefts[q] = lefts[q - 1]!
+      }
+      order[q] = a
+      lefts[q] = l
+    }
+    for (let p = 0; p < order.length; p++) {
+      const a = order[p]!, edge = rects[a * 5]! + rects[a * 5 + 2]! + reach
+      const top = rects[a * 5 + 1]! - rects[a * 5 + 3]! - reach, bottom = rects[a * 5 + 1]! + rects[a * 5 + 3]! + reach
+      for (let q = p + 1; q < order.length && lefts[q]! < edge; q++) {
+        const b = order[q]!
+        if (rects[b * 5 + 1]! + rects[b * 5 + 3]! > top && rects[b * 5 + 1]! - rects[b * 5 + 3]! < bottom) pair(a, b)
+      }
+    }
+  }
   const part = (a: number, b: number, fa: number) => {
     const ox = overlap(a, b, 0) + gap, oy = overlap(a, b, 1) + gap
     if (ox <= 0 || oy <= 0) return false
@@ -187,10 +211,9 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
     })
     for (let pass = 0; pass < PART_PASSES; pass++) {
       let moved = false
-      for (let p = 0; p < near.length; p++) for (let q = p + 1; q < near.length; q++) {
-        const a = near[p]!, b = near[q]!
+      sweep((a, b) => {
         if (part(a, b, mine[a] === target ? 0 : mine[b] === target ? 1 : 0.5)) moved = true
-      }
+      }, gap)
       if (keepOn()) moved = true
       if (!moved) break
     }
@@ -201,7 +224,6 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
   /** After placing: the most of any save hidden, off the screen or, on it, under saves drawn over it (as large or larger). */
   const hidden = () => {
     place()
-    const parted = new Set(near)
     const x0 = room?.x0 ?? -Infinity, x1 = room?.x1 ?? Infinity, y0 = room?.y0 ?? -Infinity, y1 = room?.y1 ?? Infinity
     // The part of save a on the screen, and of that the part also inside save b.
     const seen = (a: number, b = -1) => {
@@ -215,20 +237,19 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
       }
       return Math.max(0, r - l) * Math.max(0, u - t)
     }
+    const shows = Float64Array.from(mine, (_, a) => seen(a))
+    sweep((a, b) => {
+      const over = rects[b * 5 + 4]! > rects[a * 5 + 4]! || (rects[b * 5 + 4] === rects[a * 5 + 4] && b > a)
+      if (over) shows[a] = shows[a]! - seen(a, b)
+      else shows[b] = shows[b]! - seen(b, a)
+    }, 0)
     let worst = 0
-    for (let a = 0; a < mine.length; a++) {
-      let shows = seen(a)
-      if (parted.has(a)) for (const b of near) {
-        if (b === a || rects[b * 5 + 4]! < rects[a * 5 + 4]! || (rects[b * 5 + 4] === rects[a * 5 + 4] && b < a)) continue
-        shows -= seen(a, b)
-      }
-      worst = Math.max(worst, 1 - Math.max(0, shows) / (4 * rects[a * 5 + 2]! * rects[a * 5 + 3]!))
-    }
+    for (let a = 0; a < mine.length; a++) worst = Math.max(worst, 1 - Math.max(0, shows[a]!) / (4 * rects[a * 5 + 2]! * rects[a * 5 + 3]!))
     return worst
   }
   if (shown !== undefined && hidden() > 1 - shown + 1e-6) {
     let lo = Math.min(magnify, LENS_MIN), hi = magnify
-    for (let step = 0; step < 16; step++) {
+    for (let step = 0; step < 8; step++) {
       magnify = (lo + hi) / 2
       grow(magnify)
       if (hidden() > 1 - shown + 1e-6) hi = magnify

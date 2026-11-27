@@ -23,7 +23,7 @@ import type { GalleryTool } from "@/components/canvas/gallery-gestures"
 import { ItemInspector, type PagePrompt } from "@/components/canvas/item-inspector"
 import { CapturePill, isBusy, SiteScopeDetails, useSite, type SiteDetail } from "@/components/canvas/site-scope"
 import { CanvasTile, HomeTile, homeImage } from "@/components/canvas/tiles"
-import { pageScreensVersion, subscribePageScreens } from "@/components/canvas/page-screens"
+import { keepPageScreens, pageScreensVersion, subscribePageScreens } from "@/components/canvas/page-screens"
 import { itemAspect, RELOAD_EVENT, reloadCanvas, type CanvasFilter, type CanvasItem, type SiteFilter } from "@/components/canvas/types"
 import { ZoomControls } from "@/components/canvas/zoom-controls"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -504,7 +504,8 @@ export function CanvasHome({ login }: { login: string }) {
   const fixed = useMemo(() => {
     if (!free || !storage.loaded) return undefined
     if (storage.repackDue === "discs") return settleKept((items ?? []).map(homeItem), new Map([...storage.positions].filter(([, p]) => !onColumnGrid(p.x))))
-    if (storage.repackDue !== "tall") return storage.positions
+    // Positions written before the tall tiles (a save back in the feed, or a repack undone) may now overlap.
+    if (storage.repackDue !== "tall") return settleKept((items ?? []).map(homeItem), storage.positions, (key) => !!storage.positions.get(key)?.placed)
     const before = new Map((storage.discs ?? []).map((p) => [`${p.kind}:${p.id}`, p]))
     const moved = placedByHand((items ?? []).map((item) => ({ ...homeItem(item), aspect: itemAspect(item) })), before, storage.positions)
     return settleKept((items ?? []).map(homeItem), new Map([...storage.positions].filter(([key, p]) => p.placed || moved.has(key))))
@@ -572,6 +573,9 @@ export function CanvasHome({ login }: { login: string }) {
   const clusterOf = useCallback((t: Placement) => (items?.[t.index] ? homeItem(items[t.index]!).site : undefined) ?? "uploads", [items])
   // A long page's far-view image changes once its first screens are cut (see page-screens.ts).
   const screens = useSyncExternalStore(subscribePageScreens, pageScreensVersion)
+  useEffect(() => {
+    if (items) keepPageScreens(new Set(items.flatMap((t) => (t.kind === "page" && t.page.desktopKey ? [t.page.desktopKey] : []))))
+  }, [items, screens])
   // Only the canvas draws far: the Grid view resolves no images, so it starts no cuts of full captures.
   const imageOf = useCallback((t: Placement) => (farEnabled && items?.[t.index] ? homeImage(items[t.index]!) : null), [farEnabled, items, screens])
   // The field's element, so the far view binds to the canvas each time it mounts (it unmounts in Grid view).
