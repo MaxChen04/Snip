@@ -504,9 +504,6 @@ test('public URL, canonical origin and hosts', () => {
   assert.equal(lib.originHost('https://snip.example.com/x'), 'snip.example.com');
 });
 
-// Relocated from the retired cloudflare-script test: `parseCreatedId` is live
-// (`cloud.cjs` parses `wrangler d1 create` / `kv namespace create` output with it),
-// so its coverage moves here rather than disappearing with the old script.
 test('ids printed by wrangler create commands', () => {
   // Synthetic ids: all zeros with a tag, never a real database or namespace.
   const databaseId = '00000000-0000-4000-8000-00000000a001';
@@ -955,10 +952,8 @@ test('adopting an existing library copies nothing, keeps SESSION_SECRET and rota
 });
 
 test('adoption rotates OWNER_LINK_SECRET when the Worker has one and this Mac has no copy', {
-  // The case a real second machine hits: the cloud install already carries an
-  // OWNER_LINK_SECRET minted elsewhere, and this Mac's .snip/cloud-secrets.json
-  // does not exist. Keeping the cloud value would leave this Mac unable to mint
-  // a single valid owner link, because a Worker secret can never be read back.
+  // A second machine: the Worker's OWNER_LINK_SECRET was minted elsewhere and cannot be read back, so
+  // keeping it would leave this Mac unable to mint a valid owner link.
 }, async () => {
   const previous = crypto.randomBytes(32).toString('hex');
   const model = buildModel({
@@ -1231,8 +1226,7 @@ test('npm run setup:cloudflare forwards its arguments instead of forcing setup',
   assert.equal(event.retryable, false);
   assert.equal(event.ok, false);
 
-  // An option's value is not the command: the wrapper used to keep its own list
-  // of command names and mistook `--root <path>` for one.
+  // An option's value is not the command.
   const withRoot = spawnSync(process.execPath, [path.join(__dirname, '../../scripts/cloudflare.mjs'), '--root', library.root, 'nonsense'], { encoding: 'utf8' });
   assert.equal(withRoot.status, 4);
   assert.match(withRoot.stderr, /Unknown command nonsense/);
@@ -1255,21 +1249,19 @@ test('a usage error is one result event with retryable false, never a missing fi
     return { result, last, stderr, events };
   };
 
-  // An unknown flag.
   const unknownFlag = await run(['setup', '--json', '--bogus']);
   assert.equal(unknownFlag.result.code, 1);
   assert.equal(unknownFlag.last.code, 'USAGE');
   assert.equal(unknownFlag.last.retryable, false);
   assert.match(unknownFlag.last.data.reason, /Unknown option --bogus/);
 
-  // A flag with no value.
   const missingValue = await run(['setup', '--json', '--data-root']);
   assert.equal(missingValue.result.code, 1);
   assert.equal(missingValue.last.code, 'USAGE');
   assert.equal(missingValue.last.retryable, false);
   assert.match(missingValue.last.data.reason, /--data-root needs a value/);
 
-  // An invalid value for a value flag: this used to escape as a stack trace.
+  // An invalid value for a value flag.
   const badValue = await run(['setup', '--json', '--capture-env', 'sideways']);
   assert.equal(badValue.result.code, 1);
   assert.equal(badValue.last.code, 'USAGE');
@@ -1277,7 +1269,7 @@ test('a usage error is one result event with retryable false, never a missing fi
   assert.match(badValue.last.data.reason, /--capture-env must be replace, separate or keep/);
   assert.doesNotMatch(badValue.stderr, /at .*cli\.cjs/, 'no stack trace reaches the user');
 
-  // An unknown command keeps its historical exit 4 and still reports.
+  // An unknown command still exits 4 and reports.
   const unknownCommand = await run(['nonsense', '--json']);
   assert.equal(unknownCommand.result.code, 4);
   assert.equal(unknownCommand.last.code, 'USAGE');
@@ -2419,9 +2411,8 @@ test('pull-verify skips every table the manifest excludes', async () => {
 test('an older Worker with no excluded list still verifies with a shorter migrations ledger', async () => {
   const { root } = fakeLibrary();
   const stagedState = path.join(root, 'backups/pull-old/state');
-  // An older Worker reports no `excluded` and no d1_migrations row at all. The
-  // engine must not require either: it compares what the manifest says was
-  // copied, and nothing else.
+  // An older Worker reports no `excluded` and no d1_migrations row; verify compares only what the
+  // manifest says was copied.
   const { ctx, verify, queried } = pullVerifyContext({
     library: { root },
     stagedState,
@@ -2620,10 +2611,8 @@ test('every deploy uploads the bundle again instead of replaying a journaled run
 
 // ---------- deploy and migrate apply THIS build's migrations ----------
 //
-// `<dataRoot>/cloud` is a copy of the build, refreshed by the deploy layout. The
-// database step reads the migrations from that copy, so the copy has to be
-// refreshed before the step runs, or the first update after a release applies the
-// previous release's migrations and the new Worker goes live on the old schema.
+// The database step reads migrations from `<dataRoot>/cloud`, so the layout must be refreshed first, or
+// the new Worker goes live on the previous release's schema.
 
 const OLD_MIGRATIONS = ['0001_init.sql', '0002_boards.sql'];
 const NEW_MIGRATIONS = [...OLD_MIGRATIONS, '0003_board_item_z.sql', '0004_capture_lease.sql'];
@@ -3056,11 +3045,8 @@ test('a mode this engine never writes reads as local', () => {
 });
 
 test('setup --resume behaves exactly like setup', async () => {
-  // `--resume` is accepted for compatibility but never read: every step
-  // re-verifies, so a run always resumes where the last one stopped. The two
-  // invocations must therefore be indistinguishable, not merely both successful.
-  // Created ids and timestamps are generated per run, so they are normalized;
-  // every decision, message and count is compared as-is.
+  // `--resume` is never read, so the two invocations must be indistinguishable. Per-run ids and
+  // timestamps are normalized; every decision, message and count is compared as-is.
   const normalize = (value) => {
     if (Array.isArray(value)) return value.map(normalize);
     if (value && typeof value === 'object') {

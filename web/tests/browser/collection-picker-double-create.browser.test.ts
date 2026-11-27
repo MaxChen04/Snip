@@ -1,6 +1,4 @@
-// Bug 4: board picker double-create.
-// collection-picker.tsx create() has no in-flight guard and the Create button stays enabled while the POST is pending,
-// so pressing it twice creates two boards. Correct behaviour: exactly one POST /api/collections.
+// Pressing Create twice while the POST is pending sends exactly one POST /api/collections.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { boardOf, gate, openAddDialog, reference, sleep, startApp, until, type App } from "./harness.ts"

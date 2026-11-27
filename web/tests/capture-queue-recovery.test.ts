@@ -8,9 +8,6 @@ import type { CrawlState, Job, PageUpload } from "../shared/types"
 import { ABANDONED, STOPPED_EMPTY, diagnoseCaptureError } from "../shared/capture-errors"
 import { agentState } from "../shared/agent-state"
 
-// Regression tests for capture-queue recovery bugs found by a code audit. Each asserts the CORRECT behaviour,
-// so each fails until the matching bug is fixed.
-
 const page = (id: string, attempt: string, ord: number): PageUpload => {
   const key = `refs/${id}/${attempt}/p${ord}/desktop.jpg`
   return { url: `https://example.com/${ord}`, path: `/${ord}`, title: `Page ${ord}`, ord,

@@ -25,9 +25,8 @@ function apply(resolved: "light" | "dark") {
   root.style.colorScheme = resolved
 }
 
-// Before the first render, so the first painted frame already has the right theme. The app's index.html does the
-// same before any script loads. This is the job next-themes' inline <script> had; React never runs a <script> it
-// renders on the client, so in this app it never did it.
+// Before the first render, so the first painted frame already has the right theme (index.html does the same before
+// any script loads); React never runs a <script> it renders on the client.
 apply(resolve(stored()))
 
 const ThemeContext = createContext<{ theme: Theme; resolvedTheme: "light" | "dark"; setTheme: (theme: Theme) => void } | null>(null)

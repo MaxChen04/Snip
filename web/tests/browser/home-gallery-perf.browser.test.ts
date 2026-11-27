@@ -1,35 +1,10 @@
-// The home gallery with a big library, mocked like the real one: mostly section crops (1440 px wide, about 85 KB each,
-// wide strips more often than tall ones) around a few 960 x 600 page thumbnails, in a 1440 x 900 window. It counts the DOM
-// elements, images and image pixels the gallery holds at 100% and 25% zoom, and measures how smooth panning and zooming
-// are, as requestAnimationFrame deltas, for three gestures: Ctrl+wheel notches (each one zooms by half, so the whole range
-// is a handful of frames), run first on a page that has never been zoomed; a trackpad pinch (small steps); and, to see
-// what the staged mounting leaves behind, how long the viewport has holes after a zoom out. The counts, the will-change
-// and tab-order checks, the tiles mounted in one frame, the holes and the CSS transitions running after a zoom are
-// asserted, because they do not depend on the machine; the frame times are only logged, because software rendering on a
-// shared machine makes them too noisy to gate on. The two benchmarks are a manual check, not part of CI: the tab-order check
-// in the middle of a zoom out races the staged mounting and failed on unrelated pull requests. Run them alone with
-// SNIP_PERF=1 to read the numbers. They run against the Vite dev server (development React, which is slower than the
-// build), so treat the numbers as a ceiling:
+// The home gallery with a big mocked library (mostly 1440 px section crops) in a 1440 x 900 window. Element, image and
+// tab-order counts, tiles mounted per frame, holes after a zoom out and running transitions are asserted, because they do
+// not depend on the machine; frame times are only logged, because software rendering makes them too noisy to gate on.
+// The two benchmarks are manual (their mid-zoom tab-order check races the staged mounting); run them against the dev server with
 //   SNIP_PERF=1 node --import tsx --test web/tests/browser/home-gallery-perf.browser.test.ts
-//
-// What the first version of this benchmark missed, and the real library showed (247 items, Ctrl+wheel 40 ticks out and in:
-// p95 83 to 133 ms, 12 to 50 frames over 33 ms, the first zoom in step up to 600 ms), by measurement:
-// - It had no mouse wheel gesture: it zoomed in steps of 12%, and a notch is 49%, so a step brought a few dozen tiles into
-//   view, not hundreds.
-// - Its tiles were taller and every section was a 960 x 600 picture: a screen held 63 images at 100% and 598 at 25%,
-//   against 134 and 865 for the real library, which is 835 images and 992 megapixels loaded at 25%.
-// - Every gesture it measured ran after others had. Chromium decodes and scales each image again for every new zoom it
-//   paints at, so a gesture that stalls a page that has never zoomed (a 570 ms frame at its first step in) runs with
-//   nothing left to decode the next time: three passes of the same gesture on the real library gave a 567 ms, a 150 ms
-//   and a 17 ms worst frame. The wheel gesture here runs first for that reason.
-// - Zooming back in across FAR_ZOOM started a 150 ms box-shadow transition on every tile, which it never measured.
-//
-// What it still shows, as the 40 notches' worst frames, is the cost that mounting and transitions do not explain: image
-// decode. Chromium decodes and rescales the 1440 px crops (about 1,000 megapixels loaded at 25%) on its worker threads,
-// and the next frame's commit waits for them. On the real library with the images hidden the worst frame of the same
-// gesture is 33 ms in development and 17 ms in a build; with them it is 100 to 133 ms, from the first step in of a page
-// that has never zoomed. Section thumbnails (PageSection.thumbKey) remove most of that, but only for captures made since they
-// existed: the sections mocked here have none, like a library captured before them, which is the case this benchmark is for.
+// The wheel gesture runs first: Chromium decodes and rescales images again for every new zoom, so only a page that has never
+// zoomed shows that cost. The sections have no thumbKey, like captures made before section thumbnails existed.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import type { Page } from "playwright"
@@ -55,7 +30,7 @@ const IMAGE_ASPECTS = [1.6, 0.8, 1.3, 1, 2.4, 0.6]
 const DOMAINS = ["alpha.test", "beta.test", "gamma.test", "delta.test", "epsilon.test", "zeta.test", "eta.test", "theta.test"]
 const ref = (i: number) => ({ id: `r${i % DOMAINS.length}`, title: `Site ${i % DOMAINS.length}`, domain: DOMAINS[i % DOMAINS.length]!, favicon: null })
 
-/** About 10% pages, 80% sections and 10% images, interleaved by date like the All feed (the real library is 27 pages, 220 sections). */
+/** About 10% pages, 80% sections and 10% images, interleaved by date like the All feed. */
 function seed(n: number) {
   const pages: PageWithRef[] = []
   const sections: SectionItem[] = []
@@ -109,7 +84,7 @@ function seed(n: number) {
   return { pages, sections, images }
 }
 
-/** A section of the library, stored without a thumbnail like every capture from before they existed. */
+/** A section stored without a thumbnail, unless one is given. */
 const sectionItem = (i: number, thumbKey: string | null = null): SectionItem => ({
   id: `p${i}:0`,
   pageId: `p${i}`,
@@ -127,18 +102,14 @@ const sectionItem = (i: number, thumbKey: string | null = null): SectionItem => 
   createdAt: created(i),
 })
 
-/** A section's height; every 40th is a tall crop (a long section of a long page) of 1440 x 5000. */
+/** Every 40th section is a tall 1440 x 5000 crop. */
 const sectionHeight = (i: number) => (i % 40 === 8 ? 5000 : Math.round(1440 / SECTION_ASPECTS[i % SECTION_ASPECTS.length]!))
 
 // ---------------------------------------------------------------- generated thumbnails
 
 type Thumbs = { page: Buffer[]; sections: Map<number, Buffer> }
 
-/**
- * The files the capture agent stores, at their real sizes: 960 x 600 page thumbnails (about 40 KB) and section crops
- * 1440 px wide and as tall as the section (about 85 KB at 900 px). Each is coloured bands under several hundred small
- * blocks, so the browser has real pixels to decode; drawn and encoded by the browser itself.
- */
+/** Page thumbnails and section crops at their real sizes, detailed enough that the browser has real pixels to decode. */
 async function makeThumbs(): Promise<Thumbs> {
   const t = await app.session()
   // A string, not a function: tsx names arrow functions with a helper the page does not have.
@@ -216,10 +187,7 @@ const counts = (page: Page) =>
     }
   })()`)
 
-/**
- * Keyboard and screen-reader view of the tiles: every tile is announced and in tab order (newest first), and none is
- * hidden from either. Returns the labels in DOM order and any violation.
- */
+/** The tiles' labels in tab order, and how many are hidden from the keyboard or screen readers when they should not be. */
 async function audit(page: Page) {
   return page.evaluate<{ tabbable: number[]; announced: number; copies: number; leaks: number }>(`(() => {
     const out = { tabbable: [], announced: 0, copies: 0, leaks: 0 }
@@ -289,10 +257,8 @@ async function wheelZoom(page: Page, deltaY: number, ticks: number) {
 }
 
 /**
- * The end-to-end gesture: `out` Ctrl+wheel ticks of 40 (a notch, which zooms by about 18%) and then `back` ticks the other way,
- * 16 ms apart, around the middle of the canvas. They are dispatched from the page: through the browser's input pipeline
- * (wheelZoom) a tick takes about 60 ms here, which spreads the work out; this is the harder gesture of a free-spinning
- * wheel or a trackpad.
+ * `out` Ctrl+wheel notches and then `back` the other way, 16 ms apart. Dispatched from the page, because through the
+ * input pipeline (wheelZoom) a tick takes about 60 ms here, which spreads the work out.
  */
 async function notches(page: Page, out: number, back: number) {
   await page.evaluate(`(async () => {
@@ -305,10 +271,7 @@ async function notches(page: Page, out: number, back: number) {
   })()`)
 }
 
-/**
- * From now on, count the most tiles added to the canvas in one frame, and the most box-shadow transitions running at
- * once. Both are the same on every machine, unlike the frame times they explain.
- */
+/** From now on, the most tiles added in one frame and the most box-shadow transitions running at once. */
 const watch = (page: Page) =>
   page.evaluate(`(() => {
     window.__added = 0
@@ -352,9 +315,8 @@ const cover = (page: Page) =>
 const covered = (page: Page) => page.evaluate<Cover[]>(`(() => { window.__coverOn = false; return window.__cover })()`)
 
 /**
- * How long the viewport had holes once the view stopped changing: the frames, and the ms, from the first frame at the final
- * zoom until the tiles covered as much of it as they do at the end. `cover` is that final share (tiles are 240 px wide
- * with 16 px gaps and a plaza in the middle, so a full view is covered about 0.8).
+ * Frames and ms from the first frame at the final zoom until the tiles cover as much as they do at the end. `cover` is
+ * that final share; gaps and the plaza keep a full view at about 0.8.
  */
 function holes(rows: Cover[]) {
   const end = rows.at(-1)!
@@ -363,11 +325,7 @@ function holes(rows: Cover[]) {
   return { cover: Math.round(end.cover * 100) / 100, frames: full - settled, ms: Math.round(rows[full]!.t - rows[settled]!.t) }
 }
 
-/**
- * The CPU time the page's main thread spent in each task while `work` ran, from a Chromium trace: a task's wall time
- * grows with whatever else the machine is doing, its CPU time does not, so this is the number to compare across runs.
- * Returns the longest task and how many took more than 33 ms of CPU.
- */
+/** Main-thread task CPU time while `work` runs, from a Chromium trace: unlike wall time, it does not grow with machine load. */
 async function mainThreadCpu(page: Page, work: () => Promise<void>): Promise<{ longest: number; over33: number }> {
   const browser = page.context().browser()!
   await browser.startTracing(page, { categories: ["toplevel", "devtools.timeline"] })
@@ -388,11 +346,7 @@ async function mainThreadCpu(page: Page, work: () => Promise<void>): Promise<{ l
   return { longest: Math.round(Math.max(0, ...cpu) * 10) / 10, over33: cpu.filter((c) => c > 33).length }
 }
 
-/**
- * Park the pointer on the zoom pill, which no tile ever slides under. Any point on the canvas will do for a while, until
- * focus pans the canvas and a tile arrives under the pointer: it then shows its own chip, and a test that counts chips
- * passes or fails by how fast it polls.
- */
+/** Park the pointer on the zoom pill, which no tile slides under: a tile panned under the pointer would show its own chip. */
 const park = (page: Page) => page.getByRole("button", { name: /^Zoom \d+%/ }).hover()
 
 const zoomPct = async (page: Page) => Number(((await page.getByRole("button", { name: /^Zoom \d+%/ }).innerText()).match(/\d+/) ?? ["0"])[0])
@@ -469,10 +423,8 @@ async function run(n: number): Promise<Report> {
 
   const pan100 = await frames(page, () => pan(page))
 
-  // The first zoom of a page that has never zoomed, as a mouse wheel does it: each notch zooms by about 18%, so 8 cross
-  // the whole range and the field changes by hundreds of tiles in a frame. The tile nearest the anchor stays mounted all
-  // the way out and back: its image must be the same element throughout (crossing the far threshold changes its look with
-  // CSS, not its DOM, and staging mounts only tiles that are new).
+  // The first zoom of a never-zoomed page. The tile nearest the anchor must keep its image element throughout: crossing
+  // the far threshold changes its look with CSS, not its DOM, and staging mounts only new tiles.
   await watch(page)
   await markNearestTile(page)
   const notchFrames = await frames(page, () => notches(page, 40, 40))
@@ -480,13 +432,12 @@ async function run(n: number): Promise<Report> {
   await keptTile(page, "through the notches")
   await reset()
 
-  // About 12% per tick: the whole range in a dozen ticks, like a trackpad pinch. More ticks than that are sent,
-  // because a busy page drops some, and the extra ones at the limit do nothing.
+  // Like a trackpad pinch. More ticks than the range needs are sent, because a busy page drops some.
   await markNearestTile(page)
   const zoomOut = await frames(page, () => wheelZoom(page, 12, 24))
   await until("zoomed all the way out", async () => (await zoomPct(page)) === 25, 30_000)
   await keptTile(page, "out past the far threshold")
-  await sleep(300) // let the zoom settle
+  await sleep(300)
   const at25 = await counts(page)
   const a25 = await audit(page)
   checkTabOrder(a25, "25%")
@@ -496,9 +447,7 @@ async function run(n: number): Promise<Report> {
   await until("zoomed back in", async () => (await zoomPct(page)) >= 100, 30_000)
   await keptTile(page, "back in past the far threshold")
 
-  // Staging mounts the tiles of a big step over a few frames. Straight after the last notch of a zoom out some are still
-  // to come: the tiles there must already be in tab order and announced once, newest first. Then the viewport must fill
-  // within a few frames.
+  // Straight after a zoom out some staged tiles are still to come: the ones there must already be in tab order.
   await reset()
   await cover(page)
   await notches(page, 8, 0)
@@ -507,8 +456,7 @@ async function run(n: number): Promise<Report> {
   await sleep(1500)
   const gap = holes(await covered(page))
 
-  // Again with the trace on, which slows the page too much for the frame times above (and the images are decoded now, so
-  // what is left is mostly mounting).
+  // Separate run, because the trace slows the page too much for the frame times above.
   await reset()
   const notchesCpu = await mainThreadCpu(page, () => notches(page, 40, 40))
   await until("the notches are done again", async () => (await zoomPct(page)) === 200, 30_000)
@@ -559,10 +507,6 @@ function log(r: Report) {
   console.log(`PERF ${JSON.stringify(r)}`)
 }
 
-// What the gallery held before it got a light tile and a tighter margin (1280 x 800, taller tiles, all measured here):
-// 437 elements and 63 images at 100%, 5,839 elements and 1,142 images at 25%. This window and these tiles put about twice
-// as many on screen, and the light tile holds 356 and 1,916 elements here (890 images at 25%). The bounds leave room for
-// small layout changes, not for going back.
 function checkWeight(r: Report) {
   assert.ok(r.at100.elements < 450, `${r.at100.elements} elements at 100%`)
   assert.ok(r.at25.elements < 2400, `${r.at25.elements} elements at 25%`)
@@ -571,20 +515,15 @@ function checkWeight(r: Report) {
   assert.ok(r.at25.elements < r.at25.images * 2 + 200, `${r.at25.elements} elements for ${r.at25.images} tiles at 25%`)
   assert.equal(r.at100.far, false, "the world is not marked far at 100%")
   assert.equal(r.at25.far, true, "the world is marked far at 25%")
-  // The home canvas is tiled, so its world must not carry will-change: it locks the layer's raster scale, so every tile
-  // that mounts while panning at 25% is rasterized for the zoom it came from (8x the raster time measured), and a
-  // zoom-in with 1,000 tiles mounted stalls its first frame for 0.8 s instead of 0.2.
+  // will-change on the tiled world locks the layer's raster scale, so tiles mounted at 25% rasterize at the wrong zoom.
   assert.equal(r.at100.willChange, "auto", "no will-change at 100%")
   assert.equal(r.at25.willChange, "auto", "no will-change at 25%, so panning rasterizes at the zoom shown")
-  // Zooming back in past FAR_ZOOM changes every tile's box-shadow at once; with box-shadow in the tiles' transition list
-  // that started one transition each (361 at once measured), and style recalculation took 154 ms in that frame, not 14.
+  // Leaving far mode changes every tile's box-shadow at once, so a box-shadow transition would start one per tile.
   assert.equal(r.transitions, 0, "leaving far mode starts no box-shadow transitions")
-  // A notch brings hundreds of tiles into view in one step (549 mounted in one 59 ms frame in a build, before the field
-  // staged them). A frame mounts no more than MOUNT_PER_FRAME, and the viewport fills within a few frames.
+  // A notch brings hundreds of tiles into view at once; staging spreads them over frames.
   assert.ok(r.mountedInOneFrame <= MOUNT_PER_FRAME, `${r.mountedInOneFrame} tiles mounted in one frame`)
   assert.ok(r.holes.cover > 0, "the coverage observer found visible gallery tiles")
-  // Each item is drawn once, so a zoomed-out view is only as covered as the library is big (the feed's newest 400 a
-  // kind fill about a quarter of it at 25%): the holes that matter are the frames it takes to fill what it will.
+  // A zoomed-out view is only as covered as the library is big, so this counts the frames to fill what it will.
   assert.ok(r.holes.frames <= 10, `the viewport had holes for ${r.holes.frames} frames after a zoom out`)
 }
 
@@ -598,8 +537,7 @@ test("1000 items: panning at 100% and zooming out stay light", { timeout: 240_00
   checkWeight(await measured(1000))
 })
 
-// The tile is two elements now, with its hover chip a sibling: the chip must still follow hover and focus, survive the
-// pointer moving onto it, and the tile must still open, in tab order.
+// The hover chip is the tile's sibling, so it must survive the pointer moving onto it.
 test("a home tile shows its source on hover and focus, opens on one click, and tabs newest first", { timeout: 60_000 }, async () => {
   const t = await gallery(40)
   const { page } = t
@@ -647,9 +585,6 @@ test("a home tile shows its source on hover and focus, opens on one click, and t
   assert.deepEqual(t.consoleErrors, [])
 })
 
-// The gallery zooms hundreds of section tiles, and decoding 1440 px crops at every zoom was its slowest frame: where the capture stored
-// a 640 px thumbnail the home tile draws that, and where it did not (every capture from before them) the full crop. Everything else that
-// shows the section, here the inspector, keeps the crop.
 test("a home tile draws a section's thumbnail where there is one, the full crop where there is not, and the inspector the crop", { timeout: 60_000 }, async () => {
   const t = await gallery(0)
   const { page } = t

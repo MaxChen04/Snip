@@ -8,11 +8,8 @@ export const FAR_ZOOM = 0.5
 
 /**
  * The visible world rect plus a margin, snapped outward to a grid, so children re-render only when it crosses a grid
- * line. The grid is about 256 screen px wide and the margin a quarter of the screen. For `tiled` canvases (many light
- * tiles that mount as the view moves) both are about half that below FAR_ZOOM: the rect grows with 1/zoom^2, so at 25%
- * that margin and grid mount about twice the tiles that are on screen. Other canvases keep the same rect at every
- * zoom, because a few hundred heavy items cost more to mount again than to keep. `tx`, `ty` and `k` are the world's
- * translation and zoom; `w` and `h` the viewport's size in screen px.
+ * line. `tiled` canvases halve both below FAR_ZOOM, since the rect's area grows with 1/zoom^2; heavy board items cost
+ * more to remount than to keep, so other canvases keep one size.
  */
 export function cullRect({ tx, ty, k, w, h }: { tx: number; ty: number; k: number; w: number; h: number }, tiled = false): Rect {
   const far = tiled && k < FAR_ZOOM

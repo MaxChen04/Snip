@@ -49,7 +49,7 @@ A browser with no passkey yet opens **Settings → Cloud → Sign in another bro
 
 Capture stays on this Mac. A capture started from another device waits in the queue and shows **Waiting for the capture agent** until this Mac's capture agent checks in. The gallery card and every agent status use those exact words, whether the agent is busy or the Mac is asleep.
 
-Already deployed Snip before this button existed? The setup recognises your own library. An empty one is adopted silently; one with references asks first and offers **Use that library** or **Stop**. Choosing to use it switches this Mac to the cloud library and leaves your local one on disk, listed as **This Mac's library** with a single **Switch back to it** action. The owner link signs in as the same owner; existing devices keep their passkeys. [Cloud mode](docs/deploy.md) covers the copy, the two approvals, adoption, the command-line path, turning cloud off and the free-tier limits.
+Already deployed Snip before this button existed? The setup recognises your own library. An empty one is adopted silently; one with references asks first and offers **Use that library** or **Stop**. Choosing to use it switches this Mac to the cloud library and leaves your local one on disk, listed as **This Mac's library** with a single **Switch back to it** action. [Cloud mode](docs/deploy.md) covers the copy, the two approvals, adoption, the command-line path, turning cloud off and the free-tier limits.
 
 ### Command line and agents
 
@@ -85,13 +85,9 @@ npm run setup:cloudflare -- delete-resources --confirm snip.<your-subdomain>.wor
 
 ### One Snip per account, workers.dev only
 
-Snip keeps one library per Cloudflare account. An empty older Snip is adopted silently. One with references asks first: **Use that library** switches to it and leaves this Mac's library in place, listed as **This Mac's library** with **Switch back to it**, and **Stop** changes nothing. A Worker named `snip` that is not a Snip is refused, with instructions to rename or delete it or choose another account. There is no replace option and no second Worker name.
+Snip keeps one library per Cloudflare account. A Worker named `snip` that is not a Snip is refused, with instructions to rename or delete it or choose another account. The address is always `https://snip.<your-subdomain>.workers.dev`; custom domains are not supported, because the passkey and MCP connections are bound to that address.
 
-The address is always `https://snip.<your-subdomain>.workers.dev`. Custom domains are not supported in this release: the address is what the passkey and MCP connections are bound to.
-
-**One owner, passkeys only.** You sign in with a passkey on each device you use, and so does an agent you connect to the cloud address. Sharing with a second person is planned for later, so v1 has no allowlist to maintain and no OAuth app to register.
-
-Installs that were set up before this version and already have GitHub sign-in configured keep working: their secrets are left in place and their extra GitHub logins can still sign in. A new install never configures GitHub.
+Installs set up earlier with GitHub sign-in keep working: their secrets stay in place and their GitHub logins can still sign in. A new install never configures GitHub.
 
 ## What it captures
 
@@ -109,7 +105,7 @@ Pages behind a login can be captured with a saved sign-in (`STORAGE_STATE`, see 
 
 Choose an **infinite canvas** or a **scrolling grid** in the account menu's **Gallery: Canvas | Grid** switch. Search your saves or use the dock to filter by websites, pages, sections, animations or uploaded images.
 
-On the canvas, **Arrow** opens a tile with one click or tap. Shift-click, Command-click, or drag across empty canvas to select tiles. **Hand** pans, even over a tile. Scroll to pan and pinch or Ctrl-scroll to zoom. **All saves** shows each item once and groups captures by site. Zoom out for site labels and click one to frame its cluster, or press <kbd>F</kbd> to frame selected tiles (or recenter with nothing selected). Drag a tile edge to move it, or drag an edge of a selected group to move it together. The library saves your arrangement, and Command-Z undoes your last move. Filters, search and site scopes have their own compact layouts and don’t change your arrangement.
+On the canvas, **Arrow** opens a tile with one click or tap. Shift-click, Command-click, or drag across empty canvas to select tiles. **Hand** pans, even over a tile. Scroll to pan and pinch or Ctrl-scroll to zoom. **All saves** shows each item once and groups captures by site. Zoom out and each site gathers into a disc; click a disc to frame it, and zoom out again to return to the overview. With the lens on (<kbd>L</kbd>, or **Lens** by the zoom controls), the save under the pointer grows while you are zoomed out. Press <kbd>F</kbd> to frame selected tiles (or recenter with nothing selected). Drag a tile edge to move it, or drag an edge of a selected group to move it together. The library saves your arrangement, and Command-Z undoes your last move. Filters, search and site scopes have their own compact layouts and don’t change your arrangement.
 
 Click the site chip on a tile or in its inspector to scope the same gallery to that website. The chip in search opens site actions: notes, export, recapture and delete. Click its **×** to go back to where you entered, or to **All saves** if you opened a direct link.
 
@@ -234,11 +230,9 @@ Say "use Snip to capture linear.app" (or "crawl and gallerize it"). The agent ca
 
 Snip or `npm run capture` must be running. If no capture agent has checked in recently, `add_reference` answers right away and the agent asks you to start it.
 
-Normal successful tool results carry the same JSON as text and as `structuredContent`; text errors and task envelopes don't follow that format. Bounded lists are capped by item count and bytes and say what they left out and how to continue; the legacy full reference read can be larger. Recordings are WebM video (older captures have GIFs), which most models can't watch, so captures also store sampled frames and a contact sheet per animation. `get_animation` gives the recording's signed URL under `recording`; its `gif` representation still inlines older GIFs.
+Normal successful tool results carry the same JSON as text and as `structuredContent`; text errors and task envelopes don't follow that format. Bounded lists are capped by item count and bytes and say what they left out and how to continue; the legacy full reference read can be larger. Recordings are WebM video (older captures have GIFs), which most models can't watch, so captures also store sampled frames and a contact sheet per animation. `get_animation` gives the recording's signed URL under `recording`; its `gif` representation inlines older GIFs. File URLs returned by the MCP are signed and expire after 24 hours.
 
-File URLs returned by the MCP are signed and expire after 24 hours.
-
-`get_page(include_styles: true)` now returns guidance to `get_page_styles` instead of a truncated JSON fragment. Update client prompts to use the new tool for styles. Existing `get_reference` calls without `part` still return the full legacy result, and old animations still offer their GIFs.
+`get_page(include_styles: true)` points to `get_page_styles` rather than returning styles. `get_reference` without `part` still returns the full legacy result.
 
 ## Capture agent options (`capture/.env`)
 
@@ -326,7 +320,6 @@ CI runs `test:core` and `test:app` in the core job, `test:browser` in a separate
 - The canvas loads at most 400 items per feed and displays a notice when capped; search narrows the feed to find older saves.
 - Not every page has live clips or an alternate theme. Older captures need to be recaptured to gain newer section and motion data.
 - Cloud mode is single-owner and still requires this Mac to capture sites; it is not a hosted capture service.
-
 - Full-page screenshots are capped at 16,000px tall (Chromium's texture limit).
 - Crawls stay on the same hostname (with or without `www.`) and ignore query strings.
 - Sites behind bot walls capture whatever the browser is shown. Cookie banners with an obvious "Accept" button are dismissed.

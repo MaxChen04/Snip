@@ -1,5 +1,4 @@
-// The typed-name gate compares against the cloud library's host. With no host on record
-// an empty field used to "match", arming the destructive button with nothing typed.
+// The typed-name gate compares against the cloud library's host; with no host on record an empty field must not match.
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
 import type { Browser } from "playwright"
@@ -33,9 +32,7 @@ test("typing the library's host arms the delete button", async () => {
   try {
     const dialog = page.getByRole("dialog")
     const confirm = dialog.getByRole("button", { name: "Delete cloud resources" })
-    // ?dialog=delete opens the dialog before main's first state() reply, so at first it names
-    // no host and the button is disabled whatever is typed. Wait for the host to be on screen:
-    // only then do "disabled until typed" and "armed once typed" say anything about the gate.
+    // ?dialog=delete opens before main's first state() reply, when no host is named and the button is disabled anyway.
     await dialog.getByText(host, { exact: true }).waitFor()
     assert.equal(await confirm.isDisabled(), true)
     await dialog.getByRole("textbox").fill(host)

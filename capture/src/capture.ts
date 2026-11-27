@@ -12,11 +12,9 @@ import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } f
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, type Recording } from "./video"
 
-// Playwright's page.screenshot waits for document.fonts.ready before every shot, bounded only by the shot's own 30 s timeout, so one web
-// font whose request is never answered fails the whole page, where a person's browser shows the fallback font. That wait is switched
-// off here and done by screenshot() below, capped. Playwright's server runs in this process and reads the variable at every
-// screenshot, so setting it on import is early enough however the browser was launched (page-deadline.browser.test.ts fails if an
-// update stops honouring it).
+// Playwright's page.screenshot waits for document.fonts.ready bounded only by its 30 s timeout, so one unanswered web font fails
+// the page. That wait is off here and done, capped, by screenshot() below. Playwright reads the variable at every screenshot, so
+// setting it on import is early enough (page-deadline.browser.test.ts fails if an update stops honouring it).
 process.env.PW_TEST_SCREENSHOT_NO_FONTS_READY ??= "1"
 
 // In-page scripts live in plain .js files so the TS toolchain can't inject helpers into them.
@@ -41,8 +39,8 @@ const LIVE_BUSY_FRAMES = 4 // frames in the probe window that count as repaintin
 const LIVE_FRAME_MS = 33 // ~30 fps; the screencast is asked for every second frame of up to ~60
 const LIVE_SETTLE_MS = Math.max(0, Number(process.env.SNIP_LIVE_SETTLE_MS ?? 400)) // longest wait for one-shot animations (scroll reveals) to finish before probing
 const LIVE_MIN_CHANGED = 0.002 // share of a section's pixels that must change between probe frames (a caret is far less)
-// A moving section up to this many viewports tall is recorded whole, in a viewport grown to fit it.
-// ponytail: fixed cap; taller sections keep a viewport-high clip over a still remainder. Raise it if clips stay in budget.
+// A moving section up to this many viewports tall is recorded whole, in a viewport grown to fit it; taller ones get a
+// viewport-high clip over a still remainder.
 const LIVE_TALL = Math.max(1, Number(process.env.SNIP_LIVE_TALL ?? 1.5))
 const LIVE_QUIET_MS = 1000 // no frame for this long before the window ends: the motion stopped, so it doesn't loop
 const LIVE_QUANTIZER = Math.min(63, Math.max(0, Number(process.env.SNIP_LIVE_QUANTIZER ?? 40)))
@@ -62,7 +60,7 @@ const MOBILE = { width: 390, height: 844 }
 const MOBILE_DPR = 1.5
 const MAX_SHOT_PX = 16000 // Chromium texture limit for full-page screenshots
 // Gallery thumbnails render 230-600 css px wide (950 device px at 2x on the large grid); the mobile one is a ~210 css px tall inset.
-// A section crop is cut 1440 px wide: the home gallery's copy is 640 wide, or 160 tall where that is a strip, and none for a crop that does not shrink.
+// The home gallery's copy of a 1440 px section crop is 640 wide, or 160 tall for a strip.
 const THUMB = { desktop: { width: 960 }, mobile: { width: 320 }, section: { width: 640, height: 160 } }
 const thumbnail = (jpeg: Buffer, size: { width: number; height?: number }) => sharp(jpeg).resize({ ...size, fit: "outside", withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer()
 const viewportThumb = async (page: PwPage, size: { width: number }) => thumbnail(await screenshot(page, { type: "jpeg", quality: 75 }), size)
@@ -221,19 +219,19 @@ async function sitemapUrls(context: BrowserContext, root: URL): Promise<string[]
 
 type CaptureNetwork = Awaited<ReturnType<typeof createCaptureNetwork>> | null
 
-/** Pages whose web fonts did not settle within FONTS_WAIT_MS: asking again would only cost the cap again, so they are not asked. */
+/** Pages whose web fonts did not settle within FONTS_WAIT_MS: asking again would only cost the cap again. */
 const fontsHung = new WeakMap<PwPage, true>()
 
-/** Waits for the page's web fonts, but never longer than FONTS_WAIT_MS. Whether they are ready (false for a page they hung on, which is not asked twice). */
+/** Waits for the page's web fonts for at most FONTS_WAIT_MS, and says whether they are ready. */
 async function fontsReady(page: PwPage) {
   if (fontsHung.has(page)) return false
   let state: "ready" | "failed" | undefined
   await within(FONTS_WAIT_MS, page.evaluate(() => document.fonts?.ready).then(() => { state = "ready" }, () => { state = "failed" }))
-  if (state === undefined) fontsHung.set(page, true) // a call that failed (the page closed or navigated) is not a font that hung: the shot after it reports that itself
+  if (state === undefined) fontsHung.set(page, true) // a failed call (the page closed or navigated) is not a hung font
   return state === "ready"
 }
 
-/** The one way the capture takes a screenshot of a page: page.screenshot after the capped wait for fonts (Playwright's own wait is off, see the top of this file). */
+/** Every capture screenshot goes through here, for the capped font wait (Playwright's own is off, see the top of this file). */
 async function screenshot(page: PwPage, options?: Parameters<PwPage["screenshot"]>[0]) {
   await fontsReady(page)
   return page.screenshot(options)
@@ -318,9 +316,8 @@ export async function screencast(cdp: CDPSession, width: number, height: number,
         waiting = { y, done: (d) => { clearTimeout(timer); waiting = null; resolve(d) } }
       })
       misses = data == null ? misses + 1 : 0
-      // Left running, the screencast also captures every frame an animation paints between steps. Once those
-      // outnumber the kept frames 3 to 1, stop it after each step: every restart costs one extra capture, which
-      // is cheaper than a running animation but dearer than a still page.
+      // Left running, the screencast also captures every frame an animation paints between steps. Once those outnumber
+      // kept frames 3 to 1, stop it after each step: a restart costs one extra capture, cheaper than a running animation.
       if (++kept >= 5 && received > kept * 3) perStep = true
       if (perStep || misses >= 3) await run(false)
       return data == null ? null : Buffer.from(data, "base64")
@@ -343,11 +340,8 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
   const step = record ? Math.max(SCROLL_STEP, Math.ceil(travel / (MAX_SCROLL_FRAMES - 1))) : 400
   const delay = Math.round(1000 / SCROLL_FPS)
   const frameCount = (h: number) => Math.min(MAX_SCROLL_FRAMES, Math.ceil(Math.max(0, Math.min(h, 40_000) - vh) / step) + 1)
-  // Frames come from the screencast, which scales each composited frame to recording size on the GPU: on a real
-  // site about half the browser and GPU work of a full-size screenshot. A smaller captureScreenshot would
-  // re-raster the whole page every frame, so it is only the fallback when no frame arrives in time. Each frame
-  // is encoded (video.ts) in the helper page's process while the next scroll paints, then dropped. Sampled frames keep
-  // a full-size JPEG still.
+  // Frames come from the screencast, scaled on the GPU. A smaller captureScreenshot re-rasters the whole page every frame,
+  // so it is only the fallback when no frame arrives in time. Sampled frames keep a full-size JPEG still.
   const cdp = record ? await page.context().newCDPSession(page) : null
   const shot = async (params: object) => {
     const { data } = await cdp!.send("Page.captureScreenshot", params as { format: "png" })
@@ -355,9 +349,8 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
   }
   const writer = record ? await recordingWriter(page.context().browser()!, { format: recordingFormat }) : null
   tick()
-  // Video takes JPEG frames: fewer bytes to pass along and cheaper for Chromium to encode than PNG. At quality 97
-  // the video is ~10% bigger than from PNG (90 made it 50% bigger: VP9 spends bits on JPEG noise). A GIF's palette
-  // is built best from PNG.
+  // Video takes JPEG frames, cheaper than PNG to pass and encode; below quality 97 VP9 spends bits on JPEG noise.
+  // A GIF's palette is built best from PNG.
   const format = writer?.format === "webm" ? "jpeg" : "png"
   const cast = cdp ? await screencast(cdp, Math.round(vw / SCROLL_SCALE), Math.round(vh / SCROLL_SCALE), 250, format) : null
   let fallbacks = 0
@@ -597,26 +590,14 @@ const likelyInView = (page: PwPage, cuts: Omit<PageSection, "key">[]) =>
   }, cuts.map(({ y, height }) => ({ y, height }))).catch(() => cuts.map(() => true))
 
 /**
- * Record the parts of the page that move on their own (canvas gradients, marquees, carousels) as short
- * real-time clips.
- *
- * Each section is probed first: once one-shot animations (scroll reveals) have finished, the screencast is
- * watched briefly. A still page sends a frame or two; otherwise the section's own pixels are compared across
- * the window, so motion elsewhere on screen or a blinking caret doesn't count. If frames kept coming (the
- * section is repainting) but it hasn't changed, the watch is extended once: a loop can hold still for a
- * second, or start after a beat. Touching sections that both move, such as a transparent header over a hero
- * gradient, are recorded as one clip when they fit in the viewport: clips made at different moments would show
- * the same animation out of step at their shared edge. A clip whose motion stops before the window ends is
- * dropped, since it wouldn't loop. Oversized clips are re-encoded smaller from the frames already held, then
- * dropped if still over the per-clip or per-page byte budget.
- *
- * Fixed and sticky bars (a header, a floating widget) are hidden below the top of the page, since the full-page
- * screenshot shows each once, in the first viewport. Where a frame with them hidden is patched over the place a
- * bar has there, the bar comes back from the screenshot. Frames come from the screencast at viewport size and are
- * cropped by the encoder. `seen` holds clips
- * uploaded for earlier pages of this capture, by liveSignature: a single-section clip found there is reused
- * instead of probed and recorded. Returns one entry per section (sections in one band share the clip), null where
- * still or not recorded. Leaves the page scrolled to the top with its bars restored.
+ * Record the parts of the page that move on their own (canvas gradients, marquees, carousels) as short real-time clips.
+ * Each section is probed after one-shot animations finish, comparing its own pixels so motion elsewhere or a caret doesn't
+ * count; one that repaints without changing is watched once more, since a loop can hold still or start late. Touching
+ * moving sections that fit the viewport share one clip, so a shared animation stays in step at their edge. A clip whose
+ * motion stops early is dropped (it wouldn't loop); oversized clips are re-encoded smaller, then dropped if still over budget.
+ * Fixed and sticky bars are hidden below the top, since the full-page shot shows them once. `seen` holds earlier pages'
+ * clips by liveSignature, reused instead of recorded. Returns one entry per section (null where still or not recorded)
+ * and leaves the page scrolled to the top with its bars restored.
  */
 export async function recordLiveSections(
   page: PwPage,
@@ -635,15 +616,11 @@ export async function recordLiveSections(
   const { width: vw, height: vh } = page.viewportSize()!
   const cdp = await page.context().newCDPSession(page)
   /**
-   * Hide the page's bars while it is scrolled away from the top: the full-page shot shows a fixed element (a header,
-   * a floating widget) once, in the first viewport, so a clip or in-view frame scrolled further down must not show
-   * it over another section. A bar is a fixed element, or a sticky one that is currently stuck (a sticky one still in
-   * its place in the flow is part of the page), that is less than half the viewport tall and sits in the top or
-   * bottom quarter of it. A fixed wrapper with no height of its own stands for what it holds, which is tested instead.
-   * Fixed backgrounds and pinned content inside a section (a sticky image column) are larger or not stuck, so they stay.
-   * A bar is clipped away at once (no transition), not made invisible: its children can set visibility again.
-   * Call it once the page has settled at its scroll position: what is stuck, and what has faded in, depends on it.
-   * Returns where the bars it hid are in the viewport.
+   * Hide the page's bars while it is scrolled away from the top, since the full-page shot shows them once, in the first
+   * viewport. A bar is a fixed or currently stuck sticky element under half the viewport tall, in its top or bottom
+   * quarter; a fixed wrapper with no height stands for its children. Bars are clipped, not made invisible, because their
+   * children can set visibility again. Call it once the page has settled at its scroll position. Returns where the hidden
+   * bars are in the viewport.
    */
   const bars = (hide: "none" | "all") => page.evaluate((hide) => {
     const hidden: { x: number; y: number; width: number; height: number }[] = []
@@ -767,11 +744,9 @@ export async function recordLiveSections(
     })
   }
   /**
-   * Make the viewport `height` tall (the page's own events for it are held, as in fullPageShot). Pages size things by
-   * the viewport, so a taller one can move or resize sections while the total height stays put. It is only kept if
-   * the page is as it was: the same total height, and nothing touching the rows `keep` (the whole page unless the
-   * caller says which rows its coordinates and patches rely on) moved or resized. Otherwise, or if that can't be
-   * measured, the viewport is put back and this returns false.
+   * Make the viewport `height` tall, with the page's resize events held. Pages size things by the viewport, so it is only
+   * kept if the total height stays and nothing touching rows `keep` (default: the whole page) moved or resized; otherwise,
+   * or if that can't be measured, the viewport is put back and this returns false.
    */
   const viewport = async (height: number, keep = { y: 0, height: Infinity }) => {
     const grow = height !== vh
@@ -928,7 +903,6 @@ export async function recordLiveSections(
         // The clip loops, so it can start anywhere: start it on its fullest frame, which becomes the screenshot.
         // A frame's JPEG size stands for how much is on screen; one the page rested on (no new frame for a while)
         // counts for more than one passed through. Even indexes only, so the half-rate encode keeps it first.
-        // ponytail: size-and-rest heuristic, can land mid-transition; compare frames to neighbours if it picks badly.
         const score = (n: number) => frames[n]!.data.length * Math.min(500, Math.max(100, (frames[n + 1]?.t ?? frames[0]!.t + durationMs) - frames[n]!.t))
         let start = 0
         for (let n = 2; n < frames.length; n += 2) if (score(n) > score(start)) start = n
@@ -1329,10 +1303,8 @@ export function signedInState(env = process.env): string {
 }
 
 /**
- * How often a running capture asks whether it was cancelled: one Worker request and one indexed D1 row read each time. The user
- * sees a Cancel at once either way (the Worker settles it and refuses later writes); this is how soon the agent lets go of the
- * browser and can start the next capture. Measured against a local Worker: released within 2 s, 0.9 s on average, at half the
- * requests of a 1 s check.
+ * How often a running capture asks whether it was cancelled (one Worker request and D1 read each). The user sees a Cancel at
+ * once either way; this is how soon the agent lets go of the browser for the next capture.
  */
 export const LEASE_CHECK_MS = 2000
 

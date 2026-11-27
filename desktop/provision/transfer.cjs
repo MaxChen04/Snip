@@ -153,14 +153,9 @@ else fetch('/store',{method:'POST',headers:{'content-type':'application/json'},b
 </script></body></html>`;
 
 /**
- * The loopback the owner link redirects to. Binds 127.0.0.1 only, accepts one
- * token from its own page, closes after it is read or after the timeout.
- *
- * The link has to carry the port, so the loopback exists before the link does:
- * it makes the link's nonce (`loopback.nonce`, passed to mintOwnerLink). The
- * Worker puts that nonce in the redirect fragment, which only the browser
- * reads, and /store takes a token only together with it. Another local process
- * can reach the port but cannot know the nonce.
+ * The loopback the owner link redirects to: binds 127.0.0.1 only, accepts one token, closes after it is
+ * read or after the timeout. It exists before the link and makes its nonce; the Worker puts that nonce in
+ * the redirect fragment and /store requires it, so another local process can reach the port but not post.
  */
 function startLoopback({ host = '127.0.0.1', port = 0, timeoutMs = 10 * 60_000, serverFactory = http.createServer } = {}) {
   const nonce = crypto.randomBytes(16).toString('hex');

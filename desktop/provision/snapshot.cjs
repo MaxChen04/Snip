@@ -8,9 +8,7 @@
 // `export` is setup's portable dump + manifest. It is delete-only: it cannot
 // reconstruct the bucket, so the UI must never offer to restore from it.
 //
-// Every operation here refuses rather than guessing. A restore that returns
-// "already using it" when the live library is a different directory is the bug
-// this module exists to make impossible.
+// Every operation here refuses rather than guessing.
 
 const fs = require('node:fs');
 const path = require('node:path');

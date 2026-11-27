@@ -1,13 +1,8 @@
-// A page's computed styles, split so a small MCP request reads a small part.
+// A page's computed styles, split into independent gzip members (index, rules, element chunks) that an R2 range read
+// can fetch one at a time; their byte ranges live in pages.styles_summary_json.
 //
-// The capture agent writes the full styles file as before, plus one "parts" file next to it: a run of independent
-// gzip members (index, rules, then elements in chunks of STYLE_CHUNK_ELEMENTS), each readable on its own with an R2
-// range read. The summary, with the byte range of every member, goes into the page row (pages.styles_summary_json),
-// so get_page_styles "summary" reads no file at all and a selector or text search reads the index and only the
-// chunks holding the matches.
-//
-// This file has no imports so the capture agent can carry an identical copy (capture/src/style-parts.ts): released
-// apps ship capture/src without web/shared. web/tests/style-parts.test.ts keeps the two equal.
+// No imports: capture/src/style-parts.ts is an identical copy (released apps ship capture/src without web/shared), and
+// web/tests/style-parts.test.ts keeps the two equal.
 
 export const STYLE_PARTS_VERSION = 1
 /** Elements per chunk. A get_page_styles call returns at most 200, so it touches at most two chunks. */

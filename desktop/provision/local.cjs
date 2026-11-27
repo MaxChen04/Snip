@@ -2,9 +2,7 @@
 // Local library facts that are not storage: the origin it serves, its wrangler
 // config, and the HTTP API of a running local Worker.
 //
-// Storage is deliberately absent here. The engine never parses Miniflare's
-// on-disk layout (a wrong guess reads as an empty library and makes an empty
-// copy look verified); all object access goes through library.cjs.
+// Storage is deliberately absent: all object access goes through library.cjs.
 
 const fs = require('node:fs');
 const net = require('node:net');

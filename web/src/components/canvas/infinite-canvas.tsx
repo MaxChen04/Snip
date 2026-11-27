@@ -43,18 +43,8 @@ const OWN_KEYS = `${NO_PAN}, [role="radiogroup"], [role="tablist"], [role="menu"
 const within = (target: EventTarget | null, selector: string) => target instanceof Element && !!target.closest(selector)
 
 /**
- * A pan and zoom viewport. Children render in world space; the world layer moves with a CSS transform written
- * straight to the DOM, so panning never re-renders. `children` receives the visible world rect (with a margin,
- * snapped to a grid; see cullRect) and re-renders only when that rect changes, which is when to cull.
- *
- * Drag anywhere to pan (mouse, touch, pen; a 3–6 px threshold keeps clicks working and the click ending a pan is
- * swallowed). Wheel pans, ctrl/⌘+wheel and pinch zoom around the pointer. With focus: arrows pan, +/- zoom,
- * 0 recenters. Keyboard focus moving to a child that is out of view pans to it.
- *
- * Drags, wheel pans and pinches follow the input 1:1, with a rubber band past the content's edge or the zoom range. On
- * release a pan glides on, and anything left past the limits springs back. Zoom controls, recenter and a mouse wheel's
- * notch move on the same spring (see lib/spring); the keyboard's pans and zooms are instant. Reduced motion: no glide,
- * no rubber band, no spring.
+ * A pan and zoom viewport. The world layer moves with a CSS transform written straight to the DOM, so panning never
+ * re-renders; `children` re-renders only when the culled world rect (see cullRect) changes.
  */
 export function InfiniteCanvas({
   children,
@@ -82,18 +72,9 @@ export function InfiniteCanvas({
    */
   content?: readonly WorldRect[]
   /**
-   * The children are many light tiles that mount and unmount as the view moves (the home gallery), not a few hundred
-   * heavy items that stay mounted (a board). The canvas then differs in three ways, all measured with 200 to 1,000
-   * tiles:
-   * - The world is not pinned to a compositor layer with will-change: transform and re-rasterized after each zoom.
-   *   Pinned, the layer keeps the raster scale it had before the zoom, so tiles that mount while panning at 25% are
-   *   rasterized for 100% (4.5 s of raster time for drags that take 0.56 s without), and the first step of a zoom-in
-   *   stalls for 0.8 s instead of 0.2. For a board the pin is what keeps zooming in smooth (no frame over 17 ms, against
-   *   330 ms without).
-   * - Below FAR_ZOOM the margin and the grid of the mounted rect are about half as wide (see cullRect). A board would
-   *   only mount its items again sooner, which costs more than it saves.
-   * - Below FAR_ZOOM the world carries a `data-far` attribute, so tiles can drop detail with CSS (`in-data-far:`)
-   *   without re-rendering.
+   * Many light tiles that mount and unmount as the view moves (the home gallery), rather than heavy items that stay
+   * mounted (a board). The world is then not pinned with will-change (tiles mounted at low zoom would raster at the old
+   * scale), the cull margin is tighter below FAR_ZOOM, and the world carries `data-far` below FAR_ZOOM for CSS.
    */
   tiled?: boolean
   /** The farthest zoom out (MIN_ZOOM unless the home gallery fits a larger library). */
@@ -702,9 +683,8 @@ export function InfiniteCanvas({
     e.preventDefault()
   }
 
-  // Tabbing to a child that is out of view, or under the floating chrome at the top and bottom, brings it to the centre.
-  // Only along the axis on which it is out, and never for a child that is in view: the capture card is nearly as wide as
-  // a phone, so centring its field (or a button beside it) used to shift the whole card off the screen.
+  // Tabbing to a child that is out of view (or under the floating chrome) centres it, only along the axis it is out on:
+  // the capture card is nearly phone-wide, so centring it on both axes would push it off screen.
   const onFocus = (e: React.FocusEvent) => {
     const el = e.target as HTMLElement
     if (el === viewport.current || !inside(e) || !el.matches(":focus-visible")) return

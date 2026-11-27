@@ -41,10 +41,8 @@ export function imageSize(buf: Buffer) {
 }
 
 /**
- * Builds a looping GIF from PNG frames as they arrive. libvips downscales, quantizes (libimagequant) and
- * compresses each frame natively on a worker thread, about twice as fast as doing it in JavaScript and with a
- * better palette. Its one-frame GIFs are spliced into the animation, so nothing but the output is kept.
- * Await each add() before the next: frames go in the order they finish.
+ * Builds a looping GIF from PNG frames as they arrive: libvips encodes each frame natively and its one-frame GIFs
+ * are spliced into the animation. Await each add() before the next: frames go in the order they finish.
  */
 export function gifWriter(opts: { scale?: number } = {}) {
   const scale = Math.max(1, opts.scale ?? 1)

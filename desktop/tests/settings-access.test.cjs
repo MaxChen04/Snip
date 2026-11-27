@@ -29,8 +29,7 @@ test("the Settings screens spell passkeys as the browser sign-in path", () => {
 
 test("the owner is shown only when the Worker reports it", () => {
   const app = read("settings-app.tsx")
-  // Reading the owner is what the cloud-status check is for now; a missing or
-  // unreachable status must not produce "Signed in as undefined".
+  // A missing or unreachable owner status must not produce "Signed in as undefined".
   assert.match(app, /Signed in as \$\{cloud\.snapshot\.cloudStatus\.ownerId\}/)
   assert.match(app, /This Mac signed in through an owner link/)
 })

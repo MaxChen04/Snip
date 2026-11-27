@@ -1,7 +1,5 @@
-// Bug 5: "Create a new link" shows the previous link as ready.
-// Real main never clears its stored ownerLink when a new owner-link run starts, so the
-// first state() poll after the click still returns link A. The sheet then says "Link ready"
-// with A while the second mint is still running, and a failed second mint changes nothing.
+// "Create a new link" must not show the previous link as ready: real main keeps its stored ownerLink while a new
+// owner-link run mints, so the first state() poll after the click still returns link A.
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
 import type { Browser, Page } from "playwright"

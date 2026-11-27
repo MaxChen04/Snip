@@ -714,9 +714,7 @@ Signed file URLs expire after 24 hours.`,
   )
 
   /** Splits an older page's styles file once, so its later get_page_styles calls read only the parts they need. */
-  // The write follows the capture upload protocol (worker/app.ts PUT /agent/files): the intent is recorded only while the
-  // page exists, deleting the reference keeps its cleanup tombstone until the intent is gone, and a write that lands
-  // after the page was deleted removes itself. So deleting a capture can't leave this file behind.
+  // Follows the capture upload protocol (worker/app.ts PUT /agent/files), so deleting a capture can't leave this file behind.
   async function saveStyleParts(pageId: string, stylesKey: string, partsKey: string, styles: CapturedStyles) {
     const { bytes, summary } = await packStyles(styles, partsKey)
     const upload = await db.beginStylePartsUpload(env.DB, pageId, stylesKey, partsKey)

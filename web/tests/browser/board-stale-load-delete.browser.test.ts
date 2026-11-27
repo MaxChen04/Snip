@@ -1,6 +1,4 @@
-// Bug 5: a stale board load overwrites a local delete.
-// board-canvas.tsx load() only guards against other loads (`latest`). A poll GET that was sent before a delete and
-// answers after it still contains the deleted item, and load() applies it. Correct behaviour: X does not reappear.
+// A poll GET sent before a local delete and answered after it still holds the deleted item, which must not reappear.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { boardOf, collection, gate, noteItem, reference, sleep, startApp, until, websiteItem, type App } from "./harness.ts"

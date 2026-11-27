@@ -1,6 +1,4 @@
-// Bug 6: a drag made while a board load is in flight snaps back.
-// board-canvas.tsx load() applies whatever the server sent, even though a local move (commit) happened after the GET
-// was sent. Correct behaviour: the dragged item stays at the dragged position on screen.
+// A drag made while a board load is in flight must not snap back when the older GET answers.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { boardOf, gate, noteItem, sleep, startApp, until, type App } from "./harness.ts"

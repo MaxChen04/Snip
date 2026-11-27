@@ -533,9 +533,7 @@ function CloudPanels({
         ) : null}
       </Panel>
 
-      {/* v1 signs in with passkeys only, so this window never advertises a second
-          identity provider. An install that already has one keeps working; it is
-          simply not something Settings sets up. */}
+      {/* v1 signs in with passkeys only, so this window never advertises a second identity provider. */}
       <Panel
         title="Access"
         description={

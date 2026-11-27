@@ -1,11 +1,6 @@
-// Shared harness for the Settings window browser tests.
-//
-// Bridge injection: web/src/settings/settings-main.tsx installs its dev fixture only when
-// `window.snipCloud` is unset (`import.meta.env.DEV && !window.snipCloud`). So the tests
-// define `window.snipCloud` with page.addInitScript before the app loads, and the
-// fixture is never used. No product file is touched. The injected bridge is
-// fake-main.js, a small model of desktop/main.cjs; tests drive the "engine" through
-// window.__sim (see `sim()` below).
+// Shared harness for the Settings window browser tests. settings-main.tsx installs its dev fixture only when
+// `window.snipCloud` is unset, so the tests define it first with fake-main.js, a small model of desktop/main.cjs,
+// and drive the "engine" through window.__sim (see `sim()` below).
 import { spawn, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
 import net from "node:net"

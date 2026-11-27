@@ -18,13 +18,9 @@ import {
 export const connector = (port: number, token: string, nonce: string) =>
   `http://127.0.0.1:${port}/done#token=${encodeURIComponent(token)}&nonce=${encodeURIComponent(nonce)}`
 
-// The owner link is the app's own way in: the engine mints it after a deploy, the browser opens
-// it, and it does two jobs — it signs this browser in (for passkey registration and reading) and
-// hands a session back to the desktop app over a loopback so the app never needs WebAuthn.
-//
-// GET validates and renders a form; it burns nothing and sets no cookie, because a GET that
-// grants a 30-day session is exactly the shape that leaks through history, referrers and link
-// scanners. POST is the one that burns the D1 nonce.
+// The owner link signs this browser in and hands a session back to the desktop app over a loopback.
+// GET only renders a form and sets no cookie, since a session-granting GET leaks through history, referrers and link
+// scanners; POST burns the D1 nonce.
 
 const AUTO_SUBMIT = "document.getElementById('snip-owner').submit()"
 
@@ -141,9 +137,7 @@ export async function ownerLinkSubmit(c: Context<AppEnv>) {
   const token = await sessionToken(c.env, session)
   setSessionTokenCookie(c, token)
 
-  // The desktop app listens on a loopback port. The session travels in the fragment so it never
-  // reaches a server log; the browser page is what Electron cannot see into, which is why the app
-  // gets the value itself rather than reading Safari's cookie jar.
+  // The session travels to the desktop app's loopback port in the fragment, so it never reaches a server log.
   // A browser link has no listener to hand off to; the passkeys page offers this browser a passkey.
   const location = link.port > 0 ? connector(link.port, token, link.nonce) : "/passkeys?new=1"
   // c.newResponse keeps the Set-Cookie set above; a bare Response would drop it.

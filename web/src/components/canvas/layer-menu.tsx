@@ -1,15 +1,7 @@
 /**
- * LayerMenu: the board's dark right-click menu for the items it acts on, with a live preview card for each action.
- * Basics / Pro tabs on a sliding pill, rows below (icon, name, shortcut). Hover or ↑ ↓ moves a soft highlight; the
- * preview card rides beside the highlighted row and plays a small blue loop of that action on a dotted grid.
- *  · Resize, Rotate, Opacity, Round corners, Blur open a ruler under the row: drag it (or wheel), tap a preset,
- *    ← → nudge (Shift = 10), Enter keeps, Esc puts it back. The board applies the value live (onAdjust).
- *  · Everything else is one onAction call; the board applies it, closes the menu and says so in the toast.
- *  · Whatever is in effect gets a blue ✓ (or its value, like 25°). ← → switch tabs when no ruler is open.
- * Driven by props: the board owns the items, the history and the toast text. Under 640px the preview card is left
- * out. The CSS is scoped under .lmn (kit-shield first, so Tailwind's preflight doesn't leak in); the colours are
- * fixed, dark in light and dark mode alike. LayerFrame and LayerLock are the canvas side: the blue selection frame
- * with its handles, and the lock badge (their CSS ships with the menu, which the board always mounts).
+ * The board's right-click layer menu, driven by props: the board owns the items, the history and the toast text.
+ * The CSS is scoped under .lmn (kit-shield first, so Tailwind's preflight doesn't leak in) and also styles
+ * LayerFrame and LayerLock, which rely on the board always mounting the menu.
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type PointerEvent as RPointerEvent } from "react"
 import { createPortal } from "react-dom"

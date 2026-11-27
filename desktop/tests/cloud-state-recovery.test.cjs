@@ -1,15 +1,5 @@
-// Recovery regression for desktop/cloud-state.cjs. Asserts the CORRECT behaviour, so it
-// fails today and passes once the bug is fixed.
-//
-// readCloudState() must keep returning null for an unreadable file (cloud-state.test.cjs
-// pins that), and cloudMode(null) is "local". So callers need a different door: this test
-// is written against a new export, `cloudModeFor(dataRoot)`, which reads the file itself
-// and answers:
-//   "local"       there is no cloud.json (a library that never enabled cloud)
-//   "unreadable"  cloud.json exists but cannot be trusted (corrupt JSON, oversized, not an
-//                 object, not a regular file); callers must not open the local Worker as
-//                 if the library were local
-//   otherwise     the recorded mode ("cloud", "enabling", ...)
+// Recovery regression for desktop/cloud-state.cjs. `cloudModeFor(dataRoot)` reads cloud.json itself and
+// answers "local" (no file), "unreadable" (present but untrusted, so never opened as local) or the recorded mode.
 const { test } = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
