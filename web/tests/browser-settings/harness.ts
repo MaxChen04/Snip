@@ -11,6 +11,8 @@ import { chromium, type Browser, type Page } from "playwright"
 const here = path.dirname(fileURLToPath(import.meta.url))
 const webRoot = path.resolve(here, "../..")
 const fakeMain = fs.readFileSync(path.join(here, "fake-main.js"), "utf8")
+// The workspace's own Vite, started directly as the gallery's harness does: no npx resolving it first.
+const viteBin = path.resolve(webRoot, "../node_modules/.bin/vite")
 
 export interface Server {
   url: string
@@ -32,7 +34,7 @@ async function freePort(start: number): Promise<number> {
 
 export async function startVite(): Promise<Server> {
   const port = await freePort(5400 + Math.floor(Math.random() * 3000))
-  const child: ChildProcess = spawn("npx", ["vite", "--config", "vite.settings.config.ts", "--port", String(port), "--strictPort", "--host", "127.0.0.1"], {
+  const child: ChildProcess = spawn(viteBin, ["--config", "vite.settings.config.ts", "--port", String(port), "--strictPort", "--host", "127.0.0.1", "--logLevel", "info"], {
     cwd: webRoot,
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
