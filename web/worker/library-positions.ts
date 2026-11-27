@@ -104,10 +104,12 @@ libraryPositions.post("/seed", limitBody, async (c) => {
 })
 
 /**
- * The one-time repack (0022 discs, 0023 tall tiles): backs up every row first, then writes the new positions. Placed rows,
- * and off-grid rows while the disc repack is due, keep their place whatever the request says, and they and `keep` end
- * up marked placed. Rows the request leaves out are dropped by the disc repack (placed when they load) but left by the
- * tall one, since a save it can't see may have been moved by hand. Repeating it changes nothing.
+ * The one-time repack (0022 discs, 0023 tall tiles): backs up every row first, then writes the new positions. Rows the
+ * user placed (marked placed, or off the column grid while the disc repack is due) keep their place unless listed in
+ * `keep`, whose request position only ever nudges a tile down off a page that grew into it; all of them end up marked
+ * placed. Of the rows the request leaves out, the hand-placed ones stay; the disc repack drops the rest (they are placed
+ * when they load) and the tall one leaves them, since a save it can't see may have been moved by hand. Repeating it
+ * changes nothing.
  */
 libraryPositions.post("/repack", limitBody, async (c) => {
   const parsed = repackBody.safeParse(await c.req.json().catch(() => null))
