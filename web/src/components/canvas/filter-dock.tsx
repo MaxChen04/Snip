@@ -92,7 +92,7 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   const focused = useRef(false)
   // A step that swaps the focused filter for the menu (or back) hands focus to the dock's tab stop.
   useLayoutEffect(() => {
-    if (focused.current && !root.current?.contains(document.activeElement)) root.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
+    if (focused.current && (!document.activeElement || document.activeElement === document.body)) root.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
   }, [fit])
   return (
     <div
@@ -101,7 +101,7 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
       role="toolbar"
       aria-label="Filter saves"
       onKeyDown={rove}
-      onFocus={() => (focused.current = true)}
+      onFocus={(e) => (focused.current = e.currentTarget.contains(e.target))}
       onBlur={(e) => (focused.current = !!e.relatedTarget && e.currentTarget.contains(e.relatedTarget as Node))}
       className={island}
     >

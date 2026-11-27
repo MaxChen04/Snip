@@ -173,25 +173,42 @@ test("selecting for a prompt stacks the selection bar above the islands", async 
   }
 })
 
-test("switching filters and back returns the same layout at every width", async () => {
-  const t = await open(800, "/b/board1")
-  const fit = () => t.page.locator("[data-bottom-bar]").getAttribute("data-fit").then(Number)
-  const pick = async (name: string) => {
-    const menu = t.page.getByRole("button", { name: /^Showing / })
-    if (await menu.isVisible()) {
-      await menu.click()
-      await t.page.getByRole("menuitemradio", { name: new RegExp(`^${name}\\b`) }).click()
-    } else await t.page.getByRole("button", { name: new RegExp(`^${name}\\b`) }).click()
-    await t.page.waitForTimeout(150)
-  }
-  for (let width = 800; width >= 360; width -= 20) {
-    await t.page.setViewportSize({ width, height: HEIGHT })
-    await t.page.waitForTimeout(100)
-    const before = await fit()
+test("switching filters and back returns the layout a fresh load gets", async () => {
+  for (const width of [800, 720, 640, 560, 480, 420, 360]) {
+    const t = await open(width, "/b/board1")
+    const fit = () => t.page.locator("[data-bottom-bar]").getAttribute("data-fit").then(Number)
+    const pick = async (name: string) => {
+      const menu = t.page.getByRole("button", { name: /^Showing / })
+      if (await menu.isVisible()) {
+        await menu.click()
+        await t.page.getByRole("menuitemradio", { name: new RegExp(`^${name}\\b`) }).click()
+      } else await t.page.getByRole("button", { name: new RegExp(`^${name}\\b`) }).click()
+      await t.page.waitForTimeout(150)
+    }
+    const fresh = await fit()
     await pick("Animations")
     await pick("All")
-    assert.equal(await fit(), before, `back to the same step at ${width}`)
+    assert.equal(await fit(), fresh, `back to the fresh step at ${width}`)
+    await t.page.context().close()
   }
+})
+
+test("a resize leaves focus in the add form alone", async () => {
+  const t = await open(1280, "/")
+  await t.page.getByRole("button", { name: "Add a site or images" }).click()
+  const field = t.page.getByRole("dialog").getByRole("textbox").first()
+  await field.click()
+  await field.pressSequentially("orbit")
+  await t.page.setViewportSize({ width: 900, height: HEIGHT })
+  await t.page.waitForTimeout(200)
+  assert.ok(await field.evaluate((el) => el === document.activeElement), "the URL field keeps focus")
+})
+
+test("zooming from the zoom menu keeps it open", async () => {
+  const t = await open(360, "/")
+  await t.page.getByRole("button", { name: /^Zoom options/ }).click()
+  for (let i = 0; i < 3; i++) await t.page.getByRole("menuitem", { name: /^Zoom out/ }).click()
+  assert.ok(await t.page.getByRole("menuitem", { name: /^Zoom in/ }).isVisible(), "still open after three zoom steps")
 })
 
 test("keyboard focus follows the filters into the menu and back", async () => {

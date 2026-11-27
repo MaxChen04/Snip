@@ -33,7 +33,7 @@ export function ZoomControls({
       <DropdownMenu>
         <DropdownMenuTrigger
           aria-label={`Zoom options, ${pct}%`}
-          className="press flex h-10 shrink-0 items-center gap-1 rounded-full pr-2.5 pl-3 text-xs text-foreground tabular-nums hover:bg-ink-3 data-popup-open:bg-ink-3 pointer-coarse:h-11 pointer-coarse:text-[15px] [&_svg]:size-3.5 [&_svg]:text-ink-10"
+          className="press flex h-10 w-[76px] shrink-0 items-center justify-center gap-1 rounded-full text-xs text-foreground tabular-nums hover:bg-ink-3 data-popup-open:bg-ink-3 pointer-coarse:h-11 pointer-coarse:w-[84px] pointer-coarse:text-[15px] [&_svg]:size-3.5 [&_svg]:text-ink-10"
         >
           {pct}%
           <ChevronDownIcon />
