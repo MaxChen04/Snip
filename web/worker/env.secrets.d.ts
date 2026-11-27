@@ -1,12 +1,5 @@
-// Runtime secrets and local-only vars, declared here so `npm run cf-typegen` cannot drop them.
-//
-// `worker-configuration.d.ts` is generated from wrangler.jsonc plus whatever happens to be in
-// .dev.vars, so on a fresh clone it omits every secret and the build fails with names that look
-// undefined. This file is committed and merges with the generated `Env` interface; duplicate
-// members must keep the exact same type.
-//
-// `wrangler types` only knows names it sees, so .dev.vars.example lists them all — but the type
-// contract lives here, not there.
+// Runtime secrets and local-only vars, declared here so `npm run cf-typegen` cannot drop them (it only sees what is
+// in .dev.vars). Merges with the generated `Env` interface; duplicate members must keep the exact same type.
 
 interface Env {
   /** HMAC key for the owner link. Separate from SESSION_SECRET so rotating one keeps the other. */

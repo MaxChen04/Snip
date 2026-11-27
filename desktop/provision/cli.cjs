@@ -25,9 +25,8 @@ const { createContext } = require('./context.cjs');
 
 const COMMANDS = new Set(['setup', 'pull', 'deploy', 'migrate', 'status', 'detach', 'delete-resources', 'snapshot', 'abort', 'owner']);
 const VALUE_FLAGS = new Set(['root', 'data-root', 'login', 'domain', 'account', 'capture-env', 'confirm']);
-// `resume` is accepted and deliberately never read: every step re-verifies, so a
-// run always resumes where the last one stopped and the flag cannot change that.
-// The desktop app and the docs spell `setup --resume`, so it must stay accepted.
+// `resume` is accepted and never read: every step re-verifies, so a run always resumes. The desktop app
+// and the docs spell `setup --resume`, so it must stay accepted.
 const BOOLEAN_FLAGS = new Set(['json', 'yes', 'check', 'resume', 'no-open', 'managed', 'adopt-existing', 'no-handoff', 'help', 'version']);
 
 const EXIT = { OK: 0, FAILED: 1, NEEDS_INPUT: 2, LOCKED: 3, UNSUPPORTED: 4, CANCELLED: 1 };
@@ -145,12 +144,7 @@ function retryableFor(error) {
   return RETRYABLE.has(error.code);
 }
 
-/**
- * One failure shape for a bad invocation. `retryable` is explicit rather than
- * missing: an agent branches on that field, and "absent" would read as unknown
- * instead of "fix your arguments". Nothing was attempted, so nothing can be
- * retried as-is.
- */
+/** One failure shape for a bad invocation; `retryable: false` is explicit because agents branch on it. */
 function usageFailure(emit, message) {
   // The result event carries `data` rather than the prose, so the reason an
   // argument was rejected is `data.reason` in --json and the message in a shell.
@@ -184,8 +178,7 @@ async function main(argv, io = {}) {
     return { code: 0 };
   }
   if (!COMMANDS.has(command)) {
-    // Exit 4 is what `npm run setup:cloudflare -- nonsense` has always returned,
-    // and the help stays off stdout so `--json` remains pure NDJSON.
+    // Exit 4, with the help off stdout so `--json` remains pure NDJSON.
     const message = `Unknown command ${command}.`;
     (io.stderr || process.stderr).write(`${message}\n\n${helpText()}\n`);
     const emit = createEmitter({ json: Boolean(flags.json), stdout: io.stdout, stderr: io.stderr });
@@ -197,10 +190,8 @@ async function main(argv, io = {}) {
   if (command === 'owner') flags.ownerAction = sub;
 
   const json = Boolean(flags.json);
-  // With --json, stdout belongs to the event stream and nothing else. Wrangler's
-  // own progress lines ("[wrangler:info] …", ANSI banners) are written straight
-  // to process.stdout by libraries, so in JSON mode they are routed to stderr;
-  // the emitter keeps the real stream.
+  // With --json, stdout belongs to the event stream. Libraries write wrangler's progress lines straight
+  // to process.stdout, so in JSON mode they are routed to stderr; the emitter keeps the real stream.
   const target = io.stdout || process.stdout;
   const realStdoutWrite = target.write.bind(target);
   const stdout = { write: (chunk) => realStdoutWrite(chunk) };

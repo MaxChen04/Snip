@@ -41,30 +41,15 @@ The handoff is tied to the link it came from. The Worker's redirect carries the 
 
 ### Signing in later
 
-At the cloud address, **/sign-in** is the everyday door: **Sign in with a passkey**, under **Use the passkey saved on this device. Nothing to type, nothing to remember.**
-
-The page adapts to the device in front of it:
-
-| What it finds | What it says |
-| --- | --- |
-| A passkey on this device | The sentence above, the note that Snip only ever sees the public half of the passkey, and **Sign in with a passkey**. |
-| No passkey registered anywhere on the library | The button is replaced by **Reload once you've added one**, and the page explains: **This library has no passkey yet. Open Snip on the Mac that owns it and use the owner link under Settings → Cloud: it signs this browser in once, and you can add a passkey here.** |
-| A passkey elsewhere, but not here | **No passkey on this device? Open Snip on the Mac that owns this library and use the owner link under Settings → Cloud.** |
-| A legacy install that still has GitHub credentials | The footer becomes **No passkey on this device? Use GitHub if this library allows it, or add one from a signed-in device.** |
+At the cloud address, **/sign-in** signs in with a passkey saved on the device. A device without one is pointed to the owner link under **Settings → Cloud** on the Mac that owns the library. A legacy install that still has GitHub credentials also offers GitHub there.
 
 ### Signing another browser in
 
-That owner link is a row in Settings: **Settings → Cloud → Sign in another browser**, with the body **Creates a one-time link that signs a browser in once. Use it before that browser has a passkey of its own.**, and a **Create link…** button.
+**Settings → Cloud → Sign in another browser → Create link…** mints a one-time owner link to copy or open on another device.
 
 <img src="media/sign-in-another-browser.png" alt="Settings → Cloud → Sign in another browser: the sheet with a one-time link, Copy, Open in browser and Create a new link" width="620">
 
-The sheet is titled **Sign in another browser**, and says **Open this link in the browser you want to sign in, on this Mac or any other device.** Once a link exists it carries a **Link ready** badge, never "signed in", because this Mac cannot see the other browser. Under it is the exact sentence:
-
-> Works once and expires in 10 minutes. The browser that opens it is signed in and can add a passkey.
-
-Three buttons: **Copy** (which becomes **Copied**), **Open in browser**, and **Create a new link**. A failed mint shows the error and offers **Try again** instead. Nothing is claimed about the other device until it opens the link and registers a passkey.
-
-The browser that opens the link is signed in and lands on **Add a passkey for this device**: a device name and **Add passkey** (Touch ID, your device PIN or a security key), or **Not now**, which goes to the library. The offer appears only right after a link sign-in, and not in a browser that cannot make passkeys. A skipped browser stays signed in and can add one later at **/passkeys**.
+The link works once and expires in 10 minutes. The sheet shows **Link ready**, never "signed in", because this Mac cannot see the other browser. The browser that opens the link is signed in and offered **Add a passkey for this device**, or **Not now**; it can add one later at **/passkeys**.
 
 From a terminal, `owner link --no-handoff` mints the same link, which is the command that button runs.
 
@@ -74,11 +59,9 @@ From a terminal, `owner link --no-handoff` mints the same link, which is the com
 
 - **Add this device** names the device and asks for Touch ID, your device PIN or a security key. The passkey stays on the device; Snip keeps only the public half.
 - **Remove** retires one device, which is the recovery path for a lost laptop or phone. It also signs out every other browser and the app, and connected agents have to reconnect. If it was your only passkey, you sign in again with the owner link.
-- **Sign out everywhere, including connected agents** ends every browser session, the app's session and every agent connected over MCP. Browsers and the app sign in again, agents reconnect, and the Mac's owner link is the way back in. Passkeys stay registered.
+- **Sign out everywhere, including connected agents**: see [Sign out everywhere](#sign-out-everywhere).
 
 **Connecting a cloud MCP client.** The client sends the browser to `/authorize`, which redirects to `/sign-in?next=<the authorize URL>`. Sign in with a passkey and you land back on that same URL, query included, so the client's authorization request survives the detour and its approval screen appears. Approve there and the client is connected; the grant is bound to the owner identity, not to the method that signed in.
-
-**One owner in this release.** The person who enabled cloud is the only person who can sign in, on their own devices. There is no invitation, no allowlist and no second account to set up; sharing a library with a second person is planned for later.
 
 ### While it copies
 
@@ -116,11 +99,7 @@ A Cloudflare hiccup gets its own code. Setup retries a transient failure on `dep
 
 That result is `code: "CLOUDFLARE_TEMPORARY"` and `retryable: true`, and its `data` carries the reason, the attempt count and the last output. Only operations that are safe to repeat are retried: a `d1 create` never is, because repeating it could leave an orphan. A rate limit, a `5xx`, a dropped connection or one of Cloudflare's known transient API codes is retried; an authentication or permission failure is not, because waiting never grants access. Run the same command again in a minute.
 
-Cloudflare's `7403` is the one code that can mean two things: an edge hiccup that clears on its own, or a request made against the wrong account, which no retry fixes. Because it is reported only after the retries are spent, both readings are named:
-
-> Cloudflare refused the request. Try again; if it keeps happening, check that you're signed in to the Cloudflare account that owns this Snip.
-
-That result also carries `ambiguousAccount: true` in `data` and the hint **Run `npx wrangler whoami` to see which account you are signed in to; the database and bucket must be the ones this Snip was set up with.**
+Cloudflare's `7403` can mean either an edge hiccup or a request against the wrong account, so after the retries it is reported with `ambiguousAccount: true` in `data` and a hint to check `npx wrangler whoami`.
 
 | Flag | Meaning |
 | --- | --- |
@@ -173,30 +152,15 @@ The three destructive commands share one interlock. `--confirm` must equal the b
 
 ### Signing another device in from the CLI
 
-`owner link` opens the link on this Mac and, when the app is driving, waits for the browser to hand the session back. That is wrong for a device that is not this Mac, so pass `--no-handoff`:
-
-```bash
-npm run setup:cloudflare -- owner link --no-handoff
-```
-
-It mints the link, prints it in a `human` event and in the step result, and stops. Nothing is opened, no handoff is attempted, and no `session` event is emitted, because this Mac has no session to receive. Open the printed link on the other device within ten minutes: that browser is signed in and offered a passkey. This is the same command Settings runs when you press **Sign in another browser**.
+`owner link --no-handoff` mints the link, prints it in a `human` event and stops: nothing opens, no handoff is attempted and no `session` event is emitted. Open the printed link on the other device within ten minutes.
 
 ## Turning cloud off
 
-**Settings → Cloud → Turn off cloud** detaches this Mac. It does not delete the cloud copy. In Settings the panel is **Leave the cloud copy where it is and go back to this Mac. Nothing is deleted.**, with the row **Use this Mac's library again** and the note that the cloud library stays reachable for other devices and agents.
+**Settings → Cloud → Turn off cloud** detaches this Mac. It does not delete the cloud copy: the cloud library stays reachable, and devices and agents signed in to it keep working. The dialog names the local library this Mac goes back to (its date and size, or an empty library) and offers:
 
-The dialog asks first and says exactly what stays:
-
-> **Turn off cloud?**
-> Changes made in your cloud library stay there. This Mac goes back to its library from 6 Nov, 10:12 (812 MB). Your cloud library is still reachable at snip.max.workers.dev, and devices and agents signed in to it keep working.
-
-The date and size come from this Mac's own row. For a library that started empty there is no row, and the second sentence is **This Mac goes back to an empty library**.
-
-The dialog offers three outcomes:
-
-- **Stay in cloud** — "Keep using the cloud library. Nothing changes." The default; the confirm button stays disabled.
-- **Turn off and keep local** — "This Mac goes back to its own library. Nothing is deleted, on this Mac or on Cloudflare." Detach happens now, and the cloud copy stays live.
-- **Bring the cloud library back to this Mac** — "Downloads the cloud library, checks every reference, then switches this Mac to it. This Mac's current library is kept." Marked **Recommended if you made changes**, with **Copy prompt for your agent** beside it. The confirm button becomes **Copy back now**.
+- **Stay in cloud**, the default.
+- **Turn off and keep local**: detach now; nothing is deleted on this Mac or on Cloudflare.
+- **Bring the cloud library back to this Mac**: download and check the cloud library, then switch to it, keeping this Mac's current library. Its confirm button is **Copy back now**.
 
 Nothing is copied back automatically. If you worked in the cloud copy and want those changes here, use **Copy back now** or `pull`.
 
@@ -218,13 +182,11 @@ Two kinds of local copy exist, and only one of them can be restored. **Settings 
 | **Previous library · 312 references** | Only after **Copy back now** or `pull` replaced this Mac's library. Subtitle: **Snapshot from 6 Nov, 10:12 — 812 MB. This Mac used it before the copy came back.** | **Switch back to previous library**, or delete it |
 | **Export from 6 Nov — 812 MB** | After setup exported a library that had data. Subtitle: **A copy of the database and file list made during setup. It can't be restored on its own.** | Delete only |
 
-Enabling cloud never moves the local library, so after a move there is no Restore and no delete on **This Mac's library**: it is still the live library, and **Switch back to it** is the way back. The CLI refuses both commands rather than guessing, with **Your library is still on this Mac, so there is nothing to restore.** for `snapshot restore` and **This Mac's own library is not a snapshot, so it cannot be deleted.** for `snapshot delete`.
-
-A real second copy appears only when `pull` swaps the cloud library in. That is what **Previous library** is: a complete library that can be swapped back, counted by reading it rather than assumed. If the count cannot be read, the pull puts the original back and fails instead of recording something untrue.
+**This Mac's library** is still the live library, so it has no Restore and no delete, and the CLI refuses `snapshot restore` and `snapshot delete` for it. **Previous library** is a complete library that can be swapped back; if its count cannot be read, the pull puts the original back and fails.
 
 <img src="media/settings-previous-library.png" alt="Settings in local mode after a copy-back: Previous library with Switch back to previous library, plus the detached copy still live" width="620">
 
-**Export** is insurance, not a restore point. It is the database dump and file list setup wrote before the copy, and it cannot rebuild the stored files, so it has no restore action at all. `snapshot delete-export --confirm <basename>` and the trash button on that row delete only the dump; the live library and the previous library are untouched. An install that still has a record written by an older version, where the dump was recorded without a kind, is refused by `snapshot restore` with **These are this Mac's backup files, not a library that can be swapped in.** and a pointer to `delete-export`.
+**Export** is insurance, not a restore point. It is the database dump and file list setup wrote before the copy, and it cannot rebuild the stored files, so it has no restore action at all. `snapshot delete-export --confirm <basename>` and the trash button on that row delete only the dump; the live library and the previous library are untouched.
 
 ### Delete cloud resources
 
@@ -236,7 +198,7 @@ The local library and any previous library on this Mac are not touched. Deleting
 
 **/passkeys → Sign out everywhere, including connected agents** (also in Settings → Cloud) ends every browser session, the app's session and every connected agent's access for this install. Use it if a laptop, browser or agent with access is lost.
 
-The page says exactly what it does: browsers and the app have to sign in again, agents connected over MCP have to reconnect, and the Mac's owner link is the way back in. One counter decides whether a browser session or an agent's grant is still valid, so there is no way to disconnect a single agent. Passkeys stay registered. A passkey is a credential, not a session, so removing one from the list is a separate action, and signing out never removes devices.
+Browsers and the app sign in again, agents reconnect, and the Mac's owner link is the way back in. One counter decides whether a session or an agent's grant is valid, so a single agent cannot be disconnected on its own. Passkeys stay registered; removing one is a separate action.
 
 ## One Snip per Cloudflare account
 
@@ -252,37 +214,21 @@ Snip keeps one library per Cloudflare account. Before changing anything, setup l
 
 ### Adopting a library you already had
 
-If you deployed Snip before the Settings button existed, the account has a Worker, database and bucket but no record on this Mac that they are yours. Because it can tell a Snip from anything else by its schema, bindings and deploy config, Snip recognises that install. An empty one is simply adopted.
-
-One **with references** needs a decision:
+If you deployed Snip before the Settings button existed, Snip recognises that install by its schema, bindings and deploy config. An empty one is adopted silently. One **with references** asks:
 
 > This Cloudflare account already has a Snip library.
 > **Use that library** — Switches this Mac to it. Your local library is kept and is not copied.
 > **Stop** — Changes nothing.
 
-- **Use that library** adopts the existing URL, account, database, KV namespace and bucket. Your local library stays exactly where it is, untouched: it is not moved, renamed or copied, because nothing needs to be duplicated for ceremony. The status line reads **adopted · 1,284 references**, never "verified", because no copy was verified. Existing passkeys and browser sessions keep working, and `CAPTURE_TOKEN` is regenerated for this Mac's capture agent.
-- **Stop** leaves the account and this Mac exactly as they were.
-- From the CLI, use `npm run setup:cloudflare -- --adopt-existing --json`. The choice event exits 2 with `data.resumeWith` set to that flag. **`--yes` alone never adopts**: it suppresses questions, not consequences, so an unattended run that should adopt must pass `--adopt-existing` explicitly. Leaving it out is not an error, it is the safe default.
-
-After adoption, Settings states both halves, because you need to know where each library is:
-
-> Your cloud library already had 1,284 references, so Snip switched to it. **This Mac's library (312 references) is kept here and was not copied.**
-
-The panel above it reads **adopted · 1,284 references. Nothing was copied from this Mac.** and never claims the copy was verified, because it wasn't.
-
-The local library is listed as **This Mac's library · 312 references**, with the subtitle **Kept on this Mac. Not copied to the cloud.** It has exactly one action, **Switch back to it**, which detaches this Mac and returns to the local library. It is not a snapshot: there is no copy to restore, so it offers no Restore and no Delete, and Snip never offers to delete your only local library from a status row. Before it runs, the turn-off dialog says what stays: **Changes made in your cloud library stay there. This Mac goes back to its library from 6 Nov, 10:12 (812 MB).**
+- **Use that library** adopts the existing URL, account, database, KV namespace and bucket. The local library is not moved, renamed or copied, and stays listed as **This Mac's library** with **Switch back to it**. The status reads **adopted · N references**, never "verified", because no copy was made. Existing passkeys and sessions keep working, the owner link signs in as the same owner, and `CAPTURE_TOKEN` is regenerated for this Mac's capture agent.
+- **Stop** leaves the account and this Mac as they were.
+- From the CLI, pass `--adopt-existing`. The choice event exits 2 with `data.resumeWith` set to that flag; **`--yes` alone never adopts**.
 
 <img src="media/settings-adopted.png" alt="Settings after adopting an existing library: the adopted status line, and This Mac's library with Switch back to it" width="620">
 
-The owner link on an adopted library signs in as the **same owner**, and a browser that opens it is offered this device's passkey. It never replaces or deletes a passkey that was already there, so a re-enabled install keeps every device it had. Adding a device that already has a passkey shows **You already added a passkey on this device.**
-
 ### When the account has something else
 
-A Worker named `snip` that does not look like Snip is refused, before anything is created:
-
-> This account has a Worker called `snip` that is not a Snip library. Snip keeps one library per account; rename or delete it, or choose another account.
-
-That refusal is exit 4 with `code: "FOREIGN_SNIP"` and `retryable: false`: repeating the command cannot help. Rename or delete the Worker in the Cloudflare dashboard, or choose another account.
+A Worker named `snip` that does not look like Snip is refused before anything is created (exit 4, `code: "FOREIGN_SNIP"`, `retryable: false`). Rename or delete it in the Cloudflare dashboard, or choose another account.
 
 There is no replace option and no second Worker name. The name is the address your passkey and agent connections are bound to, so it cannot vary per install.
 
@@ -292,11 +238,9 @@ Cloud mode uses the Worker name `snip` on your account's workers.dev subdomain, 
 
 ## One owner in this release
 
-Cloud mode has exactly one owner: the person who enabled it. They sign in with a passkey on each device they use, and so does an agent they connect to the cloud address. Nothing in setup asks for GitHub, there is no OAuth app to register, no Client ID and no client secret to paste, and no allowlist to keep up to date.
+Cloud mode has one owner, the person who enabled it, signing in with a passkey on each device, as does any agent they connect. Nothing in setup asks for GitHub. Sharing a library with a second person is planned for later.
 
-Sharing a library with a second person is planned for later. When it ships, it will not change how you sign in today.
-
-**Installs that already configured GitHub keep working.** An install set up by an earlier version that has `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` set on its Worker still mounts GitHub sign-in, still honours its existing allowlist, and still offers **Use GitHub** on the sign-in page. Setup leaves those secrets alone. That path lives on the Worker's **/sign-in** page only: Settings is a passkeys-only surface for every install, so it never mentions GitHub and a legacy owner manages devices there exactly like a new one. A fresh install never provisions the credentials.
+An install from an earlier version with `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` on its Worker keeps GitHub sign-in and its allowlist on **/sign-in**; setup leaves those secrets alone. Settings is passkeys-only for every install, and a fresh install never provisions GitHub credentials.
 
 ## Updating a cloud install
 
@@ -338,8 +282,6 @@ npm run setup:cloudflare -- setup --resume --json   # resume; completed steps re
 npm run doctor                                     # offline checkout and capture checks
 ```
 
-`status` reads `cloud.json` and nothing else: no Cloudflare call, no Worker, no lock, so it works offline and for an agent that only needs to know the mode. `--check` is the one form that goes to the network, and then it says which surface answered.
-
 `npm run doctor` is offline by default too. It checks Node, dependencies, both config files, the capture browser and the capture token against the local Worker, and prints one line per problem with the command that fixes it. Cloud checks are read from `cloud.json` alone and are reported only when this Mac is in **cloud** or **enabling** mode, so a local-only library never sees a cloud warning. Add `--check` to let the doctor probe the cloud library as well, and `--data-root <path>` to read another install's record:
 
 ```bash
@@ -349,7 +291,7 @@ npm run doctor -- --data-root /path/to/another/library
 
 - `.snip/cloud.json` holds `mode`, the cloud record and the per-step journal, including `error` with the failing step and a hint. It is safe to read; do not edit it.
 - A partial install stays at `mode: "enabling"`, so the next run resumes instead of starting over. `abort` is the only command that returns an interrupted enable to local.
-- The built Worker, its client assets and the migrations are copied into `<library>/cloud/` on every deploy. That directory is disposable; the next deploy overwrites it from the build. `web/wrangler.deploy.jsonc` is not written by setup any more; it is read only to recognise an install made by an older version.
+- The built Worker, its client assets and the migrations are copied into `<library>/cloud/` on every deploy. That directory is disposable; the next deploy overwrites it from the build. `web/wrangler.deploy.jsonc` is only read, to recognise an install made by an older version.
 - Nothing is ever written inside Snip.app's bundle, so a failed deploy cannot corrupt a release build.
 
 If the Worker is healthy but the app shows the wrong library, check `status` before touching anything: `mode` decides whether the window opens this Mac's library or the cloud URL, and editing Cloudflare resources by hand does not change it.

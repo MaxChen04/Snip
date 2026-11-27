@@ -7,10 +7,8 @@ const path = require("node:path")
 const SETTINGS_ORIGIN = "snip://settings"
 const SETTINGS_ENTRY = "index.html"
 
-// Settings is the privileged, offline window: it loads nothing from the network, ever.
-// Every asset, including the Inter face, is shipped in the bundle. There is no
-// connect-src to grant, no form to submit and no frame to embed. Keeping the policy
-// here lets a test assert it never grows a remote host.
+// Settings is the privileged, offline window: every asset ships in the bundle and nothing loads from the
+// network. The policy lives here so a test can assert it never grows a remote host.
 const SETTINGS_CSP = Object.freeze({
   defaultSrc: "'none'",
   scriptSrc: "'self'",

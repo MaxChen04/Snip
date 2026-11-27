@@ -1,15 +1,6 @@
-// Synthetic test values.
-//
-// Every id and object key here is deliberately patterned so that a reader — or a
-// secret scanner — can tell at a glance that it never came from a live install:
-// zeros carrying a small tag, or one repeated digit. Nothing below has to resemble
-// a real Cloudflare account, D1 database, KV namespace, R2 key or library id; the
-// tests only care that the values are unique and that they satisfy the validators
-// (a ref id is [a-z0-9]{16}, and a key after it may hold letters, digits, dots,
-// underscores and slashes).
-//
-// Keep this file the single source for these values so a new test cannot quietly
-// paste in something that looks real.
+// Synthetic test values: zeros with a small tag, or one repeated digit, so a reader or secret scanner can tell
+// none came from a live install. They only need to be unique and pass the validators (a ref id is [a-z0-9]{16}).
+// Keep this file the single source so a test cannot quietly paste in something that looks real.
 
 const ACCOUNT_ID = "00000000000000000000000000000a01";
 const LIBRARY_ID = "00000000000000a001";

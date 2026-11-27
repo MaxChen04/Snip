@@ -20,9 +20,8 @@ const { ownerLinkFrom, LINK_NOTE, LINK_TTL_MS } = require("./cloud-link.cjs")
 const { resolveSettingsAsset, contentType, settingsCsp, settingsUrl, SETTINGS_ORIGIN } = require("./settings-assets.cjs")
 const { mainWindowChrome, installWindowChrome } = require("./window-chrome.cjs")
 
-// Settings is a static Vite bundle served from the app, so it keeps working while the
-// local Worker is stopped or the app is in cloud mode. Standard+secure makes ES
-// modules, CSS and navigator.clipboard behave exactly as they do over HTTP.
+// Settings is a static bundle served from the app, so it works while the local Worker is stopped or in cloud
+// mode. Standard+secure makes ES modules, CSS and navigator.clipboard behave as they do over HTTP.
 protocol.registerSchemesAsPrivileged([{ scheme: "snip", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }])
 
 // Resolve the channel before Electron chooses cookies, locks, logs or settings.
@@ -422,10 +421,7 @@ async function localLibraryStatus() {
   localLibrary = { at: Date.now(), value }
   return value
 }
-/**
- * The Worker reports who owns the library and which methods it has. Settings uses the
- * owner only; sign-in in v1 is passkeys, so GitHub is deliberately not offered.
- */
+/** The owner and sign-in methods the Worker reports. Settings uses only the owner; GitHub is deliberately not offered. */
 async function cloudSignInMethods() {
   const origin = cloudOrigin()
   if (mode() !== "cloud" || !origin) return null
@@ -452,9 +448,8 @@ async function cloudSnapshotState() {
     cloudStatus: await cloudSignInMethods(),
     mode: mode(),
     state: cloudState,
-    // A result means the engine is done even if the child has not been reaped yet;
-    // Settings should leave the progress view without waiting on the exit event.
-    // Minting a link is not a library operation, so it never drives that view.
+    // A result means the engine is done even before the child is reaped. Minting a link never drives the
+    // progress view.
     busy: !!cloudRun && !cloudRun.resultSeen && cloudRun.purpose !== "owner-link",
     running: cloudRun ? { command: cloudRun.command, step: cloudRun.step } : null,
     // Settings offers Retry only when this is true: the error text can outlive the command.
@@ -492,9 +487,8 @@ function onCloudEvent(run, event) {
     run.resultSeen = true
   }
   if (run.purpose === "owner-link") {
-    // `owner link` contributes exactly one thing to Settings: the URL. Its steps,
-    // logs and any session handoff stay here, so the window keeps its normal layout
-    // and this Mac is never signed in by a link meant for another browser.
+    // `owner link` gives Settings only the URL; its steps, logs and any session handoff stay here, so this
+    // Mac is never signed in by a link meant for another browser.
     const url = ownerLinkFrom(event, cloudState?.cloud?.url)
     if (url && !run.link) {
       run.link = url
@@ -540,9 +534,7 @@ async function finishCloudRun(run, { code }) {
   loadCloud()
   if (quitting) return
   if (run.purpose === "owner-link") {
-    // Nothing about the library changed, so there is no mode to enter and no log line
-    // to add: a link that was minted is already in Settings, and one that was not has
-    // a sentence of its own.
+    // Nothing about the library changed, so there is no mode to enter and no log line to add.
     if (!run.link) {
       const message = result.code === "SECRET_MISSING"
         ? "This Mac holds no owner secret for its cloud library. Turn cloud off and on again to replace it."
@@ -738,10 +730,8 @@ function registerCloudIpc() {
     if (!reply.ok) return { error: reply.error, code: reply.code }
     return startCloudRun("snapshot", reply.flags, payload.action)
   }))
-  // A second way in for a browser with no passkey yet (contracts §4.2, §4.2.1).
-  // `--no-handoff` is passed on every invocation: this link is for another browser or
-  // device, so a loopback redirect would point at that device's own localhost. The run
-  // ends once the link is minted instead of waiting for a sign-in this run can't see.
+  // A second way in for a browser with no passkey yet (contracts §4.2, §4.2.1). Always `--no-handoff`: the
+  // link is for another device, so a loopback redirect would point at that device's own localhost.
   ipcMain.handle("snip:cloud-owner-link", guard(() => {
     if (mode() !== "cloud") return { error: "Turn on cloud before creating a sign-in link." }
     return startCloudRun("owner", { "no-handoff": true }, "link", "owner-link")

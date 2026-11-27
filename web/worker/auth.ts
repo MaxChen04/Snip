@@ -5,10 +5,6 @@ import { safeNext } from "../shared/safe-next"
 
 // Web sessions, stored as an HMAC-signed cookie.
 //
-// A session names the owner identity, how it signed in, and the "sign out everywhere" epoch it
-// was minted at. The owner link and passkeys are the owner's own path in; GitHub remains the path
-// for a second person, keeping its multi-login allowlist.
-//
 // Payload: "owner:<ownerId>|<expMs>|<method>|<epoch>"
 // Legacy (before owner identity): "<login>|<expMs>", still accepted so a deploy signs nobody out.
 
@@ -187,13 +183,8 @@ export const requireSession: MiddlewareHandler<AppEnv> = async (c, next) => {
 }
 
 /**
- * Creates the owner row on first sign-in, or updates the existing one in place.
- *
- * Contracts §4.2.1: this is an upsert on `id` that **never changes `sessions_epoch`** — signing in
- * again must not un-revoke sessions the owner ended — and it never touches `passkeys` or any
- * other table. A brand-new row inherits `max(sessions_epoch)` so it cannot reset a sign-out-all
- * either, and an existing label or secret hash is only replaced when a new value is supplied
- * (`owner rotate` sends one; a plain link does not).
+ * Creates or updates the owner row. Never changes `sessions_epoch` (signing in must not un-revoke sessions), and a new
+ * row inherits `max(sessions_epoch)` (contracts §4.2.1). Label and secret hash change only when a value is supplied.
  */
 export async function ensureOwner(env: Env, ownerId: string, label?: string | null, secretHash?: string | null) {
   await env.DB.prepare(
@@ -318,8 +309,6 @@ export function crossSiteWrite(req: Request, { json = true, allowNullOrigin = fa
  */
 export const githubEnabled = (env: Env) => !!(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET)
 
-// The GitHub flow's `next` is imported from `web/shared/safe-next`, the same function the passkey
-// page uses before it navigates, so there is one rule and no way for the two to drift apart.
 export { safeNext }
 
 export async function startLogin(c: Context<AppEnv>) {

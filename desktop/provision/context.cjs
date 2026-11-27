@@ -70,20 +70,14 @@ function createContext({ root, dataRoot, flags = {}, emit, api, wrangler, releas
     },
     setWork(patch) { Object.assign(work, patch); },
     /**
-     * True when guard decided not to copy: the cloud library is adopted as-is
-     * (an existing one, or this Mac's own detached copy). Read from cloud.json,
-     * not from memory, because a skipped step never runs again on a later
-     * invocation and its in-memory flags would be lost.
+     * True when guard decided not to copy (the cloud library is adopted as-is). Read from cloud.json
+     * because a skipped step never runs again, so its in-memory flags would be lost.
      */
     isMoveSkipped() {
       const record = current.cloud || {};
       return Boolean(record.move && record.move.status === 'skipped');
     },
-    /**
-     * Cheap local facts, computed once per run. A resumed run skips `preflight`,
-     * so anything a later step needs must be derivable here rather than only
-     * stashed in `work` by an earlier step.
-     */
+    /** Cheap local facts, computed once per run. A resumed run skips `preflight`, so they must be derivable here. */
     libraryFacts() {
       if (!libraryFactsPromise) {
         libraryFactsPromise = (async () => {
@@ -103,9 +97,8 @@ function createContext({ root, dataRoot, flags = {}, emit, api, wrangler, releas
                 });
                 return Number(rows[0] && rows[0].rows);
               };
-              // Anything the owner made counts: websites, uploaded images, and boards (which hold sticky notes and
-              // groups even with no saves on them). Before the images table existed its query throws, which the
-              // catch below treats as "not empty".
+              // Websites, uploaded images and boards all count. Before the images table existed its query
+              // throws, which the catch treats as "not empty".
               empty = (await count('refs')) === 0 && (await count('images')) === 0 && (await count('collections')) === 0;
             } catch {
               // An unreadable library is never treated as empty: the empty path is
@@ -151,9 +144,8 @@ function createContext({ root, dataRoot, flags = {}, emit, api, wrangler, releas
       return createTransfer({ url: current.cloud && current.cloud.url, token, fetchImpl: ctx.deps.fetch });
     },
     /**
-     * A Worker secret is not live at the edge the moment it is written, so the
-     * first status request right after `secret bulk` can still 401. Poll rather
-     * than declaring a good deploy broken; `undefined` means it never answered.
+     * A Worker secret is not live at the edge the moment it is written, so poll the status route;
+     * `undefined` means it never answered.
      */
     async waitForTransferStatus({ attempts = 12, delayMs = 1500 } = {}) {
       for (let attempt = 0; attempt < attempts; attempt++) {

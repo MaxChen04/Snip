@@ -1,7 +1,5 @@
-// Bug 1: Cancel during a long step leaves the window busy forever.
-// Real main: the engine is killed after a cancel and NO `result` event is sent; main only
-// logs "Stopped. Nothing on Cloudflare was changed." and state() then reports busy:false
-// with mode "enabling". Main never pushes state, so the UI has to notice by itself.
+// After a cancel, real main kills the engine and sends no `result` event, only a log line; state() then reports
+// busy:false with mode "enabling". Main never pushes state, so the UI has to notice by itself.
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
 import type { Browser } from "playwright"

@@ -116,12 +116,8 @@ function setMode(dataRoot, mode) {
 }
 
 /**
- * Record intent before the first mutation. Refuses to start over a healthy
- * cloud install; an interrupted `enabling` is resumed instead.
- *
- * A new run starts from a clean step journal: the previous run's `done` steps
- * describe a different operation, and replaying them would skip provisioning
- * this time. Only an interrupted run (already `enabling`) keeps its journal.
+ * Record intent before the first mutation. Refuses to start over a healthy cloud install. Only an
+ * interrupted `enabling` keeps its step journal: a previous run's `done` steps describe a different operation.
  */
 function beginEnabling(dataRoot) {
   return updateState(dataRoot, (state) => {

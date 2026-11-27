@@ -360,7 +360,6 @@ export function CaptureCard({
       throw e
     }
     // Each capture by id, so one past the newest 50 references still finishes and leaves the card.
-    // ponytail: one request per tracked capture; fine for a handful, batch it if people queue dozens.
     const got = await Promise.all(ids.map((id) => api.reference(id).catch(gone(id)).catch(() => null)))
     const fresh: Record<string, Detail> = {}
     got.forEach((d, i) => {
@@ -510,9 +509,8 @@ function Status({
   // A queued capture says what the Worker says, as the reference page does.
   const title = r.status === "queued" ? (r.progress ?? WAITING) : `${r.mode === "crawl" ? "Crawling" : "Capturing"} ${r.domain}`
   const meta = captureLabel(r, true) ?? (p ? (r.mode !== "crawl" ? p.path : p.total ? `${p.n} of ${p.total} pages` : `Page ${p.n}`) : null)
-  // Share of pages finished, so the last page reads 92%, not 100%, while it is still being captured. A single page
-  // has no fraction to report, nor does a crawl that has not found its total, nor a capture that has not started: the bar then
-  // only shows it is working.
+  // Share of pages finished, so the last page reads 92%, not 100%, while it is still being captured; null (an
+  // indeterminate bar) for a single page or a crawl that has not found its total.
   const fraction = paused ? r.pageCount / Math.max(1, r.maxPages) : p?.total && r.mode === "crawl" ? (p.n - 1) / p.total : null
   return (
     <div className="flex flex-col gap-2 px-1.5 py-1">

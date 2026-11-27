@@ -1,7 +1,5 @@
-// Bug 2: a failed run that does not leave mode "enabling" shows no error.
-// ErrorCard only renders inside ProgressView, which is gated on busy/enabling/disabling/choice.
-// Real main for a failed Copy back: state() keeps mode "cloud", busy false; main logs an
-// error line (a toast) and nothing else.
+// A failed run that does not leave mode "enabling" must still show its error. For a failed Copy back, real main keeps
+// mode "cloud" and busy false, and only logs an error line.
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
 import type { Browser } from "playwright"
@@ -89,7 +87,7 @@ test("an error recorded before a restart shows no Retry, and a failure in this s
     await sim(page, "result", { ok: false, code: "FAILED", mode: "cloud", data: { step: "pull-files", message: "Copy failed" } })
     await sim(page, "exit", { code: 1 })
 
-    // Main now holds the failed command, so the same card offers Retry and it works.
+    // Main holds the failed command, so the same card offers Retry and it works.
     await main.getByRole("button", { name: "Retry" }).click()
     await page.waitForFunction(() => (window as any).__sim.run?.command === "pull")
     assert.equal((await calls(page, "retryStep")).length, 1)

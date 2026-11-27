@@ -6,10 +6,8 @@ import react from "@vitejs/plugin-react"
 import { defineConfig } from "vite"
 
 export default defineConfig({
-  // The plugin builds from web/wrangler.local.jsonc when this Mac has one (its own
-  // storage identities), else the tracked web/wrangler.jsonc. Cloud deploys do not
-  // build here at all: the provisioning engine copies this build into the library's
-  // cloud directory and patches the emitted config to name the deployed resources.
+  // Builds from web/wrangler.local.jsonc when this Mac has one (its own storage identities), else web/wrangler.jsonc.
+  // Cloud deploys reuse this build with a patched config.
   plugins: [react(), tailwindcss(), cloudflare({
     configPath: process.env.SNIP_WRANGLER_CONFIG || localConfigPath(__dirname),
     ...(process.env.SNIP_DESKTOP_DATA_ROOT ? {

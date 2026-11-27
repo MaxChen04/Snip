@@ -45,7 +45,7 @@ test("a website's icon is saved with its capture and served from Snip's files; a
     const legacy = await capture(() => "https://example.com/favicon.ico")
     assert.equal(await database.prepare("SELECT favicon FROM refs WHERE id = ?").bind(legacy.ref.id).first("favicon"), null)
 
-    // Rows saved before this change hold the URL. It stays in the database but is never handed to the app.
+    // Older rows hold the URL. It stays in the database but is never handed to the app.
     await database.prepare("UPDATE refs SET favicon = 'https://example.com/favicon.ico' WHERE id = ?").bind(legacy.ref.id).run()
     assert.equal((await db.getReference(database, legacy.ref.id))!.reference.favicon, null)
     assert.equal((await db.listReferences(database, {})).items.find((r) => r.id === legacy.ref.id)!.favicon, null)

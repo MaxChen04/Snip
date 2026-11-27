@@ -3,9 +3,8 @@
 //   preflight cloudflare-auth account url r2 resources guard config schema
 //   deploy secrets quiesce export release import verify owner finish
 //
-// Every step's `verify` is read-only and answers "is this already true?", so a
-// resumed run skips what it already accomplished. The guard refuses a foreign
-// Snip before anything is created, and again before anything is deployed.
+// Every step's `verify` is read-only, so a resumed run skips what it already did. The guard
+// refuses a foreign Snip before anything is created, and again before anything is deployed.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -431,11 +430,8 @@ function guardStep() {
         ctx.setWork({ adopted: 'empty' });
         ctx.setCloud({ adoptedAt: new Date().toISOString(), adoptedFrom: 'legacy', adoptedLibrary: facts.counts });
       } else if (facts.outcome === 'resume' && ctx.cloud.detachedAt) {
-        // Re-enabling a detached copy of this Mac's own library. beginEnabling
-        // has already set mode `enabling`, so `detachedAt` is what distinguishes
-        // this from an interrupted run. The cloud copy is the one that kept
-        // running, so it is adopted rather than overwritten by a fresh import;
-        // the local library stays exactly where it is.
+        // Re-enabling a detached copy (`detachedAt` distinguishes it from an interrupted run): the cloud copy kept
+        // running, so it is adopted rather than overwritten, and the local library stays where it is.
         ctx.setWork({ adopted: 'existing' });
         ctx.setCloud({
           adoptedAt: new Date().toISOString(),
@@ -569,10 +565,7 @@ function secretsStep() {
       // the Worker's is rewritten from it on every run of this step.
       const values = { CAPTURE_TOKEN: next.captureToken };
       if (!existing.has('SESSION_SECRET')) values.SESSION_SECRET = randomSecret();
-      // An owner secret can only be kept if this Mac has a copy to match it;
-      // a Worker secret cannot be read back. Without a local copy the legacy
-      // value is unusable, so it is replaced (owner links are new in this design,
-      // so a legacy install has nothing to preserve).
+      // An owner secret is kept only if this Mac holds a copy to match; otherwise it is replaced.
       if (!existing.has('OWNER_LINK_SECRET') || !stored.ownerLinkSecret) values.OWNER_LINK_SECRET = next.ownerLinkSecret;
       await ctx.deps.cloud.putSecrets(ctx.wrangler, { dataRoot: ctx.dataRoot, accountId, secrets: values, retry: retryOf(ctx) });
       ctx.saveSecrets(next);
@@ -601,10 +594,7 @@ function secretsStep() {
         ctx.emit.log('warn', `Could not reach ${ctx.cloud.url} yet (${error.message}); the secret check will run again on the next step.`);
         proof.captureToken = null;
       }
-      // A secret write is not instantly live at the edge, so the first status
-      // request right after `secret bulk` can still 404. Poll rather than
-      // declaring a good deploy broken. The run's transfer client comes from
-      // the injectable factory so a resumed run and a test both keep working.
+      // A secret write is not instantly live at the edge, so the first status request can still 404: poll.
       const status = await ctx.waitForTransferStatus();
       // One version constant lives in the Worker; record exactly what this deploy
       // reported so later checks compare against a record, not an engine constant.
@@ -925,7 +915,6 @@ function snapshotTables(snapshot, directory) {
   }
 }
 
-/** Tables the Worker said are not part of a copy. */
 /** The tables the Worker said it copies as schema only, with its documented default. */
 function snapshotExcluded(directory) {
   try {

@@ -197,8 +197,6 @@ export async function checks(options = {}) {
     }
   }
 
-  // Cloud is reported only for an install that is actually using it, read from
-  // cloud.json alone. `--check` adds the one probe `status --check` makes.
   results.push(...await cloudChecks({ dataRoot, check: Boolean(options.check), fetchImpl }))
 
   const status = options.gitStatus

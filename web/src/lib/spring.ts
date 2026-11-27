@@ -1,7 +1,5 @@
-// The one spring for motion the user causes on a canvas: zoom, a pan settling after a release, the edge's rubber band,
-// a dragged board item settling. Written as bounce and duration, like every spring in the design system: bounce is the
-// only number to change for more or less bounce (0 is none; above .3 it starts to wobble).
-// CSS gets the same spring as --spring-ease (a linear() curve) and --spring-duration, set on :root when this loads.
+// The one spring for motion the user causes on a canvas. Bounce is the only number to change (0 is none; above .3 it
+// wobbles). CSS gets the same spring as --spring-ease and --spring-duration, set on :root when this loads.
 
 export type Spring = { bounce: number; duration: number }
 export const SPRING: Spring = { bounce: 0.25, duration: 400 }

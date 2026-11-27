@@ -1,10 +1,5 @@
-// The `next` path that sign-in returns to. It travels in a URL (`/sign-in?next=…`), so it is
-// attacker-controllable and has to be validated on the side that navigates, not only where it is
-// built. This is the one implementation: the Worker's GitHub flow uses it (auth.ts re-exports it as
-// `safeNext`), and so does the browser before it moves.
-//
-// A valid `next` is always same-origin and path-only. Anything else falls back to the library,
-// which is a safe place to land: a rejected redirect never strands the browser on another site.
+// The `next` path sign-in returns to travels in a URL, so it is attacker-controllable and is validated on the side
+// that navigates. The Worker and the browser share this one implementation.
 
 /** Control characters and newlines, which parsers disagree about and could smuggle a second URL. */
 const CONTROL = /[\u0000-\u001f\u007f]/

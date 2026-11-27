@@ -1,6 +1,4 @@
-// Bug 6: Undo shows a success toast before the abort run finishes.
-// settings-app.tsx undoSetup() toasts "Setup undone" as soon as abort() returns {started:true}.
-// Real main: abort starts a run; here it then fails (failed step, result ok:false).
+// Undo must not toast success before the abort run finishes; here that run fails.
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
 import type { Browser } from "playwright"

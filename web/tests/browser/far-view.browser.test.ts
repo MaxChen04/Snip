@@ -1,6 +1,4 @@
-// The home canvas's far view in the browser (see far-view.ts): the overview with every disc and a light lens, a disc
-// framed by a click on a save or a label, the full lens inside it and a click that opens, every way back, the handover to
-// the DOM tiles at reading size, the lens off in both levels, the keyboard, reduced motion, and no position written.
+// The home canvas's far view (see far-view.ts) in the browser.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import type { Page } from "playwright"
@@ -121,10 +119,7 @@ test("the overview: every save is drawn in its disc, the lens is a light preview
   assert.deepEqual(t.consoleErrors, [])
 })
 
-/**
- * Fixture captures with text (a tall light page, a tall dark one, a wide section), served for every save. The far view
- * should draw each whole, as its DOM tile crops it, from a copy at least as wide as it is in device px.
- */
+/** Fixture captures with text (a tall light page, a tall dark one, a wide section), served for every save. */
 async function textFiles(page: Page) {
   // The functions evaluated below have inner helpers, which tsx names with a helper the page lacks.
   await page.addInitScript("globalThis.__name = (f) => f")
@@ -157,11 +152,9 @@ async function textFiles(page: Page) {
 }
 
 /**
- * The drawn saves against a reference: each save's whole file, cropped as its DOM tile crops it, drawn on a canvas at its
- * device px. sharpness is the drawn edge energy over the reference's (1 is as sharp as drawing the file itself; a copy
- * stretched from fewer px than the screen has scores well under), difference the mean
- * per-pixel difference (small when the save is drawn whole at its DOM tile's rect). A save the lens grows is measured
- * at its drawn size around its tile's centre.
+ * The drawn saves against each file cropped as its DOM tile crops it, at device px. sharpness is edge energy over the
+ * reference's (1 is as sharp as the file; an upscaled copy scores well under), difference the mean per-pixel difference.
+ * A save the lens grows is measured at its drawn size around its tile's centre.
  */
 const measure = (page: Page) => canvasOf(page).locator("canvas").evaluate(async (el) => {
   const canvas = el as HTMLCanvasElement

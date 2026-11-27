@@ -1,10 +1,5 @@
-// Injected into the page BEFORE the app loads (page.addInitScript). Plain JS on purpose:
-// it is serialised into the browser, so it must not go through a TS transpiler.
-//
-// It installs `window.snipCloud` (the dev entry only installs its fixture when that is
-// unset) and a tiny model of desktop/main.cjs behind it. The model mirrors the
-// behaviour that matters here:
-//
+// Injected before the app loads (page.addInitScript), in plain JS because it is serialised into the browser untranspiled.
+// It installs `window.snipCloud`, which keeps the dev fixture out, backed by a tiny model of desktop/main.cjs:
 //  - state() is a snapshot: busy = a run exists, has not produced a result and is not an
 //    owner-link run; running = { command, step } while a run exists; link = the last
 //    owner link.
@@ -15,12 +10,10 @@
 //    setup. state().canRetry says whether main has such a command: a failure recorded in
 //    cloud.json before a restart (config.recordedError) has none. Delete cloud resources
 //    is refused while the cloud library is in use.
-//
 // Two things are deliberately harsher than main, so the window is proven not to lean on
 // them: a killed run ends with a log line only (main also sends a CANCELLED result), and
 // the old owner link stays in state() while a new one is minted (main clears it).
-//
-// Tests drive "the engine" from outside through window.__sim.* (page.evaluate).
+// Tests drive "the engine" through window.__sim.* (page.evaluate).
 ;(function () {
   const config = window.__SIM_CONFIG__ || {}
   const listeners = { progress: new Set(), log: new Set(), link: new Set() }

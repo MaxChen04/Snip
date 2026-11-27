@@ -11,8 +11,7 @@ import { JobGoneError } from "../src/api"
 import { captureJob } from "../src/capture"
 import { closeRenderer } from "../src/sheet"
 
-// Regression tests for crawl recovery bugs in capturePages (reached through captureJob, with a real browser and a local server).
-// They assert the CORRECT behaviour and fail until capture.ts is fixed.
+// Crawl recovery in capturePages, reached through captureJob with a real browser and a local server.
 
 const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64")
 const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined })

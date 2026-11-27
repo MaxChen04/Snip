@@ -260,8 +260,7 @@ describe("the page deadline", { concurrency: true }, () => {
           assert.deepEqual(hung.saved.map((p) => p.path), ["/late"], "the page was saved")
           assert.equal(hung.saved[0]!.state?.failures ?? 0, 0, "and not counted as failed")
           assert.equal(lines.some((l) => l.includes(`✗ ${base}late`)), false, "with no failure reported")
-          // The full-page screenshot used to wait 30 s for the font, after the ~17 s the page took to get there: it failed at 47 s. Now the page costs
-          // its two loads (desktop and mobile), each waiting out the network-idle wait (8 s) and the fonts cap (5 s): about 31 s.
+          // Each of the page's two loads (desktop and mobile) waits out the network-idle wait (8 s) and the fonts cap (5 s).
           assert.ok(hung.took < 45_000, `the page was captured, ${hung.took} ms`)
           assert.ok(hung.desktop && missing.desktop, "both have a full-page shot")
           assert.ok(hung.desktop.equals(missing.desktop), "and the shot shows the fallback font, as it does when the font is not found")

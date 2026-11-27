@@ -17,13 +17,8 @@ const LIVE_KEY = "snip.viewer.live"
 const SCHEME_KEY = "snip.viewer.scheme"
 
 /**
- * Live plays each moving section's clip over the screenshot; the other color scheme swaps in its own screenshot.
- * Clips are recorded only in the scheme the page was captured in, so they cannot play over the other one:
- * while the other scheme shows, nothing plays and Live reads Static. Choosing the other scheme saves that
- * choice and leaves the Live choice alone, so coming back to the captured scheme plays again. Choosing Live
- * while the other scheme shows brings back the captured scheme for this page only: the saved scheme is not
- * written, the next page opens in it again, and so does this one if you step away and return. Clicking the
- * scheme toggle on that page saves the choice and ends the hold.
+ * Clips exist only in the scheme the page was captured in, so Live reads Static while the other scheme shows.
+ * Choosing Live there brings back the captured scheme for this page only, without saving it; the scheme toggle saves.
  * `desktop` is false while a viewer shows the mobile screenshot, which has neither.
  */
 export function usePageLook(page: Page | undefined, desktop: boolean, savedScheme?: Scheme) {
@@ -209,11 +204,8 @@ const scrollParent = (el: HTMLElement) => {
 }
 
 /**
- * One section's recorded clip, laid over its place in the screenshot. Its source is attached once it is within a
- * screen of the visible area, and kept: a long page fetches only the clips you get near, and scrolling away and
- * back loads nothing again. Plays only while on screen and `playing`; otherwise it holds its frame. Hidden until
- * its first frame is decoded, then faded in, and only then played: captures paste that frame into the screenshot,
- * so the swap shows nothing and the motion starts from the still.
+ * One section's clip over its place in the screenshot. The source attaches within a screen of view and is kept. Hidden
+ * until its first frame decodes: captures paste that frame into the screenshot, so the swap is invisible.
  */
 function LiveClip({ src, style, playing, feather }: { src: string; style: React.CSSProperties; playing: boolean; feather: boolean }) {
   const ref = useRef<HTMLVideoElement>(null)

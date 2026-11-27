@@ -1,7 +1,5 @@
-// Bug 2: a stale submit closes a newer Add dialog.
-// Submit URL A with the POST held, close the dialog, open it again and type URL B, then let A's response arrive.
-// add-flow.tsx's onAdded does setAdding(null), which closes whichever dialog is open now. Correct behaviour: the
-// second dialog stays open with B still in its field.
+// A stale submit must not close a newer Add dialog: A's response arrives after the dialog was reopened with URL B,
+// and the second dialog stays open with B in its field.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { boardOf, closeDialog, gate, openAddDialog, pasteOnPage, sleep, startApp, until, type App } from "./harness.ts"
