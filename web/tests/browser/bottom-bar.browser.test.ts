@@ -172,3 +172,37 @@ test("selecting for a prompt stacks the selection bar above the islands", async 
     await t.page.context().close()
   }
 })
+
+test("switching filters and back returns the same layout at every width", async () => {
+  const t = await open(800, "/b/board1")
+  const fit = () => t.page.locator("[data-bottom-bar]").getAttribute("data-fit").then(Number)
+  const pick = async (name: string) => {
+    const menu = t.page.getByRole("button", { name: /^Showing / })
+    if (await menu.isVisible()) {
+      await menu.click()
+      await t.page.getByRole("menuitemradio", { name: new RegExp(`^${name}\\b`) }).click()
+    } else await t.page.getByRole("button", { name: new RegExp(`^${name}\\b`) }).click()
+    await t.page.waitForTimeout(150)
+  }
+  for (let width = 800; width >= 360; width -= 20) {
+    await t.page.setViewportSize({ width, height: HEIGHT })
+    await t.page.waitForTimeout(100)
+    const before = await fit()
+    await pick("Animations")
+    await pick("All")
+    assert.equal(await fit(), before, `back to the same step at ${width}`)
+  }
+})
+
+test("keyboard focus follows the filters into the menu and back", async () => {
+  const t = await open(1280, "/")
+  await t.page.getByRole("button", { name: /^All\b/ }).focus()
+  await t.page.setViewportSize({ width: 360, height: HEIGHT })
+  await t.page.getByRole("button", { name: /^Showing All/ }).waitFor()
+  assert.ok(await t.page.getByRole("button", { name: /^Showing All/ }).evaluate((el) => el === document.activeElement), "the menu trigger has focus")
+  await t.page.setViewportSize({ width: 1280, height: HEIGHT })
+  await t.page.getByRole("button", { name: /^All\b/ }).waitFor()
+  assert.ok(await t.page.getByRole("button", { name: /^All\b/ }).evaluate((el) => el === document.activeElement), "the chosen filter has focus again")
+  await t.page.keyboard.press("ArrowRight")
+  assert.ok(await t.page.getByRole("button", { name: /^Websites\b/ }).evaluate((el) => el === document.activeElement), "arrow keys still move along the dock")
+})

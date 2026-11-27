@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 import { ChevronDownIcon, FileIcon, GlobeIcon, GridIcon, ImageIcon, LayersIcon, PaletteIcon, PlayIcon, PlusIcon, SectionsIcon, type Icon } from "@/components/icons"
 import { BoardsList } from "@/components/canvas/boards-list"
 import { island, islandButton, IslandDivider, type Fit } from "@/components/canvas/bottom-bar"
@@ -31,7 +31,7 @@ const SITE_FILTERS: { value: SiteFilter; label: string; icon: Icon; tip: string 
 
 export const countOf = (counts: LibraryTypeCounts, f: CanvasFilter) => (f === "all" ? counts.pages + counts.sections + counts.images : counts[f])
 
-const filterButton = "press flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs whitespace-nowrap text-ink-11 hover:bg-ink-3 hover:text-foreground pointer-coarse:h-11 [&_svg]:size-[18px] [&_svg]:shrink-0"
+const filterButton = "press flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs whitespace-nowrap pointer-coarse:text-[15px] text-ink-11 hover:bg-ink-3 hover:text-foreground pointer-coarse:h-11 [&_svg]:size-[18px] [&_svg]:shrink-0"
 const iconOnly = "w-10 justify-center px-0 pointer-coarse:w-11"
 const tipClass = "h-8 gap-1.5 rounded-md bg-primary px-2.5 text-xs text-primary-foreground shadow-menu"
 
@@ -88,8 +88,23 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
     n: !counts || f === "tokens" ? null : boardId && f === "all" ? counts.websites + counts.pages + counts.images : countOf(counts, f),
   }))
   const chosen = filters.find((x) => x.value === value) ?? filters[0]!
+  const root = useRef<HTMLDivElement>(null)
+  const focused = useRef(false)
+  // A step that swaps the focused filter for the menu (or back) hands focus to the dock's tab stop.
+  useLayoutEffect(() => {
+    if (focused.current && !root.current?.contains(document.activeElement)) root.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
+  }, [fit])
   return (
-    <div data-island role="toolbar" aria-label="Filter saves" onKeyDown={rove} className={island}>
+    <div
+      ref={root}
+      data-island
+      role="toolbar"
+      aria-label="Filter saves"
+      onKeyDown={rove}
+      onFocus={() => (focused.current = true)}
+      onBlur={(e) => (focused.current = !!e.relatedTarget && e.currentTarget.contains(e.relatedTarget as Node))}
+      className={island}
+    >
       {canAdd && (
         <>
           <Popover open={adding} onOpenChange={setAdding}>

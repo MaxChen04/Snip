@@ -33,7 +33,7 @@ export function ZoomControls({
       <DropdownMenu>
         <DropdownMenuTrigger
           aria-label={`Zoom options, ${pct}%`}
-          className="press flex h-10 shrink-0 items-center gap-1 rounded-full pr-2.5 pl-3 text-xs text-foreground tabular-nums hover:bg-ink-3 data-popup-open:bg-ink-3 pointer-coarse:h-11 [&_svg]:size-3.5 [&_svg]:text-ink-10"
+          className="press flex h-10 shrink-0 items-center gap-1 rounded-full pr-2.5 pl-3 text-xs text-foreground tabular-nums hover:bg-ink-3 data-popup-open:bg-ink-3 pointer-coarse:h-11 pointer-coarse:text-[15px] [&_svg]:size-3.5 [&_svg]:text-ink-10"
         >
           {pct}%
           <ChevronDownIcon />
@@ -62,7 +62,7 @@ export function ZoomControls({
       <button type="button" aria-label="Zoom out" disabled={out} onClick={() => onZoom(1 / 1.25)} className={islandButton}>
         <MinusIcon />
       </button>
-      <button type="button" aria-label={`Zoom ${pct}%, reset to 100%`} onClick={onReset} className="press h-10 w-12 shrink-0 rounded-full text-center text-xs text-foreground tabular-nums hover:bg-ink-3 pointer-coarse:h-11">
+      <button type="button" aria-label={`Zoom ${pct}%, reset to 100%`} onClick={onReset} className="press h-10 w-12 shrink-0 rounded-full text-center text-xs text-foreground tabular-nums hover:bg-ink-3 pointer-coarse:h-11 pointer-coarse:w-14 pointer-coarse:text-[15px]">
         {pct}%
       </button>
       <button type="button" aria-label="Zoom in" disabled={into} onClick={() => onZoom(1.25)} className={islandButton}>
