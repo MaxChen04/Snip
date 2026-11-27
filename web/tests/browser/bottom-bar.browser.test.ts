@@ -98,8 +98,10 @@ for (const width of WIDTHS) {
 test("with search, the islands still keep their gaps at every width", async () => {
   const t = await open(1280, "/")
   await t.page.getByRole("textbox", { name: /^Search your saves/ }).fill("orbit")
+  const view = t.page.locator('[data-bottom-bar] [aria-label="View"]')
   for (const width of WIDTHS) {
     await t.page.setViewportSize({ width, height: HEIGHT })
+    await view.waitFor()
     await t.page.waitForTimeout(150)
     assertLaidOut(await islands(t.page), width, `search at ${width}`)
   }
