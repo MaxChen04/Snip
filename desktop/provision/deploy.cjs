@@ -124,10 +124,8 @@ function classifyWranglerFailure(result) {
 
 // ---------- transient Cloudflare failures ----------
 //
-// Load, replication lag and edge-level hiccups answer with a 5xx, a 429 or one of
-// these API codes, and the identical request works seconds later. They say
-// nothing about this install, so retrying is right; a sign-in or permission
-// failure is not, because no amount of waiting grants access.
+// A 5xx, a 429 or one of these API codes clears up seconds later, so it is retried; a sign-in or
+// permission failure is not, because no amount of waiting grants access.
 
 /** Codes proven transient on a live account; 7403 reports itself as "not authorized". */
 const TRANSIENT_API_CODES = [7403, 10013];
@@ -163,11 +161,8 @@ const RETRY_DELAYS_MS = [800, 2500, 6000];
 const defaultSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * Run one wrangler command, retrying only a transient Cloudflare failure.
- * Only idempotent operations use this: `deploy`, `d1 migrations apply` and
- * `secret bulk`. A repeated `d1 create` could leave an orphan, so it never is.
- * A permanent failure is returned untouched, so the caller's classifier still
- * names it.
+ * Run one wrangler command, retrying only a transient Cloudflare failure. Only for idempotent operations:
+ * a repeated `d1 create` could leave an orphan. A permanent failure is returned untouched.
  */
 async function runTransient(wrangler, args, options, retry = {}) {
   const attempts = retry.attempts || RETRY_ATTEMPTS;
@@ -190,13 +185,8 @@ async function runTransient(wrangler, args, options, retry = {}) {
 }
 
 /**
- * The failure after the last retry: plain, and explicitly worth trying again.
- *
- * 7403 is the one code that can mean two different things. It is usually the
- * edge refusing a request it will accept a moment later, but Cloudflare also
- * answers it for a request made against the wrong account, and no retry fixes
- * that. Since this is the message the user sees after the retries are spent,
- * it names both possibilities rather than blaming Cloudflare alone.
+ * The failure after the last retry. 7403 can also mean the request went to the wrong account, which no
+ * retry fixes, so the message names both possibilities.
  */
 function transientError(result, fallback) {
   const transient = result.transient || {};
@@ -263,10 +253,8 @@ async function applyMigrations(wrangler, { dataRoot, accountId, remote = true, l
 }
 
 /**
- * The migrations a `d1 migrations apply` run applied, in order, read from the
- * "Migrations to be applied:" listing wrangler prints. Wrangler draws that list as
- * a boxed table and prints the names again, with a status, once they are applied,
- * so each name counts once. An empty list means nothing was pending.
+ * The migrations a `d1 migrations apply` run applied, in order. Wrangler prints each name twice (the boxed
+ * list, then with a status), so each counts once. An empty list means nothing was pending.
  */
 function appliedMigrations(result) {
   const text = `${(result && result.stdout) || ''}\n${(result && result.stderr) || ''}`;
@@ -345,11 +333,8 @@ async function exportLocal(wrangler, { dataRoot, output, config }) {
 
 
 /**
- * A dump carries bookkeeping the destination already has or never had:
- * `sqlite_sequence` does not exist in a fresh database, and the migration
- * ledger is written by applying migrations first. Replaying either aborts the
- * whole batch on a missing table or a primary-key clash, so those rows are
- * dropped at import. Everything else the move copies is imported verbatim.
+ * Drop `sqlite_sequence` and migration-ledger rows from a dump: replaying either aborts the whole batch on
+ * a missing table or a primary-key clash. Everything else is imported verbatim.
  */
 function libraryStatements(statements) {
   return statements.filter((statement) => {
@@ -362,10 +347,8 @@ function libraryStatements(statements) {
 }
 
 /**
- * Write one batch to a private file and return its path. `wrangler d1 execute`
- * has no stdin form (`--file -` is rejected as an unknown argument), so every
- * batch goes through a 0600 file under the library's profile that is always
- * removed again.
+ * Write one batch to a private 0600 file and return its path; `wrangler d1 execute` has no stdin form
+ * (`--file -` is rejected). The caller always removes it again.
  */
 function stageBatch(dataRoot, index, sql) {
   const dir = path.join(dataRoot, '.snip/sql');

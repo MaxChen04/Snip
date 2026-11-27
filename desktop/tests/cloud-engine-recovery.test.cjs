@@ -1,6 +1,5 @@
-// Recovery regressions for desktop/cloud-engine.cjs (runEngine). Each test asserts the
-// CORRECT behaviour, so it fails today and passes once the matching bug is fixed.
-// The "engine" is a throwaway child script chosen through SNIP_CLOUD_ENGINE.
+// Recovery regressions for desktop/cloud-engine.cjs (runEngine). The "engine" is a throwaway child script
+// chosen through SNIP_CLOUD_ENGINE.
 const { test } = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
@@ -26,9 +25,6 @@ function start(dir, script, { onEvent, onExit }) {
   })
 }
 
-// ---------------------------------------------------------------------------
-// 6. Cancel during a long step produces no result event
-// ---------------------------------------------------------------------------
 test("BUG 6: a cancelled run whose child dies without a result still ends with a CANCELLED result before onExit", async t => {
   const dir = scratch(t)
   // A child stuck inside a long step: it ignores SIGINT (the real CLI only checks a flag
@@ -69,9 +65,6 @@ test("BUG 6: a cancelled run whose child dies without a result still ends with a
   assert.equal(results[0].entry.event.code, "CANCELLED")
 })
 
-// ---------------------------------------------------------------------------
-// 7. runEngine finishes only on 'close'
-// ---------------------------------------------------------------------------
 test("BUG 7: onExit fires within 3s of the child exiting even if a grandchild holds the stdio pipes", async t => {
   const dir = scratch(t)
   const pidFile = path.join(dir, "grandchild.pid")

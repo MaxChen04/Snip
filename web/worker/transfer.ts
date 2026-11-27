@@ -43,13 +43,8 @@ transfer.get("/status", async (c) => {
   })
 })
 
-// `finish` resumes the captures `quiesce` paused, so a crawl that was running when the user
-// enabled cloud continues on this side. The engine has no browser cookie at that point and must
-// not get one, so the resume rides the same short-lived bearer as the copy.
-//
-// Semantics are the app's own Resume button: db.resumeReference and nothing else. `skipped` is
-// not a failure — a capture that finished during the move is already in the wanted state — so a
-// second call returns the same set and changes nothing.
+// `finish` resumes the captures `quiesce` paused, on the transfer bearer since the engine must not get a browser cookie.
+// It is db.resumeReference and nothing else; `skipped` is not a failure, so a second call changes nothing.
 const REF_ID_RE = /^[a-z0-9]{16}$/
 export const MAX_RESUME_IDS = 100
 
@@ -84,12 +79,8 @@ function manifestStream(bucket: R2Bucket, tables: Record<string, number>, exclud
   const stats = { keys: 0, heads: 0 }
 
   /**
-   * R2's list() carries httpMetadata, but some local runtimes return an empty object there.
-   * A missing content type is looked up with HEAD so a local library still round-trips its
-   * images, and only then; on R2 the listing already has the value and no extra call happens.
-   *
-   * The fallback is batched, never one await per object in the listing loop: a local export is
-   * one HEAD per key by design, and doing that serially would make a 300-file library crawl.
+   * Some local runtimes list R2 objects with empty httpMetadata, so a missing content type is looked up with HEAD,
+   * batched rather than one await per object.
    */
   const contentTypes = async (objects: readonly R2Object[]) => {
     const out = new Array<string>(objects.length)

@@ -1,7 +1,5 @@
-// What Snip knows about the capture agent, and the one place that words it. The MCP tools (capture status, wait, add reference, tasks, the
-// cloud setup check), the gallery banner and the Mac app all read this, so an agent turned away for its version (a 426, noted by
-// `noteRefusedAgent`) is never called offline, or told to start the agent, by any of them. The agent, the tray, the doctor and the
-// provisioning engine ship without web/shared and keep their own copies of the refusal (web/tests/capture-protocol-copies.test.ts).
+// What Snip knows about the capture agent, and the one place that words it, so an agent turned away for its version is never
+// called offline anywhere. Copies of the refusal outside web/shared are kept equal by web/tests/capture-protocol-copies.test.ts.
 
 import { CLOUD_OLDER_MESSAGE } from "./capture-protocol"
 import type { AgentPresence } from "./types"

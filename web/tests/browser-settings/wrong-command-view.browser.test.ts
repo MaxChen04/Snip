@@ -1,7 +1,5 @@
-// Bug 3: runs started from this window show setup's title and steps.
-// begin() never refreshes and ProgressView derives the command from snapshot.running, which
-// is null when the window was opened before the run. Real main: after Copy back starts,
-// state() WOULD return running:{command:"pull"}; the app just never asks.
+// A run started from this window shows its own title and steps, not setup's, although snapshot.running was null when
+// the window opened: after Copy back starts, state() returns running:{command:"pull"} if asked.
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
 import type { Browser } from "playwright"

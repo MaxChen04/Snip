@@ -67,11 +67,6 @@ function readValues(text) {
 }
 
 /**
- * Patch the prebuilt config in place (contracts §5.1). The build emits absolute
- * build-machine paths and a migrations_dir relative to the build tree; both are
- * wrong once the files are copied into the library.
- */
-/**
  * The `ratelimits` array from a wrangler.jsonc, or null. Full-line comments are
  * stripped first; the array itself must be plain JSON, as the tracked file keeps it.
  */
@@ -99,6 +94,7 @@ function readTriggers(text) {
   }
 }
 
+/** Patch the prebuilt config (contracts §5.1): build-machine paths are wrong once copied into the library. */
 function patchDeployConfig(config, { d1Id, kvId, login, url, migrations = '../migrations', ratelimits = null, triggers = null }) {
   const next = JSON.parse(JSON.stringify(config));
   // The same older build has no cron either, and without it retired files are never swept.
@@ -249,11 +245,8 @@ function digestSql(table, columns) {
 }
 
 /**
- * Tables a manifest says are copied as schema but not as rows. The Worker
- * computes this from its own database, so the list changes with the Worker: an
- * older one may name fewer tables, or none at all. When it is absent the
- * documented default applies (contracts §4.5), which is exactly the set that
- * differs on its own after any copy and would fail a correct move.
+ * Tables a manifest copies as schema but not rows. An older Worker may name fewer or none; the documented
+ * default (contracts §4.5) is the set that differs on its own after any copy.
  */
 const DEFAULT_EXCLUDED = ['owner_nonces', 'webauthn_challenges'];
 

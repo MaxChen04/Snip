@@ -17,9 +17,7 @@ const SECRETS = {
 
 const ctx0 = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
 
-// Synthetic object keys: an obviously fake ref id and attempt segment that satisfy
-// the transfer key pattern ([a-z0-9]{16} and [A-Za-z0-9._/-]+). Nothing here names a
-// real library.
+// Obviously fake ref ids and attempt segments that satisfy the transfer key pattern.
 const REF_ID = "testref000000001"
 const ATTEMPT = "00000000000000000000000000000a01"
 const keyFor = (page = "p0/desktop.jpg") => `refs/${REF_ID}/${ATTEMPT}/${page}`

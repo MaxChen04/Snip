@@ -83,7 +83,7 @@ test("migration 0022 marks only libraries that already have positions for a repa
   await applyMigrations(second.db, (f) => f < "0022")
   await write(second.db, [{ kind: "page", id: "p", x: -120, y: 0 }], 1)
   await applyMigrations(second.db, (f) => f >= "0022")
-  assert.equal((await second.request()).repack, true)
+  assert.equal((await second.request()).repack, "discs")
 })
 
 test("the repack is atomic, never changes an off-grid row, backs up every row first, and runs once", async (t) => {
@@ -96,14 +96,14 @@ test("the repack is atomic, never changes an off-grid row, backs up every row fi
   await write(db, [handMoved], 2)
   await applyMigrations(db, (f) => f >= "0022")
   const before = await request()
-  assert.equal(before.repack, true)
+  assert.equal(before.repack, "discs")
 
   const fresh = { kind: "section", id: "new", x: -376, y: 600 } as const
   const body = { version: before.version, positions: [{ ...seeded, x: -632, y: 300 }, { ...handMoved, x: 0, y: 0 }, fresh] }
   assert.equal((await call("POST", `${base}/repack`, { ...body, version: before.version - 1 })).status, 409)
   assert.deepEqual(await request(), before, "a stale repack writes nothing")
   const after = await request("POST", `${base}/repack`, body)
-  assert.deepEqual(after, { version: before.version + 1, positions: [handMoved, fresh, { ...seeded, x: -632, y: 300 }].sort((a, b) => keyOf(a) < keyOf(b) ? -1 : 1).sort((a, b) => a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : a.id < b.id ? -1 : 1) })
+  assert.deepEqual(after, { version: before.version + 1, positions: [{ ...handMoved, placed: true }, fresh, { ...seeded, x: -632, y: 300 }].sort((a, b) => keyOf(a) < keyOf(b) ? -1 : 1).sort((a, b) => a.kind < b.kind ? -1 : a.kind > b.kind ? 1 : a.id < b.id ? -1 : 1) })
   assert.equal(after.positions.find((p) => p.id === "moved")!.x, handMoved.x, "the hand-moved tile kept its place")
   assert.ok(!after.positions.some((p) => p.id === "unloaded"), "a seeded tile the app did not place is dropped, to be placed in its disc when it loads")
   const backup = (await db.prepare("SELECT kind, id, x, y FROM library_positions_before_discs ORDER BY kind, id").all<LibraryPosition>()).results
@@ -132,7 +132,7 @@ test("a realistic library repacks into discs once, keeping hand-moved tiles and 
   await write(db, [...handMoved, snapped], 2)
   await applyMigrations(db, (f) => f >= "0022")
   const before = await request()
-  assert.equal(before.repack, true)
+  assert.equal(before.repack, "discs")
   assert.equal(before.positions.length, items.length)
 
   const stored = new Map(before.positions.map((p) => [keyOf(p), { x: p.x, y: p.y }]))
@@ -143,7 +143,7 @@ test("a realistic library repacks into discs once, keeping hand-moved tiles and 
   assert.equal(after.version, before.version + 1)
   assert.equal(after.positions.length, before.positions.length, "no row is lost or added")
   const now = new Map(after.positions.map((p) => [keyOf(p), p]))
-  for (const p of handMoved) assert.deepEqual(now.get(keyOf(p)), p, "hand-moved tiles never move")
+  for (const p of handMoved) assert.deepEqual(now.get(keyOf(p)), { ...p, placed: true }, "hand-moved tiles never move, and are marked placed")
   assert.notDeepEqual(now.get(keyOf(snapped)), snapped, "the snapped tile was on the grid, so it was repacked")
   const backup = await db.prepare("SELECT count(*) AS n FROM library_positions_before_discs").first<number>("n")
   assert.equal(backup, before.positions.length)
@@ -186,9 +186,10 @@ test("undoing the repack restores moved rows and takes away the positions it gav
   assert.equal((await call("PUT", base, { version: after.version, positions: [seeded], remove: [{ kind: "page", id: "seeded" }] })).status, 400, "a tile both moved and removed is refused")
   assert.equal((await call("PUT", base, { version: after.version, positions: [] })).status, 400, "an empty write is refused")
   assert.equal((await call("PUT", base, { version: after.version - 1, positions: [seeded], remove: [fresh] })).status, 409)
-  const undone = await request("PUT", base, { version: after.version, positions: [seeded], remove: [{ kind: fresh.kind, id: fresh.id }] })
+  // Undo and redo of a repack say the tiles were not placed by the user, as the app sends them.
+  const undone = await request("PUT", base, { version: after.version, positions: [{ ...seeded, placed: false }], remove: [{ kind: fresh.kind, id: fresh.id }] })
   assert.deepEqual(undone.positions, [seeded], "the save the repack placed has no position again, so it can't overlap a restored one")
   assert.equal(undone.version, after.version + 1)
-  const redone = await request("PUT", base, { version: undone.version, positions: [{ ...seeded, x: -632, y: 300 }, fresh] })
+  const redone = await request("PUT", base, { version: undone.version, positions: [{ ...seeded, x: -632, y: 300, placed: false }, { ...fresh, placed: false }] })
   assert.deepEqual(redone.positions, after.positions)
 })

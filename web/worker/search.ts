@@ -1,19 +1,10 @@
 import type { Page, Reference, RefSummary } from "../shared/types"
 import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row } from "./db"
 
-// Relevance search for agents (search_references and search_pages with a query). The gallery's own
-// filter stays a plain substring match in db.ts.
+// Relevance search for agents. Results rank by how many terms match, then by where: each match location is a bit, so
+// a term's score is a bitmask whose order is the ranking (note > section label > page title/path > site > page text).
 //
-// A query is split into terms, and a reference or page is ranked first by how many terms it matches
-// anywhere, then by where they matched. Where a term matched is a bit, so a term's score is a bitmask
-// whose order is the ranking: the user's note on the website outranks a section label, which
-// outranks the page title or path, the website's own title, URL or description, and last the page's
-// visible text. Results say which terms matched and where, the section that matched best, and a short
-// excerpt, so an agent can tell a strong hit from a weak one before opening it.
-//
-// ponytail: each term is a LIKE scan over the library's pages (one row read per page per search). FTS5
-// would index it, but `wrangler d1 export`, which moves and backs up a library, refuses virtual tables.
-// An inverted-index table is the upgrade if libraries outgrow a scan.
+// Each term is a LIKE scan: FTS5 would index it, but `wrangler d1 export` (moves and backups) refuses virtual tables.
 
 export const FIELDS = { notes: 16, section_labels: 8, page_title: 4, site: 2, page_text: 1 } as const
 export type MatchField = keyof typeof FIELDS

@@ -1,8 +1,5 @@
-// Bug 8: a drag made while a group is being created un-groups the item.
-// board-canvas.tsx: dragging an item while POST /groups is pending queues a placement with the old groupId (null).
-// makeGroup() then sets the new groupId on the node in state, but the queued placement is not touched, so the 400 ms
-// flush PUTs groupId:null and the server drops the item out of the group it was just put in.
-// Correct behaviour: the PUT that saves the item's placement carries the new group's id.
+// A drag made while POST /groups is pending queues a placement with the old groupId: the PUT that saves it must
+// carry the new group's id, or the item drops out of the group it was just put in.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { boardOf, gate, noteItem, sleep, startApp, until, type App } from "./harness.ts"

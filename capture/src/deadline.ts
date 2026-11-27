@@ -4,21 +4,14 @@
  * section, a hover, a stylesheet) is working and is left alone. So every step's own limit must sit below this, and a wait that
  * may never be answered has a short cap of its own. This is the one number the limits around a page follow: the page's ceiling
  * and the runtime's hang watchdog (runtime.ts) are multiples of it, and captureJob takes it as its default (tests pass a short one).
- *
- * Measured as the longest gap between two finished steps on healthy pages, on a 4-core box with six busy loops running beside
- * the capture (load average 12 to 21): 6.3 s on a 22 000 px page with 28 sections, 8 live clips and a canvas loop (158 to 287 s
- * in all, so no fixed wall would do); 2.3 s on a page whose every frame and scroll event costs 40 ms of script; 36 to 42 s on a
- * page of 120 000 elements, where reading every element's styles is one call. The logs of real runs (coframe.com, 237 s in all)
- * show no phase outside the scroll loop over 9 s. The slowest step with a limit of its own is a navigation, 45 s. 90 s is twice
- * that, and twice the worst gap measured.
+ * 90 s is twice the slowest step with a limit of its own (a 45 s navigation) and twice the worst gap measured between
+ * finished steps on healthy pages under load.
  */
 export const PAGE_STALL_MS = 90_000
 
 /**
- * The most a page may take in all, however steadily it progresses: one that finishes a step every few seconds for ever is not
- * working either. The slowest healthy page seen took 287 s with the machine at a load of 15 to 21; 10 stalls is 900 s, 3x that.
- * Every loop in a page is capped as well (SCROLL_MAX_FRAMES frames, 40 000 px, MAX_LIVE clips, MAX_HOVERS hovers), so a
- * healthy page is far from this.
+ * The most a page may take in all, however steadily it progresses: 10 stalls is about 3x the slowest healthy page seen
+ * under load, and every loop in a page is capped as well.
  */
 const CEILING_FACTOR = 10
 

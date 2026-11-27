@@ -253,6 +253,75 @@ export function repackIntoDiscs(items: HomeItem[], plaza: Plaza, stored: Readonl
   return layoutHome(items, plaza, undefined, new Map([...stored].filter(([, p]) => !onColumnGrid(p.x))), true)
 }
 
+type Point = { x: number; y: number }
+/** The plaza heights the library lays out with (see canvas-home's measurePlaza): closed, or the card in 40-px steps. */
+const PLAZA_HEIGHTS = [0, 260, 280, 320, 360, 400]
+
+/**
+ * The tiles the user placed: those the repack into discs kept because they were moved by hand in columns (off the grid
+ * in `before`, its backup), and those moved since. Those are found by running that repack again from `before` and the
+ * items' aspects then (pages 16:10): a tile still where it put it was not moved, a tile elsewhere was. The plaza height it ran with was not stored, so the one that rebuilds the most tiles exactly is
+ * taken. A site whose tiles mostly don't match was most likely rebuilt wrongly (a save deleted since shifts its disc), so
+ * its tiles fall back to the column grid test, off the grid is moved, as do saves added since the repack. A site of one
+ * or two tiles has no majority to trust, so its tiles are kept where they are rather than risk losing a move.
+ */
+export function placedByHand(items: HomeItem[], before: ReadonlyMap<string, Point>, now: ReadonlyMap<string, Point>): Set<string> {
+  const repacked = items.filter((item) => before.has(item.key))
+  let rebuilt: HomeLayout | undefined
+  let most = -1
+  for (const h of PLAZA_HEIGHTS) {
+    const layout = repackIntoDiscs(repacked, h ? { w: PLAZA.w, h } : { w: 0, h: 0 }, before)
+    let same = 0
+    for (const [key, slot] of layout.slots) if (now.get(key)?.x === slot.x && now.get(key)?.y === slot.y) same++
+    if (same > most) [rebuilt, most] = [layout, same]
+  }
+  const sites = new Map<string | undefined, { tiles: number; same: number }>()
+  for (const item of repacked) {
+    const p = now.get(item.key), slot = rebuilt!.slots.get(item.key)!
+    if (!p) continue
+    const site = sites.get(item.site) ?? { tiles: 0, same: 0 }
+    site.tiles++
+    if (p.x === slot.x && p.y === slot.y) site.same++
+    sites.set(item.site, site)
+  }
+  const moved = new Set<string>()
+  for (const item of items) {
+    const p = now.get(item.key), was = before.get(item.key)
+    if (!p) continue
+    if (was && !onColumnGrid(was.x)) {
+      moved.add(item.key)
+      continue
+    }
+    const slot = rebuilt?.slots.get(item.key), site = sites.get(item.site)
+    const trusted = slot && site && site.same * 2 >= site.tiles
+    if (trusted ? p.x !== slot.x || p.y !== slot.y : site && site.tiles <= 2 ? true : !onColumnGrid(p.x)) moved.add(item.key)
+  }
+  return moved
+}
+
+/**
+ * Kept tiles at the items' current heights: each is nudged straight down off any kept tile above it that it now
+ * overlaps (a page that grew into the tile under it), and otherwise stays exactly where it is. Positions of saves no
+ * longer loaded (deleted, or past the feed) are left out: they are not laid out, so they hold nothing up. Pinned tiles
+ * (placed by hand) never move: the others are nudged off them too.
+ */
+export function settleKept(items: HomeItem[], kept: ReadonlyMap<string, Point>, pinned?: (key: string) => boolean): Map<string, Point> {
+  const aspects = new Map(items.map((item) => [item.key, item.aspect]))
+  const all = [...kept].flatMap(([key, p]) => (aspects.has(key) ? [{ key, x: p.x, y: p.y, h: COLUMN / aspects.get(key)! }] : []))
+  const fixed = pinned ? all.filter((t) => pinned(t.key)) : []
+  const tiles = [...fixed, ...(pinned ? all.filter((t) => !pinned(t.key)) : all).sort((a, b) => a.y - b.y)]
+  for (let i = fixed.length; i < tiles.length; i++) {
+    const t = tiles[i]!
+    for (let j = 0; j < i; j++) {
+      const u = tiles[j]!
+      if (Math.abs(u.x - t.x) >= COLUMN || u.y >= t.y + t.h || t.y >= u.y + u.h) continue
+      t.y = u.y + u.h + GAP
+      j = -1
+    }
+  }
+  return new Map(tiles.map(({ key, x, y }) => [key, { x, y }]))
+}
+
 /** The tiles that intersect a world rect, newest first. */
 export function visibleTiles(layout: HomeLayout, r: Rect): Placement[] {
   return layout.tiles.filter((t) => t.x < r.x + r.w && t.x + t.w > r.x && t.y < r.y + r.h && t.y + t.h > r.y)

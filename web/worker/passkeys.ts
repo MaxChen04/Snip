@@ -107,10 +107,7 @@ export async function registerVerify(c: Context<AppEnv>) {
     deviceLabel: label,
   })
   if (outcome === "other-owner") return c.json(badRequest("This passkey already belongs to another account on this Snip library."), 409)
-  // `duplicate` is additive on top of the documented `{ ok: true }`: the browser normally stops
-  // this with excludeCredentials (InvalidStateError), but a stale options blob can get past it,
-  // and the page then needs to say "you already added a passkey on this device" rather than
-  // silently claiming a new one.
+  // A stale options blob can get past excludeCredentials; `duplicate` lets the page say the passkey was already added.
   return c.json(outcome === "refreshed" ? { ok: true, duplicate: true } : { ok: true })
 }
 

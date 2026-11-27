@@ -3,10 +3,14 @@ import { toast } from "sonner"
 import { api, type LibraryPosition, type LibraryPositionsSnapshot } from "@/lib/api"
 import type { Point } from "./gallery-placement"
 
-/** One Cmd-Z step. created: positions the step gave saves that had none (the repack's), taken away again by its undo. */
+/**
+ * One Cmd-Z step. created: positions the step gave saves that had none (the repack's), taken away again by its undo.
+ * Each position says whether the user placed it, so an undo puts that back too (see LibraryPosition.placed).
+ */
 type LayoutMove = { before: LibraryPosition[]; after: LibraryPosition[]; created?: LibraryPosition[] }
 type Write = { positions: LibraryPosition[]; remove: LibraryPosition[] }
 const keyOf = (p: Pick<LibraryPosition, "kind" | "id">) => `${p.kind}:${p.id}`
+const flagged = (p: LibraryPosition): LibraryPosition => ({ ...p, placed: !!p.placed })
 
 export function tilePosition(key: string, point: Point): LibraryPosition {
   const i = key.indexOf(":")
@@ -69,20 +73,21 @@ export function useGalleryPositions(enabled: boolean) {
     busy.current = false
   }, [accept, failed, refresh, snapshot])
 
-  // The one-time repack into site discs (migration 0022). What it moved is one step for Cmd-Z, like any move.
-  const repack = useCallback(async (positions: LibraryPosition[]) => {
+  // The one-time repack (into site discs, migration 0022, and for taller page tiles, 0023); `keep` are the tiles the user
+  // moved, which keep their place. What it moved is one step for Cmd-Z, like any move.
+  const repack = useCallback(async (positions: LibraryPosition[], keep: LibraryPosition[]) => {
     if (!snapshot?.repack || saved.current !== snapshot || busy.current || failed) return
     busy.current = true
     try {
-      const next = await api.repackLibraryPositions(snapshot.version, positions)
+      const next = await api.repackLibraryPositions(snapshot.version, positions, keep.map(({ kind, id }) => ({ kind, id })))
       const old = new Map(snapshot.positions.map((p) => [keyOf(p), p]))
       const after = next.positions.filter((p) => {
         const o = old.get(keyOf(p))
-        return o && (o.x !== p.x || o.y !== p.y)
-      })
-      const created = next.positions.filter((p) => !old.has(keyOf(p)))
+        return o && (o.x !== p.x || o.y !== p.y || !!o.placed !== !!p.placed)
+      }).map(flagged)
+      const created = next.positions.filter((p) => !old.has(keyOf(p))).map(flagged)
       if (after.length || created.length) {
-        undo.current.push({ before: after.map((p) => old.get(keyOf(p))!), after, created })
+        undo.current.push({ before: after.map((p) => flagged(old.get(keyOf(p))!)), after, created })
         redo.current = []
       }
       accept(next)
@@ -126,11 +131,13 @@ export function useGalleryPositions(enabled: boolean) {
     })()
   }
 
+  // A move places its tiles; its undo puts back whether they were placed before.
   const move = (before: LibraryPosition[], after: LibraryPosition[]) => {
     if (!saved.current || failed || (busy.current && !queue.current.length)) return false
-    undo.current.push({ before, after })
+    // Undo puts back the saved row, not where the canvas showed it (settleKept may have nudged it), so it settles the same way.
+    undo.current.push({ before: before.map((p) => ({ ...p, ...positions.get(keyOf(p)), placed: !!positions.get(keyOf(p))?.placed })), after: after.map((p) => ({ ...p, placed: true })) })
     redo.current = []
-    send(after)
+    send(after.map((p) => ({ ...p, placed: true })))
     return true
   }
 
@@ -154,5 +161,5 @@ export function useGalleryPositions(enabled: boolean) {
     }
     return fixed
   }, [snapshot, optimistic])
-  return { loaded: snapshot !== null, positions, failed, seed, move, step, refresh, repackDue: !!snapshot?.repack, repack }
+  return { loaded: snapshot !== null, positions, failed, seed, move, step, refresh, repackDue: snapshot?.repack, discs: snapshot?.discs, repack }
 }

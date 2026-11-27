@@ -1,23 +1,14 @@
 import { isGzipKey } from "../shared/types"
 
 /**
- * The one place that knows a stored file may be gzipped. Every Worker read of a capture file goes through here, and a
- * key from `gzipKey` comes back with `body` already unzipped unless the caller passes `unzip: false`; any other key is
- * R2's bytes untouched, which is how everything captured before gzip existed is read.
+ * The one place that knows a stored file may be gzipped: a `gzipKey` comes back unzipped unless `unzip: false`, any
+ * other key untouched. Reading depends on the name alone, so every later version must keep this reader; to stop
+ * writing gzip, drop "gzip" from the claim's features and nothing else (docs/storage-usage.md).
  *
- * Reading depends on the name alone, never on what the claim advertises. Once a Worker has read gzip, every later
- * version must keep this reader and the `reads` entry in /transfer/status: to stop writing gzip, take "gzip" out of the
- * claim's features and nothing else, or every file already stored that way becomes unreadable. Builds from before
- * Worker 1.4.0 serve these files as raw gzip bytes and cannot be changed (docs/storage-usage.md).
- *
- * Only `/files/*` may take `unzip: false`, and only for a client that accepts gzip (`acceptsGzip`): it sends the
- * stored bytes with `Content-Encoding: gzip` and `encodeBody: "manual"`. Without "manual" the runtime gzips such a
- * body again (measured in local workerd; a one-off test on Cloudflare saw the same). Text read inside the Worker (the
- * MCP tools) always unzips.
- *
- * `object` is R2's own record: for a gzipped file its `size` and `httpEtag` describe the stored (compressed) bytes, and
- * `range` is not meaningful, so callers must not pass one for such a key (see `isGzipKey`). Never store a
- * `contentEncoding` in R2's httpMetadata: `writeHttpMetadata` would copy it onto unzipped responses.
+ * Only `/files/*` may take `unzip: false`, for a client that `acceptsGzip`, and must send with `encodeBody: "manual"`
+ * or the runtime gzips the body again. For a gzipped file `object.size`/`httpEtag` describe the compressed bytes and
+ * `range` must not be passed. Never store a `contentEncoding` in R2's httpMetadata: `writeHttpMetadata` would copy it
+ * onto unzipped responses.
  */
 export async function getFile(bucket: R2Bucket, key: string, options?: R2GetOptions, { unzip = true } = {}) {
   const object = await bucket.get(key, options)

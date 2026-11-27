@@ -1,10 +1,7 @@
 'use strict';
-// Recovery regressions for the provisioning engine (setup, abort, pull). Each test
-// asserts the CORRECT behaviour of an interrupted or re-run command, so it fails
-// today and passes once the matching bug is fixed. The helpers below are a copy of
-// the ones in provision.test.cjs (that file runs its tests on require, so it cannot
-// be imported), extended with fault injection (`model.intercept`) and the wrangler
-// delete commands abort needs. No live Cloudflare call is possible here.
+// Recovery regressions for the provisioning engine (setup, abort, pull). The helpers copy the ones in
+// provision.test.cjs (which runs its tests on require, so it cannot be imported), extended with fault
+// injection (`model.intercept`) and the wrangler delete commands abort needs.
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -479,9 +476,6 @@ function laterContext(model, wrangler, { flags = {}, deps = {} } = {}) {
 
 const failed = (text) => ({ ok: false, code: 1, stdout: text, stderr: text, output: text });
 
-// ---------------------------------------------------------------------------
-// 1. Setup wedges on the capture token
-// ---------------------------------------------------------------------------
 test('BUG 1: a setup killed between the cloud secret write and the local save can be rerun', async () => {
   const model = buildModel();
   const wrangler = fakeWrangler(model);
@@ -506,9 +500,6 @@ test('BUG 1: a setup killed between the cloud secret write and the local save ca
   assert.equal(model.secretValues.CAPTURE_TOKEN, local.captureToken, 'the cloud and this Mac agree on the capture token');
 });
 
-// ---------------------------------------------------------------------------
-// 2. Abort cannot see half-created resources
-// ---------------------------------------------------------------------------
 test('BUG 2: abort deletes the database a setup created before the KV create failed', async () => {
   const model = buildModel();
   const wrangler = fakeWrangler(model);
@@ -527,9 +518,6 @@ test('BUG 2: abort deletes the database a setup created before the KV create fai
   assert.ok(wrangler.calls.some((call) => call.args[0] === 'd1' && call.args[1] === 'delete'), 'abort issued a d1 delete');
 });
 
-// ---------------------------------------------------------------------------
-// 3. Abort's KV delete is malformed
-// ---------------------------------------------------------------------------
 test('BUG 3: abort deletes the KV namespace by the id this run created', async () => {
   const model = buildModel();
   const wrangler = fakeWrangler(model);
@@ -552,9 +540,6 @@ test('BUG 3: abort deletes the KV namespace by the id this run created', async (
   assert.deepEqual(model.kv, [], 'the created namespace is gone');
 });
 
-// ---------------------------------------------------------------------------
-// 4. Abort drops the paused-capture list without resuming
-// ---------------------------------------------------------------------------
 test('BUG 4: abort resumes the local captures that setup paused', async () => {
   const model = buildModel();
   const wrangler = fakeWrangler(model);
@@ -607,9 +592,6 @@ test('BUG 4: abort resumes the local captures that setup paused', async () => {
   assert.deepEqual(resumed.sort(), ['POST /api/references/ref-1/resume', 'POST /api/references/ref-2/resume'], `abort must resume what setup paused; local requests during abort: ${JSON.stringify(requests)}`);
 });
 
-// ---------------------------------------------------------------------------
-// 5. A resumed setup silently ignores a changed --account
-// ---------------------------------------------------------------------------
 test('BUG 5: rerunning setup with a different --account refuses and says to abort first', async () => {
   const memberships = [{ id: 'acct_A_000000', name: 'Account A' }, { id: 'acct_B_000000', name: 'Account B' }];
   const model = buildModel({ memberships });
@@ -632,9 +614,6 @@ test('BUG 5: rerunning setup with a different --account refuses and says to abor
   assert.equal(record.cloud.accountId, 'acct_A_000000', 'the stored account is not silently switched either');
 });
 
-// ---------------------------------------------------------------------------
-// 9. pull's library swap renames before recording intent
-// ---------------------------------------------------------------------------
 test('BUG 9: after a crash between the two swap renames, a rerun still records the pre-pull library as the backup', async () => {
   const library = fakeLibrary();
   stateModule.setMode(library.root, 'cloud');

@@ -1,9 +1,5 @@
-// The cloud runbooks, verbatim. One module because two surfaces must say the same thing:
-// the MCP `setup_cloud` / `pull_cloud` prompts (web/worker/mcp.ts) and the Copy-prompt button in
-// Settings. Contracts §6 requires them to be the same text, so neither may hold its own copy.
-//
-// Both are instructions to an agent, not to a person: they sequence the CLI, pause where a human
-// is needed, and forbid improvising. The engine does the work.
+// The cloud runbooks, verbatim. The MCP `setup_cloud` / `pull_cloud` prompts and the Copy-prompt button in Settings
+// must say the same text (contracts §6), so neither may hold its own copy.
 
 const lines = (...rows: string[]) => rows.join("\n")
 

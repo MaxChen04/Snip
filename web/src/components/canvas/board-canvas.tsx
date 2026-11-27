@@ -32,8 +32,8 @@ import { entry, landedByHistory, providePosition } from "@/lib/scope"
 import { cn } from "@/lib/utils"
 import { MAX_NAME, type BoardItemStyle } from "../../../shared/types"
 
-// ponytail: only the layer menu and the canvas handles are undoable (a 50-step history behind the toast's Undo).
-// Everything else saves straight away; removing an item only takes it off the board.
+// Only the layer menu and the canvas handles are undoable; everything else saves straight away, and removing an item
+// only takes it off the board.
 
 /** A member (website, page, image) or note, where it sits and how it looks. `key` is `${kind}:${id}`. */
 /** `z` is the stored stacking order; a board's nodes are kept sorted by it, bottom to top. */
@@ -282,10 +282,7 @@ function BoardHeader({ board, onRename, onAddNote, onAddWebsite, onDelete }: { b
   )
 }
 
-/**
- * A board (/b/:id): its websites, pages, images and sticky notes on a free-form canvas. Drag to arrange (positions
- * save shortly after), Shift-drag to marquee-select, group into titled frames, filter to dim what doesn't match.
- */
+/** A board (/b/:id): its websites, pages, images and sticky notes on a free-form canvas. */
 export function BoardCanvas({ login, id }: { login: string; id: string }) {
   const { collections, refresh } = useCollections()
   const { addReference } = useAddFlow()
@@ -435,9 +432,8 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
 
   const nodes = board?.nodes ?? []
   const groups = board?.groups ?? []
-  // Websites still capturing (added from the header or pasted onto the board) refresh while they run: the capture
-  // card that polls captures lives on the home canvas, not here. Steady while capturing, backing off while queued
-  // or paused (a queued one may wait for a Mac that is off).
+  // Websites still capturing refresh while they run (the capture card that polls lives on the home canvas), backing
+  // off while queued or paused, since a queued one may wait for a Mac that is off.
   const statuses = nodes.flatMap((x) => (x.item?.kind === "website" ? [x.item.reference.status] : []))
   const capturing = statuses.includes("capturing")
   usePoll(load, capturing || statuses.includes("queued") || statuses.includes("paused"), capturing ? LIVE_POLL : undefined)

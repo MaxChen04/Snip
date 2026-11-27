@@ -1,7 +1,5 @@
-// Stand-in for desktop/provision/cli.cjs while the engine is built in parallel.
-// It speaks the same NDJSON contract (proposals/cloud-contracts.md §1) and writes
-// the same cloud.json, so the Electron path and the Settings UI can be driven
-// end-to-end without Cloudflare. Enable it with SNIP_CLOUD_ENGINE=<this file>.
+// Stand-in for desktop/provision/cli.cjs: the same NDJSON contract (proposals/cloud-contracts.md §1) and
+// cloud.json, so Electron and Settings can be driven end-to-end. Enable it with SNIP_CLOUD_ENGINE=<this file>.
 const fs = require("node:fs")
 const path = require("node:path")
 const SYNTHETIC = require("./synthetic.cjs")

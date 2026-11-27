@@ -5,15 +5,14 @@ import { JobGoneError, SnipApi } from "../src/api"
 import { PAGE_STALL_MS } from "../src/deadline"
 import { CaptureRuntime } from "../src/runtime"
 
-// Regression tests for runtime recovery bugs (hung capture, local stop, lost lease).
-// They assert the CORRECT behaviour and fail until the runtime is fixed.
+// Runtime recovery: a hung capture, a local stop, a lost lease.
 
 const job1 = { id: "job-1", attempt: "a" } as Job
 const job2 = { id: "job-2", attempt: "b" } as Job
 const browser = () => ({ isConnected: () => true, close: async () => {} })
 const flush = async () => { for (let i = 0; i < 5; i++) await new Promise<void>((resolve) => setImmediate(resolve)) }
 
-/** The abort signal a capture function was handed, wherever the fix puts it (extra argument, or a `signal` field). */
+/** The abort signal a capture function was handed, as an extra argument or a `signal` field. */
 const signalOf = (rest: unknown[]): AbortSignal | undefined => {
   for (const arg of rest) {
     if (arg instanceof AbortSignal) return arg

@@ -597,6 +597,11 @@ export interface BoardItemPlacement {
 }
 
 export type LibraryPositionKind = "page" | "section" | "animation" | "image" | "website"
-export type LibraryPosition = { kind: LibraryPositionKind; id: string; x: number; y: number }
-/** `repack`: this library's saved tiles are still in columns and are due one repack into site discs (migration 0022). */
-export type LibraryPositionsSnapshot = { version: number; positions: LibraryPosition[]; repack?: true }
+/** placed: the user put the tile there (a move); a repack keeps it. */
+export type LibraryPosition = { kind: LibraryPositionKind; id: string; x: number; y: number; placed?: boolean }
+/**
+ * `repack`: this library's saved tiles are due one repack, "discs" while they are still in columns (migration 0022),
+ * "tall" when only page tiles grew (0023). `discs`, with "tall": the positions the disc repack started from, so the app
+ * can tell the tiles moved by hand since then (see placedByHand).
+ */
+export type LibraryPositionsSnapshot = { version: number; positions: LibraryPosition[]; repack?: "discs" | "tall"; discs?: LibraryPosition[] }

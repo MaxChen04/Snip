@@ -36,9 +36,7 @@ app.onError((err, c) => {
 
 // ---------- Auth ----------
 
-// GitHub stays mounted whenever credentials exist, but it is optional: a passkeys-only install has
-// no GitHub App, and an MCP client authorizes through `/sign-in` instead (see `/authorize` below).
-// On an install that configures it, `/sign-in` still offers it as the fallback.
+// GitHub is optional: a passkeys-only install has no GitHub App, and an MCP client authorizes through `/sign-in`.
 app.get("/auth/login", (c) => startLogin(c))
 app.get("/auth/callback", (c) => finishLogin(c))
 app.get("/auth/logout", (c) => logout(c))
@@ -71,9 +69,8 @@ app.route("/transfer", transfer)
 app.get("/authorize", async (c) => {
   const session = await getSession(c)
   if (!session) {
-    // Sign in first, then come back here. `/sign-in` is the passkey page — the one route that works
-    // on a passkeys-only install with no GitHub App — and it returns to this exact URL, query
-    // included, so the client's authorization request survives the detour.
+    // `/sign-in` works on a passkeys-only install and returns to this exact URL, query included, so the client's
+    // authorization request survives the detour.
     const url = new URL(c.req.url)
     return c.redirect(signInPath(url.pathname + url.search))
   }

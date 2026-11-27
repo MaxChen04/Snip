@@ -423,7 +423,6 @@ async function listChildren<T>(
 }
 
 // Lists leave out each page's design tokens (about 26 KB a page, most of the response); getPage and getReference carry them.
-// ponytail: the row is still read with tokens_json; select columns explicitly if the D1 read ever shows up.
 export const listPages = (db: D1Database, f: ListFilter) => listChildren(db, "pages", toPage, f)
 export const listAnimations = (db: D1Database, f: ListFilter) => listChildren(db, "animations", toAnimation, f)
 
@@ -671,10 +670,8 @@ export async function setPageCollection(db: D1Database, collectionId: string, pa
 // Capture queue
 
 /**
- * The heartbeat (every 30 s, and every progress report) is the one sign an agent is alive, and this is how old the last one may be:
- * three missed beats. Everything that asks whether the agent is there answers from it, so they flip together: the offline banner
- * (presence), a capture's `quietSince`, its reclaim by the next agent that asks, and the settling of a Stop or Pause.
- * Safe to be short because every claim issues a new lease, so a replaced agent is refused, and a page saved starts the reclaim count again.
+ * How old an agent's last heartbeat (every 30 s) may be: three missed beats. Presence, `quietSince`, reclaim and the
+ * settling of a Stop or Pause all answer from it, so they flip together. Safe to be short because every claim issues a new lease.
  */
 const AGENT_ALIVE_SECONDS = 90
 
@@ -713,9 +710,8 @@ export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
 /** Whether a refs row has saved pages. A capture with pages is resumed in its attempt; one without starts fresh. */
 const HAS_PAGES = `EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id)`
 /**
- * A refs row whose crawl checkpoint is missing (or is no object). A resume is only as good as its checkpoint: the queue is what is left to
- * visit, and an agent given an empty one takes the crawl for finished and completes with what it has. A protocol 3 agent never saved a
- * checkpoint with its pages, so a crawl cut off by the upgrade has pages and none. Nothing says what was left, so it is never resumed (claimJob).
+ * A refs row whose crawl checkpoint is missing (or is no object). Such a crawl is never resumed (claimJob): an agent given
+ * an empty queue takes the crawl for finished.
  */
 const NO_CHECKPOINT = `coalesce(json_type(CASE WHEN json_valid(crawl_state) THEN crawl_state END), '') != 'object'`
 /** Reclaims in a row that saved no page in between. A page saved under the lease starts the count again (addPage), so a Mac that sleeps now and then is not abandoned. */
@@ -737,9 +733,8 @@ const STALE_CAPTURE = `status = 'capturing' AND claimed_at < ?`
 const staleBefore = (ts: string) => new Date(Date.parse(ts) - AGENT_ALIVE_SECONDS * 1000).toISOString()
 
 /**
- * Settles what an agent that went silent left behind: a stop it never acted on ends the capture with its pages, a pause it never
- * took parks it, and a capture already reclaimed too often fails. `id` limits this to one capture. A claim, a stop or pause request
- * and the hourly sweep all run it, so a request lands at once on an agent that is already gone and within the hour on one that goes quiet later.
+ * Settles what an agent that went silent left behind: an unacted stop ends the capture with its pages, an untaken pause parks
+ * it, and a capture reclaimed too often fails. `id` limits this to one capture; claims, stop/pause requests and the hourly sweep run it.
  */
 const settleAbandoned = (db: D1Database, ts: string, id: string | null = null) => {
   const abandoned = `${STALE_CAPTURE} AND id = coalesce(?, id)`
@@ -766,9 +761,8 @@ function resumeState(base: CrawlState, pages: [url: string, ord: number][]): Cra
 }
 
 /**
- * Hands out the next capture. The Worker owns the rule for what is resumed: a capture with pages and a checkpoint continues in its attempt,
- * one with pages and no checkpoint starts over from the root as a fresh attempt (its pages and files are dropped, as a recapture drops them),
- * and one without pages starts fresh. The agent follows `resume` as given and never second-guesses it.
+ * Hands out the next capture. The Worker owns the resume rule: pages and a checkpoint continue in their attempt, pages and
+ * no checkpoint start over as a fresh attempt, no pages start fresh. The agent follows `resume` as given.
  */
 export async function claimJob(db: D1Database): Promise<Job | null> {
   const ts = now()
@@ -1010,9 +1004,8 @@ export async function touchPresence(db: D1Database, activity: "idle" | "busy", j
 }
 
 /**
- * Remember that an agent holding the capture token was turned away for its protocol, on the row `REFUSED_ID`: `last_seen_at` is when and
- * `protocol` is what it sent (null if it sent none). Written like idle presence, at most once per PRESENCE_WRITE_SECONDS, and at once when
- * the protocol is not the one already there. Not presence: `getPresence` keeps the two apart.
+ * Remember that an agent holding the capture token was turned away for its protocol, on the row `REFUSED_ID`. Throttled like idle
+ * presence, but written at once when the protocol differs from the stored one.
  */
 export async function noteRefusedAgent(db: D1Database, protocol: number | null) {
   const before = new Date(Date.now() - PRESENCE_WRITE_SECONDS * 1000).toISOString()
@@ -1150,19 +1143,9 @@ export async function hasPasskeys(db: D1Database): Promise<boolean> {
   return !!(await db.prepare(`SELECT 1 AS present FROM passkeys LIMIT 1`).first<{ present: number }>())
 }
 
-// Tables a move copies as schema but never as rows, named in the manifest rather than silently
-// dropped, so the engine can skip them instead of inferring which numbers may differ.
-//
-// - owner_nonces, webauthn_challenges: short-lived and single-use. Copying them would carry live
-//   nonces across a trust boundary, and their counts move for reasons a copy cannot reproduce.
-// - d1_migrations: the destination writes its own ledger by applying migrations before the dump
-//   is loaded (contracts §4.5). Replaying the source's rows clashes on the primary key, and even
-//   when it does not, the ledger would not describe the schema actually applied. This one is also
-//   why a version skew breaks pulls: an older remote has fewer ledger rows than the freshly
-//   migrated staged copy, so comparing them fails a correct copy forever.
-//
-// `owners` and `passkeys` are deliberately absent: they are the owner's credentials and must
-// survive a move or a pull.
+// Tables a move copies as schema but never as rows, named in the manifest so the engine can skip them.
+// owner_nonces and webauthn_challenges are single-use secrets that must not cross a trust boundary; d1_migrations is
+// written by the destination itself (contracts §4.5). `owners` and `passkeys` must survive a move, so they are absent.
 const EPHEMERAL_TABLES = new Set(["owner_nonces", "webauthn_challenges", "d1_migrations"])
 
 export type TableCounts = { tables: Record<string, number>; excluded: string[] }
@@ -1258,19 +1241,9 @@ export async function getPasskeyLogin(
 }
 
 /**
- * Stores a credential, or refreshes the one row with that id.
- *
- * Registration can slip past `excludeCredentials` — a stale options blob, a second tab — and then
- * the same credential arrives twice. A plain INSERT would hit the PRIMARY KEY and surface as a
- * 500, so the second write upserts: the authenticator just proved possession again, so the key,
- * counter, transports and last-used time are current. `owner_id`, `device_label` and `created_at`
- * are deliberately untouched, so an existing credential is never reassigned to another owner and
- * the device keeps the name it was given (contracts §4.2.1).
- *
- * `"other-owner"` is the one case that writes nothing: a credential id already held by a different
- * owner is refused rather than silently overwritten. That cannot happen through the UI (an
- * authenticator mints a distinct credential per user and per RP), but a corrupted or forged
- * response must not be able to take over someone else's row.
+ * Stores a credential, or refreshes the one row with that id (registration can slip past `excludeCredentials`).
+ * `owner_id`, `device_label` and `created_at` are never changed (contracts §4.2.1), and a credential id held by a
+ * different owner is refused with `"other-owner"` so a forged response cannot take over someone else's row.
  */
 export async function addPasskey(
   db: D1Database,

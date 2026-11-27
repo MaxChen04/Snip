@@ -22,9 +22,8 @@ export function pickStills(frames: Frame[]) {
   return [...new Set(sampleIndexes(frames.length).map(nearest))]
 }
 
-// One helper page renders every still and contact sheet and encodes recordings (video.ts). A page per image
-// started a renderer process each time. It is served at http://localhost/ (answered here, never fetched) so it
-// is a secure context, which WebCodecs needs.
+// One helper page renders every still and contact sheet and encodes recordings (video.ts). It is served at
+// http://localhost/ (answered here, never fetched) so it is a secure context, which WebCodecs needs.
 const HELPER_URL = "http://localhost/snip-helper"
 let rendererPage: Page | null = null
 /** The helper's context while it opens: until its page has loaded, nothing else can reach it to close it. */

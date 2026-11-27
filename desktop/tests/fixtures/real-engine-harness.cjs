@@ -1,15 +1,9 @@
 #!/usr/bin/env node
 'use strict';
-// Runs the REAL provisioning engine against a fake Cloudflare, for the Settings
-// smoke and for local demos. Nothing here touches Cloudflare or the network:
-// `createContext` takes the API and wrangler clients by injection by design
-// (desktop/provision/context.cjs), which is what the engine's own tests use.
+// Runs the REAL provisioning engine against a fake Cloudflare, for the Settings smoke and local demos.
+// Point SNIP_CLOUD_ENGINE at this file: it takes cli.cjs's flags and emits the same NDJSON.
 //
-// Point SNIP_CLOUD_ENGINE at this file. It accepts the same flags as cli.cjs and
-// emits the same NDJSON, so Electron cannot tell the difference.
-//
-// The fake account persists in <dataRoot>/.harness/account.json, because Electron
-// starts one process per command and the account must look stable across them.
+// The fake account persists in <dataRoot>/.harness/account.json because Electron starts one process per command.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -326,10 +320,8 @@ const libraryModule = {
 };
 
 function buildContext() {
-  // The owner step's link opens in a browser and hands the session back to the
-  // loopback listener the engine started. Nothing opens a browser here, so this
-  // plays the browser's part: read the port out of the link, then POST the session
-  // to /store exactly as the handoff page does.
+  // Plays the browser's part of the owner link: read the port out of the link, then POST the session to
+  // /store as the handoff page does.
   const baseEmit = emit;
   const wrapped = Object.assign(Object.create(baseEmit), baseEmit);
   wrapped.human = (step, action, url, message) => {
@@ -356,9 +348,7 @@ function buildContext() {
       'capture-env': flag('capture-env') ?? 'keep',
       noOpen: true,
       managed: true,
-      // The real flag parser maps `--no-handoff` to this; the harness builds its own
-      // flags, so it has to read the argument too or `owner link` would open a loopback
-      // for a link that is meant for another device (contracts v3.22 §1.4.2).
+      // The harness builds its own flags, so it must read `--no-handoff` too (contracts v3.22 §1.4.2).
       noHandoff: argv.includes('--no-handoff'),
       adoptExisting: argv.includes('--adopt-existing'),
     },

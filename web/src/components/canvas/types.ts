@@ -22,19 +22,34 @@ export const filterOf: Record<CanvasItem["kind"], Exclude<CanvasFilter, "all">> 
   website: "websites",
 }
 
-/** Natural aspect (width / height) of an item's thumbnail, so layouts can size tiles before images load. */
-export function itemAspect(item: CanvasItem): number {
+/** A screen of a page: 16:10 at the capture's width. */
+const SCREEN = 16 / 10
+/** The most of a page the home canvas shows, in screens. A page longer than this is cut there and fades out. */
+export const PAGE_SCREENS = 2
+
+/** How many screens tall a page's desktop capture is (1 when its size is unknown). */
+export const pageScreens = (page: PageWithRef) => (page.desktopWidth && page.desktopHeight ? (page.desktopHeight * SCREEN) / page.desktopWidth : 1)
+
+/** A page the home canvas cuts at PAGE_SCREENS: its tile fades out into the canvas from this far down (the DOM tile and the far view alike). */
+export const isCutPage = (item: CanvasItem) => item.kind === "page" && pageScreens(item.page) > PAGE_SCREENS
+export const CUT_FADE_FROM = 0.78
+
+/**
+ * Natural aspect (width / height) of an item's thumbnail, so layouts can size tiles before images load. A page shows its
+ * first screen; on the home canvas (tall) it shows up to PAGE_SCREENS of itself at its own aspect.
+ */
+export function itemAspect(item: CanvasItem, tall = false): number {
   switch (item.kind) {
     case "page":
-      return 16 / 10
+      return tall ? SCREEN / Math.min(PAGE_SCREENS, Math.max(1, pageScreens(item.page))) : SCREEN
     case "section":
-      return item.section.width && item.section.height ? Math.max(0.4, Math.min(4, item.section.width / item.section.height)) : 16 / 10
+      return item.section.width && item.section.height ? Math.max(0.4, Math.min(4, item.section.width / item.section.height)) : SCREEN
     case "animation":
-      return item.animation.width && item.animation.height ? Math.max(0.4, Math.min(4, item.animation.width / item.animation.height)) : 16 / 10
+      return item.animation.width && item.animation.height ? Math.max(0.4, Math.min(4, item.animation.width / item.animation.height)) : SCREEN
     case "image":
       return item.image.width && item.image.height ? Math.max(0.4, Math.min(4, item.image.width / item.image.height)) : 1
     case "website":
-      return 16 / 10
+      return SCREEN
   }
 }
 

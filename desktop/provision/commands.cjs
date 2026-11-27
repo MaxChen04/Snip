@@ -207,9 +207,7 @@ function pullSteps({ stagedRoot, stagedState }) {
       const dump = manifest.dump || path.join(stagedRoot, 'dump.sql');
       const statements = splitSqlStatements(fs.readFileSync(dump, 'utf8'));
       const tables = Object.keys((manifest.value && manifest.value.tables) || {});
-      // The staged copy must land under the identity the local app itself opens:
-      // the cloud deploy config names a different database id, so importing with
-      // it would leave the swapped-in data in a file the app never reads.
+      // Import under the identity the local app opens; the cloud deploy config names a different database id.
       const localConfig = (await ctx.libraryFacts()).localConfig || deploy.localConfigPath(ctx.dataRoot);
       await ctx.deps.deploy.applyMigrations(ctx.wrangler, { dataRoot: ctx.dataRoot, accountId: record.accountId, remote: false, local: true, persistTo: stagedState, config: localConfig });
       const { importLocal } = require('./deploy.cjs');
@@ -261,9 +259,7 @@ function pullFilesStep({ stagedState, manifest }) {
       ctx.setWork({ pullFilesState: stagedState });
       return { message: `${downloaded} file${downloaded === 1 ? '' : 's'} downloaded` };
     },
-    // Satisfied only by a download into this invocation's staged library. A retry stages
-    // a fresh directory, so a journal entry from an earlier attempt must not skip the
-    // download; files already present at the right size are skipped above instead.
+    // Only a download into this invocation's staged library counts: a retry stages a fresh directory.
     async verify(ctx) {
       return Boolean(ctx.work.pullStagedState) && ctx.work.pullFilesState === stagedState;
     },
@@ -276,17 +272,12 @@ function pullVerifyStep({ stagedState, manifest }) {
     title: 'Checking the copy',
     async run(ctx) {
       const record = requireCloud(ctx);
-      // The manifest read by `pull-manifest`, from this run or an earlier one.
       const source = ctx.work.pullManifest || manifest.value || {};
       const reported = source.tables || {};
       const dump = path.join(path.dirname(stagedState), 'dump.sql');
       const columns = require('./lib.cjs').columnsFromDump(fs.readFileSync(dump, 'utf8'));
       const localConfig = (await ctx.libraryFacts()).localConfig || deploy.localConfigPath(ctx.dataRoot);
-      // The manifest's `excluded` is computed by the Worker from its own
-      // database, so it shrinks and grows with the Worker. Every name in it is
-      // skipped, and nothing is required to be listed: a table the manifest
-      // never mentions is simply not part of the copy to check. The default set
-      // covers an older Worker that sends no `excluded` at all (contracts §4.5).
+      // `excluded` comes from the Worker's own database; the default set covers a Worker that sends none (contracts §4.5).
       const tables = require('./lib.cjs').comparableTables(reported, source.excluded);
       const remotePerTable = {};
       const localPerTable = {};
@@ -361,12 +352,8 @@ function pullSwapStep({ stagedRoot, stagedState }) {
         throw new StepError('PULL_SWAP_FAILED', 'The downloaded library could not replace the current one.', { hint: 'Nothing else was changed; your previous library is at its original path.' , data: { cause: error.message } });
       }
 
-      // The directory just moved aside is a complete state dir, so it is a real
-      // "Switch back to previous library" backup. Its counts are read through a
-      // Worker on that persist: a row claiming zero references is a lie the user
-      // cannot check, and an empty read is exactly what a wrong identity looks
-      // like. If the counts cannot be read, the backup is moved back and the
-      // pull fails rather than recording something untrue.
+      // The moved-aside dir is a real backup, so its counts are read through a Worker: an empty read is what a wrong
+      // identity looks like. If they cannot be read, the backup is moved back and the pull fails.
       let counts = null;
       if (hadLocal) {
         try {
@@ -444,11 +431,8 @@ function pullFinishStep() {
 
 // ---------- deploy / migrate ----------
 
-// `deploy` and `migrate` are built from the same three steps. <dataRoot>/cloud is
-// a copy of this build that wrangler reads: the schema step reads its migrations
-// and the Worker step uploads its bundle. The layout step is the only thing that
-// refreshes that copy, and it runs before either of them, so neither can act on
-// the previous release's files.
+// <dataRoot>/cloud is the copy of this build that wrangler reads. The layout step refreshes it and runs first,
+// so the schema and Worker steps never act on the previous release's files.
 
 function cloudPreflightStep(id) {
   return {
@@ -525,8 +509,7 @@ async function commandDeploy(ctx) {
         const token = randomSecret();
         await cloud.putSecrets(ctx2.wrangler, { dataRoot: ctx2.dataRoot, accountId: record.accountId, secrets: { TRANSFER_TOKEN: token }, retry: retryOf(ctx2) });
         ctx2.setTransferToken(token);
-        // A secret write is not live at the edge instantly: the Worker answers
-        // its status route a moment after the deploy, not during it.
+        // A secret write is not live at the edge instantly.
         const status = await ctx2.waitForTransferStatus();
         if (!status) {
           throw new StepError('DEPLOY_VERIFY_FAILED', 'The deployed Worker did not answer its status route.', {
@@ -549,9 +532,7 @@ async function commandDeploy(ctx) {
       },
     },
   ];
-  // Never journaled: deploying is the action, so a second `deploy` must upload
-  // the bundle again rather than report a previous run as done. `update.mjs`
-  // calls this after every build.
+  // Never journaled: deploying is the action, so a second `deploy` uploads the bundle again.
   const result = await require('./engine.cjs').runSteps(steps, ctx, { journal: false });
   ctx.reload();
   return { ok: true, code: 'OK', mode: ctx.state().mode, data: { url: record.url, steps: result.completed, migrations: outcome.applied }, message: `Deployed ${record.url}` };
@@ -663,9 +644,7 @@ async function commandDeleteResources(ctx) {
       id: 'delete-verify',
       title: 'Checking everything is gone',
       async run(ctx2) {
-        // Every artifact, not just the Worker, and only then the record. A
-        // delete that reports success while a database survives is the same
-        // class of lie as a snapshot delete that clears a row and keeps the dir.
+        // Every artifact must be gone before the record is cleared.
         const worker = await ctx2.api.workerExists(record.accountId, record.workerName || 'snip');
         if (worker) throw new StepError('DELETE_INCOMPLETE', 'The Worker is still present.', { hint: 'Run `delete-resources` again.' });
         // A listing that fails is not evidence of absence: an unverifiable
@@ -696,9 +675,7 @@ async function commandDeleteResources(ctx) {
           });
         }
         ctx2.save((next) => {
-          // The install is gone, so only the account and the date stay: leaving
-          // the old ids behind would let a later guard mistake a deleted Snip
-          // for one that is still installable.
+          // Keep only the account and date, so a later guard cannot mistake a deleted Snip for an installable one.
           next.cloud = { accountId: record.accountId, deletedAt: NOW() };
           next.mode = 'local';
           next.snapshot = next.snapshot || null;
@@ -726,12 +703,7 @@ async function commandSnapshot(ctx) {
   }
   const current = () => ctx.state().snapshot || null;
 
-  /**
-   * Every refusal lives here, before anything is touched, and it refuses by
-   * shape rather than by name: an export recorded as a backup is not restorable
-   * even when a live library exists, because the live library is a different
-   * directory and "already using it" would be a lie.
-   */
+  /** Every refusal, before anything is touched. Refuses by shape: an export recorded as a backup is never restorable. */
   const preflight = {
     id: 'snapshot-preflight',
     title: 'Checking this Mac',
@@ -747,9 +719,7 @@ async function commandSnapshot(ctx) {
       }
       if (!record) throw new StepError('NO_SNAPSHOT', 'This Mac has no snapshot of its pre-cloud library.', { hint: 'Nothing to restore or delete.' });
       const directory = record.path ? path.join(ctx2.dataRoot, record.path) : null;
-      // A record written before the model had kinds points at setup's dump. It is
-      // delete-only backup files, and calling it "this Mac's own library" would
-      // be false, so it gets its own honest refusal.
+      // A record without `kind` points at setup's dump, which is delete-only backup files.
       if (!record.kind && directory && fs.existsSync(directory) && !snapshotModule.isStateShaped(directory)) {
         throw new StepError('NOT_A_BACKUP', 'These are this Mac’s backup files, not a library that can be swapped in.', {
           hint: 'Delete them with `snapshot delete-export --confirm <name>`. Nothing was changed.',
@@ -850,8 +820,7 @@ async function commandSnapshot(ctx) {
       });
       return { message: hadLive ? `Restored · the library it replaced is at ${path.relative(ctx2.dataRoot, displaced)}` : 'Restored' };
     },
-    // A verify that passes when nothing moved is the bug this replaces: the
-    // library that was restored from must no longer be at its old location.
+    // The library restored from must no longer be at its old location.
     async verify(ctx2) {
       const live = local.localStatePath(ctx2.dataRoot);
       if (!fs.existsSync(live)) return false;
@@ -888,11 +857,7 @@ async function commandSnapshot(ctx) {
       deleteExportStep.path = exported.path;
       fs.rmSync(path.join(ctx2.dataRoot, exported.path), { recursive: true, force: true });
       ctx2.save((next) => {
-        // Only the export goes: the snapshot row and the live library are
-        // untouched, and an install with no snapshot stays without one. A
-        // record from before the model had kinds *was* the export, so it goes
-        // too rather than being left pointing at a directory that no longer
-        // exists.
+        // Only the export goes. A record without `kind` was the export, so it goes too.
         if (next.snapshot && !next.snapshot.kind && !next.snapshot.export) next.snapshot = null;
         else if (next.snapshot) next.snapshot = { ...next.snapshot, export: null };
         next.error = null;
@@ -1031,14 +996,8 @@ async function commandOwner(ctx) {
     id: 'owner-mint',
     title: 'Creating a sign-in link',
     async run(ctx2) {
-      // `--managed` means the Electron app is driving and can receive the
-      // session over its loopback; on a bare CLI the browser keeps the cookie,
-      // so the link carries port 0 and no handoff is attempted.
-      //
-      // `--no-handoff` overrides both, because the link is then for another
-      // machine: its `127.0.0.1:<port>` redirect would reach that machine's own
-      // loopback, where nothing is listening, while this Mac held the port open
-      // for nothing. Port 0 keeps the redirect at `/`.
+      // `--managed`: the app receives the session over its loopback; a bare CLI leaves the cookie in the browser (port 0).
+      // `--no-handoff` forces port 0: the link is for another machine, whose loopback has nothing listening.
       let loopback = null;
       let port = 0;
       if (ctx2.flags.managed && !ctx2.flags.noHandoff) {
@@ -1050,9 +1009,7 @@ async function commandOwner(ctx) {
       const stored = ctx2.secrets();
       const minted = mintOwnerLink({ secret: stored.ownerLinkSecret, url: record.url, ownerId: record.ownerId || 'owner', port, nonce: loopback?.nonce });
       ctx2.setWork({ ownerLink: minted.link, ownerLoopback: loopback });
-      // `url` is also on the step result's top level because the step event
-      // carries that object as its `data` (§1.4.1): a client that reads steps
-      // rather than actions finds the link at `data.url`, not `data.data.url`.
+      // `url` is also top-level because the step event carries this object as its `data` (§1.4.1).
       return { message: 'Link ready', url: minted.link, data: { url: minted.link } };
     },
   });
@@ -1064,12 +1021,8 @@ async function commandOwner(ctx) {
       const loopback = ctx2.work.ownerLoopback || null;
       ctx2.emit.human('owner-open', 'open_url', link, 'Sign in to your Snip in the browser');
       if (ctx2.flags.noHandoff) {
-        // The link is for another browser or device, so this run cannot observe
-        // whether it is ever used: it mints, hands the URL over and stops. No
-        // token to wait for, no `hasOwner` poll, and no `session` event — this
-        // Mac has no session to receive, and reporting "signed in" would be a
-        // claim about someone else's browser. It does not open the link here
-        // either, because the browser that needs it is not this one.
+        // The link is for another device, so this run cannot observe its use: no polling, no `session` event,
+        // and no opening it in this browser.
         return { message: 'Link ready; open it in the browser on the other device to sign it in' };
       }
       if (!ctx2.flags.noOpen && ctx2.openUrl) await ctx2.openUrl(link).catch(() => {});
@@ -1098,12 +1051,7 @@ async function commandOwner(ctx) {
 
 // ---------- status ----------
 
-/**
- * `status` reads cloud.json and nothing else: no Cloudflare call, no Worker, no
- * lock, so it works offline and for an agent that only needs to know the mode.
- * `--check` is the one form that goes to the network, and then it says which
- * surface answered.
- */
+/** Reads cloud.json only, so it works offline; `--check` is the one form that goes to the network. */
 async function commandStatus(ctx, { check = false } = {}) {
   const snapshot = ctx.state();
   const data = {

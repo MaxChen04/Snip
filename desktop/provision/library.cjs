@@ -1,12 +1,9 @@
 'use strict';
 // One helper for local library data, used by export and by pull.
 //
-// The engine never parses Miniflare's on-disk layout and never uses
-// getPlatformProxy for library data: that resolves a different layout and can
-// report an empty library on a directory that holds data, which would make an
-// empty copy look "verified". Instead a short-lived Worker is started with the
-// app's own wrangler and the app's exact persist path, and every object is read
-// through the real FILES binding via /transfer/*.
+// Never parse Miniflare's on-disk layout or use getPlatformProxy: either can report an empty library on a
+// directory that holds data. A short-lived Worker on the app's own wrangler and persist path reads every
+// object through the real FILES binding via /transfer/*.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -16,11 +13,9 @@ const { createTransfer } = require('./transfer.cjs');
 const { randomSecret } = require('./lib.cjs');
 const local = require('./local.cjs');
 
-// The fields that decide which local database, bucket and namespace a library
-// is. `local-server.cjs` overlays exactly these onto the runtime config so the
-// app always opens the same storage, and the engine must resolve them the same
-// way: the built bundle only carries placeholders, and a config edited after
-// first launch would otherwise send the engine to a different, empty database.
+// The fields that decide which local database, bucket and namespace a library is. `local-server.cjs`
+// overlays exactly these, and the engine must resolve them the same way, or a config edited after first
+// launch sends it to a different, empty database.
 const IDENTITY_FIELDS = {
   d1_databases: ['binding', 'database_name', 'database_id', 'preview_database_id', 'migrations_table'],
   r2_buckets: ['binding', 'bucket_name', 'preview_bucket_name', 'jurisdiction'],
@@ -70,12 +65,8 @@ function libraryVars(config) {
 }
 
 /**
- * The storage identity this library actually uses. `local-server.cjs` snapshots
- * it to `.snip/storage-identities.json` on first launch and overlays it onto the
- * runtime config, so the app keeps opening the same database when the config on
- * disk changes. The engine resolves it the same way: reading a config that no
- * longer names the library's storage returns an empty database, and an empty
- * read is the failure mode that makes a broken copy look verified.
+ * The storage identity this library uses, as `local-server.cjs` snapshots it to
+ * `.snip/storage-identities.json` on first launch. A config that no longer names it reads an empty database.
  */
 function storageIdentity(dataRoot, readConfig, runtimeConfig = null) {
   const saved = path.join(dataRoot, '.snip/storage-identities.json');
@@ -114,11 +105,8 @@ function withLibraryIdentity(config, dataRoot, readConfig) {
 }
 
 /**
- * The config `wrangler d1` commands should use. They take a path, not a config
- * object, so when the app's snapshot is the authority the resolved identity is
- * written to a private derived file; otherwise the config on disk already names
- * this library and is returned unchanged. `.snip/` holds engine state, never
- * user data, so writing here changes nothing the user can see.
+ * The config path for `wrangler d1` commands: a private derived file under `.snip/` when the app's snapshot
+ * is the authority, otherwise the config on disk unchanged.
  */
 function libraryConfig({ root, dataRoot }) {
   const raw = local.localConfig(dataRoot);
@@ -231,9 +219,7 @@ async function localWorker({ root, dataRoot, token, release = false, log = () =>
   for (let attempt = 1; attempt <= retries; attempt++) {
     try {
       const config = api.unstable_readConfig({ config: configPath });
-      // Same storage the app itself opens, even if the config on disk changed
-      // after first launch. Without this the Worker can read an empty database
-      // and report an empty library that then passes every count check.
+      // Same storage the app opens, even if the config on disk changed after first launch.
       withLibraryIdentity(config, dataRoot, api.unstable_readConfig);
       // The transfer surface needs its bearer and an owner hash, and PUBLIC_URL
       // must be a canonical lowercase origin (the built config still holds the

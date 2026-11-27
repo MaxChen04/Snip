@@ -35,8 +35,6 @@ Cloud deploys (`npm run update` in cloud mode, `npm run setup:cloudflare -- depl
 
 `web/wrangler.deploy.jsonc` from an older install is no longer used for deploys; setup only reads it to recognise that install. Thresholds or other settings you customised there must be made in `web/wrangler.jsonc` instead.
 
-No dashboard settings or deployments are performed by these source changes.
-
 ## CPU time per request
 
 Cloudflare's [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) give Free accounts 10 ms of CPU per HTTP request. Custom CPU limits require the Paid/Standard usage model; adding `limits.cpu_ms` to a Free deployment is unsupported. The tracked template therefore leaves the following block commented out:
@@ -49,16 +47,16 @@ Cloudflare's [Workers limits](https://developers.cloudflare.com/workers/platform
 
 CPU measures execution, not time waiting for KV, D1, R2 or GitHub. A slow network response can take seconds without using 250 ms of CPU. Cloudflare allows some occasional execution flexibility; repeated excess CPU produces `exceededCpu`/Error 1102 and interrupts the request. Check Worker Metrics for these errors and CPU percentiles after deployment, especially with large captures or legacy full MCP reads, and adjust the paid ceiling if legitimate requests need more headroom. Local development does not enforce this deployed limit. See [Wrangler limits configuration](https://developers.cloudflare.com/workers/wrangler/configuration/#limits).
 
-The 250 ms suggestion is a conservative starting point, not a hosted performance guarantee. A local representative probe exercises `get_page` with the maximum 900,000-byte inline image, 40,000 characters of returned HTML and 200 color tokens, including response serialization. On Node v25.9.0, the 1,282,428-byte response used 92.8 ms of process CPU on the first request; 30 warmed requests had a 24.1 ms median, 33.8 ms p95 and 40.9 ms maximum. The suggested ceiling leaves more than twice that observed first-request CPU and is 120 times below the paid default. These process measurements include local runtime overhead and cannot establish production workerd CPU percentiles; verify actual Cloudflare metrics before tightening the limit.
+The 250 ms suggestion is a conservative starting point, not a hosted performance guarantee: the heaviest `get_page` response measured locally used under half of it. Check actual Cloudflare metrics before tightening the limit.
 
 ## Billing alerts
 
 On a Pay-as-you-go account, open **Manage Account → Billing → Billable Usage → Create budget alert**. Add separate thresholds such as **$5, $10 and $25**, with your email as recipient. Check existing alerts first: Cloudflare may already have created a default $10 alert. These thresholds cover account-wide **usage-based charges**, including other applications on that account; they exclude recurring subscriptions such as the Workers Paid plan fee. See [Budget alerts](https://developers.cloudflare.com/billing/manage/budget-alerts/) and the [default-alert announcement](https://developers.cloudflare.com/changelog/product/billing/).
 
-Alerts are evaluated daily for prior-day usage, not in real time. They notify when cumulative usage spend crosses a threshold and reset with the billing period. They **do not stop requests, storage growth or charges**. At an unexpected alert, inspect the product breakdown in Billable Usage and Worker metrics to find whether requests, CPU, KV operations, D1 or R2 caused the increase. These instructions do not create alerts for you.
+Alerts are evaluated daily for prior-day usage, not in real time. They notify when cumulative usage spend crosses a threshold and reset with the billing period. They **do not stop requests, storage growth or charges**. At an unexpected alert, inspect the product breakdown in Billable Usage and Worker metrics to find whether requests, CPU, KV operations, D1 or R2 caused the increase.
 
 ## Logging and remaining storage work
 
-This change adds no per-request log writes or persistent observability configuration. Use existing Worker metrics first. If you enable Workers Logs for a bounded investigation, choose a low `head_sampling_rate` such as `0.01` (1%), check current [Workers Logs pricing](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#pricing), and remove or revisit the setting after diagnosis. Sampled logs are evidence of behavior, not complete usage accounting.
+Snip writes no per-request logs. Use Worker metrics first. If you enable Workers Logs for a bounded investigation, choose a low `head_sampling_rate` such as `0.01` (1%), check current [Workers Logs pricing](https://developers.cloudflare.com/workers/observability/logs/workers-logs/#pricing), and remove or revisit the setting after diagnosis. Sampled logs are evidence of behavior, not complete usage accounting.
 
 OAuth operation limits and a paid CPU ceiling do not limit R2 storage growth. A bucket listing can be paginated or incomplete; a partial listing or a cached account-menu estimate is not safe evidence for admitting an upload under a global storage quota. Exact storage limits need durable accounting across concurrent uploads, overwrites, failed captures, cleanup and reconciliation. Per-upload size validation would bound one request's body, but would still not cap total storage or R2 operations; it is separate work.

@@ -1,7 +1,7 @@
 // Static Settings window. It has no Worker and no API: every action goes through the
 // preload bridge, so it keeps working when the local server is stopped or the app runs
 // in cloud mode. `base: "./"` keeps every asset relative, which the snip:// handler
-// resolves from disk. The app build (vite.config.ts) is unchanged.
+// resolves from disk.
 import fs from "node:fs"
 import path from "node:path"
 import tailwindcss from "@tailwindcss/vite"

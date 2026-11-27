@@ -1,8 +1,5 @@
-// Bug 7: locked items move with their frame.
-// board-canvas.tsx titleDown() passes every item whose groupId is the frame (locked or not) to beginDrag, and
-// board-layout.ts moveOnBoard() moves anything "riding" with a dragged frame. Only direct item drags go through
-// unlocked(). Correct behaviour: dragging the frame by its title leaves a locked item where it is, and a locked
-// item the frame left behind is no longer in it: membership follows position.
+// Dragging a frame by its title leaves a locked item where it is, and a locked item the frame left behind is no
+// longer in it: membership follows position.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { boardOf, frame, gate, noteItem, sleep, startApp, until, type App } from "./harness.ts"
