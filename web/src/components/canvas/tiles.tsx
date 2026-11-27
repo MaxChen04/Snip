@@ -114,9 +114,8 @@ function AnimationMedia({ a, live }: { a: Extract<CanvasItem, { kind: "animation
 }
 
 /**
- * The file a section tile draws: on the home gallery its thumbnail where the capture stored one (it zooms hundreds of tiles, and
- * decoding the 1440 px crop at each zoom was its slowest frame), else the full crop, which is also all a board, the inspector
- * and the page viewer ever show.
+ * The file a section tile draws: on the home gallery its thumbnail where one exists (it zooms too many tiles to decode full
+ * crops), else the full crop, which is all a board, the inspector and the page viewer show.
  */
 const sectionSrc = (s: SectionItem, home?: boolean) => (home && s.thumbKey) || s.key
 
@@ -208,7 +207,7 @@ export const CanvasTile = memo(function CanvasTile({
   const [live, setLive] = useState(false)
   const src = source(item)
   const name = tileLabel(item)
-  // A page the capture agent flagged (blank, cut off) says so on its tile, as the website's page used to under it.
+  // A page the capture agent flagged (blank, cut off) says so on its tile.
   const warning = item.kind === "page" && item.page.warnings?.length ? warningText(item.page) : ""
   // ink-3, not surface-top: a quiet placeholder until the image loads, and letterboxing that stays dark in dark mode.
   const face = "relative block size-full cursor-pointer overflow-hidden rounded-md bg-ink-3 shadow-card transition-[scale,opacity,box-shadow] duration-150 ease-out active:scale-[0.99] motion-reduce:active:scale-100"
@@ -231,8 +230,7 @@ export const CanvasTile = memo(function CanvasTile({
         {checked !== undefined && <SelectBadge on={checked} />}
         {warning && <WarningBadge text={warning} />}
       </button>
-      {/* Mounted only while hovered or focused: hundreds of tiles each carrying a hidden chip and favicon
-          doubled the DOM and image requests when zoomed out. */}
+      {/* Mounted only while hovered or focused, so hundreds of tiles don't each carry a hidden chip and favicon. */}
       {src && live && checked === undefined && (
         <div className="pointer-events-none absolute inset-x-2 bottom-2 flex motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200">
           <SourceChip src={src} scoped={scoped} />
@@ -277,8 +275,7 @@ function SourceChip({ src, scoped, ref, onLeave }: { src: NonNullable<ReturnType
   )
 }
 
-/** The round check on a tile while selecting for a prompt. */
-/** A page the capture agent flagged (blank, cut off): the website's page used to say so under the tile. */
+/** The badge on a page the capture agent flagged (blank, cut off). */
 const WarningBadge = ({ text }: { text: string }) => (
   <span title={text} className="absolute top-2 right-2 z-10 grid size-6 place-items-center rounded-full bg-control/90 text-ink-11 shadow-button in-data-far:hidden">
     <TriangleAlertIcon className="size-3.5" />
@@ -297,10 +294,8 @@ const SelectBadge = ({ on }: { on: boolean }) => (
   </span>
 )
 
-// The home tile's face. `in-data-far` is set on the canvas's world layer while zoomed far out (see FAR_ZOOM): there a
-// tile is a few dozen px wide, so its three blurred shadows, hover wash and transitions are paid for and unseen. Only
-// `scale` (the press) transitions: with box-shadow in the list, zooming back in past FAR_ZOOM started a 150 ms shadow
-// transition on each of the 320 or so mounted tiles, and style recalculation took 154 ms in that frame, against 14 ms.
+// The home tile's face. `in-data-far` (set on the world layer while zoomed far out) drops shadows, hover wash and
+// transitions nobody sees. Only `scale` transitions: a box-shadow transition on hundreds of tiles stalls the zoom back in.
 const CUT_FADE = `linear-gradient(to bottom, #000 ${CUT_FADE_FROM * 100}%, transparent)`
 
 const HOME_FACE =
@@ -312,9 +307,8 @@ const HOME_FACE =
   "in-data-drawn:pointer-events-none in-data-drawn:opacity-0! in-data-drawn:bg-transparent in-data-drawn:shadow-none in-data-band:bg-transparent"
 
 /**
- * A tile of the home field. It positions itself and is a link or button holding just its image: two DOM elements
- * (the hover chip is mounted only for the tile under the pointer or focus), so a zoomed-out field of a thousand tiles
- * stays light.
+ * A tile of the home field: it positions itself and holds just its image, two DOM elements, so a zoomed-out field of a
+ * thousand tiles stays light.
  */
 export const HomeTile = memo(function HomeTile({
   item,

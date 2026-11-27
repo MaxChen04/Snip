@@ -1,7 +1,5 @@
-// The home canvas's far view: below reading size every save is drawn on one canvas, whole and at its real shape, at its
-// saved place and size, in its site's disc (the one-time repack packed real-shaped tiles into a disc per site). The DOM
-// tiles take over at reading size with nothing moving. Pure and free of "@/" imports, so web/tests/far-view.test.ts runs
-// it under node. Nothing here writes a position.
+// The home canvas's far view: below reading size every save is drawn on one canvas at its saved place and size, and the
+// DOM tiles take over at reading size with nothing moving. Free of "@/" imports so its tests run under node. Writes no position.
 
 import type { Geometry } from "./fisheye"
 import { COLUMN, GAP, SITE_GAP, type Placement, type Rect } from "./home-layout"

@@ -54,9 +54,8 @@ function sizeOf(src: string) {
 }
 
 /**
- * A copy of the part of a file a tile of this aspect shows, at most width px wide, and the width of that part in the
- * file. Decoded from the file's bytes, off the main thread: a bitmap cut from an image element decodes it again on the
- * main thread, which for a long page's capture takes a frame or three.
+ * A copy of the part of a file a tile of this aspect shows, at most width px wide, and that part's width in the file.
+ * Decoded from bytes off the main thread: cutting from an image element re-decodes on it, a frame or three for a long page.
  */
 async function cutFrom(src: string, aspect: number, fit: string, width: number) {
   const [size, blob] = await Promise.all([sizeOf(src), fetch(src).then((res) => (res.ok ? res.blob() : Promise.reject(new Error(String(res.status)))))])
@@ -67,11 +66,8 @@ async function cutFrom(src: string, aspect: number, fit: string, width: number) 
 }
 
 /**
- * The images the far view draws, from the file each DOM tile shows, cropped as the tile crops it. Every save keeps a
- * SMALL_W copy on a few atlas pages, so hundreds of saves draw from a handful of textures. A save drawn wider than that
- * in device px draws from a sharper copy, made at the smallest size that covers it (see sourceFor), up to the file's
- * own: the lens's save and the saves nearest the pointer are made first, and the copies off screen are let go first
- * when the budget is full. Keyed by file, so a recapture (a new file) loads anew.
+ * The far view's images, cropped as each DOM tile crops its file. Every save keeps a SMALL_W copy on a few atlas pages,
+ * so hundreds draw from a handful of textures; a save drawn wider gets a sharper copy (see sourceFor). Keyed by file.
  */
 class Thumbnails {
   pages: HTMLCanvasElement[] = []
@@ -265,17 +261,12 @@ class Thumbnails {
 }
 
 /**
- * The home canvas's far view (see far-view.ts). Below reading size it draws every save on one canvas under the world:
- * even cover-cropped thumbnails in round discs that ease into the saved layout as they grow, the lens (a light preview
- * in the overview, full inside a framed disc), the framed disc's dimmed neighbours, and the hover, selection and focus
- * rings. From HANDOVER_ZOOM the DOM tiles show the field as they always did, with the drawing kept under them up to
- * BAND_ZOOM while their images load. It never changes a position.
- *
- * The framed disc (level two) is the caller's state; frame() draws for the camera each frame the canvas draws, in step
- * with the world. hit() is the gallery's hit test while far: the save under the cursor's proxy, or a disc.
+ * The home canvas's far view (see far-view.ts): below reading size every save is drawn on one canvas under the world.
+ * From HANDOVER_ZOOM the DOM tiles take over, with the drawing kept under them up to BAND_ZOOM while their images load.
+ * It never changes a position; the framed disc is the caller's state.
  */
 export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, plaza, lens, suspended, selected, moving, disc, onLeave }: {
-  /** Off, the canvas is as it was before the far view: DOM tiles at every zoom (a site's own canvas). */
+  /** Off: DOM tiles at every zoom (a site's own canvas). */
   enabled: boolean
   canvas: RefObject<InfiniteCanvasHandle | null>
   /** The mounted field (null while the canvas is not on screen, as in Grid view). */

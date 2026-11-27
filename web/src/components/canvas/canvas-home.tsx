@@ -187,9 +187,8 @@ function pendingOf(d: SiteDetail | null): Pending[] {
 const at = (t: Pick<Placement, "x" | "y" | "w" | "h">) => ({ left: t.x, top: t.y, width: t.w, height: t.h })
 
 /**
- * The tiles in (and near) view. Re-renders only when the visible rect or the items change, and reuses the element of
- * every tile that stays in view: a new rect then costs React the tiles that came into view, not all of them. A step of
- * a zoom that brings in hundreds mounts them over a few frames (see stageTiles).
+ * The tiles in (and near) view. Reuses the element of every tile that stays in view, so a new rect costs only the tiles
+ * entering; a zoom step that brings in hundreds mounts them over a few frames (see stageTiles).
  */
 const Field = memo(function Field({
   place,
@@ -235,7 +234,7 @@ const Field = memo(function Field({
   }, [place, retained])
   const movingKeys = useMemo(() => new Set(moving.map((t) => t.key)), [moving])
   const wanted = moving.length || retained.keys ? layout.tiles.filter((t) => retained.keys?.has(t.key) || movingKeys.has(t.key) || (t.x < rect.x + rect.w && t.x + t.w > rect.x && t.y < rect.y + rect.h && t.y + t.h > rect.y)) : visibleTiles(layout, rect)
-  // A new feed or layout mounts everything at once, as it always did: there is no view to keep smooth yet.
+  // A new feed or layout mounts everything at once: there is no view to keep smooth yet.
   const { tiles: staged, later } = cache.mounted.size ? stageTiles(wanted, cache.mounted, rect) : { tiles: wanted, later: false }
   const kept = new Map<string, ReactElement>()
   const tiles = staged.map((t) => {
@@ -403,10 +402,8 @@ export function useCanvasRoute(title: string) {
 }
 
 /**
- * Home: an infinite canvas around the capture card, scoped to All saves or to one website (?site=). Inside a site the
- * same canvas shows that site's pages, sections or recordings, search searches the site, and the chrome names it: a
- * chip in search with its details, and a Back pill. Every place is a URL plus the canvas position kept in
- * its history entry, so leaving a site lands exactly where it was entered from.
+ * Home: an infinite canvas around the capture card, scoped to All saves or to one website (?site=). Every place is a URL
+ * plus the canvas position kept in its history entry, so leaving a site lands exactly where it was entered from.
  */
 export function CanvasHome({ login }: { login: string }) {
   const search = useSearch()
@@ -459,7 +456,7 @@ export function CanvasHome({ login }: { login: string }) {
   const pending = useMemo(() => (site && !q && (filter === "pages" || filter === "all") ? pendingOf(detail) : []), [site, q, filter, detail])
 
   // ---- Selecting for a prompt, inside a site ----
-  // Kept per site in the desktop app, as the website page did, so it survives the idle window being released.
+  // Kept per site in the desktop app, so it survives the idle window being released.
   const [selecting, setSelecting] = useDesktopState(`snip:${site}:selecting`, false)
   const [sel, setSel] = useDesktopState<Selection>(`snip:${site}:selection`, EMPTY_SELECTION)
   useEffect(() => {

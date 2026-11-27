@@ -104,14 +104,12 @@ libraryPositions.post("/seed", limitBody, async (c) => {
 })
 
 /**
- * The one-time repack, into discs (migration 0022) and for taller page tiles (0023). Copies every row to the backup of
- * each repack that is due first, then writes the new positions. Tiles the user placed keep their positions whatever the
- * request says: rows marked placed, and while the disc repack is due rows off the column grid (a library laid out in
- * columns marked nothing). Those, and the tiles in `keep`, end up marked placed; every other row the request places is
- * not. A kept tile takes the request's position, which only ever nudges it down off a page that grew into it. While the
- * disc repack is due, unplaced rows the request leaves out (saves the app has not loaded) are dropped, to be placed in
- * their disc when they load; the tall repack leaves them as they are, since a save it can't see may have been moved by
- * hand. A second repack, or one in a library that never needed it, changes nothing.
+ * The one-time repack (0022 discs, 0023 tall tiles): backs up every row first, then writes the new positions. Rows the
+ * user placed (marked placed, or off the column grid while the disc repack is due) keep their place unless listed in
+ * `keep`, whose request position only ever nudges a tile down off a page that grew into it; all of them end up marked
+ * placed. Of the rows the request leaves out, the hand-placed ones stay; the disc repack drops the rest (they are placed
+ * when they load) and the tall one leaves them, since a save it can't see may have been moved by hand. Repeating it
+ * changes nothing.
  */
 libraryPositions.post("/repack", limitBody, async (c) => {
   const parsed = repackBody.safeParse(await c.req.json().catch(() => null))

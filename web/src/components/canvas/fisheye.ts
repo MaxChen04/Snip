@@ -1,16 +1,13 @@
-// The fisheye lens on the home canvas's far view: which save the pointer means, and where every tile is drawn while the
-// lens works. Pure and free of "@/" imports, so web/tests/fisheye.test.ts runs it under node. The lens never writes a
-// position: it only computes where a tile is drawn, relative to where the far view draws it at rest (see far-view.ts).
+// The fisheye lens on the far view: which save the pointer means, and where each tile is drawn relative to rest. Free of
+// "@/" imports so its tests run under node. The lens never writes a position.
 
 export type Point = { x: number; y: number }
 /** Tiles as the far view draws them at rest: centres and sizes in world px, by tile index. */
 export type Geometry = { x: Float64Array; y: Float64Array; w: Float64Array; h: Float64Array }
 
 /**
- * How big the lens makes the save under it, in one place to tune: its width on screen inside a framed disc and in the
- * overview's preview, and the share of the canvas's shorter side it never exceeds in either dimension (a page two screens
- * tall reaches that bound at its own aspect instead of narrowing). It may grow past its 100% size: it is drawn from the
- * full capture.
+ * The lens's centre width on screen in a framed disc and in the overview, and the share of the canvas's shorter side it
+ * never exceeds in either dimension, so a tall page stops at its own aspect instead of narrowing. Drawn from the full capture.
  */
 export const LENS_SIZE = { disc: 400, overview: 280, bound: 0.45 } as const
 /** However small the room, the lens grows the save it is on at least this much (within the viewport bound). */
@@ -36,11 +33,8 @@ const PART_REACH = 2.2
 export const LENS_SPRING = { bounce: 0, duration: 380 }
 
 /**
- * The save the pointer means, as a tile index or -1. Each tile has a ghost box at its resting place, grown by pad so the
- * boxes of a disc meet; the pointer is a proxy square; the tile whose ghost box covers most of the proxy wins. The ghost
- * boxes never move, so a tile the lens draws larger cannot take the pointer from its neighbours. The current tile keeps
- * the lens until another covers PROXY_KEEP times as much, so a pointer on a boundary does not flicker. width is a resting
- * tile's width (the proxy is never wider than half of it); allow leaves out the tiles the pointer may not mean.
+ * The save the pointer means, or -1: the tile whose resting ghost box (grown by pad) covers most of the proxy square.
+ * Ghost boxes never move, so a tile the lens grows cannot steal the pointer; PROXY_KEEP stops flicker on a boundary.
  */
 export function pickTile(g: Geometry, world: Point, zoom: number, current: number, opts: { pad: number; width: number; allow?: (i: number) => boolean }): number {
   const half = Math.min(PROXY_PX / zoom, opts.width / 2) / 2
@@ -106,9 +100,8 @@ export type LensInput = {
 }
 
 /**
- * Each tile's drawn offset (world px) and scale: x, y and s in runs of three. Tiles at rest are 0, 0, 1. The centre save's
- * magnification is chosen for the screen (its centre width, within the viewport bound, as far as leaves every save in view), and every ring
- * scales from it on the same falloff, so the centre is always the largest and each ring steps down.
+ * Each tile's drawn offset (world px) and scale: x, y and s in runs of three; at rest 0, 0, 1. Every ring scales from the
+ * centre save on the same falloff, so the centre is always the largest.
  */
 export function lensTargets(input: LensInput, out = new Float64Array(input.geometry.x.length * 3)): Float64Array {
   const { geometry: g, cluster, centres, target, strength, radius: rw, zoom, width, height, centre, room, shown } = input
