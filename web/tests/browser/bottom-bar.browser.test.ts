@@ -97,7 +97,9 @@ for (const width of WIDTHS) {
 
 test("with search, the islands still keep their gaps at every width", async () => {
   const t = await open(1280, "/")
+  const searched = t.page.waitForResponse((r) => new URL(r.url()).searchParams.get("q") === "orbit")
   await t.page.getByRole("textbox", { name: /^Search your saves/ }).fill("orbit")
+  await searched
   const view = t.page.locator('[data-bottom-bar] [aria-label="View"]')
   for (const width of WIDTHS) {
     await t.page.setViewportSize({ width, height: HEIGHT })
@@ -254,4 +256,5 @@ test("at 900px the saved pill, the dock and the full zoom controls share one row
   assertLaidOut(boxes, 900, "900")
   assert.equal(new Set(boxes.map((b) => Math.round(b.y))).size, 1, "one row")
   assert.ok(await t.page.getByText(/^\d+ saved$/).isVisible(), "the saved pill shows")
+  for (const name of ["Zoom out", /^Zoom \d+%, reset/, "Zoom in", "Recenter"]) assert.ok(await t.page.getByRole("button", { name }).isVisible(), `${name} is its own button`)
 })
