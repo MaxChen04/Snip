@@ -123,7 +123,9 @@ test("overview labels have phone-sized text and hit areas at 700px", async () =>
   await t.goto("/")
   const label = t.page.getByRole("button", { name: "Look inside Atlas, 1 save" })
   await t.page.locator("[data-gallery-tile]").first().waitFor()
-  for (let i = 0; i < 6; i++) await t.page.getByRole("button", { name: "Zoom out" }).click()
+  await t.page.getByRole("button", { name: /^Zoom options/ }).click()
+  for (let i = 0; i < 6; i++) await t.page.getByRole("menuitem", { name: /^Zoom out/ }).click()
+  await t.page.keyboard.press("Escape")
   await label.waitFor()
   const box = (await label.boundingBox())!
   assert.ok(box.width >= 44 && box.height >= 44, `touch target is ${box.width} × ${box.height}`)

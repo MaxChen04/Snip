@@ -113,7 +113,10 @@ test("resizing steps through the layouts in order and back", async () => {
     await t.page.setViewportSize({ width, height: HEIGHT })
     await t.page.waitForTimeout(60)
     down.push(await fit())
-    assertLaidOut(await islands(t.page), width, `shrinking at ${width}`)
+    const boxes = await islands(t.page)
+    assertLaidOut(boxes, width, `shrinking at ${width}`)
+    if (new Set(boxes.map((b) => Math.round(b.y + b.h))).size > 1)
+      assert.ok(await t.page.getByRole("button", { name: /^Zoom options/ }).isVisible(), `zoom folds before a second row at ${width}`)
   }
   assert.deepEqual(down, [...down].sort((a, b) => a - b), "each step only gets more compact while shrinking")
   assert.equal(down[0], 0)
@@ -222,4 +225,31 @@ test("keyboard focus follows the filters into the menu and back", async () => {
   assert.ok(await t.page.getByRole("button", { name: /^All\b/ }).evaluate((el) => el === document.activeElement), "the chosen filter has focus again")
   await t.page.keyboard.press("ArrowRight")
   assert.ok(await t.page.getByRole("button", { name: /^Websites\b/ }).evaluate((el) => el === document.activeElement), "arrow keys still move along the dock")
+})
+
+test("at the Mac window's minimum width All saves keeps one row: zoom folds and the saved count moves into the chosen filter", async () => {
+  for (const theme of ["light", "dark"]) {
+    const t = await open(720, "/")
+    await t.page.evaluate((x) => localStorage.setItem("theme", x), theme)
+    await t.page.reload()
+    await t.page.locator('[data-bottom-bar] [aria-label="View"]').waitFor()
+    const boxes = await islands(t.page)
+    assertLaidOut(boxes, 720, `720 ${theme}`)
+    assert.equal(new Set(boxes.map((b) => Math.round(b.y))).size, 1, "one row")
+    assert.ok(await t.page.getByRole("button", { name: /^Zoom options, \d+%/ }).isVisible(), "zoom is one control")
+    for (const name of ["Arrow", "Hand", "Lens"]) assert.ok(await t.page.getByRole("button", { name }).isVisible(), `${name} stays a button`)
+    assert.equal(await t.page.getByText(/^\d+ saved$/).count(), 0, "the saved pill folded")
+    const all = t.page.getByRole("button", { name: /^All, \d+$/ })
+    const n = (await all.getAttribute("aria-label"))!.split(", ")[1]!
+    assert.match((await all.innerText()).replace(/\s+/g, " "), new RegExp(`All ${n}`), "the chosen filter names the count")
+    await t.page.context().close()
+  }
+})
+
+test("at 900px the saved pill, the dock and the full zoom controls share one row", async () => {
+  const t = await open(900, "/")
+  const boxes = await islands(t.page)
+  assertLaidOut(boxes, 900, "900")
+  assert.equal(new Set(boxes.map((b) => Math.round(b.y))).size, 1, "one row")
+  assert.ok(await t.page.getByText(/^\d+ saved$/).isVisible(), "the saved pill shows")
 })

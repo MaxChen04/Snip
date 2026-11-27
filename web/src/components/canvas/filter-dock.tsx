@@ -61,6 +61,7 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   canAdd,
   glow,
   fit = "labels",
+  countChosen,
 }: {
   value: F
   onChange: (f: F) => void
@@ -74,6 +75,8 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   /** Pulse the + button (an empty library): it is where everything starts. Stops while its popover is open. */
   glow?: boolean
   fit?: Fit["dock"]
+  /** Name the chosen filter's count beside its label (the bar folded the saved count in). */
+  countChosen?: boolean
 }) {
   const [boards, setBoards] = useState(false)
   const [adding, setAdding] = useState(false)
@@ -179,7 +182,7 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
             >
               <Glyph />
               {named && <span>{label}</span>}
-              {named && site && n !== null && <span className={cn("tabular-nums", on ? "opacity-60" : "text-ink-9")}>{n}</span>}
+              {named && (site || (on && countChosen)) && n !== null && <span className={cn("tabular-nums", on ? "opacity-60" : "text-ink-9")}>{n}</span>}
             </TooltipTrigger>
             <TooltipContent sideOffset={10} className={tipClass}>
               <span>{tip}</span>

@@ -10,8 +10,9 @@ export const IslandDivider = () => <span aria-hidden className="mx-1 h-5 w-px sh
 export const FITS = [
   { dock: "labels", zoom: "full", rows: 1, caption: "inline" },
   { dock: "icons", zoom: "full", rows: 1, caption: "inline" },
-  { dock: "icons", zoom: "full", rows: 2, caption: "inline" },
-  { dock: "menu", zoom: "full", rows: 2, caption: "inline" },
+  { dock: "icons", zoom: "menu", rows: 1, caption: "inline" },
+  { dock: "icons", zoom: "menu", rows: 1, caption: "in dock" },
+  { dock: "icons", zoom: "menu", rows: 2, caption: "inline" },
   { dock: "menu", zoom: "menu", rows: 2, caption: "inline" },
   { dock: "menu", zoom: "menu", rows: 2, caption: "own row" },
 ] as const
@@ -34,9 +35,17 @@ function measure(bar: HTMLElement) {
 
 /**
  * The canvas's bottom controls: the caption, the dock and the view controls. Steps through FITS by the bar's own width,
- * so nothing ever overlaps, and puts toasts above whatever it shows.
+ * so nothing ever overlaps, and puts toasts above whatever it shows. A `count` caption can fold into the dock, which
+ * then names the chosen filter's count (`fit.caption` is "in dock").
  */
-export function BottomBar({ dock, view, caption, above }: { dock: (fit: Fit) => ReactNode; view?: (fit: Fit) => ReactNode; caption?: string; above?: ReactNode }) {
+export function BottomBar({ dock, view, caption, count, above }: {
+  dock: (fit: Fit) => ReactNode
+  view?: (fit: Fit) => ReactNode
+  caption?: string
+  /** The caption only repeats a count the dock can show. */
+  count?: boolean
+  above?: ReactNode
+}) {
   const bar = useRef<HTMLDivElement>(null)
   const [level, setLevel] = useState(0)
   const [narrow, setNarrow] = useState(false)
@@ -69,7 +78,7 @@ export function BottomBar({ dock, view, caption, above }: { dock: (fit: Fit) => 
 
   const fit = FITS[level]!
   const pill = (wrap = false) =>
-    caption && (
+    caption && !(count && fit.caption === "in dock") && (
       <p data-island data-shrink={wrap || undefined} className={cn(island, "px-4 text-xs text-ink-11 pointer-coarse:text-[15px]", wrap ? "h-auto min-h-12 max-w-full shrink self-start rounded-3xl py-3.5 leading-5" : "whitespace-nowrap")}>
         {caption}
       </p>

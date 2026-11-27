@@ -954,11 +954,12 @@ export function CanvasHome({ login }: { login: string }) {
       {/* The dock is the way to every board and filter: it never waits on the counts, which fill in when they arrive. */}
       <BottomBar
         caption={chrome && view === "canvas" ? caption : undefined}
+        count={caption === `${total} saved`}
         dock={(fit) =>
           site ? (
             <FilterDock<SiteFilter> fit={fit.dock} value={siteFilter} onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })} counts={counts ?? null} site={domain ?? "this site"} canAdd />
           ) : (
-            <FilterDock<CanvasFilter> fit={fit.dock} value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} canAdd glow={firstRun} />
+            <FilterDock<CanvasFilter> fit={fit.dock} countChosen={fit.caption === "in dock" && caption === `${total} saved`} value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} canAdd glow={firstRun} />
           )
         }
         view={
