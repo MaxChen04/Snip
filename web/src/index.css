@@ -346,18 +346,6 @@
   .press:active { scale: 1 !important; }
 }
 
-/* The filter dock sits at the bottom centre (24px up, 52px tall): toasts land above it, wherever the dock is on the page. */
-body:has([role="toolbar"][aria-label="Filter saves"]) {
-  --toast-bottom: 88px;
-}
-/* Selecting inside a site: the selection bar sits above the dock, and toasts above it. */
-body:has([role="toolbar"][aria-label="Filter saves"]):has([data-selection-bar]) {
-  --toast-bottom: 140px;
-  @media (width < 40rem) {
-    --toast-bottom: 200px;
-  }
-}
-
 /* The dock's + button on an empty library: a soft grey ring breathing out from its tinted fill. */
 @keyframes plus-glow {
   0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--ink-9) 40%, transparent); }
