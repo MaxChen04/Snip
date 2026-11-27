@@ -150,8 +150,6 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
   const gap = rw * 0.02
   // Pairs are found by sweeping saves in order of their left edge, so only saves that meet are compared.
   const parted = Uint32Array.from(near)
-  const rank = new Uint32Array(mine.length)
-  near.forEach((a, p) => (rank[a] = p))
   const partedLefts = new Float64Array(near.length)
   const every = Uint32Array.from(mine.keys()), everyLefts = new Float64Array(mine.length)
   const sweep = (order: Uint32Array, lefts: Float64Array, pair: (a: number, b: number) => void, reach: number) => {
@@ -214,16 +212,9 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
     })
     for (let pass = 0; pass < PART_PASSES; pass++) {
       let moved = false
-      // The sweep only finds the pairs close enough to meet; they are parted in the order of `near`, on live rects.
-      const pairs: number[] = []
       sweep(parted, partedLefts, (a, b) => {
-        const p = rank[a]!, q = rank[b]!
-        pairs.push(p < q ? p * near.length + q : q * near.length + p)
-      }, gap + rw * 0.1)
-      for (const k of Float64Array.from(pairs).sort()) {
-        const a = near[Math.floor(k / near.length)]!, b = near[k % near.length]!
         if (part(a, b, mine[a] === target ? 0 : mine[b] === target ? 1 : 0.5)) moved = true
-      }
+      }, gap)
       if (keepOn()) moved = true
       if (!moved) break
     }

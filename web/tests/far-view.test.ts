@@ -211,13 +211,14 @@ test("a dense single-site disc of 320 saves parts around the lens within a frame
   assert.ok(slowest < 60, `the slowest hover in a 320-save disc takes ${slowest.toFixed(1)} ms`)
 })
 
-test("hovering any save of a framed 80-page disc leaves every save at least LENS_SHOWN uncovered", () => {
-  const items: HomeItem[] = Array.from({ length: 80 }, (_, k) => ({ key: `page:${k}`, aspect: 0.8, site: "domain:dense.app" }))
+for (const pages of [24, 80]) test(`hovering any save of a framed ${pages}-page disc leaves every save at least LENS_SHOWN in view`, () => {
+  const items: HomeItem[] = Array.from({ length: pages }, (_, k) => ({ key: `page:${k}`, aspect: 0.8, site: "domain:dense.app" }))
   const f = farLayout(layoutHome(items, PLAZA).tiles, siteOf(items))
   const d = f.discs[0]!, g = f.geometry, W = 1920, H = 1080, k = discZoom(d, W, H, 0.05, 2)
   const view = { x: d.cx, y: d.cy, zoom: k, width: W, height: H }
   const room = discRoom(d, view)
-  // A disc bigger than the screen may be pushed past its edge (it is panned), so only cover counts there.
+  // A disc that fits keeps every save on the screen; a bigger one may be pushed past its edge (it is panned), so only cover counts.
+  assert.equal(!!room, pages < 80)
   const screen = room ?? { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity }
   let worst = 1
   for (const target of d.tiles) {
@@ -229,11 +230,11 @@ test("hovering any save of a framed 80-page disc leaves every save at least LENS
       return Math.max(0, rr - l) * Math.max(0, u - t)
     }
     for (const a of r) {
-      if (a.i === target || clip(a) === 0) continue
+      if (a.i === target) continue
       let shows = clip(a)
       for (const b of r) if (b !== a && (b.s > a.s || (b.s === a.s && b.i > a.i))) shows -= clip(a, b)
       worst = Math.min(worst, Math.max(0, shows) / (a.w * a.h))
     }
   }
-  assert.ok(worst >= LENS_SHOWN - 0.02, `the least uncovered save shows ${(worst * 100).toFixed(0)}%`)
+  assert.ok(worst >= LENS_SHOWN - 0.02, `the least visible save shows ${(worst * 100).toFixed(0)}%`)
 })
