@@ -134,7 +134,8 @@ export function useGalleryPositions(enabled: boolean) {
   // A move places its tiles; its undo puts back whether they were placed before.
   const move = (before: LibraryPosition[], after: LibraryPosition[]) => {
     if (!saved.current || failed || (busy.current && !queue.current.length)) return false
-    undo.current.push({ before: before.map((p) => ({ ...p, placed: !!positions.get(keyOf(p))?.placed })), after: after.map((p) => ({ ...p, placed: true })) })
+    // Undo puts back the saved row, not where the canvas showed it (settleKept may have nudged it), so it settles the same way.
+    undo.current.push({ before: before.map((p) => ({ ...p, ...positions.get(keyOf(p)), placed: !!positions.get(keyOf(p))?.placed })), after: after.map((p) => ({ ...p, placed: true })) })
     redo.current = []
     send(after.map((p) => ({ ...p, placed: true })))
     return true

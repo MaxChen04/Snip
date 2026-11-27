@@ -202,11 +202,38 @@ test("a dense single-site disc of 320 saves parts around the lens within a frame
   const d = f.discs[0]!, g = f.geometry
   const nearest = [...d.tiles].sort((a, b) => Math.hypot(g.x[a]! - d.cx, g.y[a]! - d.cy) - Math.hypot(g.x[b]! - d.cx, g.y[b]! - d.cy)).slice(0, 8)
   const times: number[] = []
-  for (const k of [0.1, 0.15, 0.2]) for (const target of nearest) {
+  for (const k of [0.1, 0.15, 0.2, discZoom(d, 1440, 900, 0.05, 2)]) for (const target of nearest) {
     const t0 = performance.now()
     lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room: discRoom(d, { x: d.cx, y: d.cy, zoom: k, width: 1440, height: 900 }), shown: LENS_SHOWN, radius: LENS_RADIUS * PITCH, zoom: k, width: 1440, height: 900 })
     times.push(performance.now() - t0)
   }
-  const mean = times.slice(1).reduce((a, b) => a + b) / (times.length - 1)
-  assert.ok(mean < 40, `a hover in a 320-save disc takes ${mean.toFixed(1)} ms`)
+  const slowest = Math.max(...times.slice(1))
+  assert.ok(slowest < 60, `the slowest hover in a 320-save disc takes ${slowest.toFixed(1)} ms`)
+})
+
+test("hovering any save of a framed 80-page disc leaves every save at least LENS_SHOWN uncovered", () => {
+  const items: HomeItem[] = Array.from({ length: 80 }, (_, k) => ({ key: `page:${k}`, aspect: 0.8, site: "domain:dense.app" }))
+  const f = farLayout(layoutHome(items, PLAZA).tiles, siteOf(items))
+  const d = f.discs[0]!, g = f.geometry, W = 1920, H = 1080, k = discZoom(d, W, H, 0.05, 2)
+  const view = { x: d.cx, y: d.cy, zoom: k, width: W, height: H }
+  const room = discRoom(d, view)
+  // A disc bigger than the screen may be pushed past its edge (it is panned), so only cover counts there.
+  const screen = room ?? { x0: -Infinity, y0: -Infinity, x1: Infinity, y1: Infinity }
+  let worst = 1
+  for (const target of d.tiles) {
+    const out = lensTargets({ geometry: g, cluster: f.disc, centres: [{ x: d.cx, y: d.cy }], target, strength: 1, centre: LENS_SIZE.disc, room, shown: LENS_SHOWN, radius: LENS_RADIUS * PITCH, zoom: k, width: W, height: H })
+    const r = d.tiles.map((i) => ({ i, s: out[i * 3 + 2]!, x0: g.x[i]! + out[i * 3]! - (g.w[i]! * out[i * 3 + 2]!) / 2, y0: g.y[i]! + out[i * 3 + 1]! - (g.h[i]! * out[i * 3 + 2]!) / 2, w: g.w[i]! * out[i * 3 + 2]!, h: g.h[i]! * out[i * 3 + 2]! }))
+    const clip = (a: (typeof r)[number], b?: (typeof r)[number]) => {
+      const l = Math.max(a.x0, screen.x0, b?.x0 ?? -Infinity), rr = Math.min(a.x0 + a.w, screen.x1, b ? b.x0 + b.w : Infinity)
+      const t = Math.max(a.y0, screen.y0, b?.y0 ?? -Infinity), u = Math.min(a.y0 + a.h, screen.y1, b ? b.y0 + b.h : Infinity)
+      return Math.max(0, rr - l) * Math.max(0, u - t)
+    }
+    for (const a of r) {
+      if (a.i === target || clip(a) === 0) continue
+      let shows = clip(a)
+      for (const b of r) if (b !== a && (b.s > a.s || (b.s === a.s && b.i > a.i))) shows -= clip(a, b)
+      worst = Math.min(worst, Math.max(0, shows) / (a.w * a.h))
+    }
+  }
+  assert.ok(worst >= LENS_SHOWN - 0.02, `the least uncovered save shows ${(worst * 100).toFixed(0)}%`)
 })

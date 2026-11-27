@@ -148,10 +148,13 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
   const overlap = (a: number, b: number, axis: 0 | 1) =>
     Math.min(rects[a * 5 + axis]! + rects[a * 5 + 2 + axis]!, rects[b * 5 + axis]! + rects[b * 5 + 2 + axis]!) - Math.max(rects[a * 5 + axis]! - rects[a * 5 + 2 + axis]!, rects[b * 5 + axis]! - rects[b * 5 + 2 + axis]!)
   const gap = rw * 0.02
-  // Pairs are found by sweeping the parted saves in order of their left edge, so only saves that meet across x are compared.
-  const order = Uint32Array.from(near)
-  const lefts = new Float64Array(near.length)
-  const sweep = (pair: (a: number, b: number) => void, reach: number) => {
+  // Pairs are found by sweeping saves in order of their left edge, so only saves that meet are compared.
+  const parted = Uint32Array.from(near)
+  const rank = new Uint32Array(mine.length)
+  near.forEach((a, p) => (rank[a] = p))
+  const partedLefts = new Float64Array(near.length)
+  const every = Uint32Array.from(mine.keys()), everyLefts = new Float64Array(mine.length)
+  const sweep = (order: Uint32Array, lefts: Float64Array, pair: (a: number, b: number) => void, reach: number) => {
     // An insertion sort: between passes the order barely changes.
     for (let p = 0; p < order.length; p++) {
       const a = order[p]!, l = rects[a * 5]! - rects[a * 5 + 2]!
@@ -211,9 +214,16 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
     })
     for (let pass = 0; pass < PART_PASSES; pass++) {
       let moved = false
-      sweep((a, b) => {
+      // The sweep only finds the pairs close enough to meet; they are parted in the order of `near`, on live rects.
+      const pairs: number[] = []
+      sweep(parted, partedLefts, (a, b) => {
+        const p = rank[a]!, q = rank[b]!
+        pairs.push(p < q ? p * near.length + q : q * near.length + p)
+      }, gap + rw * 0.1)
+      for (const k of Float64Array.from(pairs).sort()) {
+        const a = near[Math.floor(k / near.length)]!, b = near[k % near.length]!
         if (part(a, b, mine[a] === target ? 0 : mine[b] === target ? 1 : 0.5)) moved = true
-      }, gap)
+      }
       if (keepOn()) moved = true
       if (!moved) break
     }
@@ -238,7 +248,7 @@ export function lensTargets(input: LensInput, out = new Float64Array(input.geome
       return Math.max(0, r - l) * Math.max(0, u - t)
     }
     const shows = Float64Array.from(mine, (_, a) => seen(a))
-    sweep((a, b) => {
+    sweep(every, everyLefts, (a, b) => {
       const over = rects[b * 5 + 4]! > rects[a * 5 + 4]! || (rects[b * 5 + 4] === rects[a * 5 + 4] && b > a)
       if (over) shows[a] = shows[a]! - seen(a, b)
       else shows[b] = shows[b]! - seen(b, a)
