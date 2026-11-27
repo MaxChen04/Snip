@@ -125,7 +125,7 @@ export const api = {
   libraryPositions: () => request<LibraryPositionsSnapshot>("/api/library-positions"),
   seedLibraryPositions: (version: number, positions: LibraryPosition[]) => request<LibraryPositionsSnapshot>("/api/library-positions/seed", { method: "POST", body: JSON.stringify({ version, positions }) }),
   moveLibraryPositions: (version: number, positions: LibraryPosition[], remove?: Pick<LibraryPosition, "kind" | "id">[]) => request<LibraryPositionsSnapshot>("/api/library-positions", { method: "PUT", body: JSON.stringify({ version, positions, ...(remove?.length ? { remove } : {}) }) }),
-  repackLibraryPositions: (version: number, positions: LibraryPosition[]) => request<LibraryPositionsSnapshot>("/api/library-positions/repack", { method: "POST", body: JSON.stringify({ version, positions }) }),
+  repackLibraryPositions: (version: number, positions: LibraryPosition[], keep: Pick<LibraryPosition, "kind" | "id">[]) => request<LibraryPositionsSnapshot>("/api/library-positions/repack", { method: "POST", body: JSON.stringify({ version, positions, keep }) }),
   /**
    * Upload one image (multipart). The browser makes the thumbnail and palette; see lib/images.ts.
    * With collectionId it is also put on that board.

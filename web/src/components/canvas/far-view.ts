@@ -170,6 +170,16 @@ export function floorZoom(discs: readonly Disc[], plaza: Rect | undefined, width
 }
 
 /**
+ * The lens's room in a framed disc (see LensInput.room): the screen in world px, where the camera is, when the whole disc
+ * fits on it. A disc larger than the screen shows no rim to keep, so the lens has no such limit there.
+ */
+export function discRoom(d: Disc, view: { x: number; y: number; zoom: number; width: number; height: number }) {
+  const hw = view.width / 2 / view.zoom, hh = view.height / 2 / view.zoom
+  if (d.r > Math.min(hw, hh)) return undefined
+  return { x0: view.x - hw, y0: view.y - hh, x1: view.x + hw, y1: view.y + hh }
+}
+
+/**
  * The zoom that frames a disc: it fills FAR.fill of the screen's shorter side if its tiles are then at least
  * FAR.insidePx wide; a bigger site is framed at that size around its centre instead, and a small one no closer than
  * FAR.insideMaxPx, so the lens stays full.

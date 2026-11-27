@@ -76,7 +76,7 @@ test("library position seeding is insert-only and version-checked moves are atom
   const replies = await Promise.all(moves.map((positions) => call("PUT", base, { version: 2, positions })))
   assert.deepEqual(replies.map((res) => res.status).sort(), [200, 409])
   const winner = replies.findIndex((res) => res.ok)
-  const moved = { version: 3, positions: moves[winner] }
+  const moved = { version: 3, positions: moves[winner]!.map((p) => ({ ...p, placed: true })) }
   assert.deepEqual(await replies[winner]!.json(), moved)
   assert.deepEqual(await request(), moved)
 
@@ -100,7 +100,7 @@ test("large canvas batches stay under D1 binding limits", async (t) => {
   }))
   assert.equal((await call("POST", `${base}/seed`, { version: 0, positions: [...positions, { ...positions[0], id: "overflow" }] })).status, 400)
   assert.deepEqual(await request("POST", `${base}/seed`, { version: 0, positions }), { version: 1, positions })
-  const moved = positions.map((p) => ({ ...p, y: 100 }))
+  const moved = positions.map((p) => ({ ...p, y: 100, placed: true }))
   assert.deepEqual(await request("PUT", base, { version: 1, positions: moved }), { version: 2, positions: moved })
 })
 
@@ -112,7 +112,7 @@ test("a stale seed cannot place a new tile where another client just moved an ex
   const seed = (version: number, positions: LibraryPosition[]) => call("POST", `${base}/seed`, { version, positions })
   assert.equal((await seed(0, [x])).status, 200)
   const clientA = await request()
-  const moved = { ...x, y: 256 }
+  const moved = { ...x, y: 256, placed: true }
   assert.deepEqual(await request("PUT", base, { version: clientA.version, positions: [moved] }), { version: 2, positions: [moved] })
 
   assert.equal((await seed(clientA.version, [y])).status, 409)
@@ -140,7 +140,7 @@ test("desktop library transfer imports position rows and their current version",
 
   const [dump] = await db.prepare("PRAGMA miniflare_d1_export(?,?,?);").bind(true, false).raw<string[]>()
   const sql = dump!.join("\n")
-  assert.deepEqual(columnsFromDump(sql).library_positions, ["kind", "id", "x", "y"])
+  assert.deepEqual(columnsFromDump(sql).library_positions, ["kind", "id", "x", "y", "placed"])
   const dir = await mkdtemp(join(tmpdir(), "snip-library-positions-"))
   t.after(() => rm(dir, { recursive: true, force: true }))
   await importLocal({
