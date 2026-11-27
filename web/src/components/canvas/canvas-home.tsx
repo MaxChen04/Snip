@@ -10,6 +10,7 @@ import { TokensPanel } from "@/components/tokens-panel"
 import { TopBar } from "@/components/top-bar"
 import { CaptureCard } from "@/components/canvas/capture-card"
 import { DropOverlay } from "@/components/canvas/drop-overlay"
+import { BottomBar, island, islandButton, IslandDivider, type Fit } from "@/components/canvas/bottom-bar"
 import { countOf, FilterDock } from "@/components/canvas/filter-dock"
 import { GAP, layoutHome, placedByHand, onColumnGrid, PLAZA, settleKept, stageTiles, visibleTiles, type HomeItem, type HomeLayout, type Placement, type Plaza, type Slot } from "@/components/canvas/home-layout"
 import { boundsOf, useGalleryEditing } from "@/components/canvas/gallery-editing"
@@ -291,8 +292,8 @@ const Ghosts = memo(function Ghosts({ loading, plaza }: { loading: boolean; plaz
   )
 })
 
-/** Zoom pill with its own state, so zooming re-renders only the pill. */
-export function Zoom({ canvas, sink, min, tool, onToolChange, movable, lens }: {
+/** The view controls' island (tools, lens, zoom) with its own zoom state, so zooming re-renders only the island. */
+export function Zoom({ canvas, sink, min, tool, onToolChange, movable, lens, fit }: {
   canvas: RefObject<InfiniteCanvasHandle | null>
   /** The farthest zoom out. */
   min?: number
@@ -302,6 +303,7 @@ export function Zoom({ canvas, sink, min, tool, onToolChange, movable, lens }: {
   movable?: boolean
   /** The fisheye lens's toggle (home only). Unavailable under reduced motion, where the lens is always off. */
   lens?: { on: boolean; available: boolean; onToggle: () => void }
+  fit: Fit
 }) {
   const [zoom, setZoom] = useState(() => canvas.current?.getView().zoom ?? 1)
   useEffect(() => {
@@ -310,28 +312,32 @@ export function Zoom({ canvas, sink, min, tool, onToolChange, movable, lens }: {
       sink.current = null
     }
   }, [sink])
+  const pressable = cn(islandButton, "aria-pressed:bg-ink-4 aria-pressed:text-foreground")
   return (
-    <div className={cn("absolute right-6 bottom-6 z-50 flex gap-2", tool ? "max-lg:bottom-[88px] max-sm:right-4" : "max-sm:hidden")}>
+    <div data-island role="group" aria-label="View" className={island}>
       {tool && (
-        <div role="group" aria-label="Canvas tools" className="flex h-10 items-center gap-0.5 rounded-full bg-control p-1 shadow-button max-sm:h-auto">
-          {(["arrow", "hand"] as const).map((name) => (
-            <button
-              key={name}
-              type="button"
-              aria-label={name === "arrow" ? "Arrow" : "Hand"}
-              aria-pressed={tool === name}
-              aria-keyshortcuts={name === "arrow" ? "V" : "H"}
-              title={name === "arrow" ? movable ? "Arrow (V) · Open a tile or drag its edge" : "Arrow (V) · Open a tile or select with Shift" : "Hand (H) · Pan"}
-              className="press grid size-8 place-items-center rounded-full text-ink-11 hover:bg-ink-3 hover:text-foreground aria-pressed:bg-ink-4 aria-pressed:text-foreground max-sm:size-11"
-              onClick={() => onToolChange?.(name)}
-            >
-              <HugeiconsIcon icon={name === "arrow" ? Cursor02Icon : HandIcon} className="size-4" />
-            </button>
-          ))}
-        </div>
+        <>
+          <div role="group" aria-label="Canvas tools" className="flex items-center gap-0.5">
+            {(["arrow", "hand"] as const).map((name) => (
+              <button
+                key={name}
+                type="button"
+                aria-label={name === "arrow" ? "Arrow" : "Hand"}
+                aria-pressed={tool === name}
+                aria-keyshortcuts={name === "arrow" ? "V" : "H"}
+                title={name === "arrow" ? movable ? "Arrow (V) · Open a tile or drag its edge" : "Arrow (V) · Open a tile or select with Shift" : "Hand (H) · Pan"}
+                className={pressable}
+                onClick={() => onToolChange?.(name)}
+              >
+                <HugeiconsIcon icon={name === "arrow" ? Cursor02Icon : HandIcon} />
+              </button>
+            ))}
+          </div>
+          <IslandDivider />
+        </>
       )}
       {lens && (
-        <div className="flex h-10 items-center rounded-full bg-control p-1 shadow-button max-sm:h-auto">
+        <>
           <button
             type="button"
             aria-label="Lens"
@@ -339,15 +345,16 @@ export function Zoom({ canvas, sink, min, tool, onToolChange, movable, lens }: {
             aria-keyshortcuts="L"
             disabled={!lens.available}
             title={!lens.available ? "Lens (L) · Off while your system reduces motion" : lens.on ? "Lens (L) · On: zoomed out, saves grow under the pointer" : "Lens (L) · Off: saves keep their size under the pointer"}
-            className="press grid size-8 place-items-center rounded-full text-ink-11 hover:bg-ink-3 hover:text-foreground disabled:opacity-40 aria-pressed:bg-ink-4 aria-pressed:text-foreground max-sm:size-11"
+            className={pressable}
             onClick={lens.onToggle}
           >
-            <HugeiconsIcon icon={ZoomInAreaIcon} className="size-4" />
+            <HugeiconsIcon icon={ZoomInAreaIcon} />
           </button>
-        </div>
+          <IslandDivider />
+        </>
       )}
       <ZoomControls
-        className={tool ? "max-sm:hidden" : undefined}
+        compact={fit.zoom === "menu"}
         zoom={zoom}
         min={min}
         onZoom={(f) => canvas.current?.zoomBy(f, undefined, { animate: true })}
@@ -942,39 +949,38 @@ export function CanvasHome({ login }: { login: string }) {
         </div>
       </div>
       {/* The dock is the way to every board and filter: it never waits on the counts, which fill in when they arrive. */}
-      {site ? (
-        <FilterDock<SiteFilter>
-          className="absolute bottom-6 left-1/2 z-50 -translate-x-1/2"
-          value={siteFilter}
-          onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })}
-          counts={counts ?? null}
-          site={domain ?? "this site"}
-          canAdd
-        />
-      ) : (
-        <FilterDock<CanvasFilter>
-          className="absolute bottom-6 left-1/2 z-50 -translate-x-1/2"
-          value={libraryFilter}
-          onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })}
-          counts={counts ?? null}
-          canAdd
-          glow={firstRun}
-        />
-      )}
-      {chrome && (
-        <>
-          {view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} min={farView.floor} tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />}
-          {view === "canvas" && caption && (
-            <p className={cn("absolute left-6 z-50 flex h-10 max-w-[calc(50vw-320px)] items-center rounded-full bg-control px-4 text-2xs text-ink-11 shadow-button max-lg:hidden", site ? "bottom-[72px]" : "bottom-6")}>{caption}</p>
-          )}
-        </>
-      )}
-      {picking && detail && (
-        <div data-selection-bar className="absolute bottom-[88px] left-1/2 z-50 flex max-w-[calc(100vw-32px)] -translate-x-1/2 items-center gap-2 max-sm:bottom-[148px]">
-          {selectedPages.length > 0 && <SavePagesButton pages={selectedPages} onChange={setPageCollections} className="h-10 px-3.5 shadow-card" />}
-          <SelectionBar reference={detail.reference} pages={detail.pages} animations={detail.animations} selection={sel} onChange={setSel} onDone={doneSelecting} />
-        </div>
-      )}
+      <BottomBar
+        caption={chrome && view === "canvas" ? caption : undefined}
+        count={caption === `${total} saved`}
+        dock={(fit) =>
+          site ? (
+            <FilterDock<SiteFilter> fit={fit.dock} value={siteFilter} onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })} counts={counts ?? null} site={domain ?? "this site"} canAdd />
+          ) : (
+            <FilterDock<CanvasFilter> fit={fit.dock} countChosen={fit.caption === "in dock" && caption === `${total} saved`} value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} canAdd glow={firstRun} />
+          )
+        }
+        view={
+          chrome && view === "canvas" && feedFilter
+            ? (fit) => <Zoom fit={fit} canvas={canvas} sink={zoomSink} min={farView.floor} tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />
+            : undefined
+        }
+        above={
+          <>
+            {picking && detail && (
+              <div data-selection-bar className="pointer-events-auto flex max-w-full items-center justify-center gap-2 self-center">
+                {selectedPages.length > 0 && <SavePagesButton pages={selectedPages} onChange={setPageCollections} className="h-10 px-3.5 shadow-card" />}
+                <SelectionBar reference={detail.reference} pages={detail.pages} animations={detail.animations} selection={sel} onChange={setSel} onDone={doneSelecting} />
+              </div>
+            )}
+            {free && storage.failed && (
+              <div role="status" className="pointer-events-auto flex items-center gap-2 self-end rounded-full bg-control py-1 pr-1 pl-3 text-xs text-ink-11 shadow-button">
+                Couldn’t load saved positions.
+                <button type="button" className="press h-7 rounded-full px-3 hover:bg-ink-3" onClick={() => void storage.refresh()}>Try again</button>
+              </div>
+            )}
+          </>
+        }
+      />
 
       {holding && <span role="status" aria-label="Loading" className="sr-only">Loading…</span>}
       {holding && free && plazaH === null && <div className="invisible" inert>{plaza}</div>}
@@ -1078,12 +1084,6 @@ export function CanvasHome({ login }: { login: string }) {
           >
             {visibleScene.renderWorld}
           </InfiniteCanvas>
-        </div>
-      )}
-      {free && storage.failed && (
-        <div role="status" className="absolute right-6 bottom-[74px] z-40 flex items-center gap-2 rounded-full bg-control py-1 pr-1 pl-3 text-xs text-ink-11 shadow-button">
-          Couldn’t load saved positions.
-          <button type="button" className="press h-7 rounded-full px-3 hover:bg-ink-3" onClick={() => void storage.refresh()}>Try again</button>
         </div>
       )}
       {/* Fades from the ground so the chrome floats over the field. */}

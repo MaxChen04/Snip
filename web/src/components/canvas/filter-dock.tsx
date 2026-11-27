@@ -1,8 +1,10 @@
-import { useState } from "react"
-import { FileIcon, GlobeIcon, GridIcon, ImageIcon, LayersIcon, PaletteIcon, PlayIcon, PlusIcon, SectionsIcon, type Icon } from "@/components/icons"
+import { useLayoutEffect, useRef, useState } from "react"
+import { ChevronDownIcon, FileIcon, GlobeIcon, GridIcon, ImageIcon, LayersIcon, PaletteIcon, PlayIcon, PlusIcon, SectionsIcon, type Icon } from "@/components/icons"
 import { BoardsList } from "@/components/canvas/boards-list"
+import { island, islandButton, IslandDivider, type Fit } from "@/components/canvas/bottom-bar"
 import { CaptureForm } from "@/components/canvas/capture-card"
 import type { CanvasFilter, SiteFilter } from "@/components/canvas/types"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { LibraryTypeCounts } from "@/lib/api"
@@ -29,9 +31,8 @@ const SITE_FILTERS: { value: SiteFilter; label: string; icon: Icon; tip: string 
 
 export const countOf = (counts: LibraryTypeCounts, f: CanvasFilter) => (f === "all" ? counts.pages + counts.sections + counts.images : counts[f])
 
-// Filters show their name beside the icon (from md up), so it reads as "show me Websites", not a row of mystery glyphs.
-const filterButton = "press flex h-10 items-center gap-1.5 rounded-full px-2.5 text-xs text-ink-11 hover:bg-ink-3 hover:text-foreground max-md:w-10 max-md:justify-center max-md:px-0 [&_svg]:size-[18px] [&_svg]:shrink-0"
-const button = "press grid size-10 place-items-center rounded-full text-ink-11 hover:bg-ink-3 hover:text-foreground [&_svg]:size-[18px]"
+const filterButton = "press flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs whitespace-nowrap pointer-coarse:text-[15px] text-ink-11 hover:bg-ink-3 hover:text-foreground pointer-coarse:h-11 [&_svg]:size-[18px] [&_svg]:shrink-0"
+const iconOnly = "w-10 justify-center px-0 pointer-coarse:w-11"
 const tipClass = "h-8 gap-1.5 rounded-md bg-primary px-2.5 text-xs text-primary-foreground shadow-menu"
 
 /** Arrow keys move between the dock's buttons (one tab stop, toolbar pattern). */
@@ -48,7 +49,8 @@ function rove(e: React.KeyboardEvent<HTMLElement>) {
 
 /**
  * Bottom-centre dock: add (+), what the canvas shows, and the boards popover. Tooltips carry the count. Inside a site
- * (`site`) the filters are that site's, with its counts beside them.
+ * (`site`) the filters are that site's, with its counts beside them. `fit` names the filters in full, keeps only the
+ * chosen one's name, or folds them into one menu.
  */
 export function FilterDock<F extends CanvasFilter | SiteFilter>({
   value,
@@ -58,7 +60,8 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   boardId,
   canAdd,
   glow,
-  className,
+  fit = "labels",
+  countChosen,
 }: {
   value: F
   onChange: (f: F) => void
@@ -71,14 +74,40 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   canAdd?: boolean
   /** Pulse the + button (an empty library): it is where everything starts. Stops while its popover is open. */
   glow?: boolean
-  className?: string
+  fit?: Fit["dock"]
+  /** Name the chosen filter's count beside its label (the bar folded the saved count in). */
+  countChosen?: boolean
 }) {
   const [boards, setBoards] = useState(false)
   const [adding, setAdding] = useState(false)
   const { collections } = useCollections()
   const place = boardId ? (collections.find((c) => c.id === boardId)?.name ?? "Board") : "All saves"
+  const filters = (site ? SITE_FILTERS : FILTERS).map(({ value: f, label, icon, ...rest }) => ({
+    value: f as F,
+    label,
+    icon,
+    tip: "tip" in rest ? `${rest.tip} ${site}` : label,
+    // A board's "all" is its members: websites, pages and images (sections and animations aren't board members).
+    n: !counts || f === "tokens" ? null : boardId && f === "all" ? counts.websites + counts.pages + counts.images : countOf(counts, f),
+  }))
+  const chosen = filters.find((x) => x.value === value) ?? filters[0]!
+  const root = useRef<HTMLDivElement>(null)
+  const focused = useRef(false)
+  // A step that swaps the focused filter for the menu (or back) hands focus to the dock's tab stop.
+  useLayoutEffect(() => {
+    if (focused.current && (!document.activeElement || document.activeElement === document.body)) root.current?.querySelector<HTMLElement>('[tabindex="0"]')?.focus()
+  }, [fit])
   return (
-    <div role="toolbar" aria-label="Filter saves" onKeyDown={rove} className={cn("flex h-[52px] items-center gap-1 rounded-full bg-control p-1.5 shadow-menu", className)}>
+    <div
+      ref={root}
+      data-island
+      role="toolbar"
+      aria-label="Filter saves"
+      onKeyDown={rove}
+      onFocus={(e) => (focused.current = e.currentTarget.contains(e.target))}
+      onBlur={(e) => (focused.current = !!e.relatedTarget && e.currentTarget.contains(e.relatedTarget as Node))}
+      className={island}
+    >
       {canAdd && (
         <>
           <Popover open={adding} onOpenChange={setAdding}>
@@ -92,7 +121,8 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
                         aria-label="Add a site or images"
                         tabIndex={-1}
                         className={cn(
-                          "press grid size-10 place-items-center rounded-full bg-ink-3 text-foreground hover:bg-ink-4 data-popup-open:bg-ink-4 [&_svg]:size-[18px] [&_svg]:transition-transform [&_svg]:duration-200 data-popup-open:[&_svg]:rotate-45",
+                          islandButton,
+                          "bg-ink-3 text-foreground hover:bg-ink-4 data-popup-open:bg-ink-4 [&_svg]:transition-transform [&_svg]:duration-200 data-popup-open:[&_svg]:rotate-45",
                           glow && !adding && "bg-ink-5 hover:bg-ink-6 motion-safe:animate-[plus-glow_2s_ease-in-out_infinite]",
                         )}
                       />
@@ -110,14 +140,32 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
               <CaptureForm boardId={boardId} onDone={() => setAdding(false)} />
             </PopoverContent>
           </Popover>
-          <span aria-hidden className="mx-1 h-5 w-px bg-ink-5" />
+          <IslandDivider />
         </>
       )}
-      {(site ? SITE_FILTERS : FILTERS).map(({ value: f, label, icon: Glyph, ...rest }) => {
-        // A board's "all" is its members: websites, pages and images (sections and animations aren't board members).
-        const n = !counts || f === "tokens" ? null : boardId && f === "all" ? counts.websites + counts.pages + counts.images : countOf(counts, f)
+      {fit === "menu" ? (
+        <DropdownMenu>
+          <DropdownMenuTrigger aria-label={`Showing ${chosen.label}${chosen.n === null ? "" : `, ${chosen.n}`}. Choose what to show`} tabIndex={0} className={cn(filterButton, "pr-2.5 text-foreground data-popup-open:bg-ink-3")}>
+            <chosen.icon />
+            <span>{chosen.label}</span>
+            {site && chosen.n !== null && <span className="text-ink-9 tabular-nums">{chosen.n}</span>}
+            <ChevronDownIcon className="size-3.5! text-ink-10" />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="top" align="center" sideOffset={12} className="w-56">
+            <DropdownMenuRadioGroup value={value} onValueChange={(f) => onChange(f as F)}>
+              {filters.map(({ value: f, label, icon: Glyph, tip, n }) => (
+                <DropdownMenuRadioItem key={f} value={f} aria-label={n === null ? label : `${label}, ${n}`} title={tip}>
+                  <Glyph />
+                  {label}
+                  {n !== null && <span className="ml-auto pl-4 text-ink-9 tabular-nums">{n}</span>}
+                </DropdownMenuRadioItem>
+              ))}
+            </DropdownMenuRadioGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
+      ) : filters.map(({ value: f, label, icon: Glyph, tip, n }) => {
         const on = value === f
-        const tip = "tip" in rest ? `${rest.tip} ${site}` : label
+        const named = fit === "labels" || on
         return (
           <Tooltip key={f}>
             <TooltipTrigger
@@ -128,13 +176,13 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
                   aria-label={n === null ? label : `${label}, ${n}`}
                   tabIndex={on ? 0 : -1}
                   onClick={() => onChange(f as F)}
-                  className={cn(filterButton, on && "bg-primary text-primary-foreground hover:bg-(--primary-hover) hover:text-primary-foreground")}
+                  className={cn(filterButton, !named && iconOnly, on && "bg-primary text-primary-foreground hover:bg-(--primary-hover) hover:text-primary-foreground")}
                 />
               }
             >
               <Glyph />
-              <span className="max-md:hidden">{label}</span>
-              {site && n !== null && <span className={cn("tabular-nums max-md:hidden", on ? "opacity-60" : "text-ink-9")}>{n}</span>}
+              {named && <span>{label}</span>}
+              {named && (site || (on && countChosen)) && n !== null && <span className={cn("tabular-nums", on ? "opacity-60" : "text-ink-9")}>{n}</span>}
             </TooltipTrigger>
             <TooltipContent sideOffset={10} className={tipClass}>
               <span>{tip}</span>
@@ -143,10 +191,10 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
           </Tooltip>
         )
       })}
-      <span aria-hidden className="mx-1 h-5 w-px bg-ink-5" />
+      <IslandDivider />
       <Popover open={boards} onOpenChange={setBoards}>
         <Tooltip>
-          <TooltipTrigger render={<PopoverTrigger render={<button type="button" aria-label={`Boards, in ${place}`} tabIndex={-1} className={cn(button, "data-popup-open:bg-ink-3 data-popup-open:text-foreground")} />} />}>
+          <TooltipTrigger render={<PopoverTrigger render={<button type="button" aria-label={`Boards, in ${place}`} tabIndex={-1} className={cn(islandButton, "data-popup-open:bg-ink-3 data-popup-open:text-foreground")} />} />}>
             <LayersIcon />
           </TooltipTrigger>
           <TooltipContent sideOffset={10} className={tipClass}>

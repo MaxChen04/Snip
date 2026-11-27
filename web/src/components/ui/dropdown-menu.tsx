@@ -3,6 +3,9 @@
 import { Menu as MenuPrimitive } from "@base-ui/react/menu"
 import { cn } from "cn"
 
+const itemClass =
+  "group/dropdown-menu-item relative flex cursor-default items-center gap-2 rounded-lg px-2 py-1.5 text-xs outline-hidden select-none transition-colors duration-150 ease-out focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:not-in-data-[slot=avatar]:text-accent-foreground data-inset:pl-9 data-[variant=destructive]:text-(--red-11) data-[variant=destructive]:focus:bg-(--red-3) data-[variant=destructive]:focus:text-(--red-11) data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg]:text-ink-9 focus:[&_svg]:text-ink-11 data-[variant=destructive]:*:[svg]:text-(--red-11) [&>svg:not([class*='ml-auto'])]:mx-0.5"
+
 function DropdownMenu({ ...props }: MenuPrimitive.Root.Props) {
   return <MenuPrimitive.Root data-slot="dropdown-menu" {...props} />
 }
@@ -86,13 +89,18 @@ function DropdownMenuItem({
       data-slot="dropdown-menu-item"
       data-inset={inset}
       data-variant={variant}
-      className={cn(
-        "group/dropdown-menu-item relative flex cursor-default items-center gap-2 rounded-lg px-2 py-1.5 text-xs outline-hidden select-none transition-colors duration-150 ease-out focus:bg-accent focus:text-accent-foreground not-data-[variant=destructive]:focus:**:not-in-data-[slot=avatar]:text-accent-foreground data-inset:pl-9 data-[variant=destructive]:text-(--red-11) data-[variant=destructive]:focus:bg-(--red-3) data-[variant=destructive]:focus:text-(--red-11) data-disabled:pointer-events-none data-disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4 [&_svg]:text-ink-9 focus:[&_svg]:text-ink-11 data-[variant=destructive]:*:[svg]:text-(--red-11) [&>svg:not([class*='ml-auto'])]:mx-0.5",
-        className
-      )}
+      className={cn(itemClass, className)}
       {...props}
     />
   )
+}
+
+function DropdownMenuRadioGroup({ ...props }: MenuPrimitive.RadioGroup.Props) {
+  return <MenuPrimitive.RadioGroup data-slot="dropdown-menu-radio-group" {...props} />
+}
+
+function DropdownMenuRadioItem({ className, ...props }: MenuPrimitive.RadioItem.Props) {
+  return <MenuPrimitive.RadioItem data-slot="dropdown-menu-radio-item" className={cn(itemClass, "data-checked:bg-ink-3", className)} {...props} />
 }
 
 function DropdownMenuSeparator({
@@ -115,5 +123,7 @@ export {
   DropdownMenuGroup,
   DropdownMenuLabel,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuSeparator,
 }
