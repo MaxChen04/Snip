@@ -3,16 +3,29 @@ const assert = require("node:assert/strict")
 const fs = require("node:fs/promises")
 const os = require("node:os")
 const path = require("node:path")
-const { SourceUpdates, repositoryFrom, comparison } = require("../source-updates.cjs")
+const { SourceUpdates, repositoryFrom, comparison, newestRelease } = require("../source-updates.cjs")
 
 const timers = { setTimeout: () => ({ unref() {} }), clearTimeout() {} }
 const response = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(body), body: { cancel: async () => {} } })
-function setup(t, { branch = "main", remote = "https://github.com/MaxChen04/Snip.git", reply = response(200, { status: "identical", ahead_by: 0, commits: [] }) } = {}) {
+// `tags` answers GitHub's tag list; `reply` answers the compare. A checkout follows main when `channel` is "main".
+function setup(t, { branch = "main", remote = "https://github.com/MaxChen04/Snip.git", channel, tags = [{ name: "v0.2.0" }], reply = response(200, { status: "identical", ahead_by: 0, commits: [] }) } = {}) {
   const urls = []
+  let root = "/repo"
+  if (channel) {
+    root = require("node:fs").mkdtempSync(path.join(os.tmpdir(), "snip-source-root-"))
+    t.after(() => require("node:fs").rmSync(root, { recursive: true, force: true }))
+    require("node:fs").mkdirSync(path.join(root, ".snip"))
+    require("node:fs").writeFileSync(path.join(root, ".snip/update.json"), JSON.stringify({ channel }))
+  }
   const git = async (...args) => args[0] === "rev-parse" ? (args[1] === "--abbrev-ref" ? branch : "a".repeat(40)) : remote
-  const updates = new SourceUpdates({ root: "/repo", git, timers, fetcher: async url => { urls.push(url); return typeof reply === "function" ? reply() : reply } })
+  const fetcher = async url => {
+    urls.push(url)
+    if (url.includes("/tags?")) return Array.isArray(tags) ? response(200, tags) : tags
+    return typeof reply === "function" ? reply() : reply
+  }
+  const updates = new SourceUpdates({ root, git, timers, fetcher })
   t.after(() => updates.dispose())
-  return { updates, urls }
+  return { updates, urls, root }
 }
 
 test("reads owner/name from https and ssh GitHub remotes", () => {
@@ -28,17 +41,58 @@ test("summarizes commits main has beyond the checkout, newest first", () => {
   assert.equal(result.head, "s6")
   assert.deepEqual(result.commits, ["Change 6", "Change 5", "Change 4", "Change 3", "Change 2"])
   assert.equal(comparison({ status: "identical", ahead_by: 0 }).behind, 0)
+  assert.deepEqual(comparison({ status: "behind", ahead_by: 0, behind_by: 3 }), { behind: 0, ahead: 3, commits: [] })
   assert.equal(comparison({ status: "diverged", ahead_by: 2 }).diverged, true)
   assert.throws(() => comparison({}))
 })
 
-test("reports an available update against the checkout's own remote", async t => {
-  const { updates, urls } = setup(t, { remote: "git@github.com:fork/Snip.git", reply: response(200, { status: "ahead", ahead_by: 2, commits: [{ sha: "x", commit: { message: "One" } }, { sha: "y", commit: { message: "Two" } }] }) })
+test("picks the newest vX.Y.Z tag and ignores anything else", () => {
+  assert.equal(newestRelease(["v0.9.0", "v0.10.0", "v0.10.0-rc.1", "beta-v0.1.38", "nightly-v0.0.25", "v1.2"]), "v0.10.0")
+  assert.equal(newestRelease(["beta-v0.1.38", "nightly-v0.0.25"]), null)
+})
+
+test("offers the newest release, compared against the checkout's own remote", async t => {
+  const ahead = response(200, { status: "ahead", ahead_by: 2, commits: [{ sha: "x", commit: { message: "One" } }, { sha: "y", commit: { message: "Two" } }] })
+  const { updates, urls } = setup(t, { remote: "git@github.com:fork/Snip.git", tags: [{ name: "v0.1.0" }, { name: "v0.2.0" }, { name: "nightly-v0.0.30" }], reply: ahead })
   await updates.check()
   assert.equal(updates.phase, "available")
+  assert.equal(updates.target, "v0.2.0")
   assert.equal(updates.behind, 2)
   assert.equal(updates.head, "y")
-  assert.equal(urls[0], `https://api.github.com/repos/fork/Snip/compare/${"a".repeat(40)}...main`)
+  assert.equal(urls[0], "https://api.github.com/repos/fork/Snip/tags?per_page=100")
+  assert.equal(urls[1], `https://api.github.com/repos/fork/Snip/compare/${"a".repeat(40)}...v0.2.0`)
+})
+
+test("a checkout newer than the latest release is never offered an older one", async t => {
+  const { updates } = setup(t, { reply: response(200, { status: "behind", ahead_by: 0, behind_by: 4, commits: [] }) })
+  await updates.check()
+  assert.equal(updates.phase, "current")
+  assert.match(updates.summary, /newer than the latest release, v0\.2\.0/)
+  assert.match(updates.summary, /--main/)
+})
+
+test("with no release yet there is nothing to offer, and a release checkout may be detached", async t => {
+  const none = setup(t, { tags: [{ name: "beta-v0.1.38" }] })
+  await none.updates.check()
+  assert.equal(none.updates.phase, "current")
+  assert.match(none.updates.summary, /no release yet/)
+  assert.equal(none.urls.length, 1, "nothing to compare against")
+  const detached = setup(t, { branch: "HEAD" })
+  await detached.updates.check()
+  assert.equal(detached.updates.phase, "current")
+  assert.match(detached.updates.summary, /on v0\.2\.0, the latest release/)
+})
+
+test("a checkout that chose main keeps following main", async t => {
+  const { updates, urls } = setup(t, { channel: "main", reply: response(200, { status: "ahead", ahead_by: 1, commits: [{ sha: "z", commit: { message: "Next" } }] }) })
+  await updates.check()
+  assert.equal(updates.phase, "available")
+  assert.equal(updates.target, "main")
+  assert.equal(urls.length, 1)
+  assert.match(urls[0], /compare\/a{40}\.\.\.main$/)
+  const detached = setup(t, { channel: "main", branch: "HEAD" })
+  await detached.updates.check()
+  assert.equal(detached.updates.phase, "unsupported")
 })
 
 test("stays quiet on other branches, unpushed commits and network failures", async t => {
@@ -55,6 +109,9 @@ test("stays quiet on other branches, unpushed commits and network failures", asy
   const current = setup(t)
   await current.updates.check()
   assert.equal(current.updates.phase, "current")
+  const tagsOffline = setup(t, { tags: response(503, {}) })
+  await tagsOffline.updates.check()
+  assert.equal(tagsOffline.updates.phase, "error")
 })
 
 test("launches the update script in Terminal with the resolved Node", async t => {

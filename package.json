@@ -21,6 +21,7 @@
     "app": "npm ci --prefix desktop && npm run build -w web && npm run build --prefix desktop",
     "app:dev": "npm start --prefix desktop -- --dev",
     "app:dev:build": "npm ci --prefix desktop && npm run build -w web && npm run build --prefix desktop -- --nightly",
+    "setup": "node scripts/setup.mjs",
     "update": "node scripts/update.mjs",
     "setup:cloudflare": "node scripts/cloudflare.mjs",
     "db:migrate:remote": "node scripts/cloudflare.mjs migrate",

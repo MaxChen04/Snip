@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Updates a local Snip checkout to the latest main in one step:
-// quit Snip.app gracefully, fast-forward git, install dependencies and the
-// capture browser, back up and migrate the local database, rebuild the web
+// Updates a local Snip checkout in one step: quit Snip.app gracefully,
+// fast-forward git to the newest release (or main), install dependencies and
+// the capture browser, back up and migrate the local database, rebuild the web
 // app (and Snip.app when desktop/ changed), then reopen the app.
 //
-//   npm run update                 update if main has new commits
+//   npm run update                 move to the newest vX.Y.Z release, if newer
+//   npm run update -- --main       follow main from now on (--stable goes back to releases)
 //   npm run update -- --full       rerun every step, even when up to date
 //   npm run update -- --stash      stash local edits instead of stopping
 //   npm run update -- --relaunch   reopen Snip.app afterwards even if it was closed
@@ -12,6 +13,7 @@
 // Untracked files (research/, output/, .env files, your library) are never touched.
 
 import { execFileSync, spawnSync } from "node:child_process"
+import { createRequire } from "node:module"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -21,6 +23,7 @@ import { localConfigPath } from "../web/local-config.mjs"
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const BRANCH = "main"
 const APP_ID = "dev.snip.desktop"
+const { newestRelease } = createRequire(import.meta.url)("../desktop/source-updates.cjs")
 // npm rewrites these on `npm install`; they are safe to reset because the update reinstalls from the committed copy.
 export const LOCKFILES = new Set(["package-lock.json", "desktop/package-lock.json"])
 
@@ -57,6 +60,30 @@ export function cloudMode(dataRoot = ROOT) {
   }
 }
 
+const channelFile = root => path.join(root, ".snip/update.json")
+/** "main" once `--main` was chosen, otherwise "stable" (releases). The in-app check reads the same file. */
+export function readChannel(root = ROOT) {
+  try { return JSON.parse(fs.readFileSync(channelFile(root), "utf8")).channel === "main" ? "main" : "stable" }
+  catch { return "stable" }
+}
+export function writeChannel(channel, root = ROOT) {
+  if (channel === "stable") { fs.rmSync(channelFile(root), { force: true }); return }
+  fs.mkdirSync(path.dirname(channelFile(root)), { recursive: true })
+  fs.writeFileSync(channelFile(root), `${JSON.stringify({ channel })}\n`)
+}
+
+/**
+ * Where an update would move HEAD, from already-fetched refs. Releases are the newest vX.Y.Z tag;
+ * `ahead` counts HEAD's commits the target lacks, so a checkout newer than the release is never moved back.
+ */
+export function resolveTarget(git, channel) {
+  const label = channel === "main" ? BRANCH : newestRelease(git("tag", "--list", "v*").split("\n"))
+  if (!label) return { label: null, behind: 0, ahead: 0 }
+  const target = git("rev-parse", channel === "main" ? `origin/${BRANCH}` : `refs/tags/${label}^{commit}`)
+  const count = range => Number(git("rev-list", "--count", range))
+  return { label, target, behind: count(`HEAD..${target}`), ahead: count(`${target}..HEAD`) }
+}
+
 const log = message => console.log(`\x1b[1m›\x1b[0m ${message}`)
 const fail = message => { console.error(`\n\x1b[31m✗\x1b[0m ${message}`); process.exit(1) }
 const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim()
@@ -79,7 +106,7 @@ function npm(label, args, options) {
 
 const mac = process.platform === "darwin"
 const installedApp = () => ["/Applications/Snip.app", path.join(os.homedir(), "Applications/Snip.app")].find(dir => fs.existsSync(dir))
-function appRunning() {
+export function appRunning() {
   if (!mac) return false
   return spawnSync("pgrep", ["-f", "Snip.app/Contents/MacOS/Snip"], { stdio: "ignore" }).status === 0
 }
@@ -99,12 +126,12 @@ const workingDir = pid => spawnSync("lsof", ["-a", "-d", "cwd", "-Fn", "-p", pid
 export const usesCheckout = (cwd, root) => !cwd || checkoutOf(cwd) === root
 // A terminal dev server or capture agent keeps writing to the database, so a
 // backup or migration taken under it may be inconsistent. Run after Snip.app quits.
-function terminalServices() {
+export function terminalServices() {
   const found = spawnSync("pgrep", ["-f", "tsx[^ ]*( --[^ ]+)* src/index\\.ts|capture/src/index\\.ts|node_modules/\\.bin/vite"], { encoding: "utf8" })
   const root = fs.realpathSync(ROOT)
   return (found.stdout || "").split("\n").filter(Boolean).some(pid => usesCheckout(workingDir(pid), root))
 }
-async function quitApp() {
+export async function quitApp() {
   log("Quitting Snip.app (active captures finish first)…")
   spawnSync("osascript", ["-e", `tell application id "${APP_ID}" to quit`], { stdio: "ignore" })
   const deadline = Date.now() + 10 * 60 * 1000
@@ -137,28 +164,33 @@ export function migrate() {
 
 async function main(argv) {
   const flags = new Set(argv)
-  for (const flag of flags) if (!["--full", "--stash", "--relaunch"].includes(flag)) fail(`Unknown option ${flag}. Use --full, --stash or --relaunch.`)
+  for (const flag of flags) if (!["--full", "--stash", "--relaunch", "--main", "--stable"].includes(flag)) fail(`Unknown option ${flag}. Use --main, --stable, --full, --stash or --relaunch.`)
+  if (flags.has("--main") && flags.has("--stable")) fail("Use either --main or --stable, not both.")
 
+  const channel = flags.has("--main") ? "main" : flags.has("--stable") ? "stable" : readChannel()
   const branch = git("rev-parse", "--abbrev-ref", "HEAD")
-  if (branch !== BRANCH) fail(`You're on branch "${branch}". Switch with \`git switch ${BRANCH}\`, then run the update again.`)
+  // A release checkout may sit detached on its tag; following main needs the branch.
+  if (branch !== BRANCH && !(channel === "stable" && branch === "HEAD")) fail(`You're on branch "${branch}". Switch with \`git switch ${BRANCH}\`, then run the update again.`)
+  if (flags.has("--main") || flags.has("--stable")) { writeChannel(channel); log(channel === "main" ? "Following main from now on. Go back to releases with `npm run update -- --stable`." : "Following releases from now on.") }
 
   const { lockfiles, edits } = classifyChanges(execFileSync("git", ["status", "--porcelain", "--untracked-files=no"], { cwd: ROOT, encoding: "utf8" }))
   if (edits.length && !flags.has("--stash")) {
     fail(`You have local edits that an update could overwrite:\n  ${edits.join("\n  ")}\nCommit them, or run \`npm run update -- --stash\` to set them aside (restore later with \`git stash pop\`).`)
   }
 
-  log(`Checking ${BRANCH} on GitHub…`)
-  run("Fetching", "git", ["fetch", "--quiet", "origin", BRANCH])
+  log(`Checking ${channel === "main" ? BRANCH : "releases"} on GitHub…`)
+  run("Fetching", "git", ["fetch", "--quiet", "--tags", "origin", BRANCH])
   const before = git("rev-parse", "HEAD")
-  const target = git("rev-parse", `origin/${BRANCH}`)
-  const behind = Number(git("rev-list", "--count", `HEAD..origin/${BRANCH}`))
-  const ahead = Number(git("rev-list", "--count", `origin/${BRANCH}..HEAD`))
-  if (ahead > 0) fail(`Your ${BRANCH} has ${ahead} commit(s) that aren't on GitHub. Push or rebase them first; the update only fast-forwards.`)
+  const { label, target, behind, ahead } = resolveTarget(git, channel)
+  const short = before.slice(0, 7)
+  if (!label) log(`There is no release yet; you stay on ${short}. Run \`npm run update -- --main\` to follow main.`)
+  else if (ahead > 0 && (channel === "main" || behind > 0)) fail(`Your checkout has ${ahead} commit(s) that aren't in ${label}. Push or rebase them first; the update only fast-forwards.`)
+  else if (ahead > 0) log(`Your checkout (${short}) is newer than the latest release, ${label}, so it stays here until a newer one. Run \`npm run update -- --main\` to follow main instead.`)
   // A failed update leaves this marker so the next run finishes every step.
   const marker = path.join(git("rev-parse", "--absolute-git-dir"), "snip-update-incomplete") // .git is a file in worktrees
   const resume = fs.existsSync(marker)
   if (resume) log("Finishing the previous update that didn't complete")
-  if (!behind && !resume && !flags.has("--full")) { log(`Snip is up to date (${before.slice(0, 7)}).`); return }
+  if (!behind && !resume && !flags.has("--full")) { if (label && !ahead) log(`Snip is up to date (${channel === "main" ? short : `${label}, ${short}`}).`); return }
 
   const wasRunning = appRunning()
   if (wasRunning) await quitApp()
@@ -171,7 +203,8 @@ async function main(argv) {
 
   if (behind) {
     console.log(git("log", "--oneline", "--no-decorate", `HEAD..${target}`).split("\n").map(line => `    ${line}`).join("\n"))
-    run(`Updating to ${target.slice(0, 7)} (${behind} new commit${behind === 1 ? "" : "s"})`, "git", ["merge", "--ff-only", "--quiet", target])
+    const step = `Updating to ${channel === "main" ? target.slice(0, 7) : label} (${behind} new commit${behind === 1 ? "" : "s"})`
+    run(step, "git", branch === BRANCH ? ["merge", "--ff-only", "--quiet", target] : ["checkout", "--quiet", "--detach", target])
   }
   const changed = behind ? git("diff", "--name-only", before, target).split("\n").filter(Boolean) : []
   const steps = planSteps(changed, { full: flags.has("--full") || resume })
@@ -195,7 +228,7 @@ async function main(argv) {
   }
 
   fs.rmSync(marker, { force: true })
-  console.log(`\n\x1b[32m✓\x1b[0m Snip is updated to ${git("rev-parse", "--short", "HEAD")}.`)
+  console.log(`\n\x1b[32m✓\x1b[0m Snip is updated to ${channel === "main" || !label ? "" : `${label}, `}${git("rev-parse", "--short", "HEAD")}.`)
   if (app && (wasRunning || flags.has("--relaunch"))) {
     log("Reopening Snip.app")
     spawnSync("open", ["-b", APP_ID], { stdio: "inherit" })

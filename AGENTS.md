@@ -19,7 +19,7 @@ work or install through symlinks.
 **Pending database migrations must run as part of every update.**
 
 - For a source-backed local `Snip.app`, use `npm run update` from its clean,
-  configured `main` checkout (`npm run update -- --full` reruns the steps even
+  configured checkout (on `main` or a release tag) (`npm run update -- --full` reruns the steps even
   when already current). It backs up and applies pending migrations before
   rebuilding/relaunching. To run only local migrations, stop the app and
   its terminal services first, then use `npm run db:migrate:local -w web` from

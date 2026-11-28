@@ -767,13 +767,13 @@ async function sourceUpdateDialog(check = false) {
     const list = commits.map(line => `• ${line}`).join("\n")
     const more = behind > commits.length ? `\n…and ${behind - commits.length} more` : ""
     const { response } = await dialog.showMessageBox({ type: "info", buttons: ["Update now", "Later"], defaultId: 0, cancelId: 1,
-      message: `${behind} new Snip ${behind === 1 ? "change" : "changes"} on GitHub`,
+      message: sourceUpdates.target === "main" ? `${behind} new Snip ${behind === 1 ? "change" : "changes"} on GitHub` : `Snip ${sourceUpdates.target} is available`,
       detail: `${list}${more}\n\nTerminal will open and run the update. Snip finishes any active capture, quits, updates, and reopens. Your library and settings stay in place.` })
     if (response === 0) await sourceUpdates.launch({ directory: path.join(app.getPath("userData"), "updates"), node: node?.executable, open: file => shell.openPath(file) })
   } else if (phase !== "checking") {
     await dialog.showMessageBox({ type: phase === "current" ? "info" : "warning",
       message: phase === "current" ? "Snip is up to date" : "Couldn’t check for updates",
-      detail: phase === "current" ? `Your checkout matches main (${sourceUpdates.local.slice(0, 7)}).` : sourceUpdates.error || "Try again later, or run npm run update in Terminal." })
+      detail: phase === "current" ? sourceUpdates.summary : sourceUpdates.error || "Try again later, or run npm run update in Terminal." })
   }
 }
 async function updateDialog(check = false) {
@@ -804,8 +804,8 @@ async function updateDialog(check = false) {
 }
 function updateItems() {
   if (sourceUpdates) {
-    const { phase, behind } = sourceUpdates
-    const label = phase === "available" ? `Update Snip (${behind} new)…` : phase === "checking" ? "Checking for updates…" : "Check for updates…"
+    const { phase, behind, target } = sourceUpdates
+    const label = phase === "available" ? (target === "main" ? `Update Snip (${behind} new)…` : `Update Snip to ${target}…`) : phase === "checking" ? "Checking for updates…" : "Check for updates…"
     return [{ id: "snip-update", label, enabled: !quitting && phase !== "checking", click: () => void sourceUpdateDialog(phase !== "available") }]
   }
   if (!updates) return []
@@ -840,7 +840,7 @@ function configureSourceUpdates() {
     refresh()
     if (sourceUpdates.phase === "available" && sourceUpdates.head && notified !== sourceUpdates.head) {
       notified = sourceUpdates.head
-      const note = new Notification({ title: "A Snip update is available", body: `${sourceUpdates.behind} new ${sourceUpdates.behind === 1 ? "change" : "changes"} on GitHub. Click to update.` })
+      const note = new Notification({ title: "A Snip update is available", body: sourceUpdates.target === "main" ? `${sourceUpdates.behind} new ${sourceUpdates.behind === 1 ? "change" : "changes"} on GitHub. Click to update.` : `Snip ${sourceUpdates.target} is ready to install. Click to update.` })
       note.on("click", () => void sourceUpdateDialog())
       note.show()
     }

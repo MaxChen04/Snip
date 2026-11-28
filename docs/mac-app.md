@@ -4,13 +4,14 @@ A clickable menu-bar app that runs your local Snip (gallery, local Worker API an
 
 ## Build it
 
-On **Apple Silicon with macOS 14 or later**, once local development works, build a clickable **Snip.app**. Use native arm64 Node.js 22.18+ or 24.11+; Intel and Rosetta are unsupported.
+On **Apple Silicon with macOS 14 or later**, with native arm64 Node.js 22.18+ on the 22 line or 24.11+ on the 24 line (Intel and Rosetta are unsupported):
 
 ```bash
-npm run app        # builds Snip.app and installs it in /Applications
+npm run setup      # config, dependencies and database, then installs Snip.app in /Applications
+npm run app        # rebuild and reinstall Snip.app only
 ```
 
-The normal app serves the built gallery and the existing local Worker API with file watching and the inspector disabled. It uses the same `web/.dev.vars` and `web/.wrangler/state` as local development. Configure `capture/.env` with `SNIP_URL=http://localhost:5173` and the same `CAPTURE_TOKEN` as `web/.dev.vars`.
+The normal app serves the built gallery and the existing local Worker API with file watching and the inspector disabled. It uses the same `web/.dev.vars`, `capture/.env` and `web/.wrangler/state` as local development; setup writes both config files with a shared `CAPTURE_TOKEN` and never overwrites them.
 
 The menu bar shows whether capture is ready, busy, or disconnected. **Quit Snip** and **Stop web app** let capture finish before stopping its local API. **Force quit** explicitly interrupts unfinished work. Closing the window keeps capture available; the hidden gallery is released after two minutes and restores its selection, search and scroll state when reopened. Chromium loads only for an actual capture and closes after two idle minutes. Healthy empty-queue polling backs off to 10 seconds; adding or re-capturing from the app wakes it immediately. References queued elsewhere may wait up to that interval. Failed connections use retry backoff capped at one minute.
 
@@ -34,4 +35,4 @@ Signed release builds contain their own web app, capture engine, Node.js and Chr
 
 Your library and credentials stay outside the app. On first launch, choose an existing Snip project folder or create a new library in Snip's Application Support directory. Stop and drain any separate development server and capture agent before using an existing library; never run them concurrently against the same library. The chosen project folder remains the data location even though release code runs from the app: keep its configuration, `.snip` storage identity record and `web/.wrangler/state`. Imported database, file and OAuth-storage identities stay attached to that library across releases. If its folder moves, **Retry setup** offers to locate it again. Upgrades apply local D1 migrations before serving the app. The latest three successful pre-upgrade database backups are kept under the library's `backups/`; failed-upgrade backups remain for manual recovery. An upgrade failure stops startup and shows the backup location. A bounded private cache restores your reference route and selection after a graceful restart.
 
-**No Developer ID signed or notarized app has been released yet.** Snip Dev betas and nightlies are ad-hoc signed and replaced by hand; build Snip.app yourself with `npm run app`. Source builds update from `main` with `npm run update` (see [Updating](../README.md#updating)). The first signed release must be installed manually; later signed releases can update it. Publishing does not happen on a merge. See [the release guide](../desktop/RELEASING.md) for signing setup, draft release review and the two-version update acceptance check.
+**No Developer ID signed or notarized app has been released yet.** Stable releases are source releases: build Snip.app yourself with `npm run setup` and move to each new `vX.Y.Z` release with `npm run update` (see [Updating](../README.md#updating)). Snip Dev betas and nightlies are ad-hoc signed and replaced by hand. Publishing does not happen on a merge. See [the release guide](../desktop/RELEASING.md).
