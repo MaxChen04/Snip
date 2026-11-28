@@ -1085,7 +1085,9 @@ export async function getCaptureStatus(db: D1Database, ref: Reference): Promise<
       advice = `The user paused this capture after ${ref.pageCount} ${ref.pageCount === 1 ? "page" : "pages"}. They can resume or stop it from the Snip app. Stop polling.`
       break
     case "failed":
-      advice = `Capture failed${ref.error ? `: ${ref.error}` : ""}. Tell the user; they can recapture from the Snip app.`
+      advice = ref.cancelled
+        ? "Cancelled before any page was saved, so nothing was kept. The user can recapture from the Snip app."
+        : `Capture failed${ref.error ? `: ${ref.error}` : ""}. Tell the user; they can recapture from the Snip app.`
       break
     case "queued":
       // Queued means waiting for the capture agent, whether it is busy, absent or turned away for its version.

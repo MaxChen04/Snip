@@ -232,6 +232,8 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
    * and anything else that reports completion, so every client sees the same thing.
    */
   async function captureResult(ref: Reference, maxImages = LIMITS.summaryImages, extra: Record<string, unknown> = {}) {
+    if (ref.status === "failed" && ref.cancelled)
+      return ok({ ...extra, referenceId: ref.id, state: ref.status, pageCount: 0, message: "Cancelled before any page was saved, so nothing was kept.", galleryUrl: `${origin}/r/${ref.id}` })
     if (ref.status === "failed")
       return {
         ...fail(`Capture of ${ref.url} did not finish${ref.error ? `: ${ref.error}` : ""}. Tell the user; they can retry it from the Snip app (${origin}/r/${ref.id}).`),
@@ -314,9 +316,13 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     // A finished or superseded task is already over; cancelling it must not stop the user's recapture.
     if (!current || isOver(taskStatus(ref, await db.getCaptureStatus(env.DB, ref))))
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to cancel task: Task has already ended")
-    if (await db.cancelReference(env.DB, ref.id, run)) ctx.waitUntil(db.cleanupRetiredFiles(env.DB, env.FILES))
+    // The capture can still finish first; then nothing was cancelled.
+    if (!(await db.cancelReference(env.DB, ref.id, run)))
+      throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to cancel task: Task has already ended")
+    ctx.waitUntil(db.cleanupRetiredFiles(env.DB, env.FILES))
     const after = (await db.getReferenceRecord(env.DB, ref.id)) ?? ref
-    return taskFields(after, await db.getCaptureStatus(env.DB, after))
+    // A recapture may start as soon as this run ends; the reply still describes the cancelled task.
+    return after.captureRun === run ? taskFields(after, await db.getCaptureStatus(env.DB, after)) : supersededTaskFields(after, run)
   })
   server.server.setRequestHandler("tasks/update", { params: z.looseObject({ taskId: z.string() }) }, async ({ taskId }, ctx) => {
     requireTasks(ctx)

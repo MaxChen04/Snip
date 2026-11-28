@@ -143,6 +143,11 @@ test("tasks/get on an unknown id is invalid params, and tasks/cancel stops the c
     const ref = await db.getReferenceRecord(DB, refOf(created.taskId))
     assert.equal(ref?.error, STOPPED_EMPTY)
     assert.equal((await task("tasks/get", created.taskId)).result!.status, "cancelled")
+    const waited = (await call("wait_for_capture", { reference_id: ref!.id })).result!
+    assert.notEqual(waited.isError, true, "a cancellation is not a failure")
+    assert.equal(waited.structuredContent.cancelled, true)
+    assert.equal(waited.structuredContent.pageCount, 0)
+    assert.match((await call("get_capture_status", { reference_id: ref!.id })).result!.structuredContent.advice, /^Cancelled before any page was saved/)
   } finally {
     await mf.dispose()
   }
