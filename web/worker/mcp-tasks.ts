@@ -38,6 +38,7 @@ export type CaptureTaskStatus = "working" | "input_required" | "completed" | "ca
  * so they agree on when it is over and when waiting is pointless.
  */
 export function taskStatus(ref: Reference, status: CaptureStatus): CaptureTaskStatus {
+  if (ref.cancelled) return "cancelled"
   if (ref.status === "ready") return "completed"
   // Stopping a capture before its first page is the one way it ends with nothing, so that is a cancellation.
   if (ref.status === "failed") return ref.error === STOPPED_EMPTY ? "cancelled" : "completed"

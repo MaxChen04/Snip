@@ -307,15 +307,16 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     if (fields.status !== "completed") return fields
     return { ...fields, result: await captureResult(ref) }
   })
-  server.server.setRequestHandler("tasks/cancel", taskParams, async ({ taskId }, ctx) => {
-    requireTasks(ctx)
-    const { ref, current } = await findTask(taskId)
-    // Cooperative, like the app's Stop: a running crawl ends after its current page and keeps what it captured.
+  server.server.setRequestHandler("tasks/cancel", taskParams, async ({ taskId }, request) => {
+    requireTasks(request)
+    const { ref, current, run } = await findTask(taskId)
+    // Immediate, like the app's Cancel: the lease is revoked and saved pages are kept.
     // A finished or superseded task is already over; cancelling it must not stop the user's recapture.
     if (!current || isOver(taskStatus(ref, await db.getCaptureStatus(env.DB, ref))))
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to cancel task: Task has already ended")
-    await db.requestStop(env.DB, ref.id)
-    return {}
+    if (await db.cancelReference(env.DB, ref.id, run)) ctx.waitUntil(db.cleanupRetiredFiles(env.DB, env.FILES))
+    const after = (await db.getReferenceRecord(env.DB, ref.id)) ?? ref
+    return taskFields(after, await db.getCaptureStatus(env.DB, after))
   })
   server.server.setRequestHandler("tasks/update", { params: z.looseObject({ taskId: z.string() }) }, async ({ taskId }, ctx) => {
     requireTasks(ctx)
@@ -1093,7 +1094,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
         const state = taskStatus(ref, status)
         if (isOver(state)) {
           // done goes into the payload before it is serialized, so text-only clients see it too.
-          return captureResult(ref, max_images, { done: true })
+          return captureResult(ref, max_images, ref.cancelled ? { done: true, cancelled: true } : { done: true })
         }
         const left = deadline - Date.now()
         if (state === "input_required" || left <= 0)
