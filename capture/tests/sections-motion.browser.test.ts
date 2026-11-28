@@ -86,15 +86,17 @@ test("motion logging reports transitions, CSS animations and element.animate() w
     assert.equal(entries.length, 3)
     assert.deepEqual(await motion({ op: "take" }), [], "each entry is reported once")
 
-    // Keyframes are read when the log is taken, so an effect that already finished is still described.
+    // Keyframes are read when the log is taken, so an effect that already finished is still described. It has to be
+    // running when transitionrun fires: a slow frame can outlast a very short transition, and a finished one is gone.
     await page.evaluate(() => {
       const el = document.querySelector<HTMLElement>("#card")!
-      el.style.transition = "opacity 50ms ease-in"
+      el.style.transition = "opacity 200ms ease-in"
       el.style.opacity = "0.5"
     })
-    await page.waitForTimeout(300)
+    await page.waitForTimeout(600)
     const done = (await motion({ op: "take" })).find((e) => e.property === "opacity")!
-    assert.equal(done.durationMs, 50)
+    assert.ok(done, "the finished transition was logged")
+    assert.equal(done.durationMs, 200)
     assert.deepEqual(done.keyframes, [{ offset: 0, opacity: "1" }, { offset: 1, opacity: "0.5" }])
   } finally {
     await browser.close()

@@ -23,10 +23,18 @@ export function subprocessEnvironment(env) {
   // Build tools only need a small operational environment, never the signing credentials or GitHub token.
   return Object.fromEntries(['PATH', 'HOME', 'TMPDIR', 'TMP', 'TEMP', 'CI', 'LANG', 'LC_ALL', 'SYSTEMROOT'].filter(key => env[key] !== undefined).map(key => [key, env[key]]))
 }
-export async function requirePublicRepository(fetcher = fetch) {
+// A token only lifts the shared runners' anonymous rate limit; visibility is still read from the response.
+export async function requirePublicRepository(fetcher = fetch, { token = process.env.GITHUB_TOKEN, attempts = 3, wait = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  const headers = { accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28', ...(token ? { authorization: `Bearer ${token}` } : {}) }
   let response
-  try { response = await fetcher(`https://api.github.com/repos/${REPOSITORY}`, { headers: { accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' }, signal: AbortSignal.timeout(15000), redirect: 'error' }) }
-  catch { throw new Error('Cannot verify that MaxChen04/Snip is public; signed release is blocked because the updater requires a public GitHub repository.') }
+  for (let attempt = 1; ; attempt++) {
+    try { response = await fetcher(`https://api.github.com/repos/${REPOSITORY}`, { headers, signal: AbortSignal.timeout(15000), redirect: 'error' }) }
+    catch { response = null }
+    const transient = !response || response.status === 403 || response.status === 429 || response.status >= 500
+    if (!transient || attempt >= attempts) break
+    await wait(2000 * attempt)
+  }
+  if (!response) throw new Error('Cannot verify that MaxChen04/Snip is public; signed release is blocked because the updater requires a public GitHub repository.')
   if (!response.ok) throw new Error('MaxChen04/Snip is not publicly accessible or GitHub could not verify it; signed release is blocked because the updater requires a public GitHub repository.')
   const data = await response.json()
   if (data.private !== false || data.full_name?.toLowerCase() !== REPOSITORY.toLowerCase()) throw new Error('Signed release requires the MaxChen04/Snip GitHub repository to be public for the unauthenticated updater.')

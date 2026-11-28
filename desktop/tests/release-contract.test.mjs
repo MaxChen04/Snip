@@ -55,10 +55,25 @@ test('the provisioning engine ships in the release bundle, and nothing under pro
 })
 
 test('release requires unauthenticated public access to the expected repository', async () => {
-  await requirePublicRepository(async () => ({ ok: true, json: async () => ({ private: false, full_name: 'MaxChen04/Snip' }) }))
-  await assert.rejects(requirePublicRepository(async () => ({ ok: false, status: 404 })), /public/)
-  await assert.rejects(requirePublicRepository(async () => ({ ok: true, json: async () => ({ private: true, full_name: 'MaxChen04/Snip' }) })), /public/)
-  await assert.rejects(requirePublicRepository(async () => { throw new Error('offline') }), /Cannot verify/)
+  const quick = { token: '', wait: async () => {} }
+  await requirePublicRepository(async () => ({ ok: true, json: async () => ({ private: false, full_name: 'MaxChen04/Snip' }) }), quick)
+  await assert.rejects(requirePublicRepository(async () => ({ ok: false, status: 404 }), quick), /public/)
+  await assert.rejects(requirePublicRepository(async () => ({ ok: true, json: async () => ({ private: true, full_name: 'MaxChen04/Snip' }) }), quick), /public/)
+  await assert.rejects(requirePublicRepository(async () => { throw new Error('offline') }, quick), /Cannot verify/)
+})
+
+test('the public repository check retries rate limits and outages, and sends a token when it has one', async () => {
+  const responses = [{ ok: false, status: 403 }, { ok: false, status: 503 }, { ok: true, status: 200, json: async () => ({ private: false, full_name: 'MaxChen04/Snip' }) }]
+  const seen = []
+  await requirePublicRepository(async (_url, init) => { seen.push(init.headers.authorization); return responses.shift() }, { token: 'gh-token', wait: async () => {} })
+  assert.deepEqual(seen, ['Bearer gh-token', 'Bearer gh-token', 'Bearer gh-token'])
+
+  let calls = 0
+  await assert.rejects(requirePublicRepository(async () => { calls++; return { ok: false, status: 429 } }, { token: '', wait: async () => {} }), /public/)
+  assert.equal(calls, 3, 'gives up after three attempts')
+  calls = 0
+  await assert.rejects(requirePublicRepository(async () => { calls++; return { ok: false, status: 404 } }, { token: '', wait: async () => {} }), /public/)
+  assert.equal(calls, 1, 'a missing repository is not retried')
 })
 
 test('runtime repairs staging links and rejects forbidden files and escaping links', () => {

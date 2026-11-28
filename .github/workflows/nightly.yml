@@ -73,6 +73,8 @@ jobs:
             echo 'signed=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Verify architecture and public update source
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           node -e 'if (process.arch !== "arm64") process.exit(1)'
           node --input-type=module -e "import { requirePublicRepository } from './desktop/release-contract.mjs'; await requirePublicRepository()"

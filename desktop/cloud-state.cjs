@@ -217,6 +217,16 @@ function selectCaptureEnvFile({ dataRoot, captureRoot, mode, exists = fs.existsS
   return { path: files.default, name: path.basename(files.default), fallback: !exists(files.default) }
 }
 
+/**
+ * Extra environment for the local server and capture agent when SNIP_DESKTOP_PORT moves the app. A library's files name
+ * the port it was set up on, so without this a copied library's agent would keep working for the original app.
+ */
+function portOverrides({ port, overridden, mode }) {
+  if (!overridden || mode === "cloud") return { web: {}, capture: {} }
+  const origin = `http://localhost:${port}`
+  return { web: { SNIP_PUBLIC_URL: origin }, capture: { SNIP_URL: origin } }
+}
+
 /** Copy the live capture env to `.env.local` before the cloud file takes over. */
 function keepLocalCaptureEnv({ dataRoot, captureRoot, copy = fs.copyFileSync, exists = fs.existsSync }) {
   const files = captureEnvFiles(dataRoot, captureRoot)
@@ -240,5 +250,6 @@ module.exports = {
   modePlan,
   captureEnvFiles,
   selectCaptureEnvFile,
+  portOverrides,
   keepLocalCaptureEnv,
 }
