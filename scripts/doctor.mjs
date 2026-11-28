@@ -23,6 +23,13 @@ const { cloudModeFor, selectCaptureEnvFile } = require(path.join(ROOT, "desktop/
 const at = (...p) => path.join(ROOT, ...p)
 
 /** KEY=value lines, ignoring comments. */
+/** Snip.app's own rule (desktop/node-runtime.cjs): 22.18+ on the 22 line, 24.11+ on the 24 line, or 25 and later. */
+export function supportedNode(version) {
+  const [major, minor] = version.split(".").map(Number)
+  return (major === 22 && minor >= 18) || (major === 24 && minor >= 11) || major >= 25
+}
+export const NODE_HELP = "Install Node 22.18 or later on the 22 line, or Node 24.11 or later on the 24 line."
+
 export function parseEnv(text) {
   const out = {}
   for (const line of String(text).split("\n")) {
@@ -34,7 +41,7 @@ export function parseEnv(text) {
 
 const readEnv = (file) => (fs.existsSync(file) ? parseEnv(fs.readFileSync(file, "utf8")) : null)
 const isLocal = (url) => { try { return ["localhost", "127.0.0.1"].includes(new URL(url).hostname) } catch { return false } }
-const placeholder = (v) => !v || /your-|YOUR-|REPLACE_WITH|generate-with/.test(v)
+export const placeholder = (v) => !v || /your-|YOUR-|REPLACE_WITH|generate-with/.test(v)
 
 /** The cloud command line every fix points at, so users copy one real command. */
 const CLOUD_COMMAND = "npm run setup:cloudflare --"
@@ -141,9 +148,8 @@ export async function checks(options = {}) {
   const bad = (label, fix) => results.push({ ok: false, label, fix })
   const warn = (label, fix) => results.push({ ok: null, label, fix })
 
-  const [major, minor] = process.versions.node.split(".").map(Number)
-  if (major > 22 || (major === 22 && minor >= 18)) ok(`Node ${process.versions.node}`)
-  else bad(`Node ${process.versions.node} is too old`, "Install Node 22.18 or newer (or 24).")
+  if (supportedNode(process.versions.node)) ok(`Node ${process.versions.node}`)
+  else bad(`Node ${process.versions.node} is not supported`, NODE_HELP)
 
   if (fs.existsSync(at("node_modules/wrangler")) && fs.existsSync(at("node_modules/playwright"))) ok("Dependencies installed")
   else bad("Dependencies are missing", "Run `npm install` in the repository root.")

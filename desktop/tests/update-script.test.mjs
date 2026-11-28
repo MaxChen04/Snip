@@ -3,7 +3,55 @@ import assert from "node:assert/strict"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { planSteps, classifyChanges, cloudMode, checkoutOf, usesCheckout } from "../../scripts/update.mjs"
+import { execFileSync } from "node:child_process"
+import { planSteps, classifyChanges, cloudMode, checkoutOf, usesCheckout, resolveTarget, readChannel, writeChannel } from "../../scripts/update.mjs"
+
+// A checkout with commits a…d on main; origin/main is the last one.
+function history(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snip-update-git-"))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const git = (...args) => execFileSync("git", args, { cwd: dir, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" } }).trim()
+  git("init", "--quiet", "--initial-branch=main")
+  const sha = {}
+  for (const name of ["a", "b", "c", "d"]) { git("commit", "--quiet", "--allow-empty", "-m", name); sha[name] = git("rev-parse", "HEAD") }
+  git("update-ref", "refs/remotes/origin/main", sha.d)
+  return { git, sha }
+}
+
+test("an update moves forwards to the newest release and never back", t => {
+  const { git, sha } = history(t)
+  assert.deepEqual(resolveTarget(git, "stable"), { label: null, behind: 0, ahead: 0 }, "no release yet")
+  git("tag", "v0.1.0", sha.a)
+  git("tag", "v0.2.0", sha.c)
+  git("tag", "nightly-v0.0.99", sha.d)
+  git("tag", "v0.3.0-rc.1", sha.d)
+  git("reset", "--quiet", "--hard", sha.b)
+  assert.deepEqual(resolveTarget(git, "stable"), { label: "v0.2.0", target: sha.c, behind: 1, ahead: 0 }, "behind the release")
+  git("reset", "--quiet", "--hard", sha.c)
+  assert.deepEqual(resolveTarget(git, "stable"), { label: "v0.2.0", target: sha.c, behind: 0, ahead: 0 }, "on the release")
+  git("reset", "--quiet", "--hard", sha.d)
+  assert.deepEqual(resolveTarget(git, "stable"), { label: "v0.2.0", target: sha.c, behind: 0, ahead: 1 }, "a main checkout newer than the release stays")
+  assert.deepEqual(resolveTarget(git, "main"), { label: "main", target: sha.d, behind: 0, ahead: 0 })
+  git("reset", "--quiet", "--hard", sha.b)
+  git("commit", "--quiet", "--allow-empty", "-m", "local")
+  const diverged = resolveTarget(git, "stable")
+  assert.deepEqual([diverged.behind, diverged.ahead], [1, 1], "local commits are reported, not dropped")
+})
+
+test("the channel defaults to releases and --main sticks", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "snip-update-channel-"))
+  try {
+    assert.equal(readChannel(root), "stable", "existing installs have no channel file")
+    writeChannel("main", root)
+    assert.equal(readChannel(root), "main")
+    writeChannel("stable", root)
+    assert.equal(readChannel(root), "stable")
+    fs.writeFileSync(path.join(root, ".snip/update.json"), "{")
+    assert.equal(readChannel(root), "stable", "an unreadable file means releases")
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
 
 test("only a dev server or capture agent in this checkout holds the update up", () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "snip-update-services-")))

@@ -15,16 +15,14 @@ Snip runs on your machine. The gallery, the API and the capture agent all run fr
 Use **Node 22.18 or later on the 22 line, or Node 24.11 or later on the 24 line**. The capture agent runs wherever Node and Playwright do (tested on macOS and Linux). Snip.app needs native arm64 Node and an **Apple Silicon Mac on macOS 14 or later**.
 
 ```bash
-git clone https://github.com/MaxChen04/Snip && cd Snip
-npm install
-cp web/.dev.vars.example web/.dev.vars   # set SESSION_SECRET and CAPTURE_TOKEN, each from openssl rand -hex 32
-npm run db:migrate:local -w web
-cp capture/.env.example capture/.env      # SNIP_URL stays http://localhost:5173; paste the same CAPTURE_TOKEN
-npm run app                              # installs Snip.app in /Applications, or ~/Applications if unwritable
-npm run app:dev:build                    # separate Snip Dev.app with its own test library
+git clone https://github.com/MaxChen04/Snip && cd Snip && npm run setup
 ```
 
-Snip Dev uses the blue blueprint icon and separate test data. For a standalone Apple Silicon test build, use a [Snip Dev nightly](desktop/RELEASING.md#stable-and-snip-dev-in-one-repository).
+Setup starts on the newest release, writes `web/.dev.vars` and `capture/.env` with generated secrets (it never overwrites existing ones), installs dependencies and the capture browser, creates the local database, and installs Snip.app in /Applications, or ~/Applications if that isn't writable. Pass `npm run setup -- --install-dir <folder>` to install it somewhere else. To update later, run `npm run update` in the same folder (see [Updating](#updating)).
+
+Snip.app is built and ad-hoc signed on your own Mac, so it isn't notarized by Apple. macOS opens an app you built yourself without the download warning; don't copy it to another Mac, run setup there instead.
+
+`npm run app:dev:build` adds a separate **Snip Dev.app** with the blue blueprint icon and its own test library. For a standalone Apple Silicon test build, use a [Snip Dev nightly](desktop/RELEASING.md#stable-and-snip-dev-in-one-repository).
 
 Open **Snip** from Applications or the menu bar. Use the **+** button in the bottom dock, paste a URL, and pick **Landing page** or **Whole site**. For a crawl, choose a 10, 25, 50 or 100-page limit. The capture agent starts working, and pages appear as they finish. If something looks off, `npm run doctor` checks the checkout, config, capture browser and connection to the configured Worker. `npm run doctor -- --check` also probes the cloud library when cloud mode is enabled.
 
@@ -260,13 +258,10 @@ Normal successful tool results carry the same JSON as text and as `structuredCon
 ## Running from source
 
 ```bash
-npm install
-cp web/.dev.vars.example web/.dev.vars          # set SESSION_SECRET and CAPTURE_TOKEN (openssl rand -hex 32)
-npm run db:migrate:local -w web
+npm run setup -- --main                           # config, dependencies, database and Snip.app; follows main
 npm run dev                                       # http://localhost:5173
 
 # second terminal
-cp capture/.env.example capture/.env              # SNIP_URL=http://localhost:5173, CAPTURE_TOKEN from .dev.vars
 npm run capture
 npm run doctor                                    # check the setup and ping the configured Worker
 npm run doctor -- --check                         # also probe the cloud library, when enabled
@@ -276,13 +271,15 @@ npm run doctor -- --check                         # also probe the cloud library
 
 ## Updating
 
-When new changes land on `main`, run this from the configured `main` checkout for a source-backed **Snip.app**. In cloud mode it also migrates and redeploys the cloud Worker, so the two never drift apart.
+When a new release is out, run this from the checkout you set up for a source-backed **Snip.app**. In cloud mode it also migrates and redeploys the cloud Worker, so the two never drift apart.
 
 ```bash
 npm run update
 ```
 
-It quits Snip.app gracefully (active captures finish first), fast-forwards `main`, runs `npm ci` when dependencies changed, installs the capture browser, backs up and migrates the local database, rebuilds the web app, and rebuilds Snip.app when its desktop code changed. It reopens the installed app if it was running or you pass `--relaunch`. In cloud mode it applies remote migrations and deploys the new Worker before capture restarts. It preserves your config and library. npm lockfile churn is reset automatically; other tracked edits block the update unless you pass `--stash`. Stop any terminal `npm run dev` or `npm run capture` first. If a step fails, fix the error and run `npm run update` again. `--full` reruns every step even when you're already up to date.
+It quits Snip.app gracefully (active captures finish first), fast-forwards to the newest `vX.Y.Z` release, runs `npm ci` when dependencies changed, installs the capture browser, backs up and migrates the local database, rebuilds the web app, and rebuilds Snip.app when its desktop code changed. It reopens the installed app if it was running or you pass `--relaunch`. In cloud mode it applies remote migrations and deploys the new Worker before capture restarts. It preserves your config and library. npm lockfile churn is reset automatically; other tracked edits block the update unless you pass `--stash`. Stop any terminal `npm run dev` or `npm run capture` first. If a step fails, fix the error and run `npm run update` again. `--full` reruns every step even when you're already up to date.
+
+Updates only move forwards. A checkout that is already newer than the newest release (for example one that followed `main` before releases existed) stays where it is until a newer release, and says so. To get every change as it lands, run `npm run update -- --main` once; that checkout then follows `main`, and `npm run update -- --stable` switches it back to releases.
 
 To run it from any folder, add an alias to `~/.zshrc`:
 
@@ -290,7 +287,7 @@ To run it from any folder, add an alias to `~/.zshrc`:
 alias snip-update='npm --prefix /path/to/Snip run update'
 ```
 
-Source-backed Snip.app checks GitHub hourly and on wake if a check is due. When `main` has new commits it shows a notification and an **Update Snip (N new)** menu item; **Update now** opens Terminal and runs the same command. Checks follow your checkout's `origin` remote, so forks update from their own `main`.
+Source-backed Snip.app checks GitHub hourly and on wake if a check is due. When a newer release is out it shows a notification and an **Update Snip to vX.Y.Z…** menu item (**Update Snip (N new)…** on `main`); **Update now** opens Terminal and runs the same command. Checks follow your checkout's `origin` remote, so forks update from their own releases.
 
 Packaged **Snip Dev** nightlies can offer a download, but install it manually; manual betas don't check for updates. Let captures finish, quit Snip Dev, and back up its profile, library and current app bundle before replacing it. Verify the new archive's version, app identity and checksum, then replace only **Snip Dev.app**, not **Snip.app**. Relaunch so the packaged app applies any pending migrations to its local library. See [release details](desktop/RELEASING.md).
 
