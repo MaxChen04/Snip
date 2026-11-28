@@ -126,6 +126,8 @@ export interface Reference {
   quietSince: string | null
   /** Starts at 1; each Recapture adds one. An MCP task belongs to one run. */
   captureRun: number
+  /** This run was cancelled; any pages it had are kept. */
+  cancelled: boolean
 }
 
 export interface Page {

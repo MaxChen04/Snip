@@ -44,8 +44,8 @@ async function setup() {
   const call = (name: string, args: Record<string, unknown>, opts?: { tasks?: boolean }) => rpc("tools/call", { name, arguments: args }, { ...opts, name })
   const task = (method: string, taskId: string, opts?: { tasks?: boolean }) => rpc(method, { taskId }, { ...opts, name: taskId })
 
-  /** Capture one page with a stored thumbnail and finish the job. */
-  async function finish(id: string) {
+  /** Claim the job and save one page with a stored thumbnail, leaving the capture running. */
+  async function onePage(id: string) {
     const job = (await db.claimJob(DB))!
     assert.equal(job.id, id)
     const key = `refs/${id}/${job.attempt}/p0/desktop-thumb.jpg`
@@ -57,9 +57,14 @@ async function setup() {
       snapshotKey: null, stylesKey: null, tokens: null, animations: [],
     }
     assert.ok(await db.addPage(DB, id, job.lease, page))
+    return { job, key }
+  }
+  /** Capture one page and finish the job. */
+  async function finish(id: string) {
+    const { job, key } = await onePage(id)
     assert.ok(await db.completeJob(DB, id, job.lease, { title: "Example", description: null, favicon: null, coverKey: key, tokens: null }))
   }
-  return { mf, DB, call, task, rpc, finish }
+  return { mf, DB, call, task, rpc, finish, onePage }
 }
 
 test("the server advertises the Tasks extension", async () => {
@@ -132,10 +137,67 @@ test("tasks/get on an unknown id is invalid params, and tasks/cancel stops the c
     assert.equal((await task("tasks/get", "0123456789abcdef.1")).error?.code, -32602)
     await db.touchPresence(DB, "idle", null)
     const created = (await call("add_reference", { url: "https://example.com" })).result!
-    assert.deepEqual(Object.keys((await task("tasks/cancel", created.taskId)).result!).filter((k) => k !== "_meta" && k !== "resultType"), [])
+    const cancelled = (await task("tasks/cancel", created.taskId)).result!
+    assert.equal(cancelled.taskId, created.taskId)
+    assert.equal(cancelled.status, "cancelled")
     const ref = await db.getReferenceRecord(DB, refOf(created.taskId))
     assert.equal(ref?.error, STOPPED_EMPTY)
     assert.equal((await task("tasks/get", created.taskId)).result!.status, "cancelled")
+    const waited = (await call("wait_for_capture", { reference_id: ref!.id })).result!
+    assert.notEqual(waited.isError, true, "a cancellation is not a failure")
+    assert.equal(waited.structuredContent.cancelled, true)
+    assert.equal(waited.structuredContent.pageCount, 0)
+    assert.match((await call("get_capture_status", { reference_id: ref!.id })).result!.structuredContent.advice, /^Cancelled before any page was saved/)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("tasks/cancel stops a running capture at once, keeps its pages, and every view says cancelled", async () => {
+  const { mf, DB, call, task, onePage } = await setup()
+  try {
+    await db.touchPresence(DB, "idle", null)
+    const created = (await call("add_reference", { url: "https://example.com", mode: "crawl", max_pages: 10 })).result!
+    const id = refOf(created.taskId)
+    const { job } = await onePage(id)
+
+    const cancelled = (await task("tasks/cancel", created.taskId)).result!
+    assert.equal(cancelled.taskId, created.taskId)
+    assert.equal(cancelled.status, "cancelled")
+    assert.match(cancelled.statusMessage, /Cancelled after 1 page, which was kept/)
+    assert.equal(await db.getControl(DB, id, job.lease), null, "the agent's lease is revoked, not asked to stop after its page")
+
+    const ref = (await db.getReferenceRecord(DB, id))!
+    assert.equal(ref.status, "ready")
+    assert.equal(ref.pageCount, 1)
+    const got = (await task("tasks/get", created.taskId)).result!
+    assert.equal(got.status, "cancelled")
+    assert.equal(got.result, undefined)
+    const waited = (await call("wait_for_capture", { reference_id: id })).result!.structuredContent
+    assert.equal(waited.done, true)
+    assert.equal(waited.cancelled, true)
+    assert.equal(waited.pageCount, 1)
+    assert.match((await call("get_capture_status", { reference_id: id })).result!.structuredContent.advice, /^Cancelled after 1 page/)
+
+    assert.equal((await task("tasks/cancel", created.taskId)).error?.code, -32602, "a cancelled task has ended")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a finished capture cannot be cancelled, and a recapture is not marked cancelled by the old run", async () => {
+  const { mf, DB, call, task, finish, onePage } = await setup()
+  try {
+    await db.touchPresence(DB, "idle", null)
+    const created = (await call("add_reference", { url: "https://example.com" })).result!
+    const id = refOf(created.taskId)
+    await onePage(id)
+    await task("tasks/cancel", created.taskId)
+    await db.requeueReference(DB, id)
+    await finish(id)
+    assert.equal((await task("tasks/get", `${id}.2`)).result!.status, "completed", "the new run finished on its own")
+    assert.equal((await task("tasks/cancel", `${id}.2`)).error?.code, -32602)
+    assert.equal((await db.getReferenceRecord(DB, id))!.cancelled, false)
   } finally {
     await mf.dispose()
   }

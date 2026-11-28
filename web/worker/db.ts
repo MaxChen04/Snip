@@ -76,6 +76,7 @@ export function toReference(r: Row): Reference {
     claimedAt: (r.claimed_at as string) ?? null,
     quietSince: r.status === "capturing" && typeof r.claimed_at === "string" && r.claimed_at < staleBefore(now()) ? r.claimed_at : null,
     captureRun: (r.capture_run as number) ?? 1,
+    cancelled: r.cancelled_run != null && r.cancelled_run === r.capture_run,
   }
 }
 
@@ -951,9 +952,10 @@ export async function cancelReference(db: D1Database, id: string, run: number) {
   const results = await db.batch([
     db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix)
       SELECT 'refs/' || id || '/' || capture_attempt || '/' FROM refs WHERE ${active} AND capture_attempt IS NOT NULL`).bind(id, run),
+    db.prepare(`UPDATE refs SET cancelled_run = capture_run WHERE ${active}`).bind(id, run),
     ...settleStopped(db, active, [id, run], now()),
   ])
-  return results.slice(1).some((r) => r.meta.changes > 0)
+  return results.slice(2).some((r) => r.meta.changes > 0)
 }
 
 /** What the agent should do before its next page. Null means the job is gone. */
@@ -1075,13 +1077,17 @@ export async function getCaptureStatus(db: D1Database, ref: Reference): Promise<
   let pollAfterSeconds: number | null = null
   switch (ref.status) {
     case "ready":
-      advice = "Capture finished. Use get_reference with part \"overview\" to see what was captured."
+      advice = ref.cancelled
+        ? `Cancelled after ${ref.pageCount} ${ref.pageCount === 1 ? "page, which was" : "pages, which were"} kept. Use get_reference with part "overview" to see what was captured.`
+        : "Capture finished. Use get_reference with part \"overview\" to see what was captured."
       break
     case "paused":
       advice = `The user paused this capture after ${ref.pageCount} ${ref.pageCount === 1 ? "page" : "pages"}. They can resume or stop it from the Snip app. Stop polling.`
       break
     case "failed":
-      advice = `Capture failed${ref.error ? `: ${ref.error}` : ""}. Tell the user; they can recapture from the Snip app.`
+      advice = ref.cancelled
+        ? "Cancelled before any page was saved, so nothing was kept. The user can recapture from the Snip app."
+        : `Capture failed${ref.error ? `: ${ref.error}` : ""}. Tell the user; they can recapture from the Snip app.`
       break
     case "queued":
       // Queued means waiting for the capture agent, whether it is busy, absent or turned away for its version.
