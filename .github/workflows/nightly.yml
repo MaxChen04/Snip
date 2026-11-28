@@ -104,6 +104,7 @@ jobs:
         env:
           SIGNED: ${{ steps.signing.outputs.signed }}
           SNIP_NIGHTLY_BUILD: ${{ github.run_number }}
+          GITHUB_TOKEN: ${{ github.token }}
           SNIP_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
