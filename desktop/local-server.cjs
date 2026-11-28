@@ -247,6 +247,8 @@ async function main() {
       server: { hostname: 'localhost', port },
       persist: path.join(dataWeb, '.wrangler/state'),
     },
+    // Bindings given here win over .dev.vars, which names the port the library was set up on.
+    ...(process.env.SNIP_PUBLIC_URL ? { bindings: { PUBLIC_URL: { type: 'plain_text', value: process.env.SNIP_PUBLIC_URL } } } : {}),
   });
   worker = await startup;
   startup = null;

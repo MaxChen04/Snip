@@ -110,6 +110,8 @@ for (const [mode, stall] of [["single", "navigation"], ["crawl", "navigation"], 
     assert.ok(result instanceof JobGoneError, String(result))
     assert.ok(performance.now() - start < 5000, "cancellation does not wait for navigation or the page deadline")
     assert.deepEqual(browser.contexts(), [unrelated], "only this job's contexts were closed")
+    // Closing a context resets its sockets, but the server hears about it a moment later.
+    for (const until = performance.now() + 1000; connections > 0 && performance.now() < until;) await delay(20)
     assert.equal(connections, 0, "the hanging page's connections were closed")
     assert.equal(await db.claimJob(database), null)
     await assert.rejects(api.progress(ref.id, "late progress"), JobGoneError)

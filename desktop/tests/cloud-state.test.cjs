@@ -17,6 +17,7 @@ const {
   cloudModeFor,
   captureEnvFiles,
   selectCaptureEnvFile,
+  portOverrides,
   keepLocalCaptureEnv,
 } = require("../cloud-state.cjs")
 
@@ -87,6 +88,15 @@ test("the capture agent follows the mode through SNIP_CAPTURE_ENV_FILE", t => {
   assert.equal(selectCaptureEnvFile({ dataRoot: root, mode: "local" }).name, ".env.local")
   assert.equal(selectCaptureEnvFile({ dataRoot: root, mode: "cloud" }).name, ".env.cloud")
   assert.equal(selectCaptureEnvFile({ dataRoot: root, mode: "enabling" }).name, ".env.local")
+})
+
+test("a moved port points the local server and capture agent at it, never a cloud agent", () => {
+  assert.deepEqual(portOverrides({ port: 5373, overridden: true, mode: "local" }), {
+    web: { SNIP_PUBLIC_URL: "http://localhost:5373" },
+    capture: { SNIP_URL: "http://localhost:5373" },
+  })
+  assert.deepEqual(portOverrides({ port: 5373, overridden: true, mode: "cloud" }), { web: {}, capture: {} })
+  assert.deepEqual(portOverrides({ port: 5273, overridden: false, mode: "local" }), { web: {}, capture: {} })
 })
 
 test("keepLocalCaptureEnv copies .env once and never overwrites", t => {
