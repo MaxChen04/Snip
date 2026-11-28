@@ -106,7 +106,7 @@ function npm(label, args, options) {
 
 const mac = process.platform === "darwin"
 const installedApp = () => ["/Applications/Snip.app", path.join(os.homedir(), "Applications/Snip.app")].find(dir => fs.existsSync(dir))
-function appRunning() {
+export function appRunning() {
   if (!mac) return false
   return spawnSync("pgrep", ["-f", "Snip.app/Contents/MacOS/Snip"], { stdio: "ignore" }).status === 0
 }
@@ -126,12 +126,12 @@ const workingDir = pid => spawnSync("lsof", ["-a", "-d", "cwd", "-Fn", "-p", pid
 export const usesCheckout = (cwd, root) => !cwd || checkoutOf(cwd) === root
 // A terminal dev server or capture agent keeps writing to the database, so a
 // backup or migration taken under it may be inconsistent. Run after Snip.app quits.
-function terminalServices() {
+export function terminalServices() {
   const found = spawnSync("pgrep", ["-f", "tsx[^ ]*( --[^ ]+)* src/index\\.ts|capture/src/index\\.ts|node_modules/\\.bin/vite"], { encoding: "utf8" })
   const root = fs.realpathSync(ROOT)
   return (found.stdout || "").split("\n").filter(Boolean).some(pid => usesCheckout(workingDir(pid), root))
 }
-async function quitApp() {
+export async function quitApp() {
   log("Quitting Snip.app (active captures finish first)…")
   spawnSync("osascript", ["-e", `tell application id "${APP_ID}" to quit`], { stdio: "ignore" })
   const deadline = Date.now() + 10 * 60 * 1000

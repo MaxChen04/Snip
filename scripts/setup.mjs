@@ -15,7 +15,7 @@ import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { NODE_HELP, parseEnv, placeholder, supportedNode } from "./doctor.mjs"
-import { migrate, readChannel, resolveTarget, writeChannel } from "./update.mjs"
+import { appRunning, migrate, quitApp, readChannel, resolveTarget, terminalServices, writeChannel } from "./update.mjs"
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const log = message => console.log(`\x1b[1m›\x1b[0m ${message}`)
@@ -56,6 +56,7 @@ export function writeEnvFiles(root = ROOT, secret = () => crypto.randomBytes(32)
 function startOnRelease() {
   if (readChannel() === "main" || fs.existsSync(path.join(ROOT, "web/.wrangler/state"))) return false
   if (git("rev-parse", "--abbrev-ref", "HEAD") !== "main" || git("status", "--porcelain", "--untracked-files=no")) return false
+  if (git("rev-list", "--count", "origin/main..HEAD") !== "0") return false // local commits stay
   const { label, target, behind, ahead } = resolveTarget(git, "stable")
   if (!label || behind || !ahead) return false
   if (spawnSync("git", ["cat-file", "-e", `${target}:scripts/setup.mjs`], { cwd: ROOT }).status !== 0) return false
@@ -81,6 +82,9 @@ async function main(argv) {
   const written = writeEnvFiles()
   log(written.length ? `Wrote ${written.join(" and ")} with new secrets` : "Keeping your existing web/.dev.vars and capture/.env")
   npm("Installing dependencies (npm ci)", ["ci", "--no-audit", "--no-fund"])
+  // A rerun on an existing install migrates its library, so nothing may be writing to it.
+  if (appRunning()) await quitApp()
+  if (terminalServices()) fail("A terminal `npm run dev` or `npm run capture` is still running and using the database. Stop it (Ctrl-C), then run `npm run setup` again.")
   run("Installing the capture browser", process.execPath, [path.join(ROOT, "node_modules/playwright/cli.js"), "install", "chromium"], { cwd: path.join(ROOT, "capture") })
   migrate()
   npm("Building the web app", ["run", "build", "-w", "web"])
