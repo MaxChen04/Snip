@@ -76,7 +76,7 @@ async function main(argv) {
   if (!supportedNode(process.versions.node)) fail(`Node ${process.versions.node} is not supported. ${NODE_HELP}`)
   if (followMain) writeChannel("main")
   // The release's own setup runs the rest, so its steps match its code.
-  if (startOnRelease()) process.exit(spawnSync(process.execPath, [fileURLToPath(import.meta.url), ...argv], { cwd: ROOT, stdio: "inherit" }).status ?? 1)
+  if (startOnRelease()) process.exit(spawnSync(process.execPath, [...process.execArgv, fileURLToPath(import.meta.url), ...argv], { cwd: ROOT, stdio: "inherit" }).status ?? 1)
 
   const written = writeEnvFiles()
   log(written.length ? `Wrote ${written.join(" and ")} with new secrets` : "Keeping your existing web/.dev.vars and capture/.env")
