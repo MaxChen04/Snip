@@ -1468,6 +1468,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   }
 
   let stopped = false
+  // Why the starting page failed. A crawl that captured nothing reports it, as a single capture would, rather than a bare "no pages".
+  let startError: unknown
   while (queue.length && captured < job.maxPages) {
     progress()
     const next = await windDown()
@@ -1796,6 +1798,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       }
       if (e instanceof InitialPageHttpError) throw e
       failures++
+      if (url === start) startError = e
       log(`  ✗ ${url}: ${(e as Error).message.split("\n")[0]}`)
       if (captured === 0 && job.mode === "single") throw e
       if (failures > Math.max(5, job.maxPages)) throw e
@@ -1809,7 +1812,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   }
 
   network?.assertAllowed()
-  if (!captured) throw new Error(stopped ? STOPPED_EMPTY : "No pages could be captured")
+  if (!captured) throw stopped ? new Error(STOPPED_EMPTY) : startError ?? new Error("No pages could be captured")
   await iconTask
   await api.complete(job.id, {
     title: meta?.title ?? null,

@@ -545,3 +545,26 @@ test("a page that came out blank and a page taller than its shot are flagged on 
     }
   })
 })
+
+test("a crawl whose first page cannot be reached fails with that page's own error, as a single capture would", { timeout: 120_000 }, async () => {
+  // A port nobody listens on: the start page's connection is refused.
+  const server = http.createServer()
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const port = (server.address() as { port: number }).port
+  await new Promise<void>((resolve) => server.close(() => resolve()))
+  const previous = process.env.ALLOW_PRIVATE_URLS
+  process.env.ALLOW_PRIVATE_URLS = "true"
+  const browser = await launch()
+  try {
+    const api = { control: async () => null, progress: async () => {}, upload: async (key: string) => key, addPage: async () => {}, complete: async () => {} }
+    const job = (mode: string) => ({ id: mode, url: `http://127.0.0.1:${port}/`, mode, maxPages: 3, attempt, resume: null, options: null, features: [] }) as unknown as Job
+    const single = await captureJob(browser, api as never, job("single")).then(() => null, (e: Error) => e.message)
+    assert.match(single ?? "", /ERR_CONNECTION_REFUSED/)
+    await assert.rejects(captureJob(browser, api as never, job("crawl")), (e: Error) => e.message === single)
+  } finally {
+    if (previous === undefined) delete process.env.ALLOW_PRIVATE_URLS
+    else process.env.ALLOW_PRIVATE_URLS = previous
+    await closeRenderer()
+    await browser.close()
+  }
+})
