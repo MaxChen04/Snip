@@ -12,6 +12,11 @@ export class JobGoneError extends Error {
   constructor() { super("The capture was cancelled or its lease is no longer active") }
 }
 
+/** The request never got an answer from Snip (connection refused or dropped, or timed out): our server, not the site, failed. */
+export class SnipUnreachableError extends Error {
+  constructor(cause: unknown) { super(`Snip could not be reached: ${(cause as Error)?.message ?? cause}`, { cause }) }
+}
+
 // Copies of web/shared/capture-protocol.ts: released apps ship capture/src without web/shared, and web/tests/capture-protocol-copies.test.ts keeps them equal.
 export const CAPTURE_PROTOCOL = 4
 export const CAPTURE_PROTOCOL_HEADER = "x-snip-capture-protocol"
@@ -57,6 +62,9 @@ export class SnipApi {
       ...init,
       signal: AbortSignal.any([...(init.signal ? [init.signal] : []), AbortSignal.timeout(path === "/agent/jobs/claim" ? this.claimTimeoutMs : this.requestTimeoutMs)]),
       headers: { authorization: `Bearer ${this.token}`, [CAPTURE_PROTOCOL_HEADER]: String(CAPTURE_PROTOCOL), ...(this.lease ? { "x-snip-capture-lease": this.lease } : {}), ...(init.headers ?? {}) },
+    }).catch((error: unknown) => {
+      // A stop of the caller's own is not Snip failing.
+      throw init.signal?.aborted ? error : new SnipUnreachableError(error)
     })
     if (res.status === 401) {
       await res.body?.cancel()

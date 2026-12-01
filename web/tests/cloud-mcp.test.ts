@@ -8,6 +8,7 @@ import { mcpApiHandler, PULL_CLOUD_PROMPT, SETUP_CLOUD_PROMPT } from "../worker/
 const recent = new Date(Date.now() - 12_000).toISOString()
 
 const env = {
+  PUBLIC_URL: "http://localhost",
   DB: {
     prepare(sql: string) {
       const row = sql.includes("FROM owners")

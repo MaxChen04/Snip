@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs"
 import sharp from "sharp"
 import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page as PwPage } from "playwright"
 import type { CrawlState, DesignTokens, Job, JobComplete, MotionEntry, PageSection, PageUpload, PageWarning } from "../../web/shared/types"
-import { JobGoneError, uploadStyleParts, uploadText, type SnipApi } from "./api"
+import { JobGoneError, SnipUnreachableError, uploadStyleParts, uploadText, type SnipApi } from "./api"
 import { PAGE_STALL_MS, pageDeadline, within } from "./deadline"
 import type { CapturedStyles } from "./style-parts"
 import { imageSize, type Frame } from "./gif"
@@ -91,6 +91,8 @@ const STOPPED_EMPTY = "Stopped before any pages were captured"
 const FONT_BUDGET = 4_000_000
 // Closing what a page opened (its tabs, the helper page) is waited on this long: a browser that no longer answers must not hold up the next page.
 const TEARDOWN_MS = 10_000
+/** Pages in a row cut off by Snip being unreachable that are captured again. One more ends the job: its lease and checkpoint resume it once Snip is back. */
+const UNREACHABLE_RETRIES = 3
 // Fonts a site starts loading late may never be answered (document.fonts.ready then never settles): they are waited on this long, not for ever.
 const FONTS_WAIT_MS = 5_000
 
@@ -1468,6 +1470,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   }
 
   let stopped = false
+  // Why the starting page failed. A crawl that captured nothing reports it, as a single capture would, rather than a bare "no pages".
+  let startError: unknown
+  let unreachable = 0
   while (queue.length && captured < job.maxPages) {
     progress()
     const next = await windDown()
@@ -1778,6 +1783,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       coverKey ??= upload.desktopThumbKey
       allTokens.push(styles.tokens)
       captured++
+      unreachable = 0
       titles.set(url, pageMeta.title)
       log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
     }
@@ -1794,8 +1800,16 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         queue.unshift(url)
         continue
       }
+      // Snip, not the site, failed: the page is captured again like an interrupted one, a few times in a row at most.
+      if (e instanceof SnipUnreachableError) {
+        if (++unreachable > UNREACHABLE_RETRIES) throw e
+        log(`  - ${path} not saved (${e.message.split("\n")[0]}), trying it again`)
+        queue.unshift(url)
+        continue
+      }
       if (e instanceof InitialPageHttpError) throw e
       failures++
+      if (url === start) startError = e
       log(`  ✗ ${url}: ${(e as Error).message.split("\n")[0]}`)
       if (captured === 0 && job.mode === "single") throw e
       if (failures > Math.max(5, job.maxPages)) throw e
@@ -1809,7 +1823,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   }
 
   network?.assertAllowed()
-  if (!captured) throw new Error(stopped ? STOPPED_EMPTY : "No pages could be captured")
+  if (!captured) throw stopped ? new Error(STOPPED_EMPTY) : startError ?? new Error("No pages could be captured")
   await iconTask
   await api.complete(job.id, {
     title: meta?.title ?? null,

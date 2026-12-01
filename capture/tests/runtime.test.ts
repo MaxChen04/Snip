@@ -117,12 +117,15 @@ for (const result of ["empty", "error"] as const) {
   })
 }
 
-test("authentication errors produce an actionable status without disclosing details", async () => {
+test("authentication errors produce an actionable status and log line without disclosing details", async () => {
   const statuses: CaptureStatus[] = []
+  const logged: string[] = []
   const runtime = new CaptureRuntime({
     api: { claim: async () => { throw new CaptureAuthenticationError() }, heartbeat: async () => {}, fail: async () => {} },
-    launch: async () => browser(), capture: async () => {}, status: (s) => statuses.push(s), pollMs: 5, idleMs: 50, once: true,
+    launch: async () => browser(), capture: async () => {}, status: (s) => statuses.push(s), pollMs: 5, idleMs: 50, once: true, logError: (m) => logged.push(m),
   })
   await runtime.run()
   assert.match(statuses.find((s) => s.state === "disconnected")?.error ?? "", /token.*401/i)
+  // npm run capture and capture.log readers see the same reason, not a generic poll failure.
+  assert.deepEqual(logged, ["Capture token rejected (401). Check your capture token. Retrying."])
 })
