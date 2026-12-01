@@ -47,7 +47,7 @@ function head(p: (typeof pages)[number]) {
     `<meta property="og:image" content="${ORIGIN}/og.png" />`,
     `<meta property="og:image:width" content="2400" />`,
     `<meta property="og:image:height" content="1260" />`,
-    `<meta property="og:image:alt" content="The Snip gallery of captured websites" />`,
+    `<meta property="og:image:alt" content="Meet Snip: the Snip library window with saved sites from Linear, Mistral and Vercel" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:title" content="${esc(p.title)}" />`,
     `<meta name="twitter:description" content="${esc(p.description)}" />`,
@@ -71,6 +71,10 @@ function publicSite(): Plugin {
       handler: (html) =>
         withHead(html, pages[0])
           .replace("/src/main.tsx", "/src/site-main.tsx")
+          // The site uses the mascot tile as its icon; the app keeps its own favicon files.
+          .replace('href="/favicon.png"', 'href="/site/icons/favicon-64.png"')
+          .replace('href="/favicon-32.png"', 'href="/site/icons/favicon-32.png"')
+          .replace('href="/apple-touch-icon.png"', 'href="/site/icons/apple-touch-icon.png"')
           // Draw edge to edge on iPhone; the page pads itself with env(safe-area-inset-*) so nothing sits under the notch, Dynamic Island or home indicator.
           .replace('content="width=device-width, initial-scale=1.0"', 'content="width=device-width, initial-scale=1.0, viewport-fit=cover"'),
     },
@@ -90,7 +94,7 @@ function publicSite(): Plugin {
           `<meta name="robots" content="noindex" />\n    `,
         ),
       )
-      // Social preview: the hero at 1200×630, captured at 2x.
+      // Social preview at 1200×630, rendered at 2x: "Meet Snip" beside the playable hero window.
       fs.copyFileSync(path.join(__dirname, "site/og.png"), path.join(outDir, "og.png"))
       fs.copyFileSync(path.join(__dirname, "site/_headers"), path.join(outDir, "_headers"))
       fs.writeFileSync(path.join(outDir, "robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${ORIGIN}/sitemap.xml\n`)
