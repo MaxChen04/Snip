@@ -5,16 +5,19 @@ const { StringDecoder } = require("node:string_decoder")
 // A launch owns its child, completion promise and log. Late events from an
 // earlier launch cannot clear a replacement process.
 class Service extends EventEmitter {
-  constructor(key, { spawnProcess = spawn, kill = process.kill.bind(process) } = {}) {
+  // `restart` is called after an unexpected exit, with growing delays; after the last
+  // one the service stays crashed. Staying up for `stableMs` earns a fresh budget.
+  constructor(key, { spawnProcess = spawn, kill = process.kill.bind(process), restart = null, restartDelaysMs = [1000, 5000, 30000], stableMs = 60000 } = {}) {
     super()
-    Object.assign(this, { key, spawnProcess, kill, proc: null, status: "stopped", detail: "", url: null, tail: "", stopping: false, closed: Promise.resolve() })
+    Object.assign(this, { key, spawnProcess, kill, restart, restartDelaysMs, stableMs, restarts: 0, restartTimer: null, startedAt: 0, proc: null, status: "stopped", detail: "", url: null, tail: "", stopping: false, closed: Promise.resolve() })
   }
 
   changed() { this.emit("change") }
 
   start({ executable, args, cwd, env, log }) {
     if (this.proc) return
-    Object.assign(this, { status: "starting", detail: "", url: null, tail: "", stopping: false })
+    this.cancelRestart()
+    Object.assign(this, { status: "starting", detail: "", url: null, tail: "", stopping: false, startedAt: Date.now() })
     let finish
     this.closed = new Promise(resolve => { finish = resolve })
     let child
@@ -24,6 +27,7 @@ class Service extends EventEmitter {
       log.end(`${error.message}\n`)
       this.status = "crashed"
       this.detail = error.message
+      this.scheduleRestart()
       finish()
       this.changed()
       return
@@ -50,6 +54,8 @@ class Service extends EventEmitter {
         this.url = null
         this.status = this.stopping ? "stopped" : "crashed"
         this.detail = this.stopping ? "" : spawnError?.message ?? startupFailure ?? (this.tail.trim().split("\n").at(-1) || `Exited (${signal ?? code})`)
+        if (this.status === "crashed") this.scheduleRestart()
+        else this.restarts = 0
         this.stopping = false
         this.changed()
       }
@@ -102,7 +108,22 @@ class Service extends EventEmitter {
     try { this.proc.send(message, () => {}); return true } catch { return false }
   }
 
+  scheduleRestart() {
+    if (!this.restart) return
+    if (Date.now() - this.startedAt >= this.stableMs) this.restarts = 0
+    // Give up; whoever starts it next gets a fresh budget.
+    if (this.restarts >= this.restartDelaysMs.length) { this.restarts = 0; return }
+    this.restartTimer = setTimeout(() => { this.restartTimer = null; this.restart() }, this.restartDelaysMs[this.restarts++])
+    this.restartTimer.unref?.()
+  }
+
+  cancelRestart() {
+    clearTimeout(this.restartTimer)
+    this.restartTimer = null
+  }
+
   stop() {
+    this.cancelRestart()
     if (!this.proc || this.stopping) return this.closed
     this.stopping = true
     this.status = "stopping"
@@ -117,6 +138,7 @@ class Service extends EventEmitter {
   }
 
   forceStop() {
+    this.cancelRestart()
     if (this.proc) {
       this.stopping = true
       this.killGroup()
