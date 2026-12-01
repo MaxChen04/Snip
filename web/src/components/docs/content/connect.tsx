@@ -200,7 +200,7 @@ export const connect: DocPage = {
             {
               label: "Polling",
               title: "Codex and other clients",
-              text: ["The agent calls ", { code: "wait_for_capture" }, " until it returns done. Each call returns in 50 seconds or less, under the 60-second Codex time limit."],
+              text: ["The agent calls ", { code: "wait_for_capture" }, " until it returns done. Each call waits 40 seconds by default (up to 50), under the 60-second Codex time limit."],
               paper: "sheet",
             },
           ],
@@ -242,7 +242,7 @@ export const connect: DocPage = {
           rows: [
             ["add_reference", "Puts a link in the capture queue, as one page or as a crawl."],
             ["get_capture_status", "Reads the state of a capture and when the capture agent last checked in."],
-            ["wait_for_capture", "Waits up to 40 seconds for a capture. Then it returns the capture or says to call again."],
+            ["wait_for_capture", "Waits 40 seconds by default (up to 50). Then it returns the capture or says to call again."],
           ],
         },
         {

@@ -3,6 +3,7 @@ import { AnimatePresence, MotionConfig, motion } from "motion/react"
 import { ArrowRight, ChevronDownIcon, GithubIcon, SearchIcon } from "@/components/icons"
 import { cn } from "@/lib/utils"
 import { REPO_URL } from "@/lib/site"
+import { SITE_URL, siteSeo, type DocPath } from "@/site/seo-copy"
 import { display, gutter, Nav, rise, SiteFonts, SiteFooter, SiteLink, soft, spring, stagger } from "@/components/site/site-chrome"
 import { ArrowLink, Blocks, face, kicker, paperVar, RichText } from "./docs-blocks"
 import type { DocPage, DocSlug, Rich } from "./types"
@@ -38,10 +39,20 @@ const searchIndex = order.flatMap(({ slug, label }) => [
 
 export function DocsPage({ slug }: { slug: DocSlug }) {
   const page = docPages[slug]
+  const seo = siteSeo[`/docs/${slug}` as DocPath]
   useEffect(() => {
-    document.title = `${page.title} · Snip docs`
-    document.querySelector('meta[name="description"]')?.setAttribute("content", page.lede)
-  }, [page])
+    const url = `${SITE_URL}${seo.path}`
+    document.title = seo.title
+    const setMeta = (selector: string, value: string, attribute = "content") => document.querySelector(selector)?.setAttribute(attribute, value)
+    setMeta('meta[name="description"]', seo.description)
+    setMeta('meta[property="og:title"]', seo.title)
+    setMeta('meta[property="og:description"]', seo.description)
+    setMeta('meta[property="og:url"]', url)
+    setMeta('meta[property="og:type"]', "article")
+    setMeta('meta[name="twitter:title"]', seo.title)
+    setMeta('meta[name="twitter:description"]', seo.description)
+    setMeta('link[rel="canonical"]', url, "href")
+  }, [seo])
 
   return (
     <MotionConfig reducedMotion="user">
@@ -70,7 +81,17 @@ export function DocsPage({ slug }: { slug: DocSlug }) {
             </motion.main>
           </AnimatePresence>
         </div>
-        <div aria-hidden="true" className="h-[160px] w-full bg-cover bg-no-repeat [background-position:50%_58%] md:h-[220px]" style={{ backgroundImage: "url(/site/coast.webp)" }} />
+        <img
+          src="/site/coast.webp"
+          alt=""
+          aria-hidden="true"
+          width={1536}
+          height={1024}
+          loading="lazy"
+          decoding="async"
+          fetchPriority="low"
+          className="h-[160px] w-full object-cover object-[50%_58%] md:h-[220px]"
+        />
         <SiteFooter />
       </div>
     </MotionConfig>
@@ -237,8 +258,15 @@ function DocsSearch({ onNavigate }: { onNavigate?: () => void }) {
 function Article({ page }: { page: DocPage }) {
   // A link like /docs/install#update lands on its section once the article has entered.
   useEffect(() => {
-    const id = decodeURIComponent(location.hash.slice(1))
-    if (id) requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "start" }))
+    const raw = location.hash.slice(1)
+    if (!raw) return
+    let id = raw
+    try {
+      id = decodeURIComponent(raw)
+    } catch {
+      // A malformed percent escape (for example #100%) must not crash the docs page.
+    }
+    requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: "start" }))
   }, [page])
   const group = groupOf(page.slug)
   const at = order.findIndex((i) => i.slug === page.slug)
@@ -265,6 +293,8 @@ function Article({ page }: { page: DocPage }) {
               whileHover={{ rotate: -4, scale: 1.04 }}
               src={page.art}
               alt=""
+              width={480}
+              height={480}
               className="size-24 shrink-0 object-contain max-[374px]:hidden min-[414px]:size-28 sm:size-40 lg:size-[236px]"
             />
           )}
