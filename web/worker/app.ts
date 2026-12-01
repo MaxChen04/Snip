@@ -399,7 +399,11 @@ const leaseFrom = (c: { req: { header(name: string): string | undefined } }) => 
 agent.get("/ping", (c) => c.json({ ok: true }))
 
 agent.post("/jobs/claim", async (c) => {
-  const job = await db.claimJob(c.env.DB)
+  const job = await db.claimJob(c.env.DB).catch(async (error) => {
+    // The agent that asked is running: record it, so the failure is not reported as "start the agent".
+    await db.touchPresence(c.env.DB, "idle", null).catch(() => {})
+    throw error
+  })
   c.executionCtx.waitUntil(db.cleanupRetiredFiles(c.env.DB, c.env.FILES))
   await db.touchPresence(c.env.DB, job ? "busy" : "idle", job?.id ?? null)
   // Advertise on every claim, including resumed jobs: the destination may have been upgraded since the last one.

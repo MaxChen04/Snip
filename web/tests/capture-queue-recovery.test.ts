@@ -914,3 +914,128 @@ test("a protocol 4 crawl whose checkpoint was lost is restarted too, and one who
     await mf.dispose()
   }
 })
+
+// ---------- Many agents, crashing browsers and a failing claim ----------
+
+/** Agent calls through the real routes, as the capture agent makes them. */
+const agentCaller = (env: Env, ctx: ExecutionContext) => (path: string, lease: string | null, body: unknown = {}) =>
+  app.request(`https://snip.test/agent${path}`, { method: "POST", body: JSON.stringify(body),
+    headers: { authorization: "Bearer test-token", "content-type": "application/json", "x-snip-capture-protocol": "4", ...(lease ? { "x-snip-capture-lease": lease } : {}) } }, env, ctx)
+
+for (const agents of [2, 4]) {
+  test(`${agents} agents draining one queue at once: every capture is claimed exactly once, none is lost, and a lease that is no longer held is refused`, async () => {
+    const { mf, database, ctx, env, makeStale, row } = await setup()
+    try {
+      const call = agentCaller(env, ctx)
+      const jobs = 40
+      const ids = new Set<string>()
+      for (let n = 0; n < jobs; n++) ids.add((await db.createReference(database, { url: `https://example.com/${n}`, mode: "single" })).id)
+      const claims: { agent: number; id: string; lease: string }[] = []
+      await Promise.all(Array.from({ length: agents }, async (_, agent) => {
+        for (;;) {
+          const response = await call("/jobs/claim", null)
+          if (response.status === 204) return
+          assert.equal(response.status, 200)
+          const job = (await response.json()) as Job
+          claims.push({ agent, id: job.id, lease: job.lease })
+          assert.equal((await call(`/jobs/${job.id}/complete`, job.lease, done)).status, 200, `agent ${agent} completes ${job.id}`)
+        }
+      }))
+      const counts = new Map<string, number>()
+      for (const { id } of claims) counts.set(id, (counts.get(id) ?? 0) + 1)
+      assert.equal(claims.length, jobs, "one claim per capture")
+      assert.deepEqual([...counts.values()].filter((n) => n !== 1), [], "no capture was handed to two agents")
+      assert.deepEqual(new Set(counts.keys()), ids, "no capture was lost")
+      for (const id of ids) assert.equal((await row(id))!.status, "ready")
+      assert.ok(new Set(claims.map((c) => c.agent)).size > 1, "the agents really did share the queue")
+
+      // A finished lease is fenced out.
+      const late = claims[0]!
+      assert.equal((await call(`/jobs/${late.id}/complete`, late.lease, done)).status, 410)
+      assert.equal((await call(`/jobs/${late.id}/fail`, late.lease, { error: "late" })).status, 410)
+
+      // One stale capture, every agent reclaiming it at the same moment: exactly one gets it, and the old lease is refused.
+      const stale = await db.createReference(database, { url: "https://stale.example", mode: "single" })
+      const old = (await db.claimJob(database))!
+      await makeStale(stale.id)
+      const raced = await Promise.all(Array.from({ length: agents }, () => call("/jobs/claim", null)))
+      const winners = raced.filter((r) => r.status === 200)
+      assert.equal(winners.length, 1, `${raced.map((r) => r.status)}: one agent wins the reclaim`)
+      const winner = (await winners[0]!.json()) as Job
+      assert.equal(winner.id, stale.id)
+      assert.equal((await call(`/jobs/${stale.id}/complete`, old.lease, done)).status, 410, "the fenced-out agent's write is refused")
+      assert.equal((await call(`/jobs/${stale.id}/complete`, winner.lease, done)).status, 200)
+    } finally {
+      await mf.dispose()
+    }
+  })
+}
+
+test("a crawl whose browser keeps dying before it saves a page is failed after three hand-backs, and the captures behind it run", async () => {
+  const { mf, database, row } = await setup()
+  try {
+    const crasher = await db.createReference(database, { url: "https://crash.example", mode: "crawl", maxPages: 9 })
+    const next = await db.createReference(database, { url: "https://next.example", mode: "single" })
+    // The browser dies mid-page every time: the agent hands the crawl back (release) with nothing saved, and claims again.
+    const seen: string[] = []
+    for (let cycle = 0; cycle < 10; cycle++) {
+      const job = await db.claimJob(database)
+      if (!job || job.id !== crasher.id) { seen.push(job?.id ?? "none"); break }
+      seen.push("crasher")
+      assert.equal(await db.pauseJob(database, crasher.id, job.lease, state(0), true), "paused")
+    }
+    assert.deepEqual(seen, ["crasher", "crasher", "crasher", "crasher", next.id], "four tries, as for an agent that dies, then the queue moves on")
+    const after = (await row(crasher.id))!
+    assert.deepEqual({ status: after.status, error: after.error, lease: after.capture_lease }, { status: "failed", error: ABANDONED, lease: null })
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("hand-backs that each saved a page, and a pause the user asked for, never count toward giving up", async () => {
+  const { mf, database, row } = await setup()
+  try {
+    const ref = await db.createReference(database, { url: "https://example.com", mode: "crawl", maxPages: 20 })
+    for (let ord = 0; ord < 6; ord++) {
+      const job = (await db.claimJob(database))!
+      assert.equal(job.id, ref.id)
+      assert.ok(await db.addPage(database, ref.id, job.lease, agentPage(ref.id, job.attempt, ord)))
+      assert.equal(await db.pauseJob(database, ref.id, job.lease, checkpointAfter(ord), true), "paused")
+      assert.equal((await row(ref.id))!.status, "queued", `hand-back ${ord + 1} with a page goes back to the queue`)
+    }
+    for (let n = 0; n < 6; n++) {
+      const job = (await db.claimJob(database))!
+      assert.equal(await db.requestPause(database, ref.id), true)
+      assert.equal(await db.pauseJob(database, ref.id, job.lease, checkpointAfter(5)), "paused")
+      assert.equal((await db.getReference(database, ref.id))!.reference.status, "paused", `pause ${n + 1} parks it`)
+      assert.equal(await db.resumeReference(database, ref.id), true)
+    }
+    assert.equal((await row(ref.id))!.page_count, 6)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("an agent whose claim fails on the server is still reported as running, not offline", async () => {
+  const { mf, database, ctx, env } = await setup()
+  try {
+    const call = agentCaller(env, ctx)
+    await db.createReference(database, { url: "https://example.com", mode: "single" })
+    await database.prepare("UPDATE worker_presence SET last_seen_at = ?").bind(new Date(Date.now() - 10 * 60_000).toISOString()).run()
+    await db.touchPresence(database, "idle", null)
+    await database.prepare("UPDATE worker_presence SET last_seen_at = ?").bind(new Date(Date.now() - 10 * 60_000).toISOString()).run()
+    assert.equal(agentState(await db.getPresence(database)).kind, "offline", "the agent has been quiet for ten minutes")
+    // A server-side fault in the claim: the table it records retired files in is gone.
+    await database.prepare("DROP TABLE capture_cleanup").run()
+    const original = console.error
+    console.error = () => {}
+    try {
+      assert.equal((await call("/jobs/claim", null)).status, 500)
+    } finally {
+      console.error = original
+    }
+    assert.equal(agentState(await db.getPresence(database)).kind, "online", "the agent that just asked for work is running")
+  } finally {
+    await mf.dispose()
+  }
+})
