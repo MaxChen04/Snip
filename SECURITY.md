@@ -4,6 +4,8 @@
 
 Please don't open a public issue. Report it privately through [GitHub's vulnerability reporting](https://github.com/MaxChen04/Snip/security/advisories/new). Include what you found, how to reproduce it and what an attacker could do with it. You'll get a reply within a week.
 
+The same contact and policy are published in machine-readable form at [https://usesnip.dev/.well-known/security.txt](https://usesnip.dev/.well-known/security.txt).
+
 ## Supported versions
 
 Only the latest commit on `main` and the latest release get fixes. Snip runs from your checkout by default, so update it with `npm run update`. In cloud mode that command also applies the remote migrations and redeploys the Worker.

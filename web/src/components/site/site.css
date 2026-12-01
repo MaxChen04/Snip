@@ -1,0 +1,396 @@
+/* The Paper Coast look for the public site. Everything is scoped to .snip-site so the app's own tokens and dark theme stay untouched. */
+
+/* ---------- Self-hosted fonts (no external origins on the public site) ----------
+   General Sans stays unmodified (ITF Free Font License). Bricolage Grotesque and
+   JetBrains Mono are the official latin variable files under SIL OFL 1.1. The
+   license texts ship next to them in public/site/fonts/. Each fallback face
+   matches the real font's line box, so a swap does not move the layout. */
+@font-face {
+  font-family: "General Sans";
+  src: url("/site/fonts/GeneralSans-Variable.woff2") format("woff2");
+  font-weight: 200 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "General Sans Fallback";
+  src: local("Arial"), local("Liberation Sans"), local("Helvetica Neue");
+  size-adjust: 101.14%;
+  ascent-override: 99%;
+  descent-override: 24%;
+  line-gap-override: 10%;
+}
+@font-face {
+  font-family: "Bricolage Grotesque";
+  src: url("/site/fonts/BricolageGrotesque-Variable.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Bricolage Grotesque Fallback";
+  src: local("Arial"), local("Liberation Sans"), local("Helvetica Neue");
+  size-adjust: 97.18%;
+  ascent-override: 93%;
+  descent-override: 27%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/site/fonts/JetBrainsMono-Variable.woff2") format("woff2");
+  font-weight: 400 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono Fallback";
+  src: local("Courier New"), local("Liberation Mono"), local("Menlo");
+  size-adjust: 100%;
+  ascent-override: 102%;
+  descent-override: 30%;
+  line-gap-override: 0%;
+}
+/* In the components layer: above Tailwind's base reset, under its utilities, so breakpoint classes override these defaults.
+   The order statement matters because this file can load before index.css declares it. */
+@layer theme, base, components, utilities;
+@layer components {
+
+.snip-site {
+  color-scheme: light;
+  /* Paper Coast palette (from the Snip Wonder file). */
+  --dev-paper: #fffdf7;
+  --dev-pencil: #202723;
+  --dev-fiber: #e4dfd1;
+  --dev-shadow: #172c4721;
+  --dev-blue: #185caa;
+  --dev-sky: #e2f1fc;
+  --dev-butter: #ffe9a4;
+  --dev-leaf: #d9eddb;
+  --collage-sheet: #fbfaf6;
+  --mascot-contour: #2b1c24;
+  --mascot-contour-soft: #53424b;
+  --mascot-print: #a38b7e;
+  --play-ink-soft: #4b4a45;
+  --play-mint: #3ddc84;
+  --play-lilac: #b9a6ff;
+  --video-red: #f05a48;
+  --video-yellow: #f0b030;
+  --night-panel: #151517;
+  --night-line: #2b2b2f;
+  --night-muted: #a3a29c;
+  --night-text: #f2f1ec;
+  --cli-claude: #d77757;
+  --mascot-sheet: #fae8d4;
+  --mascot-bookmark: #e63f3f;
+  --dev-bluewash: #c5dded;
+  --primary: #6260ff;
+  --primary-foreground: #ffffff;
+  --board-select: #2d9cff;
+  --font-sans: "General Sans", "General Sans Fallback", ui-sans-serif, system-ui, sans-serif;
+  --play-display: "Bricolage Grotesque", "Bricolage Grotesque Fallback", var(--font-sans);
+  --intro-display: "General Sans", "General Sans Fallback", var(--font-sans);
+  --gallery-mono: "JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, monospace;
+  --play-mono: "JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, monospace;
+  /* The demo windows show the app in its light theme, whatever the visitor's system theme is. */
+  --ink-1: #fdfdfc;
+  --ink-2: #f9f9f8;
+  --ink-3: #f1f0ef;
+  --ink-4: #e9e8e6;
+  --ink-5: #e2e1de;
+  --ink-6: #dad9d6;
+  --ink-7: #cfceca;
+  --ink-8: #bcbbb5;
+  --ink-9: #8d8d86;
+  --ink-10: #7a7a74;
+  --ink-11: #63635e;
+  --ink-12: #21201c;
+  --card: #ffffff;
+  --control: #ffffff;
+  --surface-top: #ffffff;
+  --ground: #f9f9f8;
+  --line: #dad9d6;
+  --border: #0a0a0a1a;
+  --backdrop: #0000004d;
+  --note: #ffe27a;
+  --note-ink: #3a2e00;
+  --green-3: #e9f6e9;
+  --green-9: #30a46c;
+  --green-11: #218358;
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+
+  background-color: var(--dev-paper);
+  color: var(--dev-pencil);
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* ---------- Pixel paper frames (one element; the kit's 4 px stepped corners) ---------- */
+.pixel-box {
+  --pb-ink: var(--mascot-contour-soft);
+  --pb-face: var(--collage-sheet);
+  --pb-light: var(--dev-paper);
+  --pb-shade: rgb(43 28 36 / 0.2);
+  position: relative;
+  isolation: isolate;
+}
+.pixel-box::before,
+.pixel-box::after {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+}
+.pixel-box::before {
+  inset: 0;
+  background: var(--pb-ink);
+  clip-path: polygon(16px 0, calc(100% - 16px) 0, calc(100% - 16px) 4px, calc(100% - 8px) 4px, calc(100% - 8px) 8px, calc(100% - 4px) 8px, calc(100% - 4px) 16px, 100% 16px, 100% calc(100% - 16px), calc(100% - 4px) calc(100% - 16px), calc(100% - 4px) calc(100% - 8px), calc(100% - 8px) calc(100% - 8px), calc(100% - 8px) calc(100% - 4px), calc(100% - 16px) calc(100% - 4px), calc(100% - 16px) 100%, 16px 100%, 16px calc(100% - 4px), 8px calc(100% - 4px), 8px calc(100% - 8px), 4px calc(100% - 8px), 4px calc(100% - 16px), 0 calc(100% - 16px), 0 16px, 4px 16px, 4px 8px, 8px 8px, 8px 4px, 16px 4px);
+}
+.pixel-box::after {
+  inset: 4px;
+  background: var(--pb-face);
+  box-shadow: inset 4px 4px 0 var(--pb-light), inset -4px -8px 0 var(--pb-shade);
+  clip-path: polygon(12px 0, calc(100% - 12px) 0, calc(100% - 12px) 4px, calc(100% - 8px) 4px, calc(100% - 8px) 8px, calc(100% - 4px) 8px, calc(100% - 4px) 12px, 100% 12px, 100% calc(100% - 12px), calc(100% - 4px) calc(100% - 12px), calc(100% - 4px) calc(100% - 8px), calc(100% - 8px) calc(100% - 8px), calc(100% - 8px) calc(100% - 4px), calc(100% - 12px) calc(100% - 4px), calc(100% - 12px) 100%, 12px 100%, 12px calc(100% - 4px), 8px calc(100% - 4px), 8px calc(100% - 8px), 4px calc(100% - 8px), 4px calc(100% - 12px), 0 calc(100% - 12px), 0 12px, 4px 12px, 4px 8px, 8px 8px, 8px 4px, 12px 4px);
+}
+.pixel-box.is-ivory {
+  --pb-ink: var(--mascot-print);
+  --pb-light: #ffffff;
+  --pb-shade: color-mix(in oklab, var(--ink-8) 60%, transparent);
+}
+.pixel-box.is-card {
+  --pb-face: #ffffff;
+}
+.pixel-pocket {
+  clip-path: polygon(12px 0, calc(100% - 12px) 0, calc(100% - 12px) 4px, calc(100% - 8px) 4px, calc(100% - 8px) 8px, calc(100% - 4px) 8px, calc(100% - 4px) 12px, 100% 12px, 100% 100%, 0 100%, 0 12px, 4px 12px, 4px 8px, 8px 8px, 8px 4px, 12px 4px);
+}
+
+/* Stepped pixel corners for solid shapes (terminals, result strips, markers). The number is the corner depth. */
+.pixel-clip-4 {
+  clip-path: polygon(4px 0, calc(100% - 4px) 0, calc(100% - 4px) 4px, 100% 4px, 100% calc(100% - 4px), calc(100% - 4px) calc(100% - 4px), calc(100% - 4px) 100%, 4px 100%, 4px calc(100% - 4px), 0 calc(100% - 4px), 0 4px, 4px 4px);
+}
+.pixel-clip-8 {
+  clip-path: polygon(8px 0, calc(100% - 8px) 0, calc(100% - 8px) 4px, calc(100% - 4px) 4px, calc(100% - 4px) 8px, 100% 8px, 100% calc(100% - 8px), calc(100% - 4px) calc(100% - 8px), calc(100% - 4px) calc(100% - 4px), calc(100% - 8px) calc(100% - 4px), calc(100% - 8px) 100%, 8px 100%, 8px calc(100% - 4px), 4px calc(100% - 4px), 4px calc(100% - 8px), 0 calc(100% - 8px), 0 8px, 4px 8px, 4px 4px, 8px 4px);
+}
+.pixel-clip-12 {
+  clip-path: polygon(12px 0, calc(100% - 12px) 0, calc(100% - 12px) 4px, calc(100% - 8px) 4px, calc(100% - 8px) 8px, calc(100% - 4px) 8px, calc(100% - 4px) 12px, 100% 12px, 100% calc(100% - 12px), calc(100% - 4px) calc(100% - 12px), calc(100% - 4px) calc(100% - 8px), calc(100% - 8px) calc(100% - 8px), calc(100% - 8px) calc(100% - 4px), calc(100% - 12px) calc(100% - 4px), calc(100% - 12px) 100%, 12px 100%, 12px calc(100% - 4px), 8px calc(100% - 4px), 8px calc(100% - 8px), 4px calc(100% - 8px), 4px calc(100% - 12px), 0 calc(100% - 12px), 0 12px, 4px 12px, 4px 8px, 8px 8px, 8px 4px, 12px 4px);
+}
+
+/* ---------- Tactile buttons: a printed edge underneath, lift on hover, press on click ---------- */
+.site-btn {
+  --edge: #0b0f0d;
+  position: relative;
+  display: inline-flex;
+  height: 46px;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 22px;
+  border-radius: 999px;
+  font: 600 15px/1 var(--font-sans);
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition:
+    transform 260ms var(--spring),
+    box-shadow 260ms var(--spring),
+    background-color 160ms ease;
+}
+.site-btn.is-primary {
+  background: var(--dev-pencil);
+  color: var(--ink-1);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 0.16),
+    0 3px 0 var(--edge),
+    0 8px 18px -8px rgb(23 44 71 / 0.55);
+}
+.site-btn.is-paper {
+  --edge: #d6cfbd;
+  background: var(--dev-paper);
+  color: var(--dev-pencil);
+  box-shadow:
+    inset 0 0 0 1px var(--dev-fiber),
+    inset 0 1px 0 #ffffff,
+    0 3px 0 var(--edge),
+    0 8px 18px -10px rgb(23 44 71 / 0.35);
+}
+.site-btn.is-small {
+  height: 38px;
+  padding: 0 16px;
+  font-size: 14px;
+}
+.site-btn svg {
+  transition: transform 320ms var(--spring);
+}
+@media (hover: hover) {
+  .site-btn:hover {
+    transform: translateY(-2px);
+  }
+  .site-btn.is-primary:hover {
+    background: #2b342f;
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.16),
+      0 5px 0 var(--edge),
+      0 14px 26px -10px rgb(23 44 71 / 0.6);
+  }
+  .site-btn.is-paper:hover {
+    background: #ffffff;
+    box-shadow:
+      inset 0 0 0 1px var(--dev-fiber),
+      inset 0 1px 0 #ffffff,
+      0 5px 0 var(--edge),
+      0 14px 26px -12px rgb(23 44 71 / 0.4);
+  }
+  .site-btn:hover svg {
+    transform: rotate(-10deg) scale(1.1);
+  }
+  .site-btn:hover .site-btn-arrow {
+    transform: translateX(3px);
+  }
+}
+.site-btn:active {
+  transform: translateY(3px) scale(0.985);
+  transition-duration: 90ms;
+}
+.site-btn.is-primary:active {
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.1), 0 0 0 var(--edge), 0 2px 6px -2px rgb(23 44 71 / 0.4);
+}
+.site-btn.is-paper:active {
+  box-shadow: inset 0 0 0 1px var(--dev-fiber), 0 0 0 var(--edge), 0 2px 6px -3px rgb(23 44 71 / 0.3);
+}
+.site-btn:focus-visible,
+.site-link:focus-visible {
+  outline: 2px solid var(--dev-blue);
+  outline-offset: 3px;
+}
+
+/* Lift for chips and cards. */
+.lift {
+  transition: transform 320ms var(--spring), box-shadow 320ms var(--spring);
+}
+@media (hover: hover) {
+  .lift:hover {
+    transform: translateY(-3px);
+  }
+}
+
+/* The nav turns to paper once the page scrolls (scroll-driven; static where unsupported). */
+@keyframes site-nav-solid {
+  to {
+    background-color: color-mix(in oklab, var(--dev-paper) 82%, transparent);
+    box-shadow: 0 1px 0 var(--dev-fiber);
+    backdrop-filter: blur(14px) saturate(1.2);
+  }
+}
+
+@keyframes site-drift {
+  from { translate: -14px 0; }
+  to { translate: 14px 0; }
+}
+@keyframes site-bob {
+  0%, 100% { translate: 0 0; }
+  50% { translate: 0 -3px; }
+}
+@keyframes site-dash {
+  to { stroke-dashoffset: -9; }
+}
+@keyframes site-reveal {
+  from {
+    opacity: 0;
+    translate: 0 18px;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: scroll()) {
+    .site-nav {
+      animation: site-nav-solid linear both;
+      animation-timeline: scroll();
+      animation-range: 0 96px;
+    }
+    .site-reveal {
+      animation: site-reveal linear both;
+      animation-timeline: view();
+      animation-range: entry 0% entry 40%;
+    }
+  }
+  .drift {
+    animation: site-drift 11s ease-in-out infinite alternate;
+  }
+  .drift.is-slow {
+    animation-duration: 9s;
+    animation-direction: alternate-reverse;
+  }
+  .bob {
+    animation: site-bob 2.8s ease-in-out infinite;
+  }
+  .cut-line.is-near path {
+    animation: site-dash 0.8s linear infinite;
+  }
+}
+
+/* ---------- Small CSS entrances that replace the old motion components ---------- */
+@keyframes site-menu-in {
+  from { opacity: 0; translate: 0 -8px; }
+}
+.site-menu-in { animation: site-menu-in 180ms var(--ease-out-quint) both; }
+
+@keyframes site-pop-in {
+  from { opacity: 0; scale: 0.96; }
+}
+.site-pop-in { animation: site-pop-in 140ms var(--ease-out-quint) both; }
+
+@keyframes site-copy-in {
+  from { opacity: 0; translate: 0 8px; }
+}
+.site-copy-in { animation: site-copy-in 160ms var(--ease-out-quint) both; }
+
+/* The nav's two bars, rotated with CSS only. */
+.site-menu-bar {
+  position: absolute;
+  left: 0;
+  display: block;
+  height: 1.5px;
+  width: 1rem;
+  border-radius: 9999px;
+  background: var(--dev-pencil);
+  transition: top 200ms var(--ease-out-quint), rotate 200ms var(--ease-out-quint);
+}
+
+/* Press feedback where the old code used a motion whileTap. */
+.site-press { transition: scale 140ms var(--ease-out-quint); }
+.site-press:active { scale: 0.9; }
+
+/* The FAQ's plus turns into a cross while its native details is open. */
+.faq-item[open] .faq-plus { rotate: 45deg; }
+
+/* ---------- Side margins per breakpoint, never under the notch or Dynamic Island ----------
+   Phones: 360 → 16 px, 375–413 → 20 px, 414+ (Plus / Pro Max) → 24 px; tablet 40 px; desktop 64 px.
+   Panels (the illustrated scenes) sit closer to the edge: 8 / 12 / 16 px.
+   With viewport-fit=cover, env(safe-area-inset-*) is the notch side in landscape; it is 0 elsewhere. */
+.site-gutter {
+  --g: 16px;
+  padding-left: max(var(--g), env(safe-area-inset-left));
+  padding-right: max(var(--g), env(safe-area-inset-right));
+}
+.site-gutter.is-panel { --g: 8px; }
+@media (min-width: 375px) {
+  .site-gutter { --g: 20px; }
+  .site-gutter.is-panel { --g: 12px; }
+}
+@media (min-width: 414px) {
+  .site-gutter { --g: 24px; }
+  .site-gutter.is-panel { --g: 16px; }
+}
+@media (min-width: 768px) {
+  .site-gutter, .site-gutter.is-panel { --g: 40px; }
+}
+@media (min-width: 1024px) {
+  .site-gutter, .site-gutter.is-panel { --g: 64px; }
+}
+}
+
+/* Safari's overscroll and the area behind its toolbars show the root background: keep it paper. */
+html:has(.snip-site) {
+  background-color: #fffdf7;
+}

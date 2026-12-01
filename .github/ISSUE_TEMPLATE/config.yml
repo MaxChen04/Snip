@@ -3,6 +3,6 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/MaxChen04/Snip/security/advisories/new
     about: Please report security issues privately, not in a public issue.
-  - name: Setup and privacy guide
-    url: https://usesnip.dev/guide
-    about: Setup steps and where your data lives.
+  - name: Snip docs
+    url: https://usesnip.dev/docs/install
+    about: Setup steps, agent connection and where your data lives.

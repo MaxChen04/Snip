@@ -407,52 +407,6 @@
   }
 }
 
-/* Landing page motion. Everything here is off for visitors who prefer reduced motion. */
-@property --peel {
-  syntax: "<length>";
-  inherits: true;
-  initial-value: 72px;
-}
-
-@keyframes landing-reveal {
-  from {
-    opacity: 0;
-    translate: 0 12px;
-  }
-}
-
-/* top moves by the frame's height, translate by the strip's own: together they scroll from top-aligned to bottom-aligned. */
-@keyframes landing-scroll {
-  0%, 12% { top: 0; translate: 0 0; }
-  44%, 56% { top: 100%; translate: 0 -100%; }
-  88%, 100% { top: 0; translate: 0 0; }
-}
-
-@keyframes landing-hover {
-  0%, 20% { scale: 1; }
-  45%, 70% { scale: 1.9; }
-  95%, 100% { scale: 1; }
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .peel {
-    transition: --peel 300ms cubic-bezier(0.23, 1, 0.32, 1);
-  }
-  .landing-scroll {
-    animation: landing-scroll 9s ease-in-out infinite;
-  }
-  .landing-hover {
-    animation: landing-hover 6s cubic-bezier(0.65, 0, 0.35, 1) infinite;
-  }
-  @supports (animation-timeline: view()) {
-    .reveal {
-      animation: landing-reveal linear both;
-      animation-timeline: view();
-      animation-range: entry 0% entry 35%;
-    }
-  }
-}
-
 /* The guide's network figure: the packet riding a lit route is a subtle yellow. Unlayered, like the figure's own styles, so it wins over them. */
 .network-figure svg circle.dot:not(.m):not(.off) {
   fill: var(--note);
