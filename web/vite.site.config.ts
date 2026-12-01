@@ -44,14 +44,14 @@ function head(p: (typeof pages)[number]) {
     `<meta property="og:url" content="${url}" />`,
     `<meta property="og:title" content="${esc(p.title)}" />`,
     `<meta property="og:description" content="${esc(p.description)}" />`,
-    `<meta property="og:image" content="${ORIGIN}/og.png" />`,
+    `<meta property="og:image" content="${ORIGIN}/og.jpg" />`,
     `<meta property="og:image:width" content="2400" />`,
     `<meta property="og:image:height" content="1260" />`,
     `<meta property="og:image:alt" content="Meet Snip: the Snip library window with saved sites from Linear, Mistral and Vercel" />`,
     `<meta name="twitter:card" content="summary_large_image" />`,
     `<meta name="twitter:title" content="${esc(p.title)}" />`,
     `<meta name="twitter:description" content="${esc(p.description)}" />`,
-    `<meta name="twitter:image" content="${ORIGIN}/og.png" />`,
+    `<meta name="twitter:image" content="${ORIGIN}/og.jpg" />`,
     `<!-- /seo -->`,
   ].join("\n    ")
 }
@@ -95,7 +95,7 @@ function publicSite(): Plugin {
         ),
       )
       // Social preview at 1200×630, rendered at 2x: "Meet Snip" beside the playable hero window.
-      fs.copyFileSync(path.join(__dirname, "site/og.png"), path.join(outDir, "og.png"))
+      fs.copyFileSync(path.join(__dirname, "site/og.jpg"), path.join(outDir, "og.jpg"))
       fs.copyFileSync(path.join(__dirname, "site/_headers"), path.join(outDir, "_headers"))
       fs.writeFileSync(path.join(outDir, "robots.txt"), `User-agent: *\nAllow: /\n\nSitemap: ${ORIGIN}/sitemap.xml\n`)
       const today = new Date().toISOString().slice(0, 10)

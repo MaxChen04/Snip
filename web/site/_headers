@@ -14,5 +14,5 @@
 /site/*
   Cache-Control: public, max-age=86400
 
-/og.png
+/og.jpg
   Cache-Control: public, max-age=86400
