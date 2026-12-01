@@ -1,0 +1,5 @@
+Contact: https://github.com/MaxChen04/Snip/security/advisories/new
+Expires: 2027-11-30T00:00:00.000Z
+Preferred-Languages: en
+Canonical: https://usesnip.dev/.well-known/security.txt
+Policy: https://github.com/MaxChen04/Snip/blob/main/SECURITY.md

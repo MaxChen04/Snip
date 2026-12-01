@@ -148,7 +148,7 @@ export const cloud: DocPage = {
           t: "node",
           node: (
             <WindowFigure
-              src={docs("cloud-settings.webp")}
+              src={docs("cloud-settings-v2.webp")}
               alt="Snip Settings, Cloud tab, connected to a cloud library"
               ratio="1"
               width={480}
@@ -184,7 +184,7 @@ export const cloud: DocPage = {
           t: "node",
           node: (
             <WindowFigure
-              src={docs("cloud-sign-in.webp")}
+              src={docs("cloud-sign-in-v2.webp")}
               alt="Snip’s Sign in another browser dialog with a link ready"
               ratio="0.9195"
               width={460}

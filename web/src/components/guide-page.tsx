@@ -408,7 +408,7 @@ function CloudSection() {
         <div className="flex flex-col gap-1">
           <p className="text-[15px] font-medium">Full lifecycle</p>
           <p className="text-sm leading-[1.6]">
-            <a href={`${REPO_URL}/blob/main/docs/deploy.md`} target="_blank" rel="noreferrer" className="font-medium underline underline-offset-2">
+            <a href={`${REPO_URL}/blob/main/docs/deploy.md`} target="_blank" rel="noopener noreferrer" className="font-medium underline underline-offset-2">
               Cloud mode
             </a>{" "}
             covers every command, upgrading, the local rows, deleting cloud resources and what to do if the cloud library can't be reached.
@@ -481,7 +481,8 @@ function TurningOffSection() {
 }
 
 function AgentSetupSection() {
-  const llms = `${location.origin}/llms.txt`
+  const origin = typeof location === "undefined" ? "https://usesnip.dev" : location.origin
+  const llms = `${origin}/llms.txt`
   return (
     <Section
       id="agent-setup"
