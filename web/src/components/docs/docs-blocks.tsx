@@ -1,6 +1,6 @@
-import { Fragment, useState, type CSSProperties, type ReactNode } from "react"
+import { Fragment, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
 import { AnimatePresence, motion } from "motion/react"
-import { ArrowRight, CheckIcon, PlusIcon } from "@/components/icons"
+import { ArrowRight, CheckIcon } from "@/components/icons"
 import { cn } from "@/lib/utils"
 import { display, SiteLink, spring } from "@/components/site/site-chrome"
 import type { Block, Paper, Rich, Run, TermLine } from "./types"
@@ -47,9 +47,9 @@ function RunView({ run }: { run: Run }) {
       </SiteLink>
     )
   return (
-    <span aria-label="plus" className="mx-0.5 -mt-0.5 inline-flex size-6 items-center justify-center rounded-md border border-(--dev-fiber) bg-(--ink-3) align-middle">
-      <PlusIcon className="size-3.5" />
-    </span>
+    <kbd className="mx-0.5 -mt-0.5 inline-flex size-6 items-center justify-center rounded-md border border-(--dev-fiber) bg-(--ink-3) align-middle text-[15px] leading-none">
+      +
+    </kbd>
   )
 }
 
@@ -298,8 +298,47 @@ function Cards({ block }: { block: Extract<Block, { t: "cards" }> }) {
   )
 }
 
+/**
+ * Every panel stays in the DOM. The inactive ones are hidden with `hidden="until-found"` so browser find,
+ * screen readers and search crawlers can still reach the text, while only the selected panel is painted.
+ * React's `hidden` prop is boolean-only, so the ref upgrades it after mount.
+ */
+function TabPanel({ active, id, labelledBy, children }: { active: boolean; id: string; labelledBy: string; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    const panel = ref.current
+    if (!panel) return
+    if (active) panel.removeAttribute("hidden")
+    else panel.setAttribute("hidden", "until-found")
+  }, [active])
+  return (
+    <motion.div
+      ref={ref}
+      id={id}
+      role="tabpanel"
+      aria-labelledby={labelledBy}
+      hidden={!active}
+      initial={false}
+      animate={active ? { opacity: 1, y: 0 } : { opacity: 0, y: 4 }}
+      transition={spring}
+      className="flex flex-col gap-4"
+    >
+      {children}
+    </motion.div>
+  )
+}
+
 function Tabs({ tabs, id }: { tabs: { label: string; blocks: Block[] }[]; id: string }) {
   const [active, setActive] = useState(0)
+  // Only the selected tab is in the tab order, so Arrow/Home/End must move selection and focus together.
+  const move = (event: ReactKeyboardEvent<HTMLButtonElement>) => {
+    const next =
+      event.key === "ArrowRight" ? (active + 1) % tabs.length : event.key === "ArrowLeft" ? (active - 1 + tabs.length) % tabs.length : event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1 : -1
+    if (next < 0) return
+    event.preventDefault()
+    setActive(next)
+    requestAnimationFrame(() => document.getElementById(`${id}-tab-${next}`)?.focus())
+  }
   return (
     <div className="flex w-full flex-col gap-4">
       <div role="tablist" className="-mx-1 flex items-center gap-1 overflow-x-auto border-b border-(--dev-fiber) px-1 pb-3 [scrollbar-width:none]">
@@ -310,8 +349,10 @@ function Tabs({ tabs, id }: { tabs: { label: string; blocks: Block[] }[]; id: st
             role="tab"
             id={`${id}-tab-${i}`}
             aria-selected={i === active}
-            aria-controls={`${id}-panel`}
+            aria-controls={`${id}-panel-${i}`}
+            tabIndex={i === active ? 0 : -1}
             onClick={() => setActive(i)}
+            onKeyDown={move}
             className={cn(
               "relative isolate shrink-0 px-3.5 pt-[9px] pb-[11px] text-sm leading-none whitespace-nowrap transition-colors",
               i === active ? "font-semibold text-(--dev-pencil)" : "font-medium text-(--play-ink-soft) hover:text-(--dev-pencil)",
@@ -322,21 +363,11 @@ function Tabs({ tabs, id }: { tabs: { label: string; blocks: Block[] }[]; id: st
           </button>
         ))}
       </div>
-      <AnimatePresence mode="wait" initial={false}>
-        <motion.div
-          key={active}
-          id={`${id}-panel`}
-          role="tabpanel"
-          aria-labelledby={`${id}-tab-${active}`}
-          initial={{ opacity: 0, y: 6 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: -4, transition: { duration: 0.12 } }}
-          transition={spring}
-          className="flex flex-col gap-4"
-        >
-          <Blocks blocks={tabs[active].blocks} id={`${id}-${active}`} />
-        </motion.div>
-      </AnimatePresence>
+      {tabs.map((tab, i) => (
+        <TabPanel key={tab.label} active={i === active} id={`${id}-panel-${i}`} labelledBy={`${id}-tab-${i}`}>
+          <Blocks blocks={tab.blocks} id={`${id}-${i}`} />
+        </TabPanel>
+      ))}
     </div>
   )
 }

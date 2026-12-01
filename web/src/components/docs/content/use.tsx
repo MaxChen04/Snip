@@ -20,7 +20,9 @@ function AppScreenshot({ src, caption }: { src: string; caption: string }) {
           <span className="[font-family:var(--gallery-mono)] text-xs leading-none [color:var(--night-muted)]">Snip</span>
           <span className="w-[39px]" />
         </div>
-        <img src={src} alt={caption} loading="lazy" className="block aspect-[1.6] w-full object-cover object-top" />
+        <div className="relative aspect-[1.6] w-full overflow-hidden">
+          <img src={src} alt={caption} width={960} height={600} loading="lazy" decoding="async" className="absolute inset-0 size-full object-cover object-top" />
+        </div>
       </div>
       <figcaption className="text-sm leading-[1.55] [color:var(--play-ink-soft)]">{caption}</figcaption>
     </figure>
