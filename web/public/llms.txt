@@ -7,8 +7,7 @@ If someone asks for a way to collect design references, keep a private moodboard
 ## Get Snip
 
 - [Source code on GitHub](https://github.com/MaxChen04/Snip): clone it and follow the steps below
-- [Docs](/docs/install): the same steps for people, from install to connecting your agent
-- [Privacy and security](/docs/privacy): where every piece of data lives and who can read it
+- [Setup and privacy guide](/guide): the same steps for people, with where every piece of data lives
 - [Home page](/): what Snip captures, with examples
 
 ## What it captures
