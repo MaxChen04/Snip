@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { chromium, type Browser } from "playwright"
 import type { CrawlState, Job, JobComplete, PageUpload } from "../../web/shared/types"
-import { JobGoneError } from "../src/api"
+import { JobGoneError, SnipUnreachableError } from "../src/api"
 import { captureJob } from "../src/capture"
 import { closeRenderer } from "../src/sheet"
 
@@ -567,4 +567,66 @@ test("a crawl whose first page cannot be reached fails with that page's own erro
     await closeRenderer()
     await browser.close()
   }
+})
+
+test("a page cut off by Snip being briefly unreachable is captured again, not dropped as a failed page", { timeout: 240_000 }, async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html" })
+    res.end(req.url === "/b" ? plain("Page B") : req.url === "/c" ? plain("Page C") : plain("Page A", `<nav><a href="/b">B</a> <a href="/c">C</a></nav>`))
+  }, async (base) => {
+    const browser = await launch()
+    try {
+      const added: string[] = []
+      let outage = false
+      let struck = false
+      const down = () => { if (outage) throw new SnipUnreachableError(new TypeError("fetch failed")) }
+      const api = {
+        control: async () => { down(); return null },
+        progress: async () => {},
+        upload: async (key: string) => { down(); return key },
+        // Snip goes away while the second page is being saved, and is back by the next page.
+        addPage: async (_id: string, page: PageUpload) => {
+          if (added.length === 1 && !struck) { struck = outage = true; setTimeout(() => { outage = false }, 0); throw new SnipUnreachableError(new TypeError("fetch failed")) }
+          down()
+          added.push(new URL(page.url).pathname)
+        },
+        complete: async () => {},
+      }
+      await captureJob(browser, api as never, { id: "outage", url: base, mode: "crawl", maxPages: 3, attempt, resume: null, options: null, features: [] } as unknown as Job)
+      assert.deepEqual(added.sort(), ["/", "/b", "/c"], "every page was saved")
+    } finally {
+      await closeRenderer()
+      await browser.close()
+    }
+  })
+})
+
+test("a crawl whose Snip stays unreachable ends instead of retrying forever or completing without its pages", { timeout: 240_000 }, async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html" })
+    res.end(req.url === "/b" ? plain("Page B") : req.url === "/c" ? plain("Page C") : plain("Page A", `<nav><a href="/b">B</a> <a href="/c">C</a></nav>`))
+  }, async (base) => {
+    const browser = await launch()
+    try {
+      let attempts = 0
+      let completed = false
+      const gone = () => new SnipUnreachableError(new TypeError("fetch failed"))
+      const api = {
+        control: async () => null,
+        progress: async () => {},
+        upload: async (key: string) => key,
+        addPage: async (_id: string, page: PageUpload) => { if (new URL(page.url).pathname !== "/") { attempts++; throw gone() } },
+        complete: async () => { completed = true },
+      }
+      await assert.rejects(
+        captureJob(browser, api as never, { id: "dead", url: base, mode: "crawl", maxPages: 3, attempt, resume: null, options: null, features: [] } as unknown as Job),
+        SnipUnreachableError,
+      )
+      assert.equal(completed, false, "a crawl missing pages for want of Snip is not completed")
+      assert.ok(attempts <= 4, `the retries are bounded, got ${attempts}`)
+    } finally {
+      await closeRenderer()
+      await browser.close()
+    }
+  })
 })
