@@ -13,10 +13,10 @@ import { cloud } from "./content/cloud"
 import { privacy } from "./content/privacy"
 import { develop } from "./content/develop"
 
-export const docPages: Record<DocSlug, DocPage> = { install, use, connect, cloud, privacy, develop }
+const docPages: Record<DocSlug, DocPage> = { install, use, connect, cloud, privacy, develop }
 
 /** Sidebar order; the pager follows it. */
-export const docGroups: { label: string; crumb: string; items: { slug: DocSlug; label: string }[] }[] = [
+const docGroups: { label: string; crumb: string; items: { slug: DocSlug; label: string }[] }[] = [
   { label: "Start here", crumb: "start here", items: [{ slug: "install", label: "Install Snip" }, { slug: "use", label: "Use Snip" }] },
   { label: "Connect", crumb: "connect", items: [{ slug: "connect", label: "Connect your agent" }, { slug: "cloud", label: "Cloud mode" }] },
   { label: "Under the hood", crumb: "under the hood", items: [{ slug: "privacy", label: "Privacy and security" }, { slug: "develop", label: "Develop Snip" }] },

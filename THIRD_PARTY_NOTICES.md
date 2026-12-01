@@ -4,7 +4,7 @@ Snip includes the following third-party material. Each keeps its own license; Sn
 
 ## Example screenshots
 
-The images in `web/public/landing/` are screenshots of third-party websites (including linear.app, vercel.com, stripe.com, rauno.me and anchor.com). They appear on the landing page only to illustrate what a capture looks like. The designs, content and trademarks shown belong to their owners and are **not** licensed under Snip's license. Don't reuse them. If you own one of these sites and want it removed, open an issue.
+The screenshots in `web/public/site/` (the sprite sheets `atlas.webp` and `atlas-sections.webp`, `demo-preview.webp`, and the app screenshots under `web/public/site/docs/`) show third-party websites (including linear.app, mistral.ai and vercel.com). They appear on the public site only to illustrate what a capture looks like. The designs, content and trademarks shown belong to their owners and are **not** licensed under Snip's license. Don't reuse them. If you own one of these sites and want it removed, open an issue.
 
 Your own captures are copies of other people's websites too. Snip stores them privately for your reference; check a site's terms before you share or republish anything you capture.
 

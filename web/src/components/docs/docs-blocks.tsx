@@ -343,7 +343,7 @@ function Tabs({ tabs, id }: { tabs: { label: string; blocks: Block[] }[]; id: st
 
 const bulletColors = ["bg-(--dev-blue)", "bg-(--green-9)", "bg-(--video-yellow)", "bg-(--video-red)", "bg-(--play-lilac)"]
 
-export function BlockView({ block, id }: { block: Block; id: string }): ReactNode {
+function BlockView({ block, id }: { block: Block; id: string }): ReactNode {
   switch (block.t) {
     case "p":
       return (

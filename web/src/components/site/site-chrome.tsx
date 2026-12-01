@@ -14,7 +14,7 @@ const primaryLabel = PUBLIC_SITE ? "Star on GitHub" : "Sign in"
 // The public site has its own docs; a self-hosted instance keeps the in-app guide.
 export const docsHref = PUBLIC_SITE ? "/docs" : "/guide"
 
-export const FONTS = [
+const FONTS = [
   "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=DM+Mono:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap",
   "https://api.fontshare.com/v2/css?f[]=general-sans@1&display=swap",
 ]

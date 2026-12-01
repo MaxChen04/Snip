@@ -1,5 +1,5 @@
-// Static build of the public site (usesnip.dev): the landing page and setup
-// guide only, with no Worker script. `npm run build:site` writes dist-site/,
+// Static build of the public site (usesnip.dev): the landing page, the docs and
+// the setup guide, with no Worker script. `npm run build:site` writes dist-site/,
 // which Cloudflare serves directly.
 import fs from "node:fs"
 import path from "node:path"
