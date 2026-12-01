@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { ArrowRight, ChevronDownIcon, GithubIcon, SearchIcon } from "@/components/icons"
+import { ArrowRight, ChevronDownIcon, GithubIcon, SearchIcon } from "@/components/site/site-icons"
 import { cn } from "@/lib/utils"
 import { REPO_URL } from "@/lib/site"
 import { SITE_URL, siteSeo, type DocPath } from "@/site/seo-copy"

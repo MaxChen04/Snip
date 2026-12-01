@@ -1,5 +1,5 @@
 import { useEffect, type ReactNode } from "react"
-import { ArrowRight, ArrowUpRightIcon, CheckIcon, LayersIcon, SearchIcon } from "@/components/icons"
+import { ArrowRight, ArrowUpRightIcon, CheckIcon, LayersIcon, SearchIcon } from "@/components/site/site-icons"
 import { display, gutter, Nav, PaperButton, PrimaryButton, SiteFooter, SiteLink } from "@/components/site/site-chrome"
 import { cn } from "@/lib/utils"
 import { SITE_URL, siteSeo } from "@/site/seo-copy"

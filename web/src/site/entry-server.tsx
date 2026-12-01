@@ -8,6 +8,7 @@ import { renderToString } from "react-dom/server"
 import { Router } from "wouter"
 import { LandingPage } from "@/components/landing-page"
 import { DocsPage, isDocSlug } from "@/components/docs/docs-page"
+import { ComparePage, isCompareSlug } from "@/components/site/compare/compare-page"
 import { gutter, Nav, SiteFooter } from "@/components/site/site-chrome"
 import { cn } from "@/lib/utils"
 
@@ -47,7 +48,10 @@ function tree(pathname: string): { node: ReactNode; status: number; template: "h
     const slug = pathname.slice("/docs/".length)
     if (isDocSlug(slug)) return { node: <DocsPage slug={slug} />, status: 200, template: "docs" }
   }
-  // Compare pages join this switch with the b-compare branch.
+  if (pathname.startsWith("/alternatives/")) {
+    const slug = pathname.slice("/alternatives/".length)
+    if (isCompareSlug(slug)) return { node: <ComparePage slug={slug} />, status: 200, template: "docs" }
+  }
   return { node: <NotFound />, status: 404, template: "docs" }
 }
 

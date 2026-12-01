@@ -1,6 +1,6 @@
 import { useEffect, useState, type MouseEvent, type ReactNode } from "react"
 import { Link, useLocation } from "wouter"
-import { ArrowRight, GithubIcon } from "@/components/icons"
+import { ArrowRight, GithubIcon } from "@/components/site/site-icons"
 import { cn } from "@/lib/utils"
 import { PUBLIC_SITE, REPO_URL, signInHref } from "@/lib/site"
 import "@/components/site/site.css"

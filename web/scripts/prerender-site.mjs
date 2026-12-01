@@ -33,7 +33,9 @@ const sourceOf = (sitePath) =>
     ? "web/src/components/landing-page.tsx"
     : sitePath.startsWith("/docs/")
       ? `web/src/components/docs/content/${sitePath.slice("/docs/".length)}.tsx`
-      : "web/src/site/seo-copy.ts"
+      : sitePath.startsWith("/alternatives/")
+        ? "web/src/components/site/compare/compare-data.ts"
+        : "web/src/site/seo-copy.ts"
 
 /** A real commit date for each page, never the build date. */
 const dateCache = new Map()
@@ -159,7 +161,7 @@ if (fs.existsSync(headersSource)) {
   const display = "</site/fonts/BricolageGrotesque-Variable.woff2>; rel=preload; as=font; type=\"font/woff2\"; crossorigin"
   const hero = `</site/hero-scene-960.avif>; rel=preload; as=image; type=\"image/avif\"; imagesrcset=\"/site/hero-scene-640.avif 640w, /site/hero-scene-960.avif 960w, /site/hero-scene-1280.avif 1280w, /site/hero-scene-1920.avif 1920w\"; imagesizes=\"(min-width: 1440px) 1312px, 100vw\"; fetchpriority=high`
   if (!/^\/$/m.test(headers.split("\n").filter((line) => !line.startsWith(" ") && !line.startsWith("#")).join("\n"))) {
-    headers += `\n\n# Prerender: the above-the-fold font and image, so both start with the HTML.\n/\n  Link: ${sans}, ${hero}\n`
+    headers += `\n\n# Prerender: the above-the-fold hero image and font, so both start with the HTML.\n/\n  Link: ${hero}, ${sans}\n`
   }
   if (!headers.includes("/site/fonts/BricolageGrotesque-Variable.woff2>")) {
     headers += `\n/docs/*\n  Link: ${sans}, ${display}\n\n/alternatives/*\n  Link: ${sans}, ${display}\n`

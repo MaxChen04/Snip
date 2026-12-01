@@ -1,4 +1,4 @@
-import { ArrowRight, FileIcon, GlobeIcon } from "@/components/icons"
+import { ArrowRight, FileIcon, GlobeIcon } from "@/components/site/site-icons"
 
 /** A lettered marker pinned onto a figure, matching the step's action letters. */
 function Marker({ letter, className }: { letter: string; className: string }) {

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ComponentType, type ReactNode } from "react"
-import { ArrowRight, PlusIcon } from "@/components/icons"
+import { ArrowRight, PlusIcon } from "@/components/site/site-icons"
 import { HeroAppWindow } from "@/components/site/hero-app-window"
 import { WatchPoster } from "@/components/site/watch-poster"
 import { cn } from "@/lib/utils"
@@ -128,9 +128,9 @@ function Hero() {
               className="pointer-events-none absolute inset-0 size-full object-cover object-bottom"
             />
           </picture>
-          <img src={art("cloud-blush.webp")} alt="" aria-hidden="true" width={240} height={80} loading="eager" decoding="async" className="drift absolute top-6 left-[4.5%] w-[120px] md:top-11 md:w-[200px]" />
-          <img src={art("cloud-lemon.webp")} alt="" aria-hidden="true" width={240} height={80} loading="eager" decoding="async" className="drift is-slow absolute top-5 right-[7%] w-[110px] md:top-7 md:w-[168px]" />
-          <img src={art("cloud-pocket.webp")} alt="" aria-hidden="true" width={420} height={96} loading="eager" decoding="async" className="drift absolute top-[86px] right-[27%] hidden w-[150px] md:block" />
+          <img src={art("cloud-blush.webp")} alt="" aria-hidden="true" width={240} height={80} loading="eager" decoding="async" fetchPriority="low" className="drift absolute top-6 left-[4.5%] w-[120px] md:top-11 md:w-[200px]" />
+          <img src={art("cloud-lemon.webp")} alt="" aria-hidden="true" width={240} height={80} loading="eager" decoding="async" fetchPriority="low" className="drift is-slow absolute top-5 right-[7%] w-[110px] md:top-7 md:w-[168px]" />
+          <img src={art("cloud-pocket.webp")} alt="" aria-hidden="true" width={420} height={96} loading="lazy" decoding="async" fetchPriority="low" className="drift absolute top-[86px] right-[27%] hidden w-[150px] md:block" />
           <div className="relative flex h-[420px] w-full max-w-[1080px] flex-col min-[375px]:h-[430px] min-[390px]:h-[440px] min-[414px]:h-[480px] sm:aspect-[1080/592] sm:h-auto">
             <HeroAppWindow />
           </div>
@@ -287,6 +287,7 @@ function Keepsakes() {
           height={1024}
           loading="lazy"
           decoding="async"
+          fetchPriority="low"
           className="pointer-events-none absolute inset-0 size-full object-cover object-bottom"
         />
         <div className="pixel-box relative z-10 flex w-full max-w-[1040px] flex-col gap-8 px-5 py-8 md:gap-10 md:px-14 md:py-[52px]">

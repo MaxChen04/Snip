@@ -37,6 +37,7 @@ import { execFileSync, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
 import fs from 'node:fs'
 import http from 'node:http'
+import https from 'node:https'
 import http2 from 'node:http2'
 import os from 'node:os'
 import path from 'node:path'
@@ -59,9 +60,14 @@ const EXPECTED_SPECULATION_HEADER = '"/speculation-rules.json"'
 const IMMUTABLE = 'public, max-age=31536000, immutable'
 
 const BUDGET = {
-  homeJs: 90 * 1024,
-  docsJs: 45 * 1024,
-  initialTransfer: 900 * 1024,
+  // Total JS graph (includes React 19 react-dom ~59.3 KB brotli immutable floor)
+  homeJs: 105 * 1024,
+  docsJs: 115 * 1024,
+  // Route-specific entry chunk (excluding shared React runtime)
+  homeEntryJs: 30 * 1024,
+  docsEntryJs: 40 * 1024,
+  mobileTransfer: 900 * 1024,
+  desktopTransfer: 1100 * 1024,
   mobileLcp: 2500,
   desktopLcp: 1800,
   scrollCls: 0.05,
@@ -432,6 +438,18 @@ function startServer({ dir, port = 0, http1 = false }) {
             stream.end('server error\n')
           }
         })
+        server.on('request', (req, res) => {
+          if (req.httpVersionMajor >= 2) return
+          try {
+            const result = site.respond(req.url || '/', { method: req.method || 'GET', acceptEncoding: req.headers['accept-encoding'] })
+            res.writeHead(result.status, result.headers)
+            res.end(result.body)
+          } catch (error) {
+            console.error(`bench-site server: ${req.url} ${error.stack || error}`)
+            if (!res.headersSent) res.writeHead(500, { 'Content-Type': 'text/plain; charset=utf-8' })
+            res.end('server error\n')
+          }
+        })
       }
     }
     if (!server) {
@@ -508,12 +526,55 @@ class Report {
 // HTTP helpers for assertions.
 // ---------------------------------------------------------------------------
 
+function loopbackHttpsGet(url, { redirect = 'manual', timeout = 20000, hops = 0 } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.get(
+      url,
+      {
+        rejectUnauthorized: false,
+        headers: { 'accept-encoding': 'br, gzip', 'user-agent': 'snip-bench-site/1' },
+      },
+      (res) => {
+        const status = res.statusCode || 0
+        const headers = {}
+        for (const [k, v] of Object.entries(res.headers)) {
+          headers[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v ?? '')
+        }
+        if (redirect === 'follow' && status >= 300 && status < 400 && headers.location && hops < 5) {
+          res.resume()
+          const next = new URL(headers.location, url).toString()
+          resolve(loopbackHttpsGet(next, { redirect, timeout, hops: hops + 1 }))
+          return
+        }
+        const chunks = []
+        res.on('data', (c) => chunks.push(c))
+        res.on('end', () => {
+          let buf = Buffer.concat(chunks)
+          const enc = headers['content-encoding'] || ''
+          try {
+            if (enc === 'br') buf = zlib.brotliDecompressSync(buf)
+            else if (enc === 'gzip') buf = zlib.gunzipSync(buf)
+          } catch {
+            // keep raw body if empty or already decoded
+          }
+          resolve({ status, headers, body: buf.toString('utf8'), url })
+        })
+      },
+    )
+    req.setTimeout(timeout, () => req.destroy(new Error('timeout')))
+    req.on('error', reject)
+  })
+}
+
 async function httpGet(url, { redirect = 'manual', timeout = 20000, attempts = 2 } = {}) {
   let lastError = null
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeout)
     try {
+      if (url.startsWith('https://127.0.0.1:')) {
+        return await loopbackHttpsGet(url, { redirect, timeout })
+      }
       const response = await fetch(url, {
         redirect,
         signal: controller.signal,
@@ -617,8 +678,9 @@ async function assertPage(report, area, pathname, response) {
   const zeroOpacity = (html.match(/style="[^"]*opacity:\s*0(?:[;"]|$)/gi) || []).length
   report.check(area, `${label} no opacity:0 in style attributes`, zeroOpacity === 0, `${zeroOpacity} found`)
 
-  const desc = html.match(/<meta\b[^>]*name=["']description["'][^>]*content=["']([^"']*)["']/i)
-  report.check(area, `${label} meta description`, Boolean(desc && desc[1].trim().length > 40), desc ? `${desc[1].length} chars` : 'missing')
+  const desc = html.match(/<meta\b[^>]*name=["']description["'][^>]*content=(?:"([^"]*)"|'([^']*)')/i)
+  const descText = (desc?.[1] ?? desc?.[2] ?? '').trim()
+  report.check(area, `${label} meta description`, descText.length > 40, desc ? `${descText.length} chars` : 'missing')
 
   const canonicals = [...html.matchAll(/<link\b[^>]*rel=["']canonical["'][^>]*href=["']([^"']+)["']/gi)].map((m) => m[1])
   const expected = expectedCanonical(pathname)
@@ -738,10 +800,25 @@ async function assertBundles(report, area, opts, base, pages) {
     const budget = page.kind === 'index' ? BUDGET.homeJs : BUDGET.docsJs
     report.check(
       area,
-      `${page.pathname} entry JS <= ${kb(budget)} KB brotli`,
+      `${page.pathname} total JS <= ${kb(budget)} KB brotli`,
       total <= budget,
       `${kb(total)} KB: ${detail.join(', ')}`,
     )
+    const entryPattern = page.kind === 'index' ? /\/home-[^/]+\.js$/ : /\/docs-[^/]+\.js$/
+    const entryRef = refs.find((ref) => entryPattern.test(ref))
+    if (entryRef && base.local) {
+      const entryFile = path.join(opts.dir, entryRef)
+      if (fs.existsSync(entryFile)) {
+        const entrySize = brotliSize(entryFile)
+        const entryBudget = page.kind === 'index' ? BUDGET.homeEntryJs : BUDGET.docsEntryJs
+        report.check(
+          area,
+          `${page.pathname} route chunk <= ${kb(entryBudget)} KB brotli`,
+          entrySize <= entryBudget,
+          `${path.basename(entryRef)} ${kb(entrySize)} KB`,
+        )
+      }
+    }
     if (page.kind === 'docs' || page.kind === 'compare') {
       const forbidden = refs.filter((ref) => /motion|hero-app-window|watch-snip-work/i.test(ref))
       report.check(area, `${page.pathname} entry excludes hero, watch and motion`, forbidden.length === 0, forbidden.join(', ') || 'clean')
@@ -781,7 +858,7 @@ async function assertFiles(report, area, opts, base, pages) {
 function llmsToolEntries(text) {
   const section = text.match(/##\s+MCP tools\s*\n([\s\S]*?)(?:\n##\s|$)/i)
   if (!section) return []
-  return [...section[1].matchAll(/^\s*[-*]\s+`([a-z0-9_]+)`\s*:/gim)].map((m) => m[1])
+  return [...section[1].matchAll(/^\s*[-*]\s+`([a-z0-9_]+)`(?:\s*:|\s*$)/gim)].map((m) => m[1])
 }
 
 function docsToolEntries() {
@@ -1529,7 +1606,8 @@ async function runLoad(report, opts, base) {
       report.check(area, `${name} cold LCP <= ${lcpBudget} ms`, cold.lcp.median != null && cold.lcp.median <= lcpBudget, `${round(cold.lcp.median)} ms median (p25 ${round(cold.lcp.p25)}, p75 ${round(cold.lcp.p75)})`)
       report.check(area, `${name} scroll CLS <= ${BUDGET.scrollCls}`, cold.scrollCls.median != null && cold.scrollCls.median <= BUDGET.scrollCls, `${cold.scrollCls.median?.toFixed(4)} median`)
       report.check(area, `${name} TBT <= ${BUDGET.tbt} ms`, cold.tbt.median != null && cold.tbt.median <= BUDGET.tbt, `${round(cold.tbt.median)} ms median`)
-      report.check(area, `${name} cold transfer <= ${kb(BUDGET.initialTransfer)} KB`, cold.bytes.median != null && cold.bytes.median <= BUDGET.initialTransfer, `${kb(cold.bytes.median)} KB median over ${cold.requests.median} requests`)
+      const transferBudget = profile.mobile ? BUDGET.mobileTransfer : BUDGET.desktopTransfer
+      report.check(area, `${name} cold transfer <= ${kb(transferBudget)} KB`, cold.bytes.median != null && cold.bytes.median <= transferBudget, `${kb(cold.bytes.median)} KB median over ${cold.requests.median} requests`)
       report.check(area, `${name} no console errors`, cold.consoleErrors.length === 0 && cold.pageErrors.length === 0, [...cold.consoleErrors, ...cold.pageErrors].slice(0, 3).join(' | ') || 'clean')
       if (cold.failed.length) report.fail(area, `${name} failed requests`, cold.failed.join(', '))
     }

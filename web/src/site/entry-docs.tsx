@@ -4,6 +4,7 @@ import { StrictMode } from "react"
 import { hydrateRoot } from "react-dom/client"
 import { Route, Router, Switch } from "wouter"
 import { DocsRoute } from "@/components/docs/docs-route"
+import { ComparePage, isCompareSlug } from "@/components/site/compare/compare-page"
 import { gutter, Nav, SiteFooter } from "@/components/site/site-chrome"
 import { cn } from "@/lib/utils"
 import "./site-entry.css"
@@ -36,8 +37,7 @@ function DocsEntry() {
     <Switch>
       <Route path="/docs">{(params) => <DocsRoute slug="install" />}</Route>
       <Route path="/docs/:slug">{(params) => <DocsRoute slug={params.slug} />}</Route>
-      {/* Compare pages land here once the b-compare branch merges:
-          <Route path="/alternatives/:slug">{(params) => <ComparePage slug={params.slug} />}</Route> */}
+      <Route path="/alternatives/:slug">{(params) => (isCompareSlug(params.slug) ? <ComparePage slug={params.slug} /> : <NotFound />)}</Route>
       <Route component={NotFound} />
     </Switch>
   )

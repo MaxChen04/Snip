@@ -1,5 +1,5 @@
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
-import { ArrowRight, CheckIcon } from "@/components/icons"
+import { ArrowRight, CheckIcon } from "@/components/site/site-icons"
 import { cn } from "@/lib/utils"
 import { display, SiteLink } from "@/components/site/site-chrome"
 import type { Block, Paper, Rich, Run, TermLine } from "./types"

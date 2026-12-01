@@ -14,9 +14,9 @@
 }
 @font-face {
   font-family: "General Sans Fallback";
-  src: local("Arial");
-  size-adjust: 85.18%;
-  ascent-override: 101%;
+  src: local("Arial"), local("Liberation Sans"), local("Helvetica Neue");
+  size-adjust: 101.14%;
+  ascent-override: 99%;
   descent-override: 24%;
   line-gap-override: 10%;
 }
@@ -29,8 +29,8 @@
 }
 @font-face {
   font-family: "Bricolage Grotesque Fallback";
-  src: local("Arial");
-  size-adjust: 95.83%;
+  src: local("Arial"), local("Liberation Sans"), local("Helvetica Neue");
+  size-adjust: 97.18%;
   ascent-override: 93%;
   descent-override: 27%;
   line-gap-override: 0%;
@@ -44,8 +44,8 @@
 }
 @font-face {
   font-family: "JetBrains Mono Fallback";
-  src: local("Arial");
-  size-adjust: 87.11%;
+  src: local("Courier New"), local("Liberation Mono"), local("Menlo");
+  size-adjust: 100%;
   ascent-override: 102%;
   descent-override: 30%;
   line-gap-override: 0%;

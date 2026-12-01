@@ -1,10 +1,5 @@
 // Ported from the Wonder prototype "Snip Hero App Window coded". Sample data and sprite atlases live in public/site.
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import { AnimatePresence, LazyMotion, m } from "motion/react"
-
-// Loaded on demand: the hero's first frame is rendered before the animation
-// features arrive, so the landing page does not ship them up front.
-const loadFeatures = () => import("./motion-features").then((mod) => mod.domAnimation)
 
 // Layout effects measure real DOM boxes; during prerendering there is none, so
 // they degrade to passive effects instead of warning about SSR.
@@ -246,8 +241,9 @@ const FILTERS = [
 const BOX = FAR.discs.reduce((b, [x, y, r]) => [Math.min(b[0], x - r), Math.min(b[1], y - r), Math.max(b[2], x + r), Math.max(b[3], y + r)], [Infinity, Infinity, -Infinity, -Infinity])
 const MAX_Z = 1
 const REST = FAR.tiles.reduce((best, t, i) => (String(t[0]).startsWith("l-") && (best < 0 || Math.hypot((t[1] as number) - FAR.discs[0][0], (t[2] as number) - FAR.discs[0][1]) < Math.hypot((FAR.tiles[best][1] as number) - FAR.discs[0][0], (FAR.tiles[best][2] as number) - FAR.discs[0][1])) ? i : best), -1)
-const camSpring = { type: "spring" as const, bounce: 0, duration: 0.56 }
-const tileSpring = { type: "spring" as const, bounce: 0, duration: 0.38 }
+const CAM_TRANSITION = "transform 420ms cubic-bezier(0.22, 1, 0.36, 1)"
+const DISC_TRANSITION = "transform 420ms cubic-bezier(0.22, 1, 0.36, 1), opacity 140ms ease-out"
+const TILE_TRANSITION = "transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 220ms ease-out"
 type View = { x: number; y: number; z: number; disc: number }
 const overviewFor = (h: number, W: number): View => {
   const z = Math.min(0.25, (W - 48) / (BOX[2] - BOX[0]), (h - 188) / (BOX[3] - BOX[1]))
@@ -398,67 +394,82 @@ export function HeroAppWindow() {
   }
 
   return (
-    <LazyMotion features={loadFeatures} strict>
-    <div className="flex w-full flex-1 flex-col [background-color:var(--card)] border-t [border-top-color:var(--dev-fiber)] border-b [border-bottom-color:var(--dev-fiber)] border-l [border-left-color:var(--dev-fiber)] border-r [border-right-color:var(--dev-fiber)] shadow-[0px_2px_4px_var(--dev-shadow),0px_24px_60px_var(--dev-shadow)] font-['Inter'] text-base font-normal not-italic leading-normal tracking-[0px] rounded-[20px] overflow-clip">
+    <div className="flex w-full flex-1 flex-col [background-color:var(--card)] border-t [border-top-color:var(--dev-fiber)] border-b [border-bottom-color:var(--dev-fiber)] border-l [border-left-color:var(--dev-fiber)] border-r [border-right-color:var(--dev-fiber)] shadow-[0px_2px_4px_var(--dev-shadow),0px_24px_60px_var(--dev-shadow)] font-sans text-base font-normal not-italic leading-normal tracking-[0px] rounded-[20px] overflow-clip">
       <div ref={body} data-tool={tool} data-dragging={dragging} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp} onPointerEnter={() => setAway(false)} onPointerLeave={() => { setAway(true); setPtr(null) }} className="relative w-full flex-1 overflow-clip select-none touch-pan-y [background-color:var(--ground)] data-[tool=hand]:cursor-grab data-[dragging=true]:cursor-grabbing">
-        <m.div style={{ width: W, height: H, scale: k }} className="absolute left-0 top-0 origin-top-left [color:var(--ink-12)]">
+        <div style={{ width: W, height: H, transform: `scale(${k})` }} className="absolute left-0 top-0 origin-top-left [color:var(--ink-12)]">
           <div className="absolute inset-0 isolate overflow-hidden">
-            <m.div initial={false} animate={{ x: W / 2 - v.x * v.z, y: H / 2 - v.y * v.z, scale: v.z }} transition={dragging ? { duration: 0 } : camSpring} className="absolute top-0 left-0 origin-top-left">
-              {FAR.tiles.map((tile, i) => (
-                <m.div
-                  key={i}
-                  data-fade={tile[3] === 300}
-                  initial={false}
-                  animate={{ x: lens[i * 3], y: lens[i * 3 + 1], scale: lens[i * 3 + 2], opacity: !ok[i] || (v.disc >= 0 && farCluster[i] !== v.disc) ? 0.12 : 1 }}
-                  transition={tileSpring}
-                  className="absolute overflow-hidden [background-color:var(--ink-3)] data-[fade=true]:[mask-image:linear-gradient(to_bottom,#000_78%,transparent)]"
-                  style={{ left: (tile[1] as number) - 120, top: (tile[2] as number) - (tile[3] as number) / 2, width: 240, height: tile[3] as number, zIndex: i === target ? 999 : Math.round(lens[i * 3 + 2] * 100), ...shot(tile[0] as string) }}
-                />
-              ))}
-            </m.div>
+            <div style={{ transform: `translate3d(${W / 2 - v.x * v.z}px, ${H / 2 - v.y * v.z}px, 0) scale(${v.z})`, transition: dragging ? "none" : CAM_TRANSITION }} className="absolute top-0 left-0 origin-top-left">
+              {FAR.tiles.map((tile, i) => {
+                const lx = lens[i * 3]
+                const ly = lens[i * 3 + 1]
+                const ls = lens[i * 3 + 2]
+                const dimmed = !ok[i] || (v.disc >= 0 && farCluster[i] !== v.disc)
+                return (
+                  <div
+                    key={i}
+                    data-fade={tile[3] === 300}
+                    className="absolute overflow-hidden [background-color:var(--ink-3)] data-[fade=true]:[mask-image:linear-gradient(to_bottom,#000_78%,transparent)]"
+                    style={{
+                      left: (tile[1] as number) - 120,
+                      top: (tile[2] as number) - (tile[3] as number) / 2,
+                      width: 240,
+                      height: tile[3] as number,
+                      zIndex: i === target ? 999 : Math.round(ls * 100),
+                      transform: lx || ly || ls !== 1 ? `translate3d(${lx}px, ${ly}px, 0) scale(${ls})` : undefined,
+                      opacity: dimmed ? 0.12 : undefined,
+                      transition: TILE_TRANSITION,
+                      ...shot(tile[0] as string),
+                    }}
+                  />
+                )
+              })}
+            </div>
           </div>
           <div className="pointer-events-none absolute inset-x-0 top-0 z-10 h-20 bg-linear-to-b from-(--ground) to-transparent" />
           <div className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-24 bg-linear-to-t from-(--ground) to-transparent" />
           <div className="pointer-events-none absolute inset-0 z-20 overflow-hidden">
-            <AnimatePresence>
-              {v.z < 0.3 &&
-                discTops.map((top, i) => (
-                  <m.button
-                    key={DISCS[i].id}
-                    type="button"
-                    data-island="true"
-                    aria-label={"Focus " + SITE[i]}
-                    onClick={() => setView(framing(i, H))}
-                    initial={false}
-                    animate={{ left: (top.x - v.x) * v.z + W / 2, top: (top.y - v.y) * v.z + H / 2 - 33 }}
-                    exit={{ opacity: 0, transition: { duration: 0.12 } }}
-                    transition={{ left: dragging ? { duration: 0 } : camSpring, top: dragging ? { duration: 0 } : camSpring }}
-                    className="site-pop-in pointer-events-auto absolute flex h-7 -translate-x-1/2 items-center gap-1.5 rounded-full px-2 [animation-delay:350ms] [background-color:var(--control)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] transition-colors duration-150 hover:[background-color:var(--ink-2)]"
-                  >
-                    <span className="block size-3.5 shrink-0 rounded-[4px]" style={shot("fav-" + DISCS[i].fav)} />
-                    {DISCS[i].title}
-                  </m.button>
-                ))}
-            </AnimatePresence>
+            {discTops.map((top, i) => {
+              const showDisc = v.z < 0.3
+              const dx = (top.x - v.x) * v.z + W / 2
+              const dy = (top.y - v.y) * v.z + H / 2 - 33
+              return (
+                <button
+                  key={DISCS[i].id}
+                  type="button"
+                  data-island="true"
+                  aria-label={"Focus " + SITE[i]}
+                  tabIndex={showDisc ? undefined : -1}
+                  aria-hidden={!showDisc || undefined}
+                  onClick={() => setView(framing(i, H))}
+                  style={{
+                    transform: `translate3d(${dx}px, ${dy}px, 0) translateX(-50%)`,
+                    opacity: showDisc ? 1 : 0,
+                    transition: dragging ? "opacity 140ms ease-out" : DISC_TRANSITION,
+                  }}
+                  className={`site-pop-in absolute left-0 top-0 flex h-7 items-center gap-1.5 rounded-full px-2 [animation-delay:350ms] [background-color:var(--control)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] hover:[background-color:var(--ink-2)] ${showDisc ? "pointer-events-auto" : "pointer-events-none"}`}
+                >
+                  <span className="block size-3.5 shrink-0 rounded-[4px]" style={shot("fav-" + DISCS[i].fav)} />
+                  {DISCS[i].title}
+                </button>
+              )
+            })}
           </div>
-          <AnimatePresence>
-            {shown === 0 && (
-              <m.div key="empty" data-island="true" initial={false} animate={{ y: 0 }} exit={{ opacity: 0, y: 6 }} transition={{ duration: 0.2 }} className="site-pop-in absolute top-[46%] left-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 text-center">
-                <span className="text-[15px] font-medium [color:var(--ink-12)]">{q ? "No matches for “" + query.trim() + "”" : filter === "animations" ? "No animations yet" : "No images yet"}</span>
-                {q ? (
-                  <button type="button" onClick={() => { setQuery(""); setFilter("all") }} className="text-[13px] underline decoration-(--ink-7) underline-offset-2 [color:var(--ink-11)] hover:[color:var(--ink-12)]">Clear the search</button>
-                ) : (
-                  <span className="max-w-[320px] text-[13px] leading-5 [color:var(--ink-11)]">{filter === "animations" ? "Hover and scroll recordings land here as Snip captures sites." : "Images you drop on the canvas land here."}</span>
-                )}
-              </m.div>
-            )}
-          </AnimatePresence>
+          {shown === 0 && (
+            <div data-island="true" className="site-pop-in absolute top-[46%] left-1/2 z-30 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-1.5 text-center">
+              <span className="text-[15px] font-medium [color:var(--ink-12)]">{q ? "No matches for “" + query.trim() + "”" : filter === "animations" ? "No animations yet" : "No images yet"}</span>
+              {q ? (
+                <button type="button" onClick={() => { setQuery(""); setFilter("all") }} className="text-[13px] underline decoration-(--ink-7) underline-offset-2 [color:var(--ink-11)] hover:[color:var(--ink-12)]">Clear the search</button>
+              ) : (
+                <span className="max-w-[320px] text-[13px] leading-5 [color:var(--ink-11)]">{filter === "animations" ? "Hover and scroll recordings land here as Snip captures sites." : "Images you drop on the canvas land here."}</span>
+              )}
+            </div>
+          )}
           <div className="absolute top-[26px] left-[18px] z-[70] flex gap-2">
             <div className="size-3 rounded-full [background-color:var(--video-red)] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.15)]" />
             <div className="size-3 rounded-full [background-color:var(--video-yellow)] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.15)]" />
             <div className="size-3 rounded-full [background-color:var(--play-mint)] shadow-[inset_0_0_0_0.5px_rgb(0_0_0/0.15)]" />
           </div>
-          <div className={"pointer-events-none absolute inset-x-0 top-0 z-50 grid items-center gap-3 px-6 py-3 *:pointer-events-auto " + (compact ? "grid-cols-[64px_minmax(0,1fr)]" : "grid-cols-[minmax(0,1fr)_384px_minmax(0,1fr)]")}>
+          <div className="pointer-events-none absolute inset-x-0 top-0 z-50 grid grid-cols-[64px_minmax(0,1fr)] items-center gap-3 px-6 py-3 sm:grid-cols-[minmax(0,1fr)_384px_minmax(0,1fr)] *:pointer-events-auto">
             <div />
             <label data-island="true" className="flex h-10 w-full cursor-text items-center gap-2 rounded-full px-3 [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md transition-shadow duration-150 has-[input:focus]:shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08),0_0_0_3px_var(--dev-sky)]">
               <span className="size-3.5 shrink-0 [color:var(--ink-9)]">
@@ -476,7 +487,7 @@ export function HeroAppWindow() {
                 </button>
               )}
             </label>
-            <div className={"items-center gap-3 justify-self-end " + (compact ? "hidden" : "flex")}>
+            <div className="hidden items-center gap-3 justify-self-end sm:flex">
               <span className="flex h-8 w-fit items-center whitespace-nowrap rounded-full px-3 text-left [font-family:var(--gallery-mono)] text-[14px] leading-none font-normal tracking-[0px] not-italic [color:var(--play-ink-soft)] [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md">sample library · click around</span>
               <div data-island="true" className="flex h-10 items-center gap-1.5 rounded-full p-1 [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md">
                 <button type="button" aria-label="Connect MCP" className="group relative grid size-8 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] hover:[color:var(--ink-12)]">
@@ -570,9 +581,8 @@ export function HeroAppWindow() {
               </div>
             </div>
           </div>
-        </m.div>
+        </div>
       </div>
     </div>
-    </LazyMotion>
   )
 }
