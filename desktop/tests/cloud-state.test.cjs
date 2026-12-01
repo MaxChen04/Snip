@@ -18,8 +18,18 @@ const {
   captureEnvFiles,
   selectCaptureEnvFile,
   portOverrides,
+  serviceEnv,
   keepLocalCaptureEnv,
 } = require("../cloud-state.cjs")
+const { execFileSync } = require("node:child_process")
+const { prepareRuntimeLayout } = require("../runtime-layout.cjs")
+
+// What the capture agent ends up with: capture/src/index.ts loads its env file with
+// process.loadEnvFile, which never replaces a variable the child already has.
+function agentQueue(env) {
+  const script = "process.loadEnvFile(process.env.SNIP_CAPTURE_ENV_FILE); console.log(JSON.stringify({ url: process.env.SNIP_URL, token: process.env.CAPTURE_TOKEN }))"
+  return JSON.parse(execFileSync(process.execPath, ["-e", script], { env, encoding: "utf8" }))
+}
 
 function library(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snip-cloud-state-"))
@@ -90,13 +100,45 @@ test("the capture agent follows the mode through SNIP_CAPTURE_ENV_FILE", t => {
   assert.equal(selectCaptureEnvFile({ dataRoot: root, mode: "enabling" }).name, ".env.local")
 })
 
-test("a moved port points the local server and capture agent at it, never a cloud agent", () => {
-  assert.deepEqual(portOverrides({ port: 5373, overridden: true, mode: "local" }), {
-    web: { SNIP_PUBLIC_URL: "http://localhost:5373" },
-    capture: { SNIP_URL: "http://localhost:5373" },
+test("the serving port points the local server and capture agent at it, never a cloud agent", () => {
+  assert.deepEqual(portOverrides({ port: 5373, mode: "cloud" }), { web: {}, capture: {} })
+  assert.deepEqual(portOverrides({ port: 5273, mode: "local" }), {
+    web: { SNIP_PUBLIC_URL: "http://localhost:5273" },
+    capture: { SNIP_URL: "http://localhost:5273" },
   })
-  assert.deepEqual(portOverrides({ port: 5373, overridden: true, mode: "cloud" }), { web: {}, capture: {} })
-  assert.deepEqual(portOverrides({ port: 5273, overridden: false, mode: "local" }), { web: {}, capture: {} })
+})
+
+test("a library created under SNIP_DESKTOP_PORT still captures for the channel port later", t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "snip-port-"))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const options = { root: temp, userData: path.join(temp, "Snip Dev"), release: false, isolated: true }
+  // First launch: SNIP_DESKTOP_PORT=5373 writes that port into the new library.
+  const layout = prepareRuntimeLayout({ ...options, port: 5373 })
+  // Every later launch serves on the channel port.
+  prepareRuntimeLayout({ ...options, port: 5273 })
+  const env = serviceEnv({ key: "capture", base: {}, port: 5273, mode: "local", captureEnvFile: layout.captureEnvPath })
+  assert.equal(agentQueue(env).url, "http://localhost:5273")
+})
+
+test("queue settings inherited from the launching shell never redirect the capture agent", t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "snip-env-"))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const local = path.join(temp, ".env")
+  const cloud = path.join(temp, ".env.cloud")
+  fs.writeFileSync(local, "SNIP_URL=http://localhost:5173\nCAPTURE_TOKEN=library-token\n")
+  fs.writeFileSync(cloud, "SNIP_URL=https://snip.max.workers.dev\nCAPTURE_TOKEN=cloud-token\n")
+  // e.g. a terminal that exported the other Snip's capture settings
+  const base = { PATH: process.env.PATH, SNIP_URL: "http://localhost:5273", CAPTURE_TOKEN: "other-token", SNIP_PUBLIC_URL: "http://localhost:5273" }
+
+  const localEnv = serviceEnv({ key: "capture", base, port: 5173, mode: "local", captureEnvFile: local })
+  assert.deepEqual(agentQueue(localEnv), { url: "http://localhost:5173", token: "library-token" })
+  const cloudEnv = serviceEnv({ key: "capture", base, port: 5173, mode: "cloud", captureEnvFile: cloud })
+  assert.deepEqual(agentQueue(cloudEnv), { url: "https://snip.max.workers.dev", token: "cloud-token" })
+  // A SNIP_DESKTOP_PORT launch still wins over the file.
+  const moved = serviceEnv({ key: "capture", base, port: 5373, mode: "local", captureEnvFile: local })
+  assert.deepEqual(agentQueue(moved), { url: "http://localhost:5373", token: "library-token" })
+  assert.equal(serviceEnv({ key: "web", base, port: 5173, mode: "cloud" }).SNIP_PUBLIC_URL, undefined)
+  assert.equal(serviceEnv({ key: "web", base, port: 5173, mode: "local" }).PATH, process.env.PATH)
 })
 
 test("keepLocalCaptureEnv copies .env once and never overwrites", t => {
