@@ -30,6 +30,7 @@ import {
   Globe02Icon,
   HardDriveIcon as HHardDrive,
   GridViewIcon,
+  GithubIcon as HGithub,
   HierarchyIcon,
   Image01Icon,
   InformationCircleIcon,
@@ -116,6 +117,7 @@ export const Eye = make(EyeIcon, "Eye")
 export const FileIcon = make(File01Icon, "FileIcon")
 export const FolderIcon = make(Folder01Icon, "FolderIcon")
 export const FolderPlusIcon = make(FolderAddIcon, "FolderPlusIcon")
+export const GithubIcon = make(HGithub, "GithubIcon")
 export const GlobeIcon = make(Globe02Icon, "GlobeIcon")
 export const HardDrive = make(HHardDrive, "HardDrive")
 export const InfoIcon = make(InformationCircleIcon, "InfoIcon")

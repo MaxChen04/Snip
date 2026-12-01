@@ -14,6 +14,13 @@ const DESCRIPTION =
 
 const pages = [
   { path: "/", title: TITLE, description: DESCRIPTION },
+  // One HTML file per docs page; the titles and ledes match web/src/components/docs/content.
+  { path: "/docs/install", title: "Install Snip · Snip docs", description: "Install Snip on your Mac with one command. Then capture your first site and connect your agent." },
+  { path: "/docs/use", title: "Use Snip · Snip docs", description: "Capture sites, find what you saved, and hand exact references to your agent." },
+  { path: "/docs/connect", title: "Connect your agent · Snip docs", description: "Give Claude Code, Codex or another agent access to your library over MCP." },
+  { path: "/docs/cloud", title: "Cloud mode · Snip docs", description: "Copy your library to your own Cloudflare account. Then open it on other devices and connect cloud agents." },
+  { path: "/docs/privacy", title: "Privacy and security · Snip docs", description: "Your library stays on your Mac, or in your own Cloudflare account. No Snip server sees it." },
+  { path: "/docs/develop", title: "Develop Snip · Snip docs", description: "Run Snip from source, change it, and send a pull request." },
   {
     path: "/guide",
     title: "Setup and privacy · Snip",
@@ -30,8 +37,8 @@ function head(p: (typeof pages)[number]) {
     `<title>${esc(p.title)}</title>`,
     `<meta name="description" content="${esc(p.description)}" />`,
     `<link rel="canonical" href="${url}" />`,
-    `<meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)" />`,
-    `<meta name="theme-color" content="#0a0a0a" media="(prefers-color-scheme: dark)" />`,
+    // The site is paper in both schemes, so Safari tints its status bar and toolbar to match.
+    `<meta name="theme-color" content="#fffdf7" />`,
     `<meta property="og:type" content="website" />`,
     `<meta property="og:site_name" content="Snip" />`,
     `<meta property="og:url" content="${url}" />`,
@@ -61,7 +68,11 @@ function publicSite(): Plugin {
     },
     transformIndexHtml: {
       order: "pre",
-      handler: (html) => withHead(html, pages[0]).replace("/src/main.tsx", "/src/site-main.tsx"),
+      handler: (html) =>
+        withHead(html, pages[0])
+          .replace("/src/main.tsx", "/src/site-main.tsx")
+          // Draw edge to edge on iPhone; the page pads itself with env(safe-area-inset-*) so nothing sits under the notch, Dynamic Island or home indicator.
+          .replace('content="width=device-width, initial-scale=1.0"', 'content="width=device-width, initial-scale=1.0, viewport-fit=cover"'),
     },
     closeBundle() {
       const index = fs.readFileSync(path.join(outDir, "index.html"), "utf8")
@@ -69,11 +80,12 @@ function publicSite(): Plugin {
       for (const p of pages.slice(1)) {
         const dir = path.join(outDir, p.path)
         fs.mkdirSync(dir, { recursive: true })
-        fs.writeFileSync(path.join(dir, "index.html"), withHead(index, p))
+        // Only the landing page pads for the safe area, so the other pages keep the default viewport.
+        fs.writeFileSync(path.join(dir, "index.html"), withHead(index, p).replace(", viewport-fit=cover", ""))
       }
       fs.writeFileSync(
         path.join(outDir, "404.html"),
-        withHead(index, { path: "/", title: "Not found · Snip", description: DESCRIPTION }).replace(
+        withHead(index, { path: "/", title: "Not found · Snip", description: DESCRIPTION }).replace(", viewport-fit=cover", "").replace(
           /<link rel="canonical"[^>]*>\n\s*/,
           `<meta name="robots" content="noindex" />\n    `,
         ),

@@ -1,386 +1,399 @@
-import { useEffect, useState, type ReactNode } from "react"
-import { ArrowRight, Check, Link2 } from "@/components/icons"
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react"
+import { AnimatePresence, MotionConfig, motion, useReducedMotion, useSpring } from "motion/react"
+import { ArrowRight, PlusIcon } from "@/components/icons"
+import { HeroAppWindow } from "@/components/site/hero-app-window"
 import { cn } from "@/lib/utils"
-import { Logo } from "@/components/brand"
-import { Progress } from "@/components/ui/progress"
-import { PUBLIC_SITE, REPO_URL, signInHref } from "@/lib/site"
+import { PUBLIC_SITE } from "@/lib/site"
+import { docsHref, display, gutter, Mascot, Nav, PaperButton, PrimaryButton, rise, SiteFonts, SiteFooter, soft, spring, stagger } from "@/components/site/site-chrome"
 
-// Self-hosted instances sign in; the public site points to the source.
-const primaryHref = () => (PUBLIC_SITE ? REPO_URL : signInHref())
-const primaryLabel = PUBLIC_SITE ? "Get Snip on GitHub" : "Sign in"
+const art = (name: string) => `/site/${name}`
+// Below the fold: its code loads after the hero.
+const WatchSnipWork = lazy(() => import("@/components/site/watch-snip-work").then((m) => ({ default: m.WatchSnipWork })))
 
-const img = (name: string) => `/landing/${name}.jpg`
+
+const inView = { initial: "hidden", whileInView: "shown", viewport: { once: true, margin: "0px 0px -12% 0px" } } as const
+
+const lede = "text-[17px] leading-[1.55] text-(--play-ink-soft) md:text-lg"
+const panelGutter = "site-gutter is-panel"
+// Section title scale: 360 / 375–413 / 414+ phones, then desktop.
+const sectionTitle = "text-[36px] min-[375px]:text-[40px] min-[414px]:text-[44px] md:text-[64px]"
+const sectionPad = "pt-20 min-[375px]:pt-24 min-[414px]:pt-28 md:pt-[168px]"
 
 export function LandingPage() {
   return (
-    <div className="min-h-svh bg-background">
-      <Nav />
-      <Hero />
-      <CaptureSection />
-      <TokensSection />
-      <MotionSection />
-      <HowSection />
-      <FaqSection />
-      <FinalCta />
-      <Footer />
-    </div>
+    <MotionConfig reducedMotion="user">
+      <SiteFonts />
+      <div className="snip-site min-h-svh overflow-x-clip">
+        <Nav />
+        <main>
+          <Hero />
+          <WorksWith />
+          <Statement />
+          <Keepsakes />
+          <Watch />
+          <Places />
+          <Faq />
+        </main>
+        <Closing />
+        <SiteFooter />
+      </div>
+    </MotionConfig>
   )
 }
 
-function Nav() {
+const intro = "[font-family:var(--intro-display)]"
+
+function AgentChip({ logo, name, size = "md" }: { logo: ReactNode; name: string; size?: "sm" | "md" }) {
   return (
-    <header className="sticky top-0 z-50 flex justify-center px-4 pt-4 pb-3">
-      <nav className="flex h-11 items-center gap-1 rounded-full bg-background p-1.5 shadow-sm ring-1 ring-border">
-        <a href="/" className="flex items-center gap-1">
-          <span className="grid size-8 place-items-center">
-            <Logo className="size-7" />
-          </span>
-          <span className="pr-2.5 pl-0.5 text-sm font-semibold tracking-[-0.025em]">Snip</span>
-        </a>
-        <div className="hidden items-center md:flex">
-          {[
-            ["Capture", "#capture"],
-            ["Styles", "#styles"],
-            ["Agents", "#agents"],
-            ["How it works", "#how-it-works"],
-          ].map(([label, href]) => (
-            <a key={href} href={href} className="flex h-8 items-center rounded-full px-3 text-xs font-medium text-muted-foreground transition-colors hover:bg-fill-2 hover:text-foreground">
-              {label}
-            </a>
-          ))}
-        </div>
-        <span className="mx-1 h-5 w-px bg-border" />
-        <a href={primaryHref()} className="flex h-8 items-center rounded-full bg-fill-2 px-3.5 text-xs font-medium transition-colors hover:bg-fill-3">
-          {PUBLIC_SITE ? "GitHub" : "Sign in"}
-        </a>
-      </nav>
-    </header>
-  )
-}
-
-const pill = "inline-flex h-12 items-center gap-2 rounded-full px-[22px] text-[15px] font-medium transition-colors"
-
-function Hero() {
-  return (
-    <section className="flex flex-col items-center px-4 pt-[72px] pb-24">
-      <div className="flex max-w-[760px] flex-col items-center gap-5 text-center">
-        <p className="text-xs font-medium text-muted-foreground">A private library of website design references</p>
-        <h1 className="text-[40px] leading-[1.05] font-medium tracking-[-0.05em] text-balance md:text-[64px]">A shelf for the websites you admire</h1>
-        <p className="max-w-[560px] text-lg leading-[1.55] text-muted-foreground">
-          Paste a URL. Snip captures every page, its styles and its motion, then keeps it all in a library only you can open.
-        </p>
-        <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
-          <a href={primaryHref()} className={cn(pill, "bg-foreground text-background hover:bg-foreground/90")}>
-            {primaryLabel}
-          </a>
-          <a href="#how-it-works" className={cn(pill, "ring-1 ring-border hover:bg-fill-1")}>
-            See how it works
-          </a>
-        </div>
-      </div>
-      <HeroArtwork />
-    </section>
-  )
-}
-
-/** The peel: a page whose bottom-right corner curls up to show the page beneath. `--peel` sets the curl size. */
-function PeelTile({ front, back, className, children }: { front: string; back: string; className?: string; children?: ReactNode }) {
-  return (
-    <div className={cn("peel relative overflow-clip", className)}>
-      <img src={back} alt="" loading="lazy" className="absolute inset-0 size-full object-cover" />
-      <div className="absolute right-0 bottom-0 size-(--peel) bg-linear-135 from-black/45 to-transparent [clip-path:polygon(100%_0,0_100%,100%_100%)]" />
-      <img
-        src={front}
-        alt=""
-        loading="lazy"
-        className="absolute inset-0 size-full object-cover [clip-path:polygon(0_0,100%_0,100%_calc(100%-var(--peel)),calc(100%-var(--peel))_100%,0_100%)]"
-      />
-      <div className="absolute right-0 bottom-0 size-(--peel) bg-linear-135 from-white via-neutral-100 to-neutral-300 [clip-path:polygon(0_0,100%_0,0_100%)]" />
-      {children}
-    </div>
-  )
-}
-
-const DEMO_URL = "stripe.com"
-const DEMO_PAGES = 12
-const DEMO_LOOP = 84 // ticks of 120 ms: type the URL, pause, capture 12 pages, hold
-
-/** Drives the hero loop: types a URL, then counts captured pages. Holds a still frame for reduced motion. */
-function useCaptureDemo() {
-  const [tick, setTick] = useState(0)
-  useEffect(() => {
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      setTick(24)
-      return
-    }
-    const id = setInterval(() => setTick((t) => (t + 1) % DEMO_LOOP), 120)
-    return () => clearInterval(id)
-  }, [])
-  const typed = DEMO_URL.slice(0, Math.min(tick, DEMO_URL.length))
-  const pages = tick < 16 ? 0 : Math.min(Math.floor((tick - 16) / 4) + 1, DEMO_PAGES)
-  const status =
-    pages === 0
-      ? typed.length < DEMO_URL.length
-        ? "Paste a URL"
-        : "Starting capture…"
-      : pages < DEMO_PAGES
-        ? `Capturing ${pages} of ${DEMO_PAGES} pages`
-        : `${DEMO_PAGES} pages on your shelf`
-  return { typed, typing: typed.length < DEMO_URL.length, pages, status }
-}
-
-const card = "absolute overflow-clip rounded-xl bg-card ring-1 ring-black/10"
-const note = "absolute hidden h-[72px] w-[108px] place-items-center bg-note text-[15px] font-medium text-note-ink shadow-md animate-in fade-in zoom-in-90 duration-300 md:grid"
-
-function HeroArtwork() {
-  const { typed, typing, pages, status } = useCaptureDemo()
-  return (
-    <div aria-hidden="true" className="@container relative mt-14 aspect-[1120/520] w-full max-w-[1120px] select-none">
-      <div className={cn(card, "top-[13.5%] left-0 h-[65%] w-[48.2%] -rotate-8 shadow-xl")}>
-        <img src={img("hero-left")} alt="" className="size-full object-cover" />
-      </div>
-      <div className={cn(card, "top-[11.2%] right-0 h-[65%] w-[48.2%] rotate-7 shadow-xl")}>
-        <img src={img("hero-right")} alt="" className="size-full object-cover" />
-      </div>
-      <PeelTile
-        front={img("stripe-home")}
-        back={img("hero-revealed")}
-        className="absolute top-[19.2%] left-[22.3%] h-[74.6%] w-[55.4%] -rotate-1 rounded-xl bg-card shadow-2xl ring-1 ring-black/10 [--peel:14.3cqw] hover:[--peel:24cqw]"
-      />
-      {pages >= 1 && <div className={cn(note, "top-[16.2%] left-[19.8%] -rotate-5")}>Home</div>}
-      {pages >= 3 && <div className={cn(note, "right-[17.5%] bottom-[3.5%] rotate-4")}>Pricing</div>}
-      <div className="absolute -top-12 left-1/2 flex md:top-[3.5%] w-[min(440px,92%)] -translate-x-1/2 flex-col gap-1.5 rounded-2xl bg-card p-1.5 shadow-[0_0_0_1px_var(--border),0_12px_32px_-8px_rgb(0_0_0/0.25)]">
-        <div className="flex h-10 items-center gap-2 rounded-xl bg-fill-1 pr-1 pl-3">
-          <Link2 className="size-3.5 text-muted-foreground" />
-          <span className="flex-1 text-sm font-medium">
-            {typed}
-            {typing && <span className="ml-px inline-block h-4 w-px translate-y-0.5 animate-pulse bg-foreground" />}
-          </span>
-          <span className="flex h-8 items-center rounded-lg bg-foreground px-3 text-2xs font-medium text-background">Crawl site</span>
-        </div>
-        <div className="flex items-center gap-2 px-2 pb-1">
-          <span className="size-1.5 rounded-full bg-primary" />
-          <span className="text-2xs text-muted-foreground tabular-nums">{status}</span>
-          <Progress value={pages / DEMO_PAGES} label="Capturing" className="flex-1" />
-        </div>
-      </div>
-    </div>
-  )
-}
-
-const sectionPad = "px-4 py-16 md:px-12 md:py-24 lg:px-24"
-const label = "text-xs font-medium text-muted-foreground"
-const h2 = "text-[32px] leading-[1.1] font-medium tracking-[-0.025em] text-balance md:text-5xl"
-
-function CaptureSection() {
-  const tiles = [
-    { name: "linear", label: "linear.app/pricing" },
-    { name: "vercel", label: "vercel.com/pricing" },
-    { name: "rauno", label: "rauno.me/craft" },
-    { name: "anchor", label: "anchor.com/developers" },
-  ]
-  return (
-    <section id="capture" className={cn(sectionPad, "flex scroll-mt-20 flex-col gap-12 lg:flex-row lg:items-center lg:gap-20")}>
-      <div className="reveal flex w-full shrink-0 flex-col gap-5 lg:w-[460px]">
-        <p className={label}>Capture</p>
-        <h2 className={h2}>Every page, not just the homepage</h2>
-        <p className="leading-[1.6] text-muted-foreground">
-          Choose a static page or crawl the whole site. A capture agent on your machine records each page it finds, at desktop and mobile width.
-        </p>
-        <dl className="mt-2 flex flex-col">
-          {[
-            ["Desktop", "1440 px, full page"],
-            ["Mobile", "390 px, full page"],
-            ["HTML snapshot", "CSS and fonts inlined, scripts stripped"],
-          ].map(([k, v], i) => (
-            <div key={k} className={cn("flex items-center justify-between gap-4 py-3.5 text-sm", i < 2 && "border-t")}>
-              <dt className="font-medium">{k}</dt>
-              <dd className="text-right text-muted-foreground">{v}</dd>
-            </div>
-          ))}
-        </dl>
-      </div>
-      <div className="grid flex-1 grid-cols-1 gap-5 sm:grid-cols-2">
-        {tiles.map((t) => (
-          <PeelTile
-            key={t.name}
-            front={img(`${t.name}-front`)}
-            back={img(`${t.name}-back`)}
-            className="reveal aspect-[1.6] rounded-lg bg-fill-1 ring-1 ring-black/5 hover:[--peel:132px]"
-          >
-            <span className="absolute bottom-2 left-2 flex h-7 items-center rounded-full bg-background px-2.5 text-2xs font-medium shadow-sm ring-1 ring-black/5">
-              {t.label}
-            </span>
-          </PeelTile>
-        ))}
-      </div>
-    </section>
-  )
-}
-
-function TokensSection() {
-  const swatches = ["#635BFF", "#0A2540", "#425466", "#00D4FF", "#F6F9FC"]
-  const types = [
-    { name: "Display", spec: "56 / 60 · 500", cls: "text-[32px] leading-[1.1] tracking-[-0.025em] font-medium" },
-    { name: "Heading", spec: "32 / 40 · 500", cls: "text-[22px] tracking-[-0.025em] font-medium" },
-    { name: "Body copy", spec: "18 / 28 · 400", cls: "text-base" },
-  ]
-  return (
-    <section id="styles" className={cn(sectionPad, "flex scroll-mt-20 flex-col-reverse gap-12 bg-fill-1 lg:flex-row lg:items-center lg:gap-20")}>
-      <div className="reveal flex w-full shrink-0 flex-col gap-6 rounded-3xl bg-card p-7 shadow-md ring-1 ring-border lg:w-[640px] lg:shrink">
-        <div className="flex items-center justify-between">
-          <div>
-            <p className="font-medium">Design tokens</p>
-            <p className="text-xs text-muted-foreground">stripe.com</p>
-          </div>
-          <span className="flex h-7 items-center rounded-full bg-fill-2 px-3 text-2xs font-medium">Computed styles</span>
-        </div>
-        <div className="flex flex-col gap-2.5">
-          <p className="text-2xs font-medium text-muted-foreground">Colors</p>
-          <div className="flex gap-2.5">
-            {swatches.map((hex) => (
-              <div key={hex} className="flex min-w-0 flex-1 flex-col gap-1.5">
-                {/* Sample data: the captured site's own colors, not app tokens. */}
-                <div className="h-16 rounded-lg ring-1 ring-black/10 ring-inset" style={{ backgroundColor: hex }} />
-                <span className="truncate text-2xs text-muted-foreground">{hex}</span>
-              </div>
-            ))}
-          </div>
-        </div>
-        <div className="flex flex-col">
-          <p className="pb-2 text-2xs font-medium text-muted-foreground">Type scale</p>
-          {types.map((t, i) => (
-            <div key={t.name} className={cn("flex items-baseline justify-between py-2.5", i < 2 && "border-t")}>
-              <span className={t.cls}>{t.name}</span>
-              <span className="text-2xs text-muted-foreground">{t.spec}</span>
-            </div>
-          ))}
-        </div>
-        <div className="flex items-center gap-3">
-          <span className="text-2xs font-medium text-muted-foreground">Radii</span>
-          {["rounded-sm", "rounded-lg", "rounded-2xl"].map((r) => (
-            <span key={r} className={cn("size-8 bg-fill-1 ring-1 ring-border", r)} />
-          ))}
-          <span className="pl-4 text-2xs font-medium text-muted-foreground">Shadow</span>
-          <span className="h-8 w-12 rounded-lg bg-card shadow-lg" />
-        </div>
-      </div>
-      <div className="reveal flex flex-1 flex-col gap-5 lg:min-w-80">
-        <p className={label}>Styles</p>
-        <h2 className={h2}>Styles read from the page itself</h2>
-        <p className="max-w-[460px] leading-[1.6] text-muted-foreground">
-          Snip records computed styles for every element, plus hover rules and CSS variables, then boils them down to the colors, fonts, spacing, radii and shadows a
-          site really uses.
-        </p>
-      </div>
-    </section>
-  )
-}
-
-function MotionSection() {
-  return (
-    <section id="agents" className={cn(sectionPad, "flex scroll-mt-20 flex-col items-center gap-12")}>
-      <div className="reveal flex flex-col items-center gap-4 text-center">
-        <p className={label}>Motion and agents</p>
-        <h2 className={h2}>Watch it move. Ask your agent.</h2>
-        <a href="/guide" className="mt-1 inline-flex h-10 items-center gap-2 rounded-full pr-4 pl-[18px] text-sm font-medium ring-1 ring-border transition-colors hover:bg-fill-1">
-          Read the setup and privacy guide
-          <ArrowRight className="size-3.5 text-muted-foreground" />
-        </a>
-      </div>
-      <div className="flex w-full flex-col gap-6 lg:flex-row">
-        <div className="reveal flex flex-col gap-6 rounded-4xl bg-fill-1 p-6 ring-1 ring-border md:p-8 lg:flex-[7_1_0%]">
-          <div className="flex flex-col gap-2">
-            <h3 className="text-[22px] font-medium tracking-[-0.025em]">Scroll and hover, as video</h3>
-            <p className="max-w-[420px] text-[15px] leading-[1.6] text-muted-foreground">
-              Each page gets a smooth scroll recording at 30 fps. Elements with hover effects get their own short loop.
-            </p>
-          </div>
-          <div className="mt-auto grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="relative aspect-[5/4] overflow-clip rounded-lg bg-card shadow-md ring-1 ring-black/10">
-              {/* Two captured pages stacked; the strip scrolls from its top edge to its bottom edge and back. */}
-              <div className="landing-scroll absolute inset-x-0 top-0 flex flex-col">
-                <img src={img("stripe-home")} alt="" loading="lazy" className="w-full" />
-                <img src={img("stripe-pricing")} alt="" loading="lazy" className="w-full" />
-              </div>
-              <MotionChip>Scroll · stripe.com</MotionChip>
-            </div>
-            <div className="relative aspect-[5/4] overflow-clip rounded-lg bg-card shadow-md ring-1 ring-black/10">
-              {/* Zooms into the "Start accepting payments" button, standing in for a hover loop. */}
-              <img
-                src={img("stripe-pricing")}
-                alt=""
-                loading="lazy"
-                className="landing-hover absolute inset-0 size-full origin-[22%_72%] object-cover object-left-top"
-              />
-              <MotionChip>Hover · stripe.com</MotionChip>
-            </div>
-          </div>
-        </div>
-        <div className="reveal flex flex-col gap-6 rounded-4xl bg-foreground p-6 text-background md:p-8 lg:flex-[5_1_0%]">
-          <div className="flex flex-col gap-2">
-            <h3 className="text-[22px] font-medium tracking-[-0.025em]">Connect an agent</h3>
-            <p className="text-[15px] leading-[1.6] text-background/70">A local MCP server lets your agent search, read and add references.</p>
-          </div>
-          <div className="flex flex-col gap-1.5 overflow-x-auto rounded-xl bg-background/10 p-4">
-            <span className="text-2xs text-background/60">Terminal</span>
-            <code className="font-mono text-xs whitespace-nowrap">claude mcp add --scope user --transport http snip</code>
-            <code className="font-mono text-xs whitespace-nowrap text-background/70">http://localhost:5173/mcp</code>
-          </div>
-          <div className="flex flex-col gap-1.5 rounded-xl bg-background p-4 text-foreground">
-            <span className="text-2xs text-muted-foreground">Ask</span>
-            <p className="text-sm">Which saved pricing pages use a monthly and yearly toggle?</p>
-          </div>
-          <div className="reveal flex flex-col gap-3 rounded-xl bg-background/10 p-4">
-            <span className="text-2xs text-background/60">Snip · 3 matches</span>
-            <ul className="flex flex-col gap-2">
-              {["linear.app/pricing", "vercel.com/pricing", "stripe.com/pricing"].map((u) => (
-                <li key={u} className="flex items-center gap-2 text-sm">
-                  <Check className="size-3.5 text-background/70" />
-                  {u}
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      </div>
-    </section>
-  )
-}
-
-function MotionChip({ children }: { children: ReactNode }) {
-  return (
-    <span className="absolute bottom-2 left-2 flex h-7 items-center gap-1.5 rounded-full bg-background px-2.5 text-2xs font-medium shadow-sm ring-1 ring-black/5">
-      <span className="size-1.5 animate-pulse rounded-full bg-primary" />
-      {children}
+    <span
+      className={cn(
+        "items-center gap-[5px] rounded-[7px] bg-(--ink-3) align-middle whitespace-nowrap text-(--dev-pencil)",
+        intro,
+        size === "sm" ? "mx-px inline-flex h-[25px] pr-2 pl-1.5 text-[15px] font-[550]" : "lift inline-flex h-8 gap-1.5 rounded-lg pr-2.5 pl-2 text-[15px] font-[550] md:h-[30px]",
+      )}
+    >
+      {logo}
+      {name}
     </span>
   )
 }
 
-function HowSection() {
-  const steps = [
-    ["Paste a URL", "Choose Single page or Crawl site. The job goes into your queue."],
-    ["Your machine captures it", "A local capture agent runs Chromium, records every page, and keeps the files in your library."],
-    ["Browse, organize, ask", "Search the gallery, group references into collections, or query them from an agent."],
-  ]
+const ClaudeLogo = ({ s = 15 }: { s?: number }) => <img src={art("claude.svg")} alt="" width={s} height={s} />
+const CodexLogo = ({ s = 15 }: { s?: number }) => <img src={art("codex.svg")} alt="" width={s} height={s} />
+const CursorLogo = ({ s = 13 }: { s?: number }) => (
+  <svg viewBox="0 0 24 24" width={s} height={s} fill="currentColor" aria-hidden="true">
+    <path d="M11.503.131 1.891 5.678a.84.84 0 0 0-.42.726v11.188c0 .3.162.575.42.724l9.609 5.55a1 1 0 0 0 .998 0l9.61-5.55a.84.84 0 0 0 .42-.724V6.404a.84.84 0 0 0-.42-.726L12.497.131a1.01 1.01 0 0 0-.996 0M2.657 6.338h18.55c.263 0 .43.287.297.515L12.23 22.918c-.062.107-.229.064-.229-.06V12.335a.59.59 0 0 0-.295-.51l-9.11-5.257c-.109-.063-.064-.23.061-.23" />
+  </svg>
+)
+const OpenCodeLogo = () => (
+  <svg viewBox="128 96 256 320" width={13} height={16} aria-hidden="true">
+    <path d="M320 224V352H192V224H320Z" fill="#cfceca" />
+    <path fillRule="evenodd" clipRule="evenodd" d="M384 416H128V96H384V416ZM320 160H192V352H320V160Z" fill="currentColor" />
+  </svg>
+)
+
+function Hero() {
   return (
-    <section id="how-it-works" className={cn(sectionPad, "flex scroll-mt-20 flex-col gap-12 bg-fill-1")}>
-      <div className="reveal flex flex-col gap-4">
-        <p className={label}>How it works</p>
-        <h2 className={h2}>Three steps, one of them yours</h2>
+    <section id="top" className="flex flex-col items-center">
+      <div className={cn("flex w-full flex-col items-center pt-6 pb-10 text-center min-[414px]:pt-8 min-[414px]:pb-12 md:pt-2 md:pb-16", gutter)}>
+        <motion.div initial={{ opacity: 0, y: -6, scale: 0.96 }} animate={{ opacity: 1, y: 0, scale: 1 }} transition={spring} className="pixel-box is-ivory flex items-center gap-2 px-3.5 pt-2 pb-2.5 md:gap-2.5 md:px-4 md:pt-[9px] md:pb-[11px]">
+          <span className={cn(intro, "text-[13px] leading-none font-medium text-(--play-ink-soft) md:text-sm")}>available on</span>
+          <span className={cn(intro, "flex items-center gap-1.5 text-[13px] leading-none font-[450] md:text-sm")}>
+            <svg viewBox="0 0 384 512" className="size-3.5" fill="currentColor" aria-hidden="true">
+              <path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z" />
+            </svg>
+            macOS
+          </span>
+        </motion.div>
+
+        <h1 className={cn(intro, "mt-6 flex items-center justify-center gap-2.5 text-[50px] leading-[0.95] font-[450] tracking-[-0.052em] whitespace-nowrap min-[375px]:text-[54px] min-[390px]:text-[56px] min-[414px]:text-[64px] md:mt-[30px] md:gap-3.5 md:text-[92px]")}>
+          <motion.span initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ ...soft, delay: 0.05 }}>
+            Meet
+          </motion.span>
+          <motion.span initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} transition={{ ...soft, delay: 0.12 }}>
+            Snip
+          </motion.span>
+          <HeadlineMascot />
+        </h1>
+
+        <motion.p
+          initial={{ opacity: 0, y: 12 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ ...soft, delay: 0.22 }}
+          className={cn(intro, "mt-5 max-w-[788px] text-[16px] leading-[1.75] font-[450] text-balance text-(--play-ink-soft) min-[414px]:mt-6 min-[414px]:text-[17px] md:mt-[22px] md:text-[17.5px] md:leading-[1.85]")}
+        >
+          The websites you admire, saved for the{" "}
+          <span className="hidden sm:inline">
+            <AgentChip size="sm" logo={<ClaudeLogo />} name="Claude Code" />, <AgentChip size="sm" logo={<CodexLogo />} name="Codex" /> or{" "}
+            <AgentChip size="sm" logo={<CursorLogo />} name="Cursor" />
+          </span>
+          {/* Phones get plain names: chips wrap badly in a 320 px column. */}
+          <span className="sm:hidden">Claude Code, Codex or Cursor</span> you already use. Snip keeps their pages,
+          colors, fonts and motion, so your agent builds from real values.
+        </motion.p>
+
+        <motion.div initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} transition={{ ...soft, delay: 0.3 }} className="relative mt-7 flex w-full flex-col gap-2.5 sm:mt-[30px] sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-center">
+          <CutLine />
+          <PrimaryButton className="max-sm:h-12" />
+          <PaperButton href={docsHref + (PUBLIC_SITE ? "/install" : "#setup")} className="max-sm:h-12">
+            How to install
+          </PaperButton>
+        </motion.div>
       </div>
-      <ol className="grid grid-cols-1 gap-10 md:grid-cols-3 md:gap-12">
-        {steps.map(([title, body], i) => (
-          <li key={title} className="reveal flex flex-col gap-3 border-t border-foreground pt-5">
-            <span className="text-xs font-medium text-muted-foreground">0{i + 1}</span>
-            <h3 className="text-[22px] font-medium tracking-[-0.025em]">{title}</h3>
-            <p className="max-w-[360px] text-[15px] leading-[1.6] text-muted-foreground">{body}</p>
-          </li>
+
+      <div className={cn("w-full", panelGutter)}>
+        <div
+          className="relative mx-auto flex max-w-[1312px] justify-center overflow-clip rounded-[24px] bg-cover bg-bottom px-3 pt-[72px] pb-3 sm:px-8 sm:pb-8 md:rounded-[36px] md:pt-[150px] md:pb-[38px] lg:px-[116px]"
+          style={{ backgroundImage: `url(${art("hero-scene.webp")})` }}
+        >
+          <img src={art("cloud-blush.webp")} alt="" aria-hidden="true" className="drift absolute top-6 left-[4.5%] w-[120px] md:top-11 md:w-[200px]" />
+          <img src={art("cloud-lemon.webp")} alt="" aria-hidden="true" className="drift is-slow absolute top-5 right-[7%] w-[110px] md:top-7 md:w-[168px]" />
+          <img src={art("cloud-pocket.webp")} alt="" aria-hidden="true" className="drift absolute top-[86px] right-[27%] hidden w-[150px] md:block" />
+          <motion.div
+            initial={{ opacity: 0, y: 40, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ type: "spring", stiffness: 140, damping: 20, delay: 0.35 }}
+            className="relative flex h-[420px] w-full max-w-[1080px] flex-col min-[375px]:h-[430px] min-[390px]:h-[440px] min-[414px]:h-[480px] sm:h-auto sm:aspect-[1080/592]"
+          >
+            <HeroAppWindow />
+          </motion.div>
+        </div>
+        <p className="mx-auto mt-3 max-w-[1312px] text-center [font-family:var(--gallery-mono)] text-xs text-balance text-(--play-ink-soft)">
+          <span className="[@media(pointer:coarse)]:hidden">Hover to lens, click a site to frame it, press / to search.</span>
+          <span className="hidden [@media(pointer:coarse)]:inline">Tap a save to lens it. Tap a site to frame it.</span>
+        </p>
+      </div>
+    </section>
+  )
+}
+
+/** The headline mascot leans toward the pointer and hops when clicked. */
+function HeadlineMascot() {
+  const ref = useRef<HTMLButtonElement>(null)
+  const rotate = useSpring(0, { stiffness: 200, damping: 18 })
+  const reduce = useReducedMotion()
+  useEffect(() => {
+    if (reduce || !matchMedia("(pointer: fine)").matches) return
+    let frame = 0
+    const onMove = (e: PointerEvent) => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const r = ref.current?.getBoundingClientRect()
+        if (r) rotate.set(Math.max(-12, Math.min(12, (e.clientX - (r.left + r.width / 2)) / 40)))
+      })
+    }
+    window.addEventListener("pointermove", onMove, { passive: true })
+    return () => {
+      window.removeEventListener("pointermove", onMove)
+      cancelAnimationFrame(frame)
+    }
+  }, [reduce, rotate])
+  return (
+    <motion.button
+      ref={ref}
+      type="button"
+      aria-label="Say hi to Snip"
+      initial={{ opacity: 0, scale: 0.4, rotate: -30 }}
+      animate={{ opacity: 1, scale: 1, rotate: 0 }}
+      transition={{ type: "spring", stiffness: 260, damping: 14, delay: 0.28 }}
+      whileHover={{ scale: 1.08 }}
+      whileTap={{ scale: 0.92, y: -10 }}
+      className="relative size-14 shrink-0 cursor-pointer rounded-xl outline-none focus-visible:ring-2 focus-visible:ring-(--dev-blue) md:size-24"
+    >
+      <motion.span style={{ rotate }} className="block size-full">
+        <Mascot className="size-full" />
+      </motion.span>
+    </motion.button>
+  )
+}
+
+/** Dotted cut line beside the hero buttons. Near the pointer the scissors follow it on a spring and the line starts to march. */
+function CutLine() {
+  const ref = useRef<HTMLDivElement>(null)
+  const x = useSpring(0, { stiffness: 220, damping: 20 })
+  const y = useSpring(0, { stiffness: 220, damping: 20 })
+  const rotate = useSpring(-24, { stiffness: 220, damping: 18 })
+  const [near, setNear] = useState(false)
+  const reduce = useReducedMotion()
+  useEffect(() => {
+    if (reduce || !matchMedia("(pointer: fine)").matches) return
+    let frame = 0
+    const onMove = (e: PointerEvent) => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        const el = ref.current
+        const row = el?.parentElement?.getBoundingClientRect()
+        if (!el || !row) return
+        const gap = Math.hypot(Math.max(row.left - e.clientX, 0, e.clientX - row.right), Math.max(row.top - e.clientY, 0, e.clientY - row.bottom))
+        const close = gap < 160
+        setNear(close)
+        if (!close) {
+          x.set(0)
+          y.set(0)
+          rotate.set(-24)
+          return
+        }
+        const box = el.getBoundingClientRect()
+        const nx = Math.max(-24, Math.min(130, e.clientX - box.left - 15))
+        x.set(nx)
+        y.set(Math.max(-16, Math.min(46, e.clientY - box.top - 17)))
+        rotate.set(-24 + (nx / 130) * 34)
+      })
+    }
+    window.addEventListener("pointermove", onMove, { passive: true })
+    return () => {
+      window.removeEventListener("pointermove", onMove)
+      cancelAnimationFrame(frame)
+    }
+  }, [reduce, x, y, rotate])
+  return (
+    <div ref={ref} aria-hidden="true" className={cn("cut-line pointer-events-none absolute top-[calc(50%-44px)] right-full mr-3 hidden h-[72px] w-[156px] lg:block", near && "is-near")}>
+      <svg viewBox="0 0 156 72" fill="none" className="absolute inset-0 size-full text-(--dev-pencil) opacity-50">
+        <path d="M26 20 C 62 6, 98 66, 152 46" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="3 6" />
+      </svg>
+      <motion.img src={art("scissors.png")} alt="" style={{ x, y, rotate }} className="absolute top-0 left-0 h-[34px] w-[30px] [image-rendering:pixelated]" />
+    </div>
+  )
+}
+
+function WorksWith() {
+  return (
+    <section aria-label="Works with" className={cn("flex justify-center pt-10 min-[414px]:pt-12 md:pt-10", gutter)}>
+      <motion.div {...inView} variants={stagger} className="flex flex-wrap items-center justify-center gap-2 md:gap-x-3">
+        <motion.span variants={rise} className="mb-1 basis-full text-center [font-family:var(--gallery-mono)] text-xs font-medium tracking-[1.6px] text-(--play-ink-soft) uppercase md:mr-1 md:mb-0 md:basis-auto md:text-[13px]">
+          Works with
+        </motion.span>
+        {[
+          [<ClaudeLogo s={16} key="c" />, "Claude Code"],
+          [<CodexLogo s={16} key="x" />, "Codex"],
+          [<OpenCodeLogo key="o" />, "OpenCode"],
+          [<CursorLogo s={14} key="u" />, "Cursor"],
+        ].map(([logo, name]) => (
+          <motion.span key={name as string} variants={rise}>
+            <AgentChip logo={logo} name={name as string} />
+          </motion.span>
         ))}
-      </ol>
-      <p className="max-w-[640px] text-sm leading-[1.6] text-muted-foreground">
-        Capture runs locally because free hosting plans can’t crawl whole sites. Queued references wait until the agent is running. Copying the library to your own Cloudflare account is optional.
+        <motion.span variants={rise} className={cn(intro, "mt-1 basis-full text-center text-[15px] font-[450] whitespace-nowrap text-(--play-ink-soft) md:mt-0 md:ml-1 md:basis-auto")}>
+          or any MCP client
+        </motion.span>
+      </motion.div>
+    </section>
+  )
+}
+
+function InlineArt({ src, className, delay }: { src: string; className: string; delay: number }) {
+  return (
+    <motion.img
+      src={src}
+      alt=""
+      aria-hidden="true"
+      initial={{ opacity: 0, scale: 0.5, rotate: -12 }}
+      whileInView={{ opacity: 1, scale: 1, rotate: 0 }}
+      viewport={{ once: true, margin: "0px 0px -15% 0px" }}
+      transition={{ type: "spring", stiffness: 300, damping: 14, delay }}
+      whileHover={{ scale: 1.12, rotate: -6, transition: spring }}
+      className={cn("mx-1.5 inline-block align-middle", className)}
+    />
+  )
+}
+
+function Statement() {
+  return (
+    <section className={cn("flex justify-center py-16 min-[375px]:py-20 min-[414px]:py-24 md:py-[168px]", gutter)}>
+      <p className="site-reveal max-w-[1120px] [font-family:var(--play-display)] text-[28px] leading-[1.22] font-semibold tracking-[-0.032em] text-pretty min-[375px]:text-[30px] min-[390px]:text-[32px] min-[414px]:text-[36px] md:text-[44px] lg:text-[54px]">
+        Hand Snip a link <InlineArt src={art("globe.svg")} className="h-[1.1em] w-[1.1em] [image-rendering:pixelated]" delay={0} /> and it captures each page in its own browser{" "}
+        <InlineArt src={art("monitor.webp")} className="h-[1.15em] w-auto" delay={0.1} />, then files the styles and the motion in a library{" "}
+        <InlineArt src={art("notebook.webp")} className="h-[1.15em] w-auto" delay={0.2} /> your agent can read.
       </p>
+    </section>
+  )
+}
+
+const keepsakes = [
+  ["keep-camera.png", "Screenshots and a copy", "Full-page shots at 1440 and 390 pixels wide, the other color scheme when the site has one, and a self-contained HTML snapshot."],
+  ["keep-bands.png", "Sections", "The page cut into its bands, header to footer, each with its own crop and a short recorded clip when it moves."],
+  ["keep-palette.png", "Styles", "The colors, fonts, font sizes, spacing, radii, shadows and transitions the page really uses, ranked, plus every CSS variable."],
+  ["keep-film.png", "Motion", "A scroll recording, up to six hover recordings, and the durations and easings the browser logged as the page moved."],
+]
+
+function Keepsakes() {
+  return (
+    <section id="capture" className={cn("scroll-mt-20", panelGutter)}>
+      <div
+        className="mx-auto flex max-w-[1312px] justify-center overflow-clip rounded-[24px] bg-cover bg-bottom px-3 pt-8 pb-40 sm:px-6 md:rounded-[36px] md:pt-20 md:pb-[220px]"
+        style={{ backgroundImage: `url(${art("jobs-scene.webp")})` }}
+      >
+        <div className="pixel-box flex w-full max-w-[1040px] flex-col gap-8 px-5 py-8 md:gap-10 md:px-14 md:py-[52px]">
+          <div className="flex flex-col gap-3">
+            <h2 className={cn(display, "text-[30px] leading-none tracking-[-0.038em] min-[375px]:text-[34px] min-[414px]:text-[38px] md:text-6xl")}>What Snip keeps on each page.</h2>
+            <p className={cn(lede, "max-w-[640px] max-md:text-base")}>Four kinds of material come back with every capture, and they stay in your library after the live site changes.</p>
+          </div>
+          <motion.ul {...inView} variants={stagger} className="grid grid-cols-1 gap-x-12 gap-y-6 md:grid-cols-2 md:gap-y-8">
+            {keepsakes.map(([icon, title, body]) => (
+              <motion.li key={title} variants={rise} className="group flex items-start gap-4 md:gap-5">
+                <img
+                  src={art(icon)}
+                  alt=""
+                  width={96}
+                  height={96}
+                  className="size-16 shrink-0 transition-transform duration-300 ease-(--spring) [image-rendering:pixelated] group-hover:-translate-y-1 group-hover:-rotate-6 md:size-24"
+                />
+                <div className="flex flex-col gap-1 md:gap-1.5 md:pt-1.5">
+                  <h3 className={cn(display, "text-xl leading-[1.15] tracking-[-0.4px] md:text-2xl md:tracking-[-0.6px]")}>{title}</h3>
+                  <p className="text-[15px] leading-[1.5] text-(--play-ink-soft) md:text-base md:leading-[1.55]">{body}</p>
+                </div>
+              </motion.li>
+            ))}
+          </motion.ul>
+        </div>
+      </div>
+    </section>
+  )
+}
+
+function Watch() {
+  return (
+    <section id="watch" className={cn("mx-auto flex max-w-[1440px] scroll-mt-20 flex-col gap-6 min-[414px]:gap-7 md:gap-10", sectionPad, gutter)}>
+      <h2 className={cn(display, "site-reveal leading-none tracking-[-0.04em]", sectionTitle)}>Watch Snip work.</h2>
+      <div className="flex flex-col lg:h-[752px]">
+        <Suspense fallback={<div className="aspect-[1.1] rounded-[20px] bg-(--dev-fiber)/40 lg:aspect-auto lg:flex-1 lg:rounded-[28px]" />}>
+          <WatchSnipWork />
+        </Suspense>
+      </div>
+    </section>
+  )
+}
+
+const places = [
+  {
+    art: "place-desk.webp",
+    paper: "bg-(--dev-sky)",
+    kicker: "The capture desk",
+    title: "Captures run on your Mac",
+    body: "A capture agent drives its own Chromium and records each page from your machine. Close the lid and queued links simply wait.",
+  },
+  {
+    art: "place-index.webp",
+    paper: "bg-(--dev-butter)",
+    kicker: "The index room",
+    title: "A library you own",
+    body: "Every page, crop, clip and token lands in Snip’s library folder on this Mac. No account to make, nothing uploaded.",
+  },
+  {
+    art: "place-cloud.webp",
+    paper: "bg-(--dev-leaf)",
+    kicker: "The cloud post · optional",
+    title: "Your own cloud",
+    body: "Copy the library to your Cloudflare account to open it from any browser, signed in with a passkey. It fits the free plan.",
+    cloud: true,
+  },
+]
+
+function Places() {
+  return (
+    <section id="places" className={cn("mx-auto flex max-w-[1440px] scroll-mt-20 flex-col gap-8 pb-20 min-[375px]:pb-24 min-[414px]:gap-9 min-[414px]:pb-28 md:gap-10 md:pb-[168px]", sectionPad, gutter)}>
+      <div className="site-reveal flex flex-col justify-between gap-4 md:gap-6 lg:flex-row lg:items-end lg:gap-12">
+        <h2 className={cn(display, "max-w-[820px] leading-none tracking-[-0.04em]", sectionTitle)}>
+          All yours, <br className="max-md:hidden" />
+          on your computer or cloud
+        </h2>
+        <p className={cn(lede, "max-w-[440px] max-md:text-base")}>Snip works from a desk on your Mac and keeps everything in your own library. The cloud is a second home you can add later.</p>
+      </div>
+      <motion.div {...inView} variants={stagger} className="grid grid-cols-1 gap-5 md:grid-cols-3 md:gap-6">
+        {places.map((p) => (
+          <motion.article key={p.title} variants={rise} whileHover={{ y: -6, rotate: -0.4, transition: spring }} className="group pixel-box is-card flex flex-col p-1">
+            <div className={cn("pixel-pocket relative aspect-[1.6] w-full overflow-clip md:aspect-[4/3]", p.paper)}>
+              <img src={art(p.art)} alt="" loading="lazy" className="size-full object-cover transition-transform duration-500 ease-(--ease-out-quint) group-hover:scale-[1.04]" />
+              {p.cloud && <img src={art("cloud-pocket.webp")} alt="" aria-hidden="true" className="drift is-slow absolute top-[9%] left-[8%] w-[150px]" />}
+            </div>
+            <div className="flex flex-col gap-2 px-5 pt-5 pb-6 md:gap-2.5 md:px-6 md:pt-6 md:pb-8">
+              <p className="[font-family:var(--gallery-mono)] text-xs font-medium tracking-[1.4px] text-(--dev-blue) uppercase">{p.kicker}</p>
+              <h3 className={cn(display, "text-2xl leading-[1.1] tracking-[-0.7px] md:text-[28px] md:tracking-[-0.8px]")}>{p.title}</h3>
+              <p className="text-[15px] leading-[1.55] text-(--play-ink-soft) md:text-base">{p.body}</p>
+            </div>
+          </motion.article>
+        ))}
+      </motion.div>
     </section>
   )
 }
@@ -388,23 +401,7 @@ function HowSection() {
 const faqs: { q: string; a: ReactNode }[] = [
   {
     q: "Does anyone else see the sites I capture?",
-    a: "No. Snip runs on your Mac and keeps the library there, and the capture agent browses from your machine, so no shared server ever sees your list. If you turn on cloud mode, the copy lives in your own Cloudflare account and is still yours alone.",
-  },
-  {
-    q: "Is this legal?",
-    a: "We believe so. Snip is built for personal use: keeping screenshots and references for you and your agent while you design, not for republishing other people’s sites. Laws differ by country and use, so check what applies to you.",
-  },
-  {
-    q: "Can I hand the setup to my AI agent?",
-    a: (
-      <>
-        Yes.{" "}
-        <a href="/llms.txt" className="font-medium text-foreground underline-offset-4 hover:underline">
-          Point your agent at our llms.txt
-        </a>{" "}
-        and it can install Snip on your Mac for you, then connect it to your library through the MCP endpoint. Turning on cloud mode is an optional second step.
-      </>
-    ),
+    a: "No. Snip runs on your Mac and keeps the library there, and the capture agent browses from your machine, so no shared server sees your list. Turn on cloud mode and the copy lives in your own Cloudflare account, still yours alone.",
   },
   {
     q: "Does it cost anything?",
@@ -418,75 +415,107 @@ const faqs: { q: string; a: ReactNode }[] = [
     q: "Can it capture pages behind a login?",
     a: "Yes, with a saved sign-in. Sign in once in a Playwright browser, point the capture agent at that file, and tick “Use my saved sign-in” when you add the page. Otherwise captures show what an anonymous browser sees. Cookie banners with an obvious Accept button are dismissed automatically.",
   },
+  {
+    q: "Can I hand the setup to my AI agent?",
+    a: (
+      <>
+        Yes.{" "}
+        <a href="/llms.txt" className="site-link font-medium text-(--dev-blue) underline-offset-4 hover:underline">
+          Point your agent at our llms.txt
+        </a>{" "}
+        and it can install Snip on your Mac for you, then connect it to your library through the MCP endpoint. Turning on cloud mode is an optional second step.
+      </>
+    ),
+  },
+  {
+    q: "Is this legal?",
+    a: "We believe so. Snip is built for personal use: keeping screenshots and references for you and your agent while you design, not for republishing other people’s sites. Laws differ by country and use, so check what applies to you.",
+  },
 ]
 
-function FaqSection() {
+function Faq() {
+  const [open, setOpen] = useState(0)
   return (
-    <section id="faq" className={cn(sectionPad, "flex scroll-mt-20 flex-col gap-10 lg:flex-row lg:items-start lg:gap-16")}>
-      <div className="reveal flex w-full shrink-0 flex-col gap-4 lg:w-[360px]">
-        <p className={label}>FAQ</p>
-        <h2 className={h2}>Before you set it up</h2>
-        <p className="text-[15px] leading-[1.6] text-muted-foreground">The short answers. The guide has the details.</p>
-        <a href="/guide" className="mt-1 inline-flex items-center gap-1.5 text-sm font-medium hover:underline hover:underline-offset-4">
-          Setup and privacy guide
-          <ArrowRight className="size-3.5" />
+    <section id="faq" className={cn("mx-auto flex max-w-[1440px] scroll-mt-20 flex-col gap-8 pb-20 min-[375px]:pb-24 min-[414px]:gap-9 min-[414px]:pb-28 md:gap-10 md:pb-[168px] lg:flex-row lg:gap-16", gutter)}>
+      <div className="site-reveal flex w-full shrink-0 flex-col gap-4 md:gap-[18px] lg:w-[400px]">
+        <img src={art("faq-sprite.webp")} alt="" width={904} height={512} loading="lazy" className="bob h-auto w-[220px] md:w-[316px]" />
+        <h2 className={cn(display, "leading-none tracking-[-0.04em]", sectionTitle, "md:text-[56px]")}>Before you snip.</h2>
+        <p className="text-base leading-[1.55] md:text-[17px] text-(--play-ink-soft)">Snip naps between captures. Here are the short answers; the docs have the long ones.</p>
+        <a href={docsHref} className="site-link group inline-flex w-fit items-center gap-2 pt-1 text-base font-semibold text-(--dev-blue)">
+          Read the docs
+          <ArrowRight className="size-4 transition-transform duration-300 ease-(--spring) group-hover:translate-x-1" />
         </a>
       </div>
-      <dl className="flex flex-1 flex-col border-b">
-        {faqs.map((f) => (
-          <div key={f.q} className="reveal flex flex-col gap-2.5 border-t py-6">
-            <dt className="text-lg leading-[1.4] font-medium tracking-[-0.01em]">{f.q}</dt>
-            <dd className="max-w-[640px] text-[15px] leading-[1.6] text-muted-foreground">{f.a}</dd>
-          </div>
-        ))}
-      </dl>
+      <motion.ul {...inView} variants={stagger} className="flex flex-1 flex-col border-b border-(--dev-fiber)">
+        {faqs.map((f, i) => {
+          const isOpen = open === i
+          return (
+            <motion.li key={f.q} variants={rise} className="border-t border-(--dev-fiber)">
+              <h3>
+                <button
+                  type="button"
+                  id={`faq-q-${i}`}
+                  aria-expanded={isOpen}
+                  aria-controls={`faq-a-${i}`}
+                  onClick={() => setOpen(isOpen ? -1 : i)}
+                  className="group flex min-h-11 w-full cursor-pointer items-center justify-between gap-4 py-5 text-left md:gap-6 md:py-[26px] outline-none focus-visible:rounded-md focus-visible:ring-2 focus-visible:ring-(--dev-blue)"
+                >
+                  <span className="text-[17px] leading-[1.35] font-semibold tracking-[-0.2px] transition-transform duration-300 ease-(--spring) group-hover:translate-x-1 md:text-xl">{f.q}</span>
+                  <motion.span
+                    animate={{ rotate: isOpen ? 135 : 0 }}
+                    transition={spring}
+                    className="grid size-9 shrink-0 place-items-center rounded-full transition-colors duration-150 group-hover:bg-(--dev-fiber)/60 md:size-8"
+                  >
+                    <PlusIcon className="size-5" />
+                  </motion.span>
+                </button>
+              </h3>
+              <AnimatePresence initial={false}>
+                {isOpen && (
+                  <motion.div
+                    id={`faq-a-${i}`}
+                    role="region"
+                    aria-labelledby={`faq-q-${i}`}
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: "auto", opacity: 1, transition: { height: { type: "spring", stiffness: 260, damping: 30 }, opacity: { duration: 0.25, delay: 0.05 } } }}
+                    exit={{ height: 0, opacity: 0, transition: { height: { duration: 0.22, ease: [0.23, 1, 0.32, 1] }, opacity: { duration: 0.12 } } }}
+                    className="overflow-hidden"
+                  >
+                    <motion.p initial={{ y: -6 }} animate={{ y: 0 }} exit={{ y: -6 }} transition={soft} className="max-w-[640px] pb-5 text-[15px] leading-[1.6] text-(--play-ink-soft) md:pb-[26px] md:text-base">
+                      {f.a}
+                    </motion.p>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </motion.li>
+          )
+        })}
+      </motion.ul>
     </section>
   )
 }
 
-function FinalCta() {
-  const side = "absolute hidden h-[188px] w-[300px] overflow-clip rounded-lg shadow-xl ring-1 ring-black/10 lg:block"
+function Closing() {
   return (
-    <section className="relative flex flex-col items-center gap-6 overflow-clip px-4 py-[120px] text-center md:px-24">
-      <div className={cn(side, "top-24 left-[120px] -rotate-8")}>
-        <img src={img("hero-left")} alt="" loading="lazy" className="size-full object-cover" />
-      </div>
-      <div className={cn(side, "top-[120px] right-[120px] rotate-7")}>
-        <img src={img("hero-right")} alt="" loading="lazy" className="size-full object-cover" />
-      </div>
-      <h2 className="reveal text-[40px] leading-[1.05] font-medium tracking-[-0.05em] md:text-[56px]">Start your shelf</h2>
-      <p className="max-w-[460px] text-[17px] leading-[1.55] text-muted-foreground">
-        {PUBLIC_SITE
-          ? "Install Snip on your Mac, paste your first URL, and let the agent do the rest."
-          : "Sign in, paste your first URL, and let the agent do the rest."}
-      </p>
-      <a href={primaryHref()} className={cn(pill, "bg-foreground text-background hover:bg-foreground/90")}>
-        {primaryLabel}
-      </a>
-      <p className="text-xs text-muted-foreground">
-        {PUBLIC_SITE ? "Free and source-available. Runs on your Mac; cloud mode is optional." : "Private. Your library stays on your Mac unless you turn on cloud mode."}
-      </p>
+    <section
+      className="relative flex min-h-[600px] flex-col items-center overflow-clip bg-cover bg-bottom md:aspect-[5/3] md:max-h-[940px] md:min-h-[660px]"
+      style={{ backgroundImage: `url(${art("coast.webp")})` }}
+    >
+      <motion.div {...inView} variants={stagger} className={cn("flex w-full max-w-[1184px] flex-col items-center gap-4 pt-20 text-center md:gap-5 md:pt-[160px]", gutter)}>
+        <motion.h2 variants={rise} className={cn("[font-family:var(--play-display)] text-[40px] leading-[0.98] font-semibold tracking-[-0.044em] text-balance text-(--dev-paper) min-[375px]:text-[46px] min-[414px]:text-[52px] md:text-[92px]")}>
+          What will you snip first?
+        </motion.h2>
+        <motion.p variants={rise} className="max-w-[620px] text-lg leading-[1.45] text-(--dev-paper) md:text-[22px]">
+          {PUBLIC_SITE ? "Install Snip, paste your first link, and let it do the filing." : "Sign in, paste your first link, and let it do the filing."}
+        </motion.p>
+        <motion.div variants={rise} className="flex w-full flex-col gap-2.5 pt-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-center sm:gap-3 sm:pt-2">
+          <PrimaryButton className="max-sm:h-12" />
+          <PaperButton href={docsHref} className="max-sm:h-12">
+            Read the docs
+            <ArrowRight className="site-btn-arrow size-4" />
+          </PaperButton>
+        </motion.div>
+      </motion.div>
     </section>
-  )
-}
-
-export function Footer() {
-  return (
-    <footer className="flex flex-wrap items-center justify-between gap-4 border-t px-4 py-8 md:px-12 lg:px-24">
-      <a href="/" className="flex items-center gap-2">
-        <Logo className="size-7" />
-        <span className="text-sm font-semibold tracking-[-0.025em]">Snip</span>
-      </a>
-      <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
-        <a href="/guide" className="transition-colors hover:text-foreground">Setup guide</a>
-        <a href="/llms.txt" className="font-mono transition-colors hover:text-foreground">llms.txt</a>
-        {PUBLIC_SITE && <a href={REPO_URL} className="transition-colors hover:text-foreground">GitHub</a>}
-        <a href={`${REPO_URL}/blob/main/LICENSE`} className="transition-colors hover:text-foreground">Source-available (Apache 2.0 + Commons Clause)</a>
-        <span>Runs locally, or on your own Cloudflare account.</span>
-      </nav>
-      <p className="w-full text-2xs text-muted-foreground">
-        Example captures show third-party websites for illustration only. Their designs and trademarks belong to their owners.
-      </p>
-    </footer>
   )
 }

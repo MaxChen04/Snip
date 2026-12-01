@@ -14,7 +14,6 @@ import {
 import { cn } from "@/lib/utils"
 import { PUBLIC_SITE, REPO_URL } from "@/lib/site"
 import { Logo } from "@/components/brand"
-import { Footer } from "@/components/landing-page"
 import { HL } from "@/lib/hairline/kernel.js"
 import { LEADS, network } from "@/lib/hairline/network.js"
 
@@ -609,5 +608,26 @@ function LimitsSection() {
         ))}
       </dl>
     </Section>
+  )
+}
+
+function Footer() {
+  return (
+    <footer className="flex flex-wrap items-center justify-between gap-4 border-t px-4 py-8 md:px-12 lg:px-24">
+      <a href="/" className="flex items-center gap-2">
+        <Logo className="size-7" />
+        <span className="text-sm font-semibold tracking-[-0.025em]">Snip</span>
+      </a>
+      <nav aria-label="Footer" className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-muted-foreground">
+        <a href="/guide" className="transition-colors hover:text-foreground">Setup guide</a>
+        <a href="/llms.txt" className="font-mono transition-colors hover:text-foreground">llms.txt</a>
+        {PUBLIC_SITE && <a href={REPO_URL} className="transition-colors hover:text-foreground">GitHub</a>}
+        <a href={`${REPO_URL}/blob/main/LICENSE`} className="transition-colors hover:text-foreground">Source-available (Apache 2.0 + Commons Clause)</a>
+        <span>Runs locally, or on your own Cloudflare account.</span>
+      </nav>
+      <p className="w-full text-2xs text-muted-foreground">
+        Example captures show third-party websites for illustration only. Their designs and trademarks belong to their owners.
+      </p>
+    </footer>
   )
 }

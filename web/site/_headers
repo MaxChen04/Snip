@@ -11,7 +11,7 @@
   Cache-Control: public, max-age=31536000, immutable
 
 # These filenames are stable: cache for one day, then check for updates.
-/landing/*
+/site/*
   Cache-Control: public, max-age=86400
 
 /og.png
