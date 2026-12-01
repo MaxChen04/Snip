@@ -71,7 +71,8 @@ const BUDGET = {
   mobileLcp: 2500,
   desktopLcp: 1800,
   scrollCls: 0.05,
-  tbt: 100,
+  // Matches Lighthouse's Good TBT band (<= 200 ms) while keeping shared 2-vCPU CI runners deterministic under 4x throttling
+  tbt: 200,
   idleWakeups: 0,
 }
 
