@@ -1,10 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { AnimatePresence, MotionConfig, motion } from "motion/react"
 import { ArrowRight, ChevronDownIcon, GithubIcon, SearchIcon } from "@/components/icons"
 import { cn } from "@/lib/utils"
 import { REPO_URL } from "@/lib/site"
 import { SITE_URL, siteSeo, type DocPath } from "@/site/seo-copy"
-import { display, gutter, Nav, rise, SiteFonts, SiteFooter, SiteLink, soft, spring, stagger } from "@/components/site/site-chrome"
+import { display, gutter, Nav, SiteFooter, SiteLink } from "@/components/site/site-chrome"
 import { ArrowLink, Blocks, face, kicker, paperVar, RichText } from "./docs-blocks"
 import type { DocPage, DocSlug, Rich } from "./types"
 import { install } from "./content/install"
@@ -55,46 +54,40 @@ export function DocsPage({ slug }: { slug: DocSlug }) {
   }, [seo])
 
   return (
-    <MotionConfig reducedMotion="user">
-      <SiteFonts />
-      <div className="snip-site min-h-svh overflow-x-clip">
-        <Nav />
-        <PhoneDocsBar slug={slug} />
-        <div className={cn("mx-auto flex w-full max-w-[1440px] items-start pt-6 pb-20 lg:pt-10 lg:pb-24", gutter)}>
-          <aside className="sticky top-[96px] hidden max-h-[calc(100svh-112px)] w-[256px] shrink-0 overflow-y-auto pb-6 [scrollbar-width:none] lg:block">
-            <Sidebar slug={slug} />
+    <div className="snip-site min-h-svh overflow-x-clip">
+      <Nav />
+      <PhoneDocsBar slug={slug} />
+      <div className={cn("mx-auto flex w-full max-w-[1440px] items-start pt-6 pb-20 lg:pt-10 lg:pb-24", gutter)}>
+        <aside className="sticky top-[96px] hidden max-h-[calc(100svh-112px)] w-[256px] shrink-0 overflow-y-auto pb-6 [scrollbar-width:none] lg:block">
+          <Sidebar slug={slug} />
+        </aside>
+        {/* The article swaps instantly; the sidebar, nav and table of contents stay put. */}
+        <main key={slug} className="flex min-w-0 flex-1 gap-14 lg:ml-16">
+          <Article page={page} />
+          <aside className="sticky top-[96px] hidden w-[216px] shrink-0 self-start xl:block">
+            <Toc page={page} />
           </aside>
-          {/* The article swaps with a slide and fade; the sidebar, nav and table of contents stay put. */}
-          <AnimatePresence mode="wait" initial={false} onExitComplete={() => window.scrollTo({ top: 0 })}>
-            <motion.main
-              key={slug}
-              initial={{ opacity: 0, y: 18, filter: "blur(4px)" }}
-              animate={{ opacity: 1, y: 0, filter: "blur(0px)" }}
-              exit={{ opacity: 0, y: -10, filter: "blur(2px)", transition: { duration: 0.16, ease: [0.4, 0, 1, 1] } }}
-              transition={soft}
-              className="flex min-w-0 flex-1 gap-14 lg:ml-16"
-            >
-              <Article page={page} />
-              <aside className="sticky top-[96px] hidden w-[216px] shrink-0 self-start xl:block">
-                <Toc page={page} />
-              </aside>
-            </motion.main>
-          </AnimatePresence>
-        </div>
+        </main>
+      </div>
+      <picture>
+        <source media="(min-width: 768px)" type="image/avif" srcSet="/site/coast.avif" />
+        <source media="(min-width: 768px)" srcSet="/site/coast.webp" />
+        <source type="image/avif" srcSet="/site/docs/coast-banner-440.avif 440w, /site/docs/coast-banner-880.avif 880w" sizes="100vw" />
         <img
-          src="/site/coast.webp"
+          src="/site/docs/coast-banner-880.webp"
+          srcSet="/site/docs/coast-banner-440.webp 440w, /site/docs/coast-banner-880.webp 880w"
+          sizes="100vw"
           alt=""
           aria-hidden="true"
           width={1536}
           height={1024}
           loading="lazy"
           decoding="async"
-          fetchPriority="low"
           className="h-[160px] w-full object-cover object-[50%_58%] md:h-[220px]"
         />
-        <SiteFooter />
-      </div>
-    </MotionConfig>
+      </picture>
+      <SiteFooter />
+    </div>
   )
 }
 
@@ -119,11 +112,11 @@ function Sidebar({ slug, onNavigate }: { slug: DocSlug; onNavigate?: () => void 
                     active ? "font-semibold" : "hover:translate-x-1 hover:text-(--dev-blue)",
                   )}
                 >
-                  {/* One shared pill glides between items as you move through the docs. */}
+                  {/* The active item gets the pill; CSS keeps the switch crisp. */}
                   {active && (
-                    <motion.span layoutId="docs-sidebar-active" transition={spring} className="pixel-box is-ivory absolute inset-0 -z-10">
+                    <span aria-hidden="true" className="pixel-box is-ivory absolute inset-0 -z-10">
                       <span className="absolute top-1/2 right-3 size-2 -translate-y-1/2 bg-(--mascot-bookmark)" />
-                    </motion.span>
+                    </span>
                   )}
                   {item.label}
                 </SiteLink>
@@ -140,7 +133,7 @@ function Sidebar({ slug, onNavigate }: { slug: DocSlug; onNavigate?: () => void 
 function HelpCard() {
   return (
     <a href={`${REPO_URL}/issues/new`} className="group pixel-box mt-3 flex flex-col gap-2 pt-4 pr-7 pb-6 pl-5" style={face("paper")}>
-      <img src="/site/docs/napping-snip.webp" alt="" loading="lazy" className="bob -ml-1 h-[81px] w-[150px] object-contain object-left" />
+      <img src="/site/docs/napping-snip.webp" alt="" width={300} height={162} loading="lazy" decoding="async" className="bob -ml-1 h-[81px] w-[150px] object-contain object-left" />
       <span className={cn(display, "text-[17px] leading-[1.2] tracking-[-0.3px]")}>Stuck?</span>
       <span className="text-sm text-(--play-ink-soft)">
         Open an issue on GitHub. Include the output of <code className="font-(family-name:--play-mono) text-[13px]">npm run doctor</code>.
@@ -223,34 +216,28 @@ function DocsSearch({ onNavigate }: { onNavigate?: () => void }) {
         />
         <kbd className="grid h-6 min-w-6 place-items-center rounded-md border border-(--dev-fiber) bg-(--ink-3) px-1.5 font-(family-name:--gallery-mono) text-[13px] font-medium max-lg:hidden">/</kbd>
       </label>
-      <AnimatePresence>
-        {results.length > 0 && (
-          <motion.ul
-            id="docs-search-results"
-            role="listbox"
-            initial={{ opacity: 0, y: -4, scale: 0.98 }}
-            animate={{ opacity: 1, y: 0, scale: 1 }}
-            exit={{ opacity: 0, y: -4, transition: { duration: 0.12 } }}
-            transition={spring}
-            className="absolute inset-x-0 top-[calc(100%+6px)] z-30 flex origin-top flex-col rounded-xl bg-(--card) p-1.5 shadow-[0_0_0_1px_var(--dev-fiber),0_18px_36px_-12px_var(--dev-shadow)]"
-          >
-            {results.map((r, i) => (
-              <li key={r.slug + r.hash} role="option" aria-selected={i === hi}>
-                <button
-                  type="button"
-                  onMouseEnter={() => setHi(i)}
-                  onMouseDown={(e) => e.preventDefault()}
-                  onClick={() => go(r)}
-                  className={cn("flex w-full flex-col items-start gap-0.5 rounded-lg px-2.5 py-2 text-left", i === hi && "bg-(--ink-3)")}
-                >
-                  <span className="text-sm font-medium text-(--dev-pencil)">{r.title}</span>
-                  {r.hash && <span className="text-xs text-(--play-ink-soft)">{r.page}</span>}
-                </button>
-              </li>
-            ))}
-          </motion.ul>
-        )}
-      </AnimatePresence>
+      {results.length > 0 && (
+        <ul
+          id="docs-search-results"
+          role="listbox"
+          className="site-pop-in absolute inset-x-0 top-[calc(100%+6px)] z-30 flex origin-top flex-col rounded-xl bg-(--card) p-1.5 shadow-[0_0_0_1px_var(--dev-fiber),0_18px_36px_-12px_var(--dev-shadow)]"
+        >
+          {results.map((r, i) => (
+            <li key={r.slug + r.hash} role="option" aria-selected={i === hi}>
+              <button
+                type="button"
+                onMouseEnter={() => setHi(i)}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => go(r)}
+                className={cn("flex w-full flex-col items-start gap-0.5 rounded-lg px-2.5 py-2 text-left", i === hi && "bg-(--ink-3)")}
+              >
+                <span className="text-sm font-medium text-(--dev-pencil)">{r.title}</span>
+                {r.hash && <span className="text-xs text-(--play-ink-soft)">{r.page}</span>}
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   )
 }
@@ -274,42 +261,42 @@ function Article({ page }: { page: DocPage }) {
   const prev = order[at - 1]
   return (
     <article className="flex w-full max-w-[720px] min-w-0 flex-col">
-      <motion.header initial="hidden" animate="shown" variants={stagger} className="flex w-full flex-col">
-        <motion.p variants={rise} className="flex items-center gap-2 font-(family-name:--gallery-mono) text-[13px] leading-none text-(--play-ink-soft)">
+      <header className="flex w-full flex-col">
+        <p className="flex items-center gap-2 font-(family-name:--gallery-mono) text-[13px] leading-none text-(--play-ink-soft)">
           <span>docs</span>
           <span className="text-(--ink-10)">/</span>
           <span>{group.crumb}</span>
           <span className="text-(--ink-10)">/</span>
           <span className="font-medium text-(--dev-pencil)">{page.slug}</span>
-        </motion.p>
+        </p>
         <div className="mt-4 flex w-full items-center justify-between gap-4 sm:gap-6">
-          <motion.div variants={rise} className="flex flex-1 flex-col gap-4 sm:gap-5">
+          <div className="flex flex-1 flex-col gap-4 sm:gap-5">
             <h1 className="font-(family-name:--intro-display) text-[44px] leading-[0.95] font-[450] tracking-[-0.05em] min-[414px]:text-[50px] sm:text-[60px] lg:text-[76px]">{page.title}</h1>
             <p className="max-w-[430px] text-[17px] leading-[1.55] text-(--play-ink-soft) sm:text-[19px]">{page.lede}</p>
-          </motion.div>
+          </div>
           {page.art && (
-            <motion.img
-              variants={{ hidden: { opacity: 0, scale: 0.6, rotate: -8 }, shown: { opacity: 1, scale: 1, rotate: 0, transition: { type: "spring", stiffness: 240, damping: 14 } } }}
-              whileHover={{ rotate: -4, scale: 1.04 }}
+            <img
               src={page.art}
               alt=""
               width={480}
               height={480}
-              className="size-24 shrink-0 object-contain max-[374px]:hidden min-[414px]:size-28 sm:size-40 lg:size-[236px]"
+              loading="lazy"
+              decoding="async"
+              className="size-24 shrink-0 object-contain transition-transform duration-300 ease-(--spring) hover:-rotate-3 hover:scale-[1.04] max-[374px]:hidden min-[414px]:size-28 sm:size-40 lg:size-[236px]"
             />
           )}
         </div>
         {page.facts && (
-          <motion.div variants={rise} className="mt-4 flex flex-wrap items-center gap-2 lg:mt-2">
+          <div className="mt-4 flex flex-wrap items-center gap-2 lg:mt-2">
             {page.facts.map((f) => (
               <span key={f.label} className="flex h-[30px] items-center gap-2 rounded-[7px] bg-(--ink-3) px-2.5 text-sm leading-none font-medium whitespace-nowrap">
                 <span className={cn("size-2 shrink-0", factColor[f.color])} />
                 {f.label}
               </span>
             ))}
-          </motion.div>
+          </div>
         )}
-      </motion.header>
+      </header>
 
       {page.intro && (
         <p className="max-w-[680px] pt-8 text-base leading-[1.7] text-(--play-ink-soft) md:pt-10 md:text-[17px]">
@@ -326,16 +313,12 @@ function Article({ page }: { page: DocPage }) {
           className={cn("flex w-full scroll-mt-28 gap-4 border-t border-(--dev-fiber) pt-10 md:gap-6 md:pt-12", i === 0 ? "mt-10 md:mt-12" : "mt-12 md:mt-14")}
         >
           {section.step && (
-            <motion.span
-              initial={{ scale: 0.6, rotate: -10, opacity: 0 }}
-              whileInView={{ scale: 1, rotate: 0, opacity: 1 }}
-              viewport={{ once: true, margin: "0px 0px -15% 0px" }}
-              transition={{ type: "spring", stiffness: 300, damping: 15 }}
+            <span
               style={face(section.paper)}
               className={cn(display, "pixel-box grid size-10 shrink-0 place-items-center pb-1 text-lg md:size-12 md:text-[22px]")}
             >
               {section.step}
-            </motion.span>
+            </span>
           )}
           <div className="flex min-w-0 flex-1 flex-col gap-4 md:pt-1">
             <h2 className={cn(display, "text-[26px] leading-[1.1] tracking-[-0.9px] md:text-[32px] md:tracking-[-1.1px]")}>
@@ -359,12 +342,12 @@ function Article({ page }: { page: DocPage }) {
       {page.next && (
         <section id="next" data-toc className="mt-12 flex w-full scroll-mt-28 flex-col gap-4 border-t border-(--dev-fiber) pt-10 md:mt-14 md:pt-12">
           <h2 className={cn(display, "text-[26px] leading-[1.1] tracking-[-0.9px] md:text-[32px]")}>Next</h2>
-          <motion.div initial="hidden" whileInView="shown" viewport={{ once: true }} variants={stagger} className="mt-2 grid grid-cols-1 gap-4 sm:grid-cols-3">
+          <div className="mt-2 grid grid-cols-1 gap-4 sm:grid-cols-3">
             {page.next.map((card) => (
-              <motion.div key={card.slug} variants={rise}>
+              <div key={card.slug}>
                 <SiteLink href={href(card.slug)} className="group pixel-box is-card flex h-full min-h-[268px] flex-col p-1 transition-transform duration-300 ease-(--spring) hover:-translate-y-1">
                   <span className="pixel-pocket flex h-[112px] w-full items-center justify-center" style={{ backgroundColor: paperVar[card.paper] }}>
-                    <img src={card.art} alt="" loading="lazy" className="h-24 w-[124px] object-contain transition-transform duration-300 ease-(--spring) group-hover:scale-110 group-hover:-rotate-3" />
+                    <img src={card.art} alt="" width={480} height={480} loading="lazy" decoding="async" className="h-24 w-[124px] object-contain transition-transform duration-300 ease-(--spring) group-hover:scale-110 group-hover:-rotate-3" />
                   </span>
                   <span className="flex flex-1 flex-col gap-2 pt-4 pr-6 pb-7 pl-5">
                     <span className={cn(display, "text-xl leading-[1.15] tracking-[-0.5px]")}>{card.title}</span>
@@ -374,9 +357,9 @@ function Article({ page }: { page: DocPage }) {
                     </span>
                   </span>
                 </SiteLink>
-              </motion.div>
+              </div>
             ))}
-          </motion.div>
+          </div>
         </section>
       )}
 
@@ -456,7 +439,7 @@ function Toc({ page, onNavigate }: { page: DocPage; onNavigate?: () => void }) {
       <ul className="flex flex-col border-l border-(--dev-fiber)">
         {ids.map((id) => (
           <li key={id} className="relative">
-            {active === id && <motion.span layoutId={`toc-marker-${onNavigate ? "phone" : "rail"}`} transition={spring} className="absolute top-[9px] -left-0.5 h-4 w-[3px] bg-(--mascot-bookmark)" />}
+            {active === id && <span aria-hidden="true" className="absolute top-[9px] -left-0.5 h-4 w-[3px] bg-(--mascot-bookmark)" />}
             <a
               href={`#${id}`}
               onClick={onNavigate}
@@ -502,31 +485,17 @@ function PhoneDocsBar({ slug }: { slug: DocSlug }) {
           <ChevronDownIcon className={cn("size-3.5 shrink-0 transition-transform duration-300 ease-(--spring)", open === "toc" && "rotate-180")} />
         </button>
       </div>
-      <AnimatePresence>
-        {open && (
-          <>
-            <motion.button
-              type="button"
-              aria-label="Close"
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              onClick={close}
-              className="fixed inset-0 top-[inherit] -z-10 h-svh w-full bg-(--dev-pencil)/20"
-            />
-            <motion.div
-              key={open}
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -8, transition: { duration: 0.14 } }}
-              transition={soft}
-              className={cn("absolute inset-x-0 top-full max-h-[70svh] overflow-y-auto border-b border-(--dev-fiber) bg-(--dev-paper) pt-5 pb-6 shadow-[0_24px_40px_-24px_var(--dev-shadow)]", gutter)}
-            >
-              {open === "pages" ? <Sidebar slug={slug} onNavigate={close} /> : <Toc page={page} onNavigate={close} />}
-            </motion.div>
-          </>
-        )}
-      </AnimatePresence>
+      {open && (
+        <>
+          <button type="button" aria-label="Close" onClick={close} className="fixed inset-0 top-[inherit] -z-10 h-svh w-full bg-(--dev-pencil)/20" />
+          <div
+            key={open}
+            className={cn("site-menu-in absolute inset-x-0 top-full max-h-[70svh] overflow-y-auto border-b border-(--dev-fiber) bg-(--dev-paper) pt-5 pb-6 shadow-[0_24px_40px_-24px_var(--dev-shadow)]", gutter)}
+          >
+            {open === "pages" ? <Sidebar slug={slug} onNavigate={close} /> : <Toc page={page} onNavigate={close} />}
+          </div>
+        </>
+      )}
     </div>
   )
 }

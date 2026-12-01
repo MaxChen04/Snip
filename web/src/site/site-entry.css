@@ -1,0 +1,21 @@
+/*
+ * The public site's only stylesheet entry.
+ *
+ * `source(none)` stops Tailwind from scanning the whole app, so the public site
+ * ships just the utilities its own components use: no dark-mode tokens, no
+ * shadcn theme, no tw-animate-css. The Paper Coast tokens live in site.css,
+ * which the app's signed-out LandingPage imports too.
+ */
+@import "tailwindcss" source(none);
+@import "../components/site/site.css";
+
+@source "../components/site";
+@source "../components/landing-page.tsx";
+@source "../components/docs";
+@source "./";
+
+@theme {
+  --font-sans: "General Sans", "General Sans Fallback", ui-sans-serif, system-ui, sans-serif;
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-out-quint: cubic-bezier(0.23, 1, 0.32, 1);
+}

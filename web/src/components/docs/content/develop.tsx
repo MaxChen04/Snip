@@ -72,7 +72,7 @@ function AppCompare() {
       {apps.map((app) => (
         <div key={app.name} className="pixel-box flex flex-col gap-4 pt-5 pr-7 pb-7 pl-5" style={face(app.paper)}>
           <div className="flex items-center gap-3">
-            <img src={app.icon} alt="" width={48} height={48} className="size-12 shrink-0" />
+            <img src={app.icon} alt="" width={48} height={48} loading="lazy" decoding="async" className="size-12 shrink-0" />
             <span className="font-[family-name:var(--play-display)] text-[21px] leading-none font-bold tracking-[-0.5px]">{app.name}</span>
           </div>
           <dl className="flex w-full flex-col">
