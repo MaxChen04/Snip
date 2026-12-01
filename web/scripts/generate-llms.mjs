@@ -11,9 +11,10 @@
  *   llms.txt
  *   llms-full.txt
  *   docs/install.md, docs/use.md, docs/connect.md, docs/cloud.md, docs/privacy.md, docs/develop.md
+ *   alternatives/mobbin.md, alternatives/cosmos.md, alternatives/refero.md
  *
  * The canonical facts, FAQ and tool list live in `web/src/site/seo-copy.ts`, not in this script. Tool descriptions
- * come from the Connect docs table, and the script refuses to run if that table and the canonical list disagree.
+ * come from the Connect docs table, and comparison copy comes from compare-data.ts.
  * `--check` compares the output without writing, which lets the site build fail when a docs edit was not mirrored.
  */
 import { mkdir, readFile, writeFile } from "node:fs/promises"
@@ -29,7 +30,7 @@ process.env.TSX_TSCONFIG_PATH ||= path.join(ROOT, "tsconfig.app.json")
 const contentFile = (name) => path.join(ROOT, "src/components/docs/content", `${name}.tsx`)
 
 async function loadModules() {
-  const [{ install }, { use }, { connect }, { cloud }, { privacy }, { develop }, copy] = await Promise.all([
+  const [{ install }, { use }, { connect }, { cloud }, { privacy }, { develop }, copy, compare] = await Promise.all([
     tsImport(contentFile("install"), import.meta.url),
     tsImport(contentFile("use"), import.meta.url),
     tsImport(contentFile("connect"), import.meta.url),
@@ -37,8 +38,9 @@ async function loadModules() {
     tsImport(contentFile("privacy"), import.meta.url),
     tsImport(contentFile("develop"), import.meta.url),
     tsImport(path.join(ROOT, "src/site/seo-copy.ts"), import.meta.url),
+    tsImport(path.join(ROOT, "src/components/site/compare/compare-data.ts"), import.meta.url),
   ])
-  return { pages: [install, use, connect, cloud, privacy, develop], copy }
+  return { pages: [install, use, connect, cloud, privacy, develop], compare, copy }
 }
 
 /** Turn a docs Rich value into Markdown without touching the JSX renderer. */
@@ -188,6 +190,25 @@ function pageToMarkdown(page, copy) {
   return `# ${page.title}\n\n> ${seo.description}\n\nCanonical: ${copy.SITE_URL}/docs/${page.slug}${facts}${intro}${introFigure}\n\n${sections}${next}\n`
 }
 
+function comparePageToMarkdown(data, copy) {
+  const seo = copy.siteSeo[data.path]
+  const rows = [
+    `| Question | ${data.tool} | Snip |`,
+    "| --- | --- | --- |",
+    ...data.rows.map((row) => `| ${escapeCell(row.label)} | ${escapeCell(row.tool)} | ${escapeCell(row.snip)} |`),
+  ].join("\n")
+  const faqs = data.faqs.map((item) => `### ${item.question}\n\n${item.answer}`).join("\n\n")
+  const strengths = data.toolStrengths.map((point) => `### ${point.title}\n\n${point.body}`).join("\n\n")
+  const workflow = data.workflow.map((step, i) => `${i + 1}. **${step.title}.** ${step.body}`).join("\n")
+  const others = copy.COMPARE_PATHS.filter((path) => path !== data.path)
+    .map((path) => {
+      const other = path.replace("/alternatives/", "")
+      return `- [Snip vs ${other[0].toUpperCase()}${other.slice(1)}](${copy.SITE_URL}${path}.md)`
+    })
+    .join("\n")
+  return `# Snip vs ${data.tool}\n\n> ${seo.description}\n\nCanonical: ${copy.SITE_URL}${data.path}\n\n${data.intro.join("\n\n")}\n\n## The short version\n\n- **${data.tool}:** ${data.shortVersion.tool}\n- **Snip:** ${data.shortVersion.snip}\n\n## Why ${data.tool} works\n\n${strengths}\n\n## Where Snip is different\n\n${data.snipDifferences.map((point) => `- ${point}`).join("\n")}\n\n## ${data.tool} vs Snip\n\n${rows}\n\n## When to pick ${data.tool}\n\n${data.pickTool.map((point) => `- ${point}`).join("\n")}\n\n## When to pick Snip\n\n${data.pickSnip.map((point) => `- ${point}`).join("\n")}\n\n## Using both together\n\n${data.together.join("\n\n")}\n\n## The Snip workflow\n\n${workflow}\n\n## FAQ\n\n${faqs}\n\n## Keep comparing\n\n${others}\n- [Install Snip](${copy.SITE_URL}/docs/install.md)\n- [Use Snip](${copy.SITE_URL}/docs/use.md)\n- [Connect your agent](${copy.SITE_URL}/docs/connect.md)\n- [Privacy and security](${copy.SITE_URL}/docs/privacy.md)\n- [llms.txt](${copy.SITE_URL}/llms.txt)\n`
+}
+
 /** Read the 17 tool names and descriptions from the Connect docs table, in display order. */
 export function extractToolRows(connectPage) {
   const rows = []
@@ -226,23 +247,32 @@ function assertSafeArtifacts(artifacts) {
   }
 }
 
-function llmsText(pages, copy, toolRows) {
+function llmsText(pages, copy, toolRows, compare) {
   const docs = pages
     .map((page) => {
       const seo = copy.siteSeo[`/docs/${page.slug}`]
       return `- [${page.title}](${copy.SITE_URL}/docs/${page.slug}.md): ${seo.summary}`
     })
     .join("\n")
+  const alternatives = compare.COMPARE_SLUGS.map((slug) => {
+    const page = compare.COMPARE_DATA[slug]
+    const seo = copy.siteSeo[page.path]
+    return `- [Snip vs ${page.tool}](${copy.SITE_URL}/alternatives/${slug}.md): ${seo.summary}`
+  }).join("\n")
   const tools = toolRows.map((tool) => `- \`${tool.name}\``).join("\n")
   return `# Snip
 
 > Snip is a free, local-first website design reference library and MCP server for coding agents. Capture any site, then search its pages, computed styles, design tokens and motion from Claude Code, Cursor, Codex, OpenCode or any MCP client.
 
-Snip is made for people who collect real websites as references, and for the agents that build from them. It is not a hosted design gallery: the library lives on your Mac by default, and optional cloud mode writes to your own Cloudflare account. There is no Snip server, no account and no analytics.
+Snip is made for people who collect real websites as references, and for the agents that build from them. It is not a hosted design gallery: the library lives on your Mac by default, and optional cloud mode writes to your own Cloudflare account. Snip has no server that stores your library and no account for local mode. The app sends zero analytics; only the public usesnip.dev site uses cookieless Cloudflare Web Analytics.
 
 ## Docs
 
 ${docs}
+
+## Alternatives
+
+${alternatives}
 
 ## Facts
 
@@ -317,6 +347,16 @@ function llmsFullText(pages, copy, docs) {
     const body = shifted.replace(/^## .*\n\n/, "")
     return `## ${page.title}\n\n${body}`
   })
+  const compiledCompare = docs.compare.COMPARE_SLUGS.map((slug) => {
+    const data = docs.compare.COMPARE_DATA[slug]
+    const shifted = shiftHeadings(docs.comparePages.get(slug))
+    const body = shifted.replace(/^## .*\n\n/, "")
+    return `## Snip vs ${data.tool}\n\n${body}`
+  })
+  const compareContents = docs.compare.COMPARE_SLUGS.map((slug) => {
+    const data = docs.compare.COMPARE_DATA[slug]
+    return `- [Snip vs ${data.tool}](#snip-vs-${data.tool.toLowerCase()})`
+  }).join("\n")
   return `# Snip: full documentation for agents
 
 > ${copy.entityDefinition}
@@ -330,10 +370,13 @@ MCP tools: ${copy.MCP_TOOL_COUNT}
 ## Contents
 
 ${docs.pages.map((page) => `- [${page.title}](#${anchorFor(page.title)})`).join("\n")}
+${compareContents}
 - [MCP tools](#mcp-tools)
 - [FAQ](#faq)
 
 ${compiledPages.join("\n\n---\n\n")}
+
+${compiledCompare.join("\n\n---\n\n")}
 
 ## MCP tools
 
@@ -349,19 +392,21 @@ ${faq}
 
 /** Build every artifact in memory. Exported so tests can assert the exact bytes that the build writes. */
 export async function generateArtifacts() {
-  const { pages, copy } = await loadModules()
+  const { pages, compare, copy } = await loadModules()
   const connectPage = pages.find((page) => page.slug === "connect")
   if (!connectPage) throw new Error("The connect docs page is missing")
   const toolRows = extractToolRows(connectPage)
   assertToolParity(toolRows, copy)
   const byPage = new Map(pages.map((page) => [page.slug, pageToMarkdown(page, copy)]))
-  const docs = { pages, byPage, toolRows }
+  const comparePages = new Map(compare.COMPARE_SLUGS.map((slug) => [slug, comparePageToMarkdown(compare.COMPARE_DATA[slug], copy)]))
+  const docs = { pages, byPage, toolRows, compare, comparePages }
   const artifacts = new Map()
-  artifacts.set("llms.txt", llmsText(pages, copy, toolRows))
+  artifacts.set("llms.txt", llmsText(pages, copy, toolRows, compare))
   artifacts.set("llms-full.txt", llmsFullText(pages, copy, docs))
   for (const page of pages) artifacts.set(`docs/${page.slug}.md`, byPage.get(page.slug))
+  for (const slug of compare.COMPARE_SLUGS) artifacts.set(`alternatives/${slug}.md`, comparePages.get(slug))
   assertSafeArtifacts(artifacts)
-  return { artifacts, pages, copy, toolRows }
+  return { artifacts, pages, compare, copy, toolRows }
 }
 
 function parseArgs(argv) {

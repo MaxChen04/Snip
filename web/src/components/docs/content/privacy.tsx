@@ -8,7 +8,7 @@ const REPORT_URL = "https://github.com/MaxChen04/Snip/security/advisories/new"
 function PlaceBox({ art, label, labelColor, dot, face, lines }: { art: string; label: string; labelColor: string; dot: string; face: string; lines: string[] }) {
   return (
     <div className="pixel-box flex items-center gap-4 py-5 pr-6 pl-5 sm:gap-6 sm:pr-9 sm:pl-6" style={{ ["--pb-face" as string]: face }}>
-      <img src={art} alt="" className="size-14 shrink-0 object-contain sm:size-[88px]" />
+      <img src={art} alt="" width={176} height={176} loading="lazy" decoding="async" className="size-14 shrink-0 object-contain sm:size-[88px]" />
       <div className="flex min-w-0 flex-1 flex-col gap-2">
         <span className="font-[family-name:var(--gallery-mono)] text-xs font-medium tracking-[1.4px] uppercase" style={{ color: labelColor }}>
           {label}
@@ -81,7 +81,7 @@ function ReportLink() {
 export const privacy: DocPage = {
   slug: "privacy",
   title: "Privacy and security",
-  lede: "Your library stays on your Mac, or in your own Cloudflare account. No Snip server sees it.",
+  lede: "Your library stays on your Mac, or in your own Cloudflare account. No Snip server sees it, and the app sends zero analytics.",
   art: docs("privacy-locking-snip.webp"),
   facts: [
     { label: "Local by default", color: "blue" },
@@ -113,7 +113,7 @@ export const privacy: DocPage = {
     {
       id: "what-leaves-your-mac",
       title: "What leaves your Mac",
-      lede: "In local mode, Snip uploads nothing. These four things are the only traffic that leaves your Mac.",
+      lede: "In local mode, Snip uploads nothing. These four things are the only traffic that Snip.app sends.",
       blocks: [
         {
           t: "table",
@@ -126,6 +126,12 @@ export const privacy: DocPage = {
             ["Your agent", "An agent reads only what you approve. It sends what it reads to its own model provider."],
             ["Update checks", "Snip.app asks GitHub for new releases every hour and when your Mac wakes."],
           ],
+        },
+        {
+          t: "callout",
+          kind: "note",
+          label: "The public site is separate",
+          text: "Snip.app sends zero analytics in local mode, and zero analytics in your own Cloudflare cloud mode. The public documentation site at usesnip.dev uses cookieless Cloudflare Web Analytics for aggregate page-load metrics: no cookies, no cross-site tracking and no personal data.",
         },
       ],
     },

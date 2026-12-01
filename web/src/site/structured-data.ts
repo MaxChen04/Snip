@@ -1,21 +1,24 @@
 import {
-  DOC_PATHS,
+  ALL_SITE_PATHS,
   MCP_TOOL_COUNT,
   REPO_URL,
   SITE_NAME,
   SITE_URL,
   SOFTWARE_VERSION,
   faqs,
+  isComparePath,
   siteSeo,
+  type FaqItem,
   type SitePath,
 } from "./seo-copy"
+import { COMPARE_DATA, type CompareSlug } from "../components/site/compare/compare-data"
 
 /**
  * JSON-LD for the public site.
  *
  * Every page carries the Organization and WebSite nodes. The home page adds SoftwareApplication and FAQPage;
- * each docs page adds TechArticle and BreadcrumbList. Serialize with `serializeJsonLd` so a string can never
- * close the surrounding <script> element.
+ * each docs or comparison page adds TechArticle and BreadcrumbList, and comparison pages add their own FAQPage.
+ * Serialize with `serializeJsonLd` so a string can never close the surrounding <script> element.
  */
 
 type JsonLd = Record<string, unknown>
@@ -32,7 +35,7 @@ const organization = (): JsonLd => ({
   url: SITE_URL,
   logo: {
     "@type": "ImageObject",
-    url: `${SITE_URL}/logo.png`,
+    url: `${SITE_URL}/site/icons/logo-512.png`,
     width: 512,
     height: 512,
   },
@@ -81,10 +84,10 @@ const softwareApplication = (): JsonLd => ({
   isPartOf: { "@id": WEBSITE_ID },
 })
 
-const faqPage = (): JsonLd => ({
+const faqPage = (id: string, items: FaqItem[]): JsonLd => ({
   "@type": "FAQPage",
-  "@id": `${SITE_URL}/#faq`,
-  mainEntity: faqs.map((item) => ({
+  "@id": id,
+  mainEntity: items.map((item) => ({
     "@type": "Question",
     name: item.question,
     acceptedAnswer: {
@@ -113,30 +116,35 @@ const techArticle = (path: Exclude<SitePath, "/">, dateModified?: string): JsonL
   }
 }
 
-const breadcrumbList = (path: Exclude<SitePath, "/">): JsonLd => ({
-  "@type": "BreadcrumbList",
-  "@id": `${absolute(path)}#breadcrumb`,
-  itemListElement: [
-    {
-      "@type": "ListItem",
-      position: 1,
-      name: "Home",
-      item: `${SITE_URL}/`,
-    },
-    {
-      "@type": "ListItem",
-      position: 2,
-      name: "Docs",
-      item: `${SITE_URL}/docs`,
-    },
-    {
-      "@type": "ListItem",
-      position: 3,
-      name: siteSeo[path].title,
-      item: absolute(path),
-    },
-  ],
-})
+const breadcrumbList = (path: Exclude<SitePath, "/">): JsonLd => {
+  const section = isComparePath(path)
+    ? { name: "Alternatives", item: `${SITE_URL}/alternatives` }
+    : { name: "Docs", item: `${SITE_URL}/docs` }
+  return {
+    "@type": "BreadcrumbList",
+    "@id": `${absolute(path)}#breadcrumb`,
+    itemListElement: [
+      {
+        "@type": "ListItem",
+        position: 1,
+        name: "Home",
+        item: `${SITE_URL}/`,
+      },
+      {
+        "@type": "ListItem",
+        position: 2,
+        name: section.name,
+        item: section.item,
+      },
+      {
+        "@type": "ListItem",
+        position: 3,
+        name: siteSeo[path].title,
+        item: absolute(path),
+      },
+    ],
+  }
+}
 
 export type StructuredDataOptions = {
   /** An ISO 8601 date from the repository, not the build date. Omit it when no real date is available. */
@@ -145,12 +153,16 @@ export type StructuredDataOptions = {
 
 /** Build the complete @graph for a canonical public route. */
 export function buildStructuredData(path: SitePath, options: StructuredDataOptions = {}): JsonLd {
-  if (path !== "/" && !(DOC_PATHS as readonly string[]).includes(path)) throw new Error(`Unknown public route: ${path}`)
+  if (!(ALL_SITE_PATHS as readonly string[]).includes(path)) throw new Error(`Unknown public route: ${path}`)
   const graph: JsonLd[] = [organization(), website()]
   if (path === "/") {
-    graph.push(softwareApplication(), faqPage())
+    graph.push(softwareApplication(), faqPage(`${SITE_URL}/#faq`, faqs))
   } else {
     graph.push(techArticle(path, options.dateModified), breadcrumbList(path))
+    if (isComparePath(path)) {
+      const slug = path.replace("/alternatives/", "") as CompareSlug
+      graph.push(faqPage(`${absolute(path)}#faq`, COMPARE_DATA[slug].faqs))
+    }
   }
   return {
     "@context": "https://schema.org",

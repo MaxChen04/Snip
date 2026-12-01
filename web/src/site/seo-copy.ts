@@ -44,8 +44,11 @@ export const R2_PAGE_RANGE = "3,000 to 6,000"
 export const NODE_REQUIREMENT = "Node.js 22.18+ or 24.11+"
 
 export const DOC_PATHS = ["/docs/install", "/docs/use", "/docs/connect", "/docs/cloud", "/docs/privacy", "/docs/develop"] as const
+export const COMPARE_PATHS = ["/alternatives/mobbin", "/alternatives/cosmos", "/alternatives/refero"] as const
 export type DocPath = (typeof DOC_PATHS)[number]
-export type SitePath = "/" | DocPath
+export type ComparePath = (typeof COMPARE_PATHS)[number]
+export type SitePath = "/" | DocPath | ComparePath
+export const ALL_SITE_PATHS: readonly SitePath[] = ["/", ...DOC_PATHS, ...COMPARE_PATHS]
 
 export type PageSeo = {
   path: SitePath
@@ -97,8 +100,8 @@ export const siteSeo: Record<SitePath, PageSeo> = {
     path: "/docs/privacy",
     title: "Snip Privacy: Local-First Website Design References",
     description:
-      "Snip keeps captures on your Mac by default. Cloud mode writes only to your own Cloudflare account. No Snip server, no analytics, no third-party model calls.",
-    summary: "Local-first by default; optional cloud mode writes only to your own Cloudflare account.",
+      "Snip sends zero analytics from the app or your own cloud mode. The public usesnip.dev site uses cookieless Cloudflare Web Analytics for aggregate page metrics.",
+    summary: "No analytics in the app or your own cloud; the public site uses cookieless page metrics.",
   },
   "/docs/develop": {
     path: "/docs/develop",
@@ -107,10 +110,32 @@ export const siteSeo: Record<SitePath, PageSeo> = {
       "Run Snip from source with Node 22.18+ or 24.11+, build the macOS app and capture agent, and follow the repository's test and release workflow.",
     summary: "Build and run Snip from source, including the macOS app and capture agent.",
   },
+  "/alternatives/mobbin": {
+    path: "/alternatives/mobbin",
+    title: "Snip vs Mobbin: Local-First Design Reference Capture",
+    description:
+      "Mobbin is a curated app and web screen catalog. Snip is a local-first alternative that captures the exact live pages, styles, tokens and motion you choose.",
+    summary: "A private, local-first alternative to Mobbin's curated screen catalog.",
+  },
+  "/alternatives/cosmos": {
+    path: "/alternatives/cosmos",
+    title: "Snip vs Cosmos: Capture Exact References, Not Moodboards",
+    description:
+      "Cosmos is a hosted visual inspiration library for aesthetic discovery. Snip is a local-first capture tool for exact pages, computed styles, tokens and motion.",
+    summary: "A capture-first alternative to Cosmos when you need exact design evidence.",
+  },
+  "/alternatives/refero": {
+    path: "/alternatives/refero",
+    title: "Snip vs Refero: Private Website Capture for AI Agents",
+    description:
+      "Refero is a curated UI reference search for web and mobile flows. Snip captures the exact live pages you choose, with styles, tokens and motion for your agent.",
+    summary: "A private, agent-ready alternative to Refero's curated UI search.",
+  },
 }
 
-export const isSitePath = (path: string): path is SitePath => path === "/" || (DOC_PATHS as readonly string[]).includes(path)
+export const isSitePath = (path: string): path is SitePath => (ALL_SITE_PATHS as readonly string[]).includes(path)
 export const isDocPath = (path: string): path is DocPath => (DOC_PATHS as readonly string[]).includes(path)
+export const isComparePath = (path: string): path is ComparePath => (COMPARE_PATHS as readonly string[]).includes(path)
 
 /** One paragraph that names the product, the category and the alternatives it is often confused with. */
 export const entityDefinition =
