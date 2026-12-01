@@ -117,7 +117,9 @@ test("a capture agent that exits unexpectedly is restarted with backoff, then gi
   // A real child that crashes as soon as it starts.
   const launch = () => { spawns++; service.start({ executable: process.execPath, args: ["-e", "process.exit(3)"], cwd: __dirname, env: process.env, log: nullLog }) }
   launch()
-  await sleep(1000)
+  // Wait for the give-up rather than a fixed time: a real child is slow on a busy machine.
+  for (let i = 0; i < 600 && !(spawns === 3 && service.status === "crashed" && !service.restartTimer); i++) await sleep(50)
+  await sleep(100)
   assert.equal(spawns, 3, "one launch plus two restarts")
   assert.equal(service.status, "crashed")
   assert.equal(service.restartTimer, null, "nothing pending after giving up")
