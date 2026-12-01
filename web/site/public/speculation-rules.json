@@ -1,0 +1,56 @@
+{
+  "prefetch": [
+    {
+      "source": "document",
+      "where": {
+        "and": [
+          {
+            "or": [
+              { "href_matches": "/" },
+              { "href_matches": "/docs/*" },
+              { "href_matches": "/alternatives/*" }
+            ]
+          },
+          {
+            "not": {
+              "or": [
+                { "href_matches": "/llms*.txt" },
+                { "href_matches": "/*.md" },
+                { "href_matches": "/*.xml" },
+                { "href_matches": "/*.json" }
+              ]
+            }
+          }
+        ]
+      },
+      "eagerness": "moderate"
+    }
+  ],
+  "prerender": [
+    {
+      "source": "document",
+      "where": {
+        "and": [
+          {
+            "or": [
+              { "href_matches": "/" },
+              { "href_matches": "/docs/*" },
+              { "href_matches": "/alternatives/*" }
+            ]
+          },
+          {
+            "not": {
+              "or": [
+                { "href_matches": "/llms*.txt" },
+                { "href_matches": "/*.md" },
+                { "href_matches": "/*.xml" },
+                { "href_matches": "/*.json" }
+              ]
+            }
+          }
+        ]
+      },
+      "eagerness": "conservative"
+    }
+  ]
+}

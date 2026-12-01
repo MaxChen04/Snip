@@ -52,9 +52,10 @@ const REPO = path.resolve(WEB, '..')
 
 const ORIGIN = 'https://usesnip.dev'
 const EXPECTED_CSP =
-  "default-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests"
+  "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://cloudflareinsights.com; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests"
 const EXPECTED_HSTS = 'max-age=63072000; includeSubDomains'
-const EXPECTED_HSTS_CURRENT = 'max-age=31536000; includeSubDomains'
+const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
+const EXPECTED_SPECULATION_HEADER = '"/speculation-rules.json"'
 const IMMUTABLE = 'public, max-age=31536000, immutable'
 
 const BUDGET = {
@@ -69,7 +70,8 @@ const BUDGET = {
 }
 
 const ROUTE_TYPES = {
-  index: ['Organization', 'WebSite', 'SoftwareApplication'],
+  index: ['Organization', 'WebSite', 'SoftwareApplication', 'FAQPage'],
+  compare: ['Organization', 'WebSite', 'TechArticle', 'BreadcrumbList', 'FAQPage'],
   docs: ['Organization', 'WebSite', 'TechArticle', 'BreadcrumbList'],
 }
 
@@ -194,6 +196,8 @@ function words(html) {
 
 function routeKind(pathname) {
   if (pathname === '/' || pathname === '/index.html') return 'index'
+  if (pathname === '/alternatives' || pathname.startsWith('/alternatives/')) return 'compare'
+  if (pathname === '/docs' || pathname.startsWith('/docs/')) return 'docs'
   return 'docs'
 }
 
@@ -639,11 +643,19 @@ async function assertPage(report, area, pathname, response) {
   report.check(area, `${label} CSP is the single expected policy`, csp === EXPECTED_CSP, csp ? (csp.length > 200 ? `${csp.slice(0, 90)}… (${csp.length} chars)` : csp) : 'missing')
   const corp = header(response.headers, 'cross-origin-resource-policy')
   report.check(area, `${label} CORP single same-origin`, corp === 'same-origin', corp ?? 'missing')
+  report.check(area, `${label} COOP single same-origin`, header(response.headers, 'cross-origin-opener-policy') === 'same-origin', header(response.headers, 'cross-origin-opener-policy') ?? 'missing')
   const hsts = header(response.headers, 'strict-transport-security')
-  report.check(area, `${label} HSTS preload length`, hsts === EXPECTED_HSTS || hsts === EXPECTED_HSTS_CURRENT, hsts ?? 'missing')
+  report.check(area, `${label} HSTS two years`, hsts === EXPECTED_HSTS, hsts ?? 'missing')
   report.check(area, `${label} X-Content-Type-Options`, header(response.headers, 'x-content-type-options') === 'nosniff', header(response.headers, 'x-content-type-options') ?? 'missing')
+  report.check(area, `${label} X-Frame-Options`, header(response.headers, 'x-frame-options') === 'DENY', header(response.headers, 'x-frame-options') ?? 'missing')
   report.check(area, `${label} Referrer-Policy`, header(response.headers, 'referrer-policy') === 'strict-origin-when-cross-origin', header(response.headers, 'referrer-policy') ?? 'missing')
-  report.check(area, `${label} Permissions-Policy`, (header(response.headers, 'permissions-policy') || '').includes('camera=()'), header(response.headers, 'permissions-policy') ?? 'missing')
+  report.check(area, `${label} Permissions-Policy`, header(response.headers, 'permissions-policy') === EXPECTED_PERMISSIONS_POLICY, header(response.headers, 'permissions-policy') ?? 'missing')
+  report.check(
+    area,
+    `${label} Speculation-Rules header`,
+    header(response.headers, 'speculation-rules') === EXPECTED_SPECULATION_HEADER,
+    header(response.headers, 'speculation-rules') ?? 'missing',
+  )
 
   return { pathname, html, kind }
 }
@@ -651,17 +663,32 @@ async function assertPage(report, area, pathname, response) {
 function assertHeadersPreview(report, area, response, pathname) {
   const cc = header(response.headers, 'cache-control') || ''
   const corp = header(response.headers, 'cross-origin-resource-policy')
+  const ct = header(response.headers, 'content-type') || ''
+  const acao = header(response.headers, 'access-control-allow-origin')
   if (pathname.startsWith('/assets/')) {
     report.check(area, `${pathname} immutable caching`, cc === IMMUTABLE, cc || 'missing')
     report.check(area, `${pathname} CORP single same-origin`, corp === 'same-origin', corp ?? 'missing')
+  } else if (pathname.startsWith('/site/fonts/')) {
+    report.check(area, `${pathname} immutable font caching`, cc === IMMUTABLE, cc || 'missing')
+    report.check(area, `${pathname} CORP single same-origin`, corp === 'same-origin', corp ?? 'missing')
+  } else if (pathname.startsWith('/site/')) {
+    report.check(area, `${pathname} cached one day`, cc === 'public, max-age=86400', cc || 'missing')
+    report.check(area, `${pathname} CORP single cross-origin`, corp === 'cross-origin', corp ?? 'missing')
+  } else if (pathname === '/og.jpg') {
+    report.check(area, `${pathname} cached one day`, cc === 'public, max-age=86400', cc || 'missing')
+    report.check(area, `${pathname} CORP single cross-origin`, corp === 'cross-origin', corp ?? 'missing')
   } else if (pathname.startsWith('/img/') || pathname.startsWith('/og/')) {
     report.check(area, `${pathname} immutable images`, cc === IMMUTABLE || cc.includes('max-age=86400'), cc || 'missing')
     report.check(area, `${pathname} CORP single cross-origin`, corp === 'cross-origin', corp ?? 'missing')
-  } else if (pathname.startsWith('/site/')) {
-    report.check(area, `${pathname} cached at least a day`, /max-age=\d{4,}/.test(cc), cc || 'missing')
-    report.check(area, `${pathname} CORP has exactly one value`, corp !== null && !corp.includes(','), corp ?? 'missing')
+  } else if (pathname === '/llms.txt' || pathname === '/llms-full.txt') {
+    report.check(area, `${pathname} plain text`, ct === 'text/plain; charset=utf-8', ct || 'missing')
+    report.check(area, `${pathname} CORS readable`, acao === '*', acao ?? 'missing')
+  } else if (pathname.endsWith('.md')) {
+    report.check(area, `${pathname} markdown`, ct === 'text/markdown; charset=utf-8', ct || 'missing')
+    report.check(area, `${pathname} CORS readable`, acao === '*', acao ?? 'missing')
+  } else if (pathname === '/speculation-rules.json') {
+    report.check(area, `${pathname} speculation content-type`, ct === 'application/speculationrules+json', ct || 'missing')
   } else if (pathname.endsWith('.txt') || pathname.endsWith('.json')) {
-    const ct = header(response.headers, 'content-type') || ''
     report.check(area, `${pathname} content-type`, ct.includes('text/plain') || ct.includes('json'), ct || 'missing')
   }
 }
@@ -715,7 +742,7 @@ async function assertBundles(report, area, opts, base, pages) {
       total <= budget,
       `${kb(total)} KB: ${detail.join(', ')}`,
     )
-    if (page.kind === 'docs') {
+    if (page.kind === 'docs' || page.kind === 'compare') {
       const forbidden = refs.filter((ref) => /motion|hero-app-window|watch-snip-work/i.test(ref))
       report.check(area, `${page.pathname} entry excludes hero, watch and motion`, forbidden.length === 0, forbidden.join(', ') || 'clean')
     }
@@ -791,25 +818,138 @@ async function assertData(report, area, opts, base) {
   }
 }
 
-async function runAssertStatic(report, opts, base) {
-  const area = 'assert-static'
-  let routes = base.local ? sitemapRoutes(opts.dir) : []
-  if (!base.local) {
-    try {
-      const sitemap = await httpGet(`${base.origin}/sitemap.xml`)
-      if (sitemap.status === 200) {
-        routes = [...sitemap.body.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((match) => {
-          try {
-            return new URL(match[1]).pathname
-          } catch {
-            return match[1]
-          }
-        })
+function tableHeader(table, name) {
+  for (const { name: key, value } of table.values()) {
+    if (key.toLowerCase() === name.toLowerCase()) return value
+  }
+  return null
+}
+
+async function siteRoutes(base, opts) {
+  if (base.local) return sitemapRoutes(opts.dir)
+  try {
+    const sitemap = await httpGet(`${base.origin}/sitemap.xml`)
+    if (sitemap.status !== 200) return []
+    return [...sitemap.body.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((match) => {
+      try {
+        return new URL(match[1]).pathname
+      } catch {
+        return match[1]
       }
-    } catch {
-      // fall through to the single-route check
+    })
+  } catch {
+    return []
+  }
+}
+
+async function assertStaticFiles(report, area, opts, base, routes, pages) {
+  const robots = await httpGet(`${base.origin}/robots.txt`)
+  report.check(area, 'robots.txt status 200', robots.status === 200, `got ${robots.status}`)
+  const agents = [
+    'Googlebot',
+    'Bingbot',
+    'Applebot',
+    'OAI-SearchBot',
+    'ChatGPT-User',
+    'PerplexityBot',
+    'Perplexity-User',
+    'Claude-SearchBot',
+    'Claude-User',
+    'DuckAssistBot',
+    'GPTBot',
+    'ClaudeBot',
+    'Google-Extended',
+    'CCBot',
+    'Applebot-Extended',
+    'Meta-ExternalAgent',
+    'Amazonbot',
+    'Bytespider',
+  ]
+  const missingAgents = agents.filter((agent) => !new RegExp(`^User-agent:\\s*${agent}\\s*$`, 'mi').test(robots.body))
+  report.check(area, 'robots.txt allows every named crawler', missingAgents.length === 0, missingAgents.join(', ') || `${agents.length} named crawlers`)
+  report.check(area, 'robots.txt has a wildcard group', /^User-agent:\s*\*\s*$/mi.test(robots.body), 'User-agent: * missing')
+  report.check(area, 'robots.txt allows the wildcard', /^Allow:\s*\/\s*$/mi.test(robots.body), 'Allow: / missing')
+  report.check(area, 'robots.txt declares the sitemap', /^Sitemap:\s*https:\/\/usesnip\.dev\/sitemap\.xml\s*$/mi.test(robots.body), 'Sitemap missing')
+  report.check(area, 'robots.txt points agents at llms.txt', /llms\.txt/i.test(robots.body), 'llms.txt comment missing')
+
+  const speculation = await httpGet(`${base.origin}/speculation-rules.json`)
+  report.check(area, 'speculation-rules.json status 200', speculation.status === 200, `got ${speculation.status}`)
+  report.check(
+    area,
+    'speculation-rules.json content-type',
+    header(speculation.headers, 'content-type') === 'application/speculationrules+json',
+    header(speculation.headers, 'content-type') ?? 'missing',
+  )
+  let speculationRules = null
+  try {
+    speculationRules = JSON.parse(speculation.body)
+    report.pass(area, 'speculation-rules.json parses', 'valid JSON')
+  } catch (error) {
+    report.fail(area, 'speculation-rules.json parses', String(error.message))
+  }
+  report.check(area, 'speculation-rules.json has prefetch', Array.isArray(speculationRules?.prefetch) && speculationRules.prefetch.length > 0, speculationRules ? 'missing prefetch' : 'unparsed')
+  report.check(area, 'speculation-rules.json has prerender', Array.isArray(speculationRules?.prerender) && speculationRules.prerender.length > 0, speculationRules ? 'missing prerender' : 'unparsed')
+  report.check(area, 'prefetch uses moderate eagerness', speculationRules?.prefetch?.[0]?.eagerness === 'moderate', speculationRules?.prefetch?.[0]?.eagerness ?? 'missing')
+  report.check(area, 'prerender uses conservative eagerness', speculationRules?.prerender?.[0]?.eagerness === 'conservative', speculationRules?.prerender?.[0]?.eagerness ?? 'missing')
+
+  const security = await httpGet(`${base.origin}/.well-known/security.txt`)
+  report.check(area, 'security.txt status 200', security.status === 200, `got ${security.status}`)
+  report.check(area, 'security.txt content-type', (header(security.headers, 'content-type') || '').includes('text/plain'), header(security.headers, 'content-type') ?? 'missing')
+  report.check(area, 'security.txt has Contact', /^Contact:\s*\S+/mi.test(security.body), 'Contact missing')
+  const expires = (security.body.match(/^Expires:\s*(.+)$/mi) || [])[1]
+  report.check(area, 'security.txt Expires is in the future', Boolean(expires && Date.parse(expires) > Date.now()), expires ?? 'Expires missing')
+
+  const agentPaths = new Set(['/llms-full.txt'])
+  for (const route of routes) {
+    if (route.startsWith('/docs/') || route.startsWith('/alternatives/')) agentPaths.add(`${route.replace(/\/$/, '')}.md`)
+  }
+  for (const pathname of agentPaths) {
+    const response = await httpGet(base.origin + pathname)
+    report.check(area, `${pathname} status 200`, response.status === 200, `got ${response.status}`)
+    if (response.status === 200) {
+      report.check(area, `${pathname} CORS readable`, header(response.headers, 'access-control-allow-origin') === '*', header(response.headers, 'access-control-allow-origin') ?? 'missing')
     }
   }
+
+  if (base.local) {
+    const fontHosts = ['fonts.googleapis.com', 'fonts.gstatic.com', 'api.fontshare.com', 'cdn.fontshare.com']
+    const htmlHits = pages.flatMap((page) => fontHosts.filter((host) => page.html.includes(host)).map((host) => `${page.pathname} ${host}`))
+    const cssDir = path.join(opts.dir, 'assets')
+    const cssHits = fs.existsSync(cssDir)
+      ? fs
+          .readdirSync(cssDir)
+          .filter((name) => name.endsWith('.css'))
+          .flatMap((name) => {
+            const css = fs.readFileSync(path.join(cssDir, name), 'utf8')
+            return fontHosts.filter((host) => css.includes(host)).map((host) => `${name} ${host}`)
+          })
+      : []
+    report.check(area, 'no external font origins', htmlHits.length + cssHits.length === 0, [...htmlHits, ...cssHits].slice(0, 6).join(', ') || 'all fonts self-hosted')
+
+    const headersFile = path.join(opts.dir, '_headers')
+    if (fs.existsSync(headersFile)) {
+      const headerText = fs.readFileSync(headersFile, 'utf8')
+      report.check(area, '_headers has the prerender marker', headerText.includes('# prerender-links'), 'missing # prerender-links')
+      const headerRules = parseHeadersFile(headerText)
+      const headerProbes = [
+        ['/site/fonts/inter.woff2', IMMUTABLE, 'same-origin'],
+        ['/site/atlas.webp', 'public, max-age=86400', 'cross-origin'],
+        ['/og.jpg', 'public, max-age=86400', 'cross-origin'],
+      ]
+      for (const [pathname, cache, corp] of headerProbes) {
+        const table = matchedHeaderTable(headerRules, pathname)
+        report.check(area, `${pathname} table cache`, tableHeader(table, 'cache-control') === cache, tableHeader(table, 'cache-control') ?? 'missing')
+        report.check(area, `${pathname} table CORP`, tableHeader(table, 'cross-origin-resource-policy') === corp, tableHeader(table, 'cross-origin-resource-policy') ?? 'missing')
+      }
+    } else {
+      report.fail(area, '_headers present for table checks', 'missing; cache and CORP detach rules unchecked')
+    }
+  }
+}
+
+async function runAssertStatic(report, opts, base) {
+  const area = 'assert-static'
+  const routes = await siteRoutes(base, opts)
   const allRoutes = routes.length ? routes : ['/']
   if (!routes.length) report.warn(area, 'sitemap routes', 'no sitemap.xml; checking / only')
 
@@ -823,12 +963,18 @@ async function runAssertStatic(report, opts, base) {
     pages.push(await assertPage(report, area, route, response))
   }
 
-  // Redirects declared in _redirects, plus the two Cloudflare-level ones that
-  // only exist on the real host.
+  // Redirects declared in _redirects, plus the real-host fallback when the
+  // build has no local _redirects file to parse.
   const redirectsPath = path.join(opts.dir, '_redirects')
   const hasRedirects = base.local ? fs.existsSync(redirectsPath) : true
   if (hasRedirects) {
-    const rules = base.local ? parseRedirectsFile(fs.readFileSync(redirectsPath, 'utf8')) : [{ from: '/docs', to: '/docs/install', status: 302 }, { from: '/guide', to: '/docs/use', status: 301 }, { from: '/og.png', to: '/og/home.jpg', status: 301 }, { from: '/og.jpg', to: '/og/home.jpg', status: 301 }]
+    const rules = base.local
+      ? parseRedirectsFile(fs.readFileSync(redirectsPath, 'utf8'))
+      : [
+          { from: '/docs', to: '/docs/install', status: 301 },
+          { from: '/guide', to: '/docs/install', status: 301 },
+          { from: '/og.png', to: '/og.jpg', status: 301 },
+        ]
     for (const rule of rules) {
       if (rule.from.includes('*')) continue
       const response = await httpGet(base.origin + rule.from)
@@ -838,14 +984,15 @@ async function runAssertStatic(report, opts, base) {
     report.warn(area, 'redirect routes', 'no _redirects yet; /docs, /guide and /og.png are unchecked')
   }
 
-  const slash = await httpGet(base.origin + '/docs/')
-  report.check(area, 'trailing slash redirects to /docs', [301, 302, 307, 308].includes(slash.status) && (header(slash.headers, 'location') || '').replace(/\/$/, '') === '/docs', `${slash.status} -> ${header(slash.headers, 'location') ?? '-'}`)
+  const slash = await httpGet(base.origin + '/docs/install/')
+  report.check(area, 'trailing slash redirects to /docs/install', [301, 302, 307, 308].includes(slash.status) && header(slash.headers, 'location') === '/docs/install', `${slash.status} -> ${header(slash.headers, 'location') ?? '-'}`)
 
   if (base.local) {
     const notFound = await httpGet(base.origin + '/definitely-not-a-page')
     report.check(area, 'unknown path serves 404.html', notFound.status === 404 && (header(notFound.headers, 'content-type') || '').includes('text/html'), `${notFound.status}`)
     const robots = (notFound.body.match(/<meta\b[^>]*name=["']robots["'][^>]*content=["']([^"']+)["']/i) || [])[1] || ''
     report.check(area, '404 is noindex', /noindex/i.test(robots) || /noindex/i.test(header(notFound.headers, 'x-robots-tag') || ''), robots || header(notFound.headers, 'x-robots-tag') || 'missing')
+    report.check(area, '404 header noindex', header(notFound.headers, 'x-robots-tag') === 'noindex', header(notFound.headers, 'x-robots-tag') ?? 'missing')
     report.check(area, '404 canonical removed', !/<link\b[^>]*rel=["']canonical["']/i.test(notFound.body), 'canonical present in 404')
   }
 
@@ -874,6 +1021,7 @@ async function runAssertStatic(report, opts, base) {
     assertHeadersPreview(report, area, response, new URL(response.url).pathname)
   }
 
+  await assertStaticFiles(report, area, opts, base, allRoutes, pages)
   await assertFiles(report, area, opts, base, pages)
   await assertBundles(report, area, opts, base, pages)
   await assertData(report, area, opts, base)
@@ -899,6 +1047,11 @@ function imageProbes(opts, base) {
       if (!fs.existsSync(abs)) continue
       const first = fs.readdirSync(abs).find((name) => /\.(webp|avif|png|jpg)$/i.test(name) && !name.startsWith('.'))
       if (first) probes.add(`/${dir}/${first}`)
+    }
+    const fonts = path.join(opts.dir, 'site', 'fonts')
+    if (fs.existsSync(fonts)) {
+      const first = fs.readdirSync(fonts).find((name) => /\.(woff2?|ttf|otf)$/i.test(name) && !name.startsWith('.'))
+      if (first) probes.add(`/site/fonts/${first}`)
     }
   } else {
     probes.add('/site/atlas.webp')
@@ -1579,8 +1732,10 @@ async function runCsp(report, opts, base) {
   const { chromium } = await loadPlaywright()
   const browser = await chromium.launch({ headless: true })
   const result = { routes: {} }
-  const routes = base.local ? sitemapRoutes(opts.dir) : ['/', '/docs/install', '/docs/use', '/docs/connect', '/docs/cloud', '/docs/privacy', '/docs/develop']
-  const list = routes.length ? routes : ['/']
+  const routes = await siteRoutes(base, opts)
+  const list = routes.length
+    ? routes
+    : ['/', '/docs/install', '/docs/use', '/docs/connect', '/docs/cloud', '/docs/privacy', '/docs/develop', '/alternatives/mobbin', '/alternatives/cosmos', '/alternatives/refero']
   try {
     for (const route of list) {
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, ignoreHTTPSErrors: true })
