@@ -969,11 +969,15 @@ export async function getControl(db: D1Database, id: string, lease: string): Pro
  * The agent pauses at a page boundary and hands back where it was. Only applies while a pause is
  * still requested, so a stop or resume that arrived meanwhile wins: "changed" tells the agent to check again.
  * With `release` the agent itself is stopping: when nothing is requested the capture goes back to the queue, to be resumed by the next claim.
+ * Such a hand-back counts like a stale reclaim (a page saved resets both), so a site that kills the browser every time is failed
+ * as ABANDONED instead of going back to the front of the queue forever.
  */
 export async function pauseJob(db: D1Database, id: string, lease: string, state: CrawlState, release = false): Promise<"paused" | "changed" | "gone"> {
-  const result = await db.prepare(`UPDATE refs SET status = 'queued', crawl_state = ?1, claimed_at = NULL, capture_lease = NULL, updated_at = ?2,
-    progress = CASE WHEN capture_control = 'pause' THEN 'Paused' ELSE '${WAITING}' END, capture_control = CASE WHEN capture_control = 'pause' THEN 'paused' END
-    WHERE id = ?3 AND status = 'capturing' AND capture_lease = ?4 AND (capture_control = 'pause' OR (?5 AND capture_control IS NULL))`).bind(JSON.stringify(state), now(), id, lease, release ? 1 : 0).run()
+  const giveUp = `capture_control IS NULL AND stale_reclaims >= ${MAX_STALE_RECLAIMS}`
+  const result = await db.prepare(`UPDATE refs SET status = CASE WHEN ${giveUp} THEN 'failed' ELSE 'queued' END, error = CASE WHEN ${giveUp} THEN ?6 ELSE error END,
+    crawl_state = CASE WHEN ${giveUp} THEN NULL ELSE ?1 END, stale_reclaims = stale_reclaims + (capture_control IS NULL), claimed_at = NULL, capture_lease = NULL, updated_at = ?2,
+    progress = CASE WHEN capture_control = 'pause' THEN 'Paused' WHEN ${giveUp} THEN NULL ELSE '${WAITING}' END, capture_control = CASE WHEN capture_control = 'pause' THEN 'paused' END
+    WHERE id = ?3 AND status = 'capturing' AND capture_lease = ?4 AND (capture_control = 'pause' OR (?5 AND capture_control IS NULL))`).bind(JSON.stringify(state), now(), id, lease, release ? 1 : 0, ABANDONED).run()
   if (result.meta.changes) return "paused"
   return (await isCapturing(db, id, lease)) ? "changed" : "gone"
 }
