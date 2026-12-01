@@ -1314,7 +1314,16 @@ export const mcpApiHandler = {
     // The OAuth provider only reaches this handler after validating a token; the grant must name
     // an owner, or a token minted before ownership existed would read the library as anyone.
     const props = (ctx as ExecutionContext & { props?: McpProps }).props
-    const unauthorized = () => new Response(JSON.stringify({ error: "unauthorized" }), { status: 401, headers: { "content-type": "application/json" } })
+    // The challenge the OAuth provider sends for a token it refuses itself, so the client starts OAuth again instead of giving up.
+    const unauthorized = () =>
+      new Response(JSON.stringify({ error: "invalid_token", error_description: "This connection is no longer authorized. Connect Snip again." }), {
+        status: 401,
+        headers: {
+          "content-type": "application/json",
+          "cache-control": "no-store",
+          "www-authenticate": `Bearer realm="OAuth", resource_metadata="${new URL(env.PUBLIC_URL).origin}/.well-known/oauth-protected-resource/mcp", error="invalid_token", scope="references"`,
+        },
+      })
     if (typeof props?.ownerId !== "string" || !props.ownerId) return unauthorized()
     // "Sign out everywhere" moves the same counter browser sessions are checked against. A grant
     // minted before grants carried an epoch counts as epoch 0: it works until the first sign-out.

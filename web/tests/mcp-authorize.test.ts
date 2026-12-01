@@ -366,7 +366,12 @@ test("sign out everywhere disconnects an agent that was already connected", () =
     assert.equal((await signOutEverywhere(ctx, cookie)).status, 200)
     const refused = await mcpCall(ctx.env, grant)
     assert.equal(refused.status, 401, "the same grant is refused after sign out everywhere")
-    assert.deepEqual(await refused.json(), { error: "unauthorized" })
+    // The client restarts OAuth from the challenge, as for a token the OAuth provider itself refuses (its handleApiRequest).
+    assert.equal(
+      refused.headers.get("WWW-Authenticate"),
+      `Bearer realm="OAuth", resource_metadata="${PUBLIC_URL}/.well-known/oauth-protected-resource/mcp", error="invalid_token", scope="references"`,
+    )
+    assert.equal(((await refused.json()) as { error: string }).error, "invalid_token")
 
     // Connecting again mints a grant at the new epoch, and that one works.
     assert.equal((await approve({ cookie: await ownerCookie(ctx, 1) })).status, 302)
