@@ -120,9 +120,10 @@ export class CaptureRuntime<B extends Browser> {
           this.emptyPolls = 0
           const base = Math.min(60_000, Math.max(1_000, this.options.pollMs) * 2 ** Math.min(errors - 1, 10))
           const retryInMs = Math.min(60_000, Math.round(base * (0.8 + (this.options.random?.() ?? Math.random()) * 0.4)))
-          this.emit({ state: "disconnected", error: error instanceof CaptureAuthenticationError ? "Capture token rejected (401). Check your capture token." : error instanceof CaptureUpgradeError ? error.message : "Unable to reach the capture queue", retryInMs })
-          // The refusal's own words say which half to update, and carry no detail of the library. Everything else stays generic.
-          this.options.logError?.(error instanceof CaptureUpgradeError ? `${error.message} Retrying.` : "Queue poll failed; retrying.")
+          // A rejected token and the refusal's own words (which half to update) carry no detail of the library. Everything else stays generic.
+          const refused = error instanceof CaptureAuthenticationError ? "Capture token rejected (401). Check your capture token." : error instanceof CaptureUpgradeError ? error.message : null
+          this.emit({ state: "disconnected", error: refused ?? "Unable to reach the capture queue", retryInMs })
+          this.options.logError?.(refused ? `${refused} Retrying.` : "Queue poll failed; retrying.")
           if (this.options.once) break
           await this.wait(retryInMs)
           continue
