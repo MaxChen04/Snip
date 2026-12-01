@@ -218,13 +218,24 @@ function selectCaptureEnvFile({ dataRoot, captureRoot, mode, exists = fs.existsS
 }
 
 /**
- * Extra environment for the local server and capture agent when SNIP_DESKTOP_PORT moves the app. A library's files name
- * the port it was set up on, so without this a copied library's agent would keep working for the original app.
+ * Where the local server and capture agent must point: the port this app serves on. A library's files name the port
+ * it was set up on (SNIP_DESKTOP_PORT, a copied library), so they never decide it. A cloud agent keeps `.env.cloud`.
  */
-function portOverrides({ port, overridden, mode }) {
-  if (!overridden || mode === "cloud") return { web: {}, capture: {} }
+function portOverrides({ port, mode }) {
+  if (mode === "cloud") return { web: {}, capture: {} }
   const origin = `http://localhost:${port}`
   return { web: { SNIP_PUBLIC_URL: origin }, capture: { SNIP_URL: origin } }
+}
+
+// The env file never replaces a variable the child already has, so a queue identity inherited from the
+// launching shell (another Snip's dev session, say) would send this agent to the wrong queue.
+const inheritedQueue = ["SNIP_URL", "CAPTURE_TOKEN", "SNIP_PUBLIC_URL"]
+
+/** The environment for the `web` or `capture` child, from the app's own environment `base`. */
+function serviceEnv({ key, base, port, mode, captureEnvFile }) {
+  const env = { ...base }
+  for (const name of inheritedQueue) delete env[name]
+  return { ...env, ...(key === "capture" && captureEnvFile ? { SNIP_CAPTURE_ENV_FILE: captureEnvFile } : {}), ...portOverrides({ port, mode })[key] }
 }
 
 /** Copy the live capture env to `.env.local` before the cloud file takes over. */
@@ -251,5 +262,6 @@ module.exports = {
   captureEnvFiles,
   selectCaptureEnvFile,
   portOverrides,
+  serviceEnv,
   keepLocalCaptureEnv,
 }

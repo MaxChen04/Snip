@@ -12,7 +12,7 @@ const { channelConfig } = require("./channels.cjs")
 const { SourceUpdates } = require("./source-updates.cjs")
 const { prepareRuntimeLayout, selectExistingLibrary } = require("./runtime-layout.cjs")
 const windowOrigin = require("./window-origin.cjs")
-const { cloudPaths, readCloud, modeServices, modePlan, selectCaptureEnvFile, portOverrides, keepLocalCaptureEnv } = require("./cloud-state.cjs")
+const { cloudPaths, readCloud, modeServices, modePlan, selectCaptureEnvFile, serviceEnv, keepLocalCaptureEnv } = require("./cloud-state.cjs")
 const { engineAvailable, runEngine, setupFlags, retryArgs } = require("./cloud-engine.cjs")
 const { sessionCookie, externalUrl } = require("./cloud-session.cjs")
 const { snapshotFlags } = require("./cloud-confirm.cjs")
@@ -165,8 +165,7 @@ function start(key) {
       // A small young generation keeps the agent's memory near its live data; screenshots churn hundreds of MB.
       args = ["--max-semi-space-size=4", "--import", fromRepo.resolve("tsx"), path.join(cwd, "src/index.ts")]
     }
-    const overrides = portOverrides({ port: PORT, overridden: !!process.env.SNIP_DESKTOP_PORT, mode: mode() })[key]
-    const env = { ...node.env, ...(key === "capture" && captureEnvFile() ? { SNIP_CAPTURE_ENV_FILE: captureEnvFile().path } : {}), ...overrides }
+    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path })
     services[key].start({ executable: node.executable, args, cwd, env, log: makeLog(key) })
     if (key === "web" && services.web.proc) {
       clearTimeout(readyTimer)
