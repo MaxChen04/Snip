@@ -2,6 +2,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { motion, AnimatePresence } from "motion/react"
 
+// Layout effects measure real DOM boxes; during prerendering there is none, so
+// they degrade to passive effects instead of warning about SSR.
+const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect
+
 const ATLAS = "/site/atlas.webp"
 const SHEET: { w: number; h: number; r: Record<string, number[]> } = {"w":1920,"h":2864,"r":{"m-s0":[0,0,480,233],"m-s1":[480,0,480,91],"m-s2":[960,0,480,267],"m-s3":[1440,0,480,752],"m-s4":[480,91,480,288],"m-s5":[0,233,480,171],"m-s6":[960,267,480,289],"v-s0":[480,379,480,21],"v-s1":[480,400,480,348],"v-s2":[0,404,480,291],"v-s3":[960,556,480,291],"v-s4":[0,695,480,206],"v-s5":[480,748,480,285],"v-s6":[1440,752,480,282],"l-home":[960,847,480,600],"l-customers":[0,901,480,600],"l-pricing":[480,1033,480,600],"l-about":[1440,1034,480,600],"l-enterprise":[960,1447,480,600],"l-now":[0,1501,480,600],"l-contact":[480,1633,480,531],"l-docs":[1440,1634,480,436],"l-intake":[960,2047,480,600],"l-plan":[1440,2070,480,600],"m-page":[0,2101,480,600],"v-page":[480,2164,480,600],"fav-linear":[960,2764,64,64],"fav-mistral":[1024,2764,64,64],"fav-vercel":[1088,2764,64,64]}}
 const ATLAS2 = "/site/atlas-sections.webp"
@@ -278,7 +282,7 @@ export function HeroAppWindow() {
   const [focused, setFocused] = useState(false)
   const [dragging, setDragging] = useState(false)
 
-  useLayoutEffect(() => {
+  useIsoLayoutEffect(() => {
     const el = body.current
     if (!el) return
     const ro = new ResizeObserver(([e]) => setSize({ w: e.contentRect.width, h: e.contentRect.height }))
@@ -319,7 +323,7 @@ export function HeroAppWindow() {
     else setView({ ...v, z: nz })
   }
 
-  useLayoutEffect(() => {
+  useIsoLayoutEffect(() => {
     keys.current = (e) => {
       const root = body.current?.parentElement
       if (!root || !(root.matches(":hover") || root.contains(document.activeElement))) return
@@ -497,7 +501,7 @@ export function HeroAppWindow() {
               </button>
               <span className="mx-1 h-5 w-px shrink-0 [background-color:var(--ink-5)]" />
               {FILTERS.map((f) => (
-                <button key={f.key} type="button" aria-pressed={filter === f.key} onClick={() => setFilter(f.key)} className="group relative flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 whitespace-nowrap [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] hover:[color:var(--ink-12)] active:scale-[0.97] aria-pressed:[background-color:var(--ink-12)] aria-pressed:[color:var(--ink-1)] aria-pressed:hover:[background-color:var(--ink-12)] aria-pressed:hover:[color:var(--ink-1)]">
+                <button key={f.key} type="button" aria-label={f.label} aria-pressed={filter === f.key} onClick={() => setFilter(f.key)} className="group relative flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 whitespace-nowrap [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] hover:[color:var(--ink-12)] active:scale-[0.97] aria-pressed:[background-color:var(--ink-12)] aria-pressed:[color:var(--ink-1)] aria-pressed:hover:[background-color:var(--ink-12)] aria-pressed:hover:[color:var(--ink-1)]">
                   <span className="size-[18px] shrink-0">
                     <Icon d={IC[f.icon]} />
                   </span>

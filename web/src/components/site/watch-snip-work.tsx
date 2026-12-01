@@ -2,6 +2,10 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { motion, AnimatePresence, LayoutGroup, MotionConfig } from "motion/react"
 
+// Layout effects measure real DOM boxes; during prerendering there is none, so
+// they degrade to passive effects instead of warning about SSR.
+const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayoutEffect
+
 const ATLAS = "/site/atlas.webp"
 const PREVIEW = "/site/demo-preview.webp"
 const SHEET: { w: number; h: number; r: Record<string, number[]> } = {"w":1920,"h":2864,"r":{"m-s0":[0,0,480,233],"m-s1":[480,0,480,91],"m-s2":[960,0,480,267],"m-s3":[1440,0,480,752],"m-s4":[480,91,480,288],"m-s5":[0,233,480,171],"m-s6":[960,267,480,289],"v-s0":[480,379,480,21],"v-s1":[480,400,480,348],"v-s2":[0,404,480,291],"v-s3":[960,556,480,291],"v-s4":[0,695,480,206],"v-s5":[480,748,480,285],"v-s6":[1440,752,480,282],"l-home":[960,847,480,600],"l-customers":[0,901,480,600],"l-pricing":[480,1033,480,600],"l-about":[1440,1034,480,600],"l-enterprise":[960,1447,480,600],"l-now":[0,1501,480,600],"l-contact":[480,1633,480,531],"l-docs":[1440,1634,480,436],"l-intake":[960,2047,480,600],"l-plan":[1440,2070,480,600],"m-page":[0,2101,480,600],"v-page":[480,2164,480,600],"lh-t0":[0,2764,160,100],"lh-t1":[160,2764,160,100],"lh-t2":[320,2764,160,100],"lh-t3":[480,2764,160,100],"lh-t4":[640,2764,160,100],"lh-t5":[800,2764,160,100],"fav-linear":[960,2764,64,64],"fav-mistral":[1024,2764,64,64],"fav-vercel":[1088,2764,64,64]}}
@@ -71,7 +75,7 @@ function Cursor({ ch, t, hidden, root, follow }: { ch: string; t: number; hidden
     if (t >= w.at) i = j
   })
   const [p, setP] = useState({ x: 640, y: 400 })
-  useLayoutEffect(() => {
+  useIsoLayoutEffect(() => {
     const w = moves[ch][i]
     if (!w.to) return setP({ x: w.x ?? 640, y: w.y ?? 400 })
     const el = root.current?.querySelector(`[data-cursor="${w.to}"]`)
@@ -116,7 +120,7 @@ function Cli({ t, on, up, peekY }: { t: number; on: boolean; up: boolean; peekY:
   const logRef = useRef<HTMLDivElement>(null)
   const innerRef = useRef<HTMLDivElement>(null)
   const [shift, setShift] = useState(0)
-  useLayoutEffect(() => {
+  useIsoLayoutEffect(() => {
     const box = logRef.current
     const inner = innerRef.current
     if (!box || !inner) return
@@ -1093,7 +1097,7 @@ function Glow({ ch, t, root }: { ch: string; t: number; root: React.RefObject<HT
   const row = ch === "agent" ? [...cliRows].reverse().find((r) => t >= r.at && t < r.at + 1.6 && r.target) : undefined
   const [box, setBox] = useState<{ x: number; y: number; w: number; h: number } | null>(null)
   const key = row ? row.target : ""
-  useLayoutEffect(() => {
+  useIsoLayoutEffect(() => {
     const el = key ? root.current?.querySelector(`[data-cursor="${key}"]`) : null
     const r = root.current?.getBoundingClientRect()
     if (!el || !r) return setBox(null)
@@ -1438,6 +1442,46 @@ function ChapterBox() {
   )
 }
 
+/**
+ * The static stand-in for the demo: same boxes and aspect ratio as
+ * WatchSnipWork, but no state, effects or timers. Server-render it so the
+ * section has real text and a reserved height, then swap in the live island.
+ */
+export function WatchPoster() {
+  return (
+    <div className="flex w-full flex-1 flex-col gap-6 lg:gap-8">
+      <div className="flex w-full flex-1 min-h-0 flex-col gap-6 lg:flex-row">
+        <div className="hidden w-[300px] shrink-0 flex-col justify-center gap-1 lg:flex">
+          {chapters.map((c, i) => (
+            <div key={c.id} className={"flex flex-col px-7 py-[18px]" + (i === 0 ? " gap-3 pt-6 pb-7" : " gap-1.5")}>
+              <span className="[color:var(--dev-blue)] [font-family:var(--gallery-mono)] text-[13px] font-medium leading-none">{c.num}</span>
+              <span className="[color:var(--play-display)] text-[22px] font-bold leading-[1.15] tracking-[-0.5px]">{c.title}</span>
+              {i === 0 && <span className="[color:var(--play-ink-soft)] text-base leading-[1.55]">{c.desc}</span>}
+            </div>
+          ))}
+        </div>
+        <div
+          className="relative block aspect-[1.1] flex-1 overflow-clip rounded-[20px] bg-cover bg-left bg-no-repeat [container-type:size] lg:aspect-auto lg:min-h-[480px] lg:rounded-[28px]"
+          style={{ backgroundImage: 'url("/site/stage.webp")' }}
+        >
+          <picture>
+            <source srcSet="/site/demo-preview.avif" type="image/avif" />
+            <img
+              src="/site/demo-preview.webp"
+              alt="The Snip library window from the demo, with saved sites and their pages"
+              width={1440}
+              height={1250}
+              loading="lazy"
+              decoding="async"
+              className="absolute left-3 top-3 aspect-[1.6] w-[calc(100cqw_-_24px)] rounded-[12px] object-cover object-top shadow-[0_0_0_1px_rgb(33_32_28/0.12),0_2px_4px_var(--dev-shadow),0_24px_60px_var(--dev-shadow)] lg:left-6 lg:top-6 lg:w-[min(89.4cqw,calc((100cqh_-_164px)*1.6))]"
+            />
+          </picture>
+        </div>
+      </div>
+    </div>
+  )
+}
+
 /** "Watch Snip work": a scripted, chaptered demo of the app. Hover pauses it; it also idles while off screen. */
 export function WatchSnipWork() {
   const [clock, setClock] = useState({ ch: 0, t: 0 })
@@ -1458,31 +1502,65 @@ export function WatchSnipWork() {
   const id = chapters[active].id
   const t = clock.t
 
-  useEffect(() => {
-    last.current = performance.now()
-    const id = setInterval(() => {
-      const now = performance.now()
-      const dt = Math.min(0.1, (now - last.current) / 1000)
-      last.current = now
-      if (pausedRef.current || offscreen.current || document.hidden) return
-      setClock((c) => (c.t + dt >= chapters[c.ch].dur ? { ch: (c.ch + 1) % chapters.length, t: 0 } : { ch: c.ch, t: c.t + dt }))
-    }, 33)
-    return () => clearInterval(id)
-  }, [])
+  const preloaded = useRef(false)
+  const frame = useRef(0)
+  const running = useRef(false)
+  const acc = useRef(0)
 
   useEffect(() => {
     const el = rootRef.current
     if (!el) return
+    const preload = () => {
+      if (preloaded.current) return
+      preloaded.current = true
+      for (const src of [ATLAS, ATLAS2, PREVIEW]) new Image().src = src
+    }
+    const step = (now: number) => {
+      const dt = Math.min(0.1, (now - last.current) / 1000)
+      last.current = now
+      if (pausedRef.current) acc.current = 0
+      else acc.current += dt
+      // Keep the demo at its authored 30 fps: commit at most once per frame
+      // budget instead of re-rendering the whole window on every vsync.
+      if (acc.current >= 1 / 30) {
+        const delta = acc.current
+        acc.current = 0
+        setClock((c) => (c.t + delta >= chapters[c.ch].dur ? { ch: (c.ch + 1) % chapters.length, t: 0 } : { ch: c.ch, t: c.t + delta }))
+      }
+      frame.current = requestAnimationFrame(step)
+    }
+    const start = () => {
+      if (running.current || pausedRef.current || document.hidden || offscreen.current) return
+      running.current = true
+      last.current = performance.now()
+      frame.current = requestAnimationFrame(step)
+    }
+    const stop = () => {
+      running.current = false
+      if (frame.current) cancelAnimationFrame(frame.current)
+      frame.current = 0
+    }
     const io = new IntersectionObserver(([e]) => {
       offscreen.current = !e.isIntersecting
-      if (e.isIntersecting) last.current = performance.now()
+      if (e.isIntersecting) {
+        preload()
+        start()
+      } else stop()
     })
     io.observe(el)
-    for (const src of [ATLAS, ATLAS2, PREVIEW]) new Image().src = src
-    return () => io.disconnect()
+    const onVisibility = () => {
+      if (document.hidden) stop()
+      else if (!offscreen.current) start()
+    }
+    document.addEventListener("visibilitychange", onVisibility)
+    return () => {
+      io.disconnect()
+      document.removeEventListener("visibilitychange", onVisibility)
+      stop()
+    }
   }, [])
 
-  useLayoutEffect(() => {
+  useIsoLayoutEffect(() => {
     const el = stageRef.current
     const win = winRef.current
     if (!el || !win) return
