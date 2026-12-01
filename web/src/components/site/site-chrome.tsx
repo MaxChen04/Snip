@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useState, type MouseEvent, type ReactNode } from "react"
 import { AnimatePresence, motion, type Variants } from "motion/react"
 import { Link, useLocation } from "wouter"
 import { ArrowRight, GithubIcon } from "@/components/icons"
@@ -12,7 +12,7 @@ import "@/components/site/site.css"
 const primaryHref = () => (PUBLIC_SITE ? REPO_URL : signInHref())
 const primaryLabel = PUBLIC_SITE ? "Star on GitHub" : "Sign in"
 // The public site has its own docs; a self-hosted instance keeps the in-app guide.
-export const docsHref = PUBLIC_SITE ? "/docs" : "/guide"
+export const docsHref = PUBLIC_SITE ? "/docs/install" : "/guide"
 
 const FONTS = [
   "https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500..800&family=DM+Mono:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap",
@@ -69,12 +69,43 @@ const navLinks = [
  * A link that stays inside the public site's router (so page transitions can play) for its own pages,
  * and is a plain anchor for everything else: other sites, llms.txt, and self-hosted instances.
  */
-export function SiteLink({ href, ...props }: React.ComponentProps<"a"> & { href: string }) {
-  const routed = PUBLIC_SITE && href.startsWith("/") && !href.startsWith("/llms.txt")
-  return routed ? <Link href={href} {...props} /> : <a href={href} {...props} />
+export function SiteLink({ href, onClick, ...props }: React.ComponentProps<"a"> & { href: string }) {
+  const [location, navigate] = useLocation()
+  const routed = PUBLIC_SITE && href.startsWith("/") && !href.startsWith("//") && !href.startsWith("/llms.txt")
+  const hashAt = href.indexOf("#")
+  const hash = hashAt === -1 ? "" : href.slice(hashAt + 1)
+  const path = hashAt === -1 ? href : href.slice(0, hashAt) || location
+
+  const scrollToHash = () => {
+    if (hash) document.getElementById(hash)?.scrollIntoView({ behavior: "smooth", block: "start" })
+  }
+
+  const onHashClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    onClick?.(event)
+    if (event.defaultPrevented || !routed || !hash || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+    if (event.currentTarget.target && event.currentTarget.target !== "_self") return
+    event.preventDefault()
+    if (path === location) {
+      scrollToHash()
+      window.history.pushState(null, "", href)
+      return
+    }
+    navigate(path)
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      scrollToHash()
+      window.history.replaceState(null, "", href)
+    }))
+  }
+
+  if (routed && hash) return <a href={href} onClick={onHashClick} {...props} />
+  return routed ? <Link href={href} onClick={onClick} {...props} /> : <a href={href} onClick={onClick} {...props} />
 }
 
-const isActive = (location: string, href: string) => href.startsWith("/") && !href.startsWith("/#") && href !== "/" && location.startsWith(href)
+const isActive = (location: string, href: string) => {
+  if (!href.startsWith("/") || href.startsWith("/#") || href === "/") return false
+  const section = href === "/docs" || href.startsWith("/docs/") ? "/docs" : href
+  return location === section || location.startsWith(`${section}/`)
+}
 
 export function Nav() {
   const [open, setOpen] = useState(false)

@@ -81,6 +81,12 @@ export const install: DocPage = {
           ],
           caption: "Setup prints more lines than this. The lines that start with › show its progress.",
         },
+        {
+          t: "callout",
+          kind: "note",
+          label: "What runs",
+          text: "The command runs the checkout's own scripts/setup.mjs. To review the supply chain first, clone the repository, read that script and package-lock.json, then run npm run setup from the folder.",
+        },
         { t: "result", text: "The last line is ✓ Snip is set up." },
         {
           t: "p",
