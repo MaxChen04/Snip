@@ -4,7 +4,7 @@ import { readdir, readFile } from "node:fs/promises"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { mcpApiHandler } from "../worker/mcp"
 import * as db from "../worker/db"
-import { STOPPED_EMPTY } from "../shared/capture-errors"
+import { STOPPED_EMPTY, diagnoseCaptureError } from "../shared/capture-errors"
 import type { PageUpload } from "../shared/types"
 
 const V = "2026-07-28"
@@ -214,6 +214,30 @@ test("a failed capture completes its task with a tool error, not a failed task",
     assert.equal(done.status, "completed")
     assert.equal(done.result.isError, true)
     assert.match(done.result.content[0].text, /Navigation timeout/)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a failed capture tells the caller, in plain language, what went wrong and what to do, beside the raw error", async () => {
+  const { mf, DB, call, task } = await setup()
+  try {
+    await db.touchPresence(DB, "idle", null)
+    const created = (await call("add_reference", { url: "https://nope.example" })).result!
+    const id = refOf(created.taskId)
+    const job = (await db.claimJob(DB))!
+    const raw = "page.goto: net::ERR_NAME_NOT_RESOLVED at https://nope.example/"
+    await db.failJob(DB, id, job.lease, raw)
+    const expected = diagnoseCaptureError(raw)!
+    for (const result of [(await task("tasks/get", created.taskId)).result!.result, (await call("wait_for_capture", { reference_id: id })).result!]) {
+      assert.equal(result.isError, true)
+      assert.ok(result.content[0].text.includes(raw), "the raw error is kept")
+      assert.ok(result.content[0].text.includes(expected.summary) && result.content[0].text.includes(expected.fix))
+      assert.equal(result.structuredContent.error, raw)
+      assert.deepEqual(result.structuredContent.diagnosis, expected)
+    }
+    const status = (await call("get_capture_status", { reference_id: id })).result!.structuredContent
+    assert.deepEqual(status.diagnosis, expected)
   } finally {
     await mf.dispose()
   }

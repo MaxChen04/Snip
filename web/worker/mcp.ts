@@ -4,6 +4,7 @@ import { z } from "zod"
 import { isVideoKey, type Animation, type DesignTokens, type MotionProfile, type Page, type Reference } from "../shared/types"
 import { pageSummary } from "../shared/page-summary"
 import { agentAdvice, agentState } from "../shared/agent-state"
+import { diagnoseCaptureError } from "../shared/capture-errors"
 import { currentEpoch, isLocalOrigin, signFileUrl } from "./auth"
 import * as db from "./db"
 import { readStylePart, readText } from "./files"
@@ -234,11 +235,14 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
   async function captureResult(ref: Reference, maxImages = LIMITS.summaryImages, extra: Record<string, unknown> = {}) {
     if (ref.status === "failed" && ref.cancelled)
       return ok({ ...extra, referenceId: ref.id, state: ref.status, pageCount: 0, message: "Cancelled before any page was saved, so nothing was kept.", galleryUrl: `${origin}/r/${ref.id}` })
-    if (ref.status === "failed")
+    if (ref.status === "failed") {
+      // The same plain-language reading the gallery card shows, beside the raw error.
+      const diagnosis = diagnoseCaptureError(ref.error)
       return {
-        ...fail(`Capture of ${ref.url} did not finish${ref.error ? `: ${ref.error}` : ""}. Tell the user; they can retry it from the Snip app (${origin}/r/${ref.id}).`),
-        structuredContent: { ...extra, referenceId: ref.id, state: ref.status, error: ref.error, galleryUrl: `${origin}/r/${ref.id}` },
+        ...fail(`Capture of ${ref.url} did not finish${ref.error ? `: ${ref.error}` : ""}.${diagnosis ? ` ${diagnosis.summary} ${diagnosis.fix}` : ""} Tell the user; they can retry it from the Snip app (${origin}/r/${ref.id}).`),
+        structuredContent: { ...extra, referenceId: ref.id, state: ref.status, error: ref.error, diagnosis, galleryUrl: `${origin}/r/${ref.id}` },
       }
+    }
     const full = (await db.getReferenceRecord(env.DB, ref.id)) ?? ref
     // Ten pages are listed; the eleventh row only says whether more exist.
     const pages = await db.listReferencePages(env.DB, ref.id, null, 11)
@@ -1075,7 +1079,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     async ({ reference_id }) => {
       const r = await db.getReferenceRecord(env.DB, reference_id)
       if (!r) return fail(`No reference with id "${reference_id}". Call search_references to find ids.`)
-      return ok({ referenceId: reference_id, ...(await db.getCaptureStatus(env.DB, r)) })
+      return ok({ referenceId: reference_id, ...(await db.getCaptureStatus(env.DB, r)), ...(r.status === "failed" && !r.cancelled ? { diagnosis: diagnoseCaptureError(r.error) } : {}) })
     },
   )
 
