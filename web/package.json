@@ -10,7 +10,7 @@
     "dev:settings": "vite --config vite.settings.config.ts --port 5174 --strictPort --open /settings.html",
     "preview": "npm run build && vite preview",
     "deploy": "node ../scripts/cloudflare.mjs deploy",
-    "build:site": "vite build --config vite.site.config.ts",
+    "build:site": "vite build --config vite.site.config.ts && vite build --config vite.site.config.ts --ssr src/site/entry-server.tsx --outDir dist-site-ssr && node scripts/prerender-site.mjs",
     "deploy:site": "npm run build:site && wrangler deploy --config site/wrangler.jsonc",
     "db:migrate:local": "node ../scripts/migrate-local.mjs",
     "db:migrate:remote": "node ../scripts/cloudflare.mjs migrate",

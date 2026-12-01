@@ -1,8 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react"
-import { AnimatePresence, motion } from "motion/react"
 import { ArrowRight, CheckIcon } from "@/components/icons"
 import { cn } from "@/lib/utils"
-import { display, SiteLink, spring } from "@/components/site/site-chrome"
+import { display, SiteLink } from "@/components/site/site-chrome"
 import type { Block, Paper, Rich, Run, TermLine } from "./types"
 
 // Renders the docs content model (types.ts). Desktop follows the Snip Docs designs; below 768 px tables and
@@ -66,31 +65,27 @@ function CopyButton({ text, label = "Copy", tone = "night" }: { text: string; la
     )
   }
   return (
-    <motion.button
+    <button
       type="button"
       onClick={copy}
-      whileTap={{ scale: 0.9 }}
-      transition={spring}
       aria-label={done ? "Copied" : `${label} to clipboard`}
       className={cn(
-        "pixel-clip-4 relative flex h-7 min-w-[58px] shrink-0 items-center justify-center gap-1 overflow-hidden px-2.5 text-xs font-medium transition-colors",
+        "site-press pixel-clip-4 relative flex h-7 min-w-[58px] shrink-0 items-center justify-center gap-1 overflow-hidden px-2.5 text-xs font-medium transition-colors",
         mono,
         tone === "night" ? "bg-(--night-line) text-(--night-text) hover:bg-[#3a3a40]" : "text-(--night-muted) hover:text-(--night-text)",
       )}
     >
-      <AnimatePresence mode="popLayout" initial={false}>
+      <span key={done ? "done" : "copy"} className={cn("site-copy-in flex items-center gap-1", done && "text-(--play-mint)")}>
         {done ? (
-          <motion.span key="done" initial={{ y: 12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -12, opacity: 0 }} transition={spring} className="flex items-center gap-1 text-(--play-mint)">
+          <>
             <CheckIcon className="size-3.5" />
             Copied
-          </motion.span>
+          </>
         ) : (
-          <motion.span key="copy" initial={{ y: 12, opacity: 0 }} animate={{ y: 0, opacity: 1 }} exit={{ y: -12, opacity: 0 }} transition={spring}>
-            {label}
-          </motion.span>
+          label
         )}
-      </AnimatePresence>
-    </motion.button>
+      </span>
+    </button>
   )
 }
 
@@ -209,30 +204,23 @@ function Conditions({ rows }: { rows: [Rich, Rich][] }) {
 }
 
 const calloutStyle = {
-  note: { paper: "sky" as Paper, label: "Note", color: "text-(--dev-blue)", art: "/site/notebook.webp", artClass: "h-12 w-14" },
-  tip: { paper: "leaf" as Paper, label: "Tip", color: "text-(--green-11)", art: "/site/notebook.webp", artClass: "h-12 w-14" },
-  caution: { paper: "butter" as Paper, label: "Caution", color: "text-(--note-ink)", art: "/site/docs/caution-cone.webp", artClass: "size-14" },
+  note: { paper: "sky" as Paper, label: "Note", color: "text-(--dev-blue)", art: "/site/notebook.webp", artClass: "h-12 w-14", w: 248, h: 180 },
+  tip: { paper: "leaf" as Paper, label: "Tip", color: "text-(--green-11)", art: "/site/notebook.webp", artClass: "h-12 w-14", w: 248, h: 180 },
+  caution: { paper: "butter" as Paper, label: "Caution", color: "text-(--note-ink)", art: "/site/docs/caution-cone.webp", artClass: "size-14", w: 480, h: 573 },
 }
 
 function Callout({ kind, text, label, art }: { kind: "note" | "caution" | "tip"; text: Rich; label?: string; art?: string }) {
   const s = calloutStyle[kind]
   return (
-    <motion.aside
-      initial={{ opacity: 0, y: 10 }}
-      whileInView={{ opacity: 1, y: 0 }}
-      viewport={{ once: true, margin: "0px 0px -10% 0px" }}
-      transition={spring}
-      style={face(s.paper)}
-      className="pixel-box mt-2 flex w-full items-start gap-3 pt-4 pr-6 pb-6 pl-4 sm:items-center sm:gap-4 sm:pr-8"
-    >
-      <img src={art ?? s.art} alt="" loading="lazy" className={cn("shrink-0 object-contain max-sm:size-11", s.artClass)} />
+    <aside style={face(s.paper)} className="pixel-box mt-2 flex w-full items-start gap-3 pt-4 pr-6 pb-6 pl-4 sm:items-center sm:gap-4 sm:pr-8">
+      <img src={art ?? s.art} alt="" width={s.w} height={s.h} loading="lazy" decoding="async" className={cn("shrink-0 object-contain max-sm:size-11", s.artClass)} />
       <div className="flex flex-1 flex-col gap-1">
         <span className={cn(kicker, s.color)}>{label ?? s.label}</span>
         <span className="text-[15px] leading-[1.55] font-medium text-(--dev-pencil)">
           <RichText text={text} />
         </span>
       </div>
-    </motion.aside>
+    </aside>
   )
 }
 
@@ -251,7 +239,7 @@ function Table({ block }: { block: Extract<Block, { t: "table" }> }) {
   }
   return (
     <div className="pixel-box is-card relative mt-4 w-full p-2">
-      {sticker && <img src={sticker} alt="" aria-hidden="true" loading="lazy" className="absolute -top-11 right-7 h-[90px] w-[78px] rotate-6 object-contain max-sm:-top-9 max-sm:right-4 max-sm:h-[68px] max-sm:w-[60px]" />}
+      {sticker && <img src={sticker} alt="" aria-hidden="true" width={78} height={90} loading="lazy" decoding="async" className="absolute -top-11 right-7 h-[90px] w-[78px] rotate-6 object-contain max-sm:-top-9 max-sm:right-4 max-sm:h-[68px] max-sm:w-[60px]" />}
       <div className="flex flex-col px-4 pt-5 pb-4 sm:px-6" style={{ "--cols": cols } as CSSProperties}>
         {head.length > 0 && (
           <div className="hidden gap-x-6 pb-3 md:grid md:grid-cols-(--cols)">
@@ -282,8 +270,8 @@ function Cards({ block }: { block: Extract<Block, { t: "cards" }> }) {
   return (
     <div className={cn("mt-2 grid w-full grid-cols-1 gap-4", block.cols === 3 ? "md:grid-cols-3" : "sm:grid-cols-2")}>
       {block.items.map((card, i) => (
-        <motion.div key={i} whileHover={{ y: -3 }} transition={spring} style={face(card.paper)} className="pixel-box flex flex-col gap-2.5 pt-5 pr-6 pb-7 pl-5 sm:pr-8 sm:pl-6">
-          {card.art && <img src={card.art} alt="" loading="lazy" className="h-16 w-fit object-contain" />}
+        <div key={i} style={face(card.paper)} className="pixel-box flex flex-col gap-2.5 pt-5 pr-6 pb-7 pl-5 transition-transform duration-300 ease-(--spring) hover:-translate-y-[3px] sm:pr-8 sm:pl-6">
+          {card.art && <img src={card.art} alt="" width={160} height={64} loading="lazy" decoding="async" className="h-16 w-fit object-contain" />}
           {card.label && <span className={cn(kicker, "text-(--play-ink-soft)")}>{card.label}</span>}
           {card.title && <span className={cn(display, "text-xl leading-[1.15] tracking-[-0.5px]")}>{card.title}</span>}
           {card.text && (
@@ -292,7 +280,7 @@ function Cards({ block }: { block: Extract<Block, { t: "cards" }> }) {
             </span>
           )}
           {card.command && <Command text={card.command} />}
-        </motion.div>
+        </div>
       ))}
     </div>
   )
@@ -312,19 +300,16 @@ function TabPanel({ active, id, labelledBy, children }: { active: boolean; id: s
     else panel.setAttribute("hidden", "until-found")
   }, [active])
   return (
-    <motion.div
+    <div
       ref={ref}
       id={id}
       role="tabpanel"
       aria-labelledby={labelledBy}
       hidden={!active}
-      initial={false}
-      animate={active ? { opacity: 1, y: 0 } : { opacity: 0, y: 4 }}
-      transition={spring}
       className="flex flex-col gap-4"
     >
       {children}
-    </motion.div>
+    </div>
   )
 }
 
@@ -358,7 +343,7 @@ function Tabs({ tabs, id }: { tabs: { label: string; blocks: Block[] }[]; id: st
               i === active ? "font-semibold text-(--dev-pencil)" : "font-medium text-(--play-ink-soft) hover:text-(--dev-pencil)",
             )}
           >
-            {i === active && <motion.span layoutId={`${id}-tab`} transition={spring} className="pixel-box is-ivory absolute inset-0 -z-10" />}
+            {i === active && <span aria-hidden="true" className="pixel-box is-ivory absolute inset-0 -z-10" />}
             {tab.label}
           </button>
         ))}

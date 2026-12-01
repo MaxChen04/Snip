@@ -39,7 +39,7 @@ function CloudFlowFigure() {
             className="pixel-box flex flex-col items-center gap-1.5 px-5 pt-4 pb-6 text-center sm:min-h-[212px]"
             style={{ "--pb-face": node.face } as CSSProperties}
           >
-            <img src={node.art} alt="" className="size-[72px] object-contain" />
+            <img src={node.art} alt="" width={144} height={144} loading="lazy" decoding="async" className="size-[72px] object-contain" />
             <span className="mt-1 [font-family:var(--gallery-mono)] text-[11.5px] font-medium tracking-[1.2px] text-[var(--play-ink-soft)] uppercase">
               {node.label}
             </span>
@@ -85,7 +85,7 @@ function TurnOnStepsFigure() {
 }
 
 /** A dark app window with a screenshot of Snip, and a caption under it. */
-function WindowFigure({ src, alt, ratio, width, caption }: { src: string; alt: string; ratio: string; width: number; caption: string }) {
+function WindowFigure({ src, alt, ratio, width, height, caption }: { src: string; alt: string; ratio: string; width: number; height: number; caption: string }) {
   return (
     <figure className="mx-auto flex w-full flex-col gap-3" style={{ maxWidth: width }}>
       <div className="flex flex-col bg-[var(--dev-pencil)]" style={windowClip}>
@@ -94,7 +94,7 @@ function WindowFigure({ src, alt, ratio, width, caption }: { src: string; alt: s
           <span className="size-3 rounded-full bg-[#febc2e]" />
           <span className="size-3 rounded-full bg-[#28c840]" />
         </div>
-        <img src={src} alt={alt} className="w-full object-cover object-top" style={{ aspectRatio: ratio }} />
+        <img src={src} alt={alt} width={width} height={height} loading="lazy" decoding="async" className="w-full object-cover object-top" style={{ aspectRatio: ratio }} />
       </div>
       <figcaption className="text-sm leading-[1.55] text-[var(--play-ink-soft)]">{caption}</figcaption>
     </figure>
@@ -152,6 +152,7 @@ export const cloud: DocPage = {
               alt="Snip Settings, Cloud tab, connected to a cloud library"
               ratio="1"
               width={480}
+              height={960}
               caption="Settings › Cloud in cloud mode. This Mac’s library stays on your Mac, with one action: Switch back to it."
             />
           ),
@@ -188,6 +189,7 @@ export const cloud: DocPage = {
               alt="Snip’s Sign in another browser dialog with a link ready"
               ratio="0.9195"
               width={460}
+              height={1001}
               caption="Sign in another browser on the Mac. Link ready means that the link exists. It does not mean that the other browser signed in."
             />
           ),

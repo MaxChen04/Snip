@@ -1,4 +1,55 @@
 /* The Paper Coast look for the public site. Everything is scoped to .snip-site so the app's own tokens and dark theme stay untouched. */
+
+/* ---------- Self-hosted fonts (no external origins on the public site) ----------
+   General Sans stays unmodified (ITF Free Font License). Bricolage Grotesque and
+   JetBrains Mono are the official latin variable files under SIL OFL 1.1. The
+   license texts ship next to them in public/site/fonts/. Each fallback face
+   matches the real font's line box, so a swap does not move the layout. */
+@font-face {
+  font-family: "General Sans";
+  src: url("/site/fonts/GeneralSans-Variable.woff2") format("woff2");
+  font-weight: 200 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "General Sans Fallback";
+  src: local("Arial");
+  size-adjust: 85.18%;
+  ascent-override: 101%;
+  descent-override: 24%;
+  line-gap-override: 10%;
+}
+@font-face {
+  font-family: "Bricolage Grotesque";
+  src: url("/site/fonts/BricolageGrotesque-Variable.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Bricolage Grotesque Fallback";
+  src: local("Arial");
+  size-adjust: 95.83%;
+  ascent-override: 93%;
+  descent-override: 27%;
+  line-gap-override: 0%;
+}
+@font-face {
+  font-family: "JetBrains Mono";
+  src: url("/site/fonts/JetBrainsMono-Variable.woff2") format("woff2");
+  font-weight: 400 500;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "JetBrains Mono Fallback";
+  src: local("Arial");
+  size-adjust: 87.11%;
+  ascent-override: 102%;
+  descent-override: 30%;
+  line-gap-override: 0%;
+}
 /* In the components layer: above Tailwind's base reset, under its utilities, so breakpoint classes override these defaults.
    The order statement matters because this file can load before index.css declares it. */
 @layer theme, base, components, utilities;
@@ -35,10 +86,11 @@
   --primary: #6260ff;
   --primary-foreground: #ffffff;
   --board-select: #2d9cff;
-  --play-display: "Bricolage Grotesque", var(--font-sans);
-  --intro-display: "General Sans", var(--font-sans);
-  --gallery-mono: "DM Mono", ui-monospace, monospace;
-  --play-mono: "JetBrains Mono", ui-monospace, monospace;
+  --font-sans: "General Sans", "General Sans Fallback", ui-sans-serif, system-ui, sans-serif;
+  --play-display: "Bricolage Grotesque", "Bricolage Grotesque Fallback", var(--font-sans);
+  --intro-display: "General Sans", "General Sans Fallback", var(--font-sans);
+  --gallery-mono: "JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, monospace;
+  --play-mono: "JetBrains Mono", "JetBrains Mono Fallback", ui-monospace, monospace;
   /* The demo windows show the app in its light theme, whatever the visitor's system theme is. */
   --ink-1: #fdfdfc;
   --ink-2: #f9f9f8;
@@ -276,6 +328,41 @@
     animation: site-dash 0.8s linear infinite;
   }
 }
+
+/* ---------- Small CSS entrances that replace the old motion components ---------- */
+@keyframes site-menu-in {
+  from { opacity: 0; translate: 0 -8px; }
+}
+.site-menu-in { animation: site-menu-in 180ms var(--ease-out-quint) both; }
+
+@keyframes site-pop-in {
+  from { opacity: 0; scale: 0.96; }
+}
+.site-pop-in { animation: site-pop-in 140ms var(--ease-out-quint) both; }
+
+@keyframes site-copy-in {
+  from { opacity: 0; translate: 0 8px; }
+}
+.site-copy-in { animation: site-copy-in 160ms var(--ease-out-quint) both; }
+
+/* The nav's two bars, rotated with CSS only. */
+.site-menu-bar {
+  position: absolute;
+  left: 0;
+  display: block;
+  height: 1.5px;
+  width: 1rem;
+  border-radius: 9999px;
+  background: var(--dev-pencil);
+  transition: top 200ms var(--ease-out-quint), rotate 200ms var(--ease-out-quint);
+}
+
+/* Press feedback where the old code used a motion whileTap. */
+.site-press { transition: scale 140ms var(--ease-out-quint); }
+.site-press:active { scale: 0.9; }
+
+/* The FAQ's plus turns into a cross while its native details is open. */
+.faq-item[open] .faq-plus { rotate: 45deg; }
 
 /* ---------- Side margins per breakpoint, never under the notch or Dynamic Island ----------
    Phones: 360 → 16 px, 375–413 → 20 px, 414+ (Plus / Pro Max) → 24 px; tablet 40 px; desktop 64 px.
