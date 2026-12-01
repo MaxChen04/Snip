@@ -54,7 +54,8 @@ app.commandLine.appendSwitch("disk-cache-size", String(64 * 1024 * 1024))
 const PORT = Number(process.env.SNIP_DESKTOP_PORT || identity.port)
 const idleSeconds = Number(process.env.SNIP_WINDOW_IDLE_SECONDS ?? 120)
 const idleMs = Number.isFinite(idleSeconds) && idleSeconds >= 0 ? idleSeconds * 1000 : 120000
-const services = { web: new Service("web"), capture: new Service("capture") }
+// start() still applies the quit, mode and cloud-update guards to a restart.
+const services = { web: new Service("web"), capture: new Service("capture", { restart: () => { if (autoCapture) start("capture") } }) }
 const labels = { web: "Web app", capture: "Capture agent" }
 let tray, win, node, idleTimer, readyTimer, layout, updates, sourceUpdates
 let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true
@@ -204,7 +205,8 @@ for (const [key, service] of Object.entries(services)) {
         if (autoCapture) start("capture")
       } else if (["stopped", "crashed"].includes(service.status) && !quitting) showLoading()
     }
-    if (service.status === "crashed" && previous !== "crashed" && !quitting) {
+    // A pending restart is not worth a notification; giving up is.
+    if (service.status === "crashed" && previous !== "crashed" && !quitting && !service.restartTimer) {
       const note = new Notification({ title: `${labels[key]} stopped`, body: service.detail || "Open the log from the menu bar, then retry." })
       note.on("click", () => shell.openPath(path.join(app.getPath("logs"), `${key}.log`)))
       note.show()

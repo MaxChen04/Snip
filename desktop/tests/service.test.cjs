@@ -103,3 +103,76 @@ test("migration recovery instructions survive the server exit and reach the log"
   assert.equal(f.service.detail, message)
   assert.ok(f.logs.join("").includes(message))
 })
+
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
+const nullLog = { write() {}, end() {} }
+
+test("a capture agent that exits unexpectedly is restarted with backoff, then given up on", async () => {
+  let spawns = 0
+  const service = new Service("capture", {
+    restart: () => launch(),
+    restartDelaysMs: [20, 40],
+    stableMs: 60000,
+  })
+  // A real child that crashes as soon as it starts.
+  const launch = () => { spawns++; service.start({ executable: process.execPath, args: ["-e", "process.exit(3)"], cwd: __dirname, env: process.env, log: nullLog }) }
+  launch()
+  // Wait for the give-up rather than a fixed time: a real child is slow on a busy machine.
+  for (let i = 0; i < 600 && !(spawns === 3 && service.status === "crashed" && !service.restartTimer); i++) await sleep(50)
+  await sleep(100)
+  assert.equal(spawns, 3, "one launch plus two restarts")
+  assert.equal(service.status, "crashed")
+  assert.equal(service.restartTimer, null, "nothing pending after giving up")
+})
+
+test("a stopped capture agent is not restarted, and stopping cancels a pending restart", async () => {
+  const children = []
+  let restarts = 0
+  const service = new Service("capture", {
+    kill() {},
+    restart: () => { restarts++ },
+    restartDelaysMs: [20],
+    spawnProcess() {
+      const child = new EventEmitter()
+      Object.assign(child, { pid: 100 + children.length, stdout: new EventEmitter(), stderr: new EventEmitter(), connected: true, send() {}, kill() {} })
+      children.push(child)
+      return child
+    },
+  })
+  const start = () => service.start({ executable: "/node", args: [], cwd: "/repo", env: {}, log: nullLog })
+  start()
+  void service.stop()
+  children[0].emit("close", 0)
+  assert.equal(service.status, "stopped")
+  start()
+  children[1].emit("close", 1)
+  assert.equal(service.status, "crashed")
+  assert.ok(service.restartTimer, "an unexpected exit schedules a restart")
+  void service.stop()
+  await sleep(60)
+  assert.equal(restarts, 0)
+})
+
+test("the restart budget resets once the agent has stayed up", async () => {
+  const children = []
+  let restarts = 0
+  const service = new Service("capture", {
+    kill() {},
+    restart: () => { restarts++; start() },
+    restartDelaysMs: [5],
+    stableMs: 0,
+    spawnProcess() {
+      const child = new EventEmitter()
+      Object.assign(child, { pid: 100 + children.length, stdout: new EventEmitter(), stderr: new EventEmitter(), connected: true, send() {}, kill() {} })
+      children.push(child)
+      return child
+    },
+  })
+  const start = () => service.start({ executable: "/node", args: [], cwd: "/repo", env: {}, log: nullLog })
+  start()
+  for (let i = 0; i < 3; i++) {
+    children.at(-1).emit("close", 1)
+    await sleep(30)
+  }
+  assert.equal(restarts, 3)
+})
