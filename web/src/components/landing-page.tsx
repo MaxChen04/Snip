@@ -70,7 +70,7 @@ function Hero() {
   return (
     <section id="top" className="flex flex-col items-center">
       <div className={cn("flex w-full flex-col items-center pt-6 pb-10 text-center min-[414px]:pt-8 min-[414px]:pb-12 md:pt-2 md:pb-16", gutter)}>
-        <div className="pixel-box is-ivory flex items-center gap-2 px-3.5 pt-2 pb-2.5 md:gap-2.5 md:px-4 md:pt-[9px] md:pb-[11px]">
+        <div className="pixel-pill is-ivory flex items-center gap-2 px-3.5 pt-2 pb-2.5 md:gap-2.5 md:px-4 md:pt-[9px] md:pb-[11px]">
           <span className={cn(intro, "text-[13px] leading-none font-medium text-(--play-ink-soft) md:text-sm")}>available on</span>
           <span className={cn(intro, "flex items-center gap-1.5 text-[13px] leading-none font-[450] md:text-sm")}>
             <svg viewBox="0 0 384 512" className="size-3.5" fill="currentColor" aria-hidden="true">

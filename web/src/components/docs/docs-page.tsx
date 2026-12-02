@@ -114,7 +114,7 @@ function Sidebar({ slug, onNavigate }: { slug: DocSlug; onNavigate?: () => void 
                 >
                   {/* The active item gets the pill; CSS keeps the switch crisp. */}
                   {active && (
-                    <span aria-hidden="true" className="pixel-box is-ivory absolute inset-0 -z-10">
+                    <span aria-hidden="true" className="pixel-pill is-ivory absolute inset-0 -z-10">
                       <span className="absolute top-1/2 right-3 size-2 -translate-y-1/2 bg-(--mascot-bookmark)" />
                     </span>
                   )}
@@ -185,7 +185,7 @@ function DocsSearch({ onNavigate }: { onNavigate?: () => void }) {
   }
   return (
     <div className="relative">
-      <label className="pixel-box relative flex h-11 w-full items-center justify-between gap-2.5 pr-2.5 pl-4 has-[input:focus]:[--pb-ink:var(--dev-blue)]">
+      <label className="pixel-pill relative flex h-11 w-full items-center justify-between gap-2.5 pr-2.5 pl-4 has-[input:focus]:[--pp-ink:var(--dev-blue)]">
         <SearchIcon className="size-[17px] shrink-0 text-(--play-ink-soft)" />
         <input
           ref={input}
