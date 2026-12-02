@@ -13,7 +13,7 @@ import { ComparePage, isCompareSlug } from "@/components/site/compare/compare-pa
 import { gutter, Nav, SiteFooter } from "@/components/site/site-chrome"
 import { cn } from "@/lib/utils"
 
-export { ALL_SITE_PATHS, DOC_PATHS, galleryComparison, siteSeo } from "@/site/seo-copy"
+export { ALL_SITE_PATHS, DOC_PATHS, siteSeo } from "@/site/seo-copy"
 export type { SitePath } from "@/site/seo-copy"
 export { buildStructuredData, serializeJsonLd } from "@/site/structured-data"
 

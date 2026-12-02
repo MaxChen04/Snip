@@ -151,7 +151,7 @@ export const isComparePath = (path: string): path is ComparePath => (COMPARE_PAT
 export const entityDefinition =
   "Snip is a local-first agentic design gallery and design gallery MCP server. Source-available under Apache License 2.0 with the Commons Clause and free to self-host, it captures whole sites or single pages and makes their screenshots, computed styles, design tokens and motion searchable by Claude Code, Cursor, Codex and OpenCode. Unlike hosted design galleries, Snip builds a private library on your Mac and can optionally store it in your own Cloudflare account."
 
-/** Copy for the “Snip vs design galleries” section. Rows are label, galleries, Snip. */
+/** Summary comparison against hosted design galleries, used in llms-full.txt. Rows are label, galleries, Snip. */
 export const galleryComparison = {
   heading: "Snip vs hosted design galleries",
   intro:
