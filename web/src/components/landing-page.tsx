@@ -5,7 +5,7 @@ import { WatchPoster } from "@/components/site/watch-poster"
 import { cn } from "@/lib/utils"
 import { PUBLIC_SITE } from "@/lib/site"
 import { display, docsHref, gutter, Mascot, Nav, PaperButton, PrimaryButton, SiteFooter } from "@/components/site/site-chrome"
-import { faqs, galleryComparison } from "@/site/seo-copy"
+import { faqs } from "@/site/seo-copy"
 
 const art = (name: string) => `/site/${name}`
 
@@ -26,7 +26,6 @@ export function LandingPage() {
         <Keepsakes />
         <Watch />
         <Places />
-        <Comparison />
         <Faq />
       </main>
       <Closing />
@@ -430,56 +429,6 @@ function Places() {
           </article>
         ))}
       </div>
-    </section>
-  )
-}
-
-/** Where Snip differs from the hosted galleries people usually compare it with. Copy comes from seo-copy.ts. */
-function Comparison() {
-  return (
-    <section aria-labelledby="compare" className={cn("mx-auto flex max-w-[1440px] flex-col gap-8 pb-20 min-[375px]:pb-24 min-[414px]:gap-9 min-[414px]:pb-28 md:gap-10 md:pb-[168px]", gutter)}>
-      <div className="site-reveal flex max-w-[820px] flex-col gap-4">
-        <p className="[font-family:var(--gallery-mono)] text-xs font-medium tracking-[1.4px] text-(--dev-blue) uppercase">Compare</p>
-        <h2 id="compare" className={cn(display, "tracking-[-0.04em]", sectionTitle, "leading-none")}>
-          {galleryComparison.heading}
-        </h2>
-        <p className={cn(lede, "max-md:text-base")}>{galleryComparison.intro}</p>
-      </div>
-      <div className="flex flex-col border-b border-(--dev-fiber)">
-        <div className="hidden gap-6 border-t border-(--dev-fiber) py-3 md:grid md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,1.1fr)]">
-          <span className="[font-family:var(--gallery-mono)] text-xs font-medium tracking-[1.4px] text-(--play-ink-soft) uppercase">What matters</span>
-          <span className="[font-family:var(--gallery-mono)] text-xs font-medium tracking-[1.4px] text-(--play-ink-soft) uppercase">Hosted galleries</span>
-          <span className="[font-family:var(--gallery-mono)] text-xs font-medium tracking-[1.4px] text-(--dev-blue) uppercase">Snip</span>
-        </div>
-        {galleryComparison.rows.map((row) => (
-          <div key={row.label} className="grid gap-2 border-t border-(--dev-fiber) py-5 md:grid-cols-[minmax(0,1fr)_minmax(0,1.1fr)_minmax(0,1.1fr)] md:gap-6">
-            <span className="text-[15px] leading-[1.5] font-semibold text-(--dev-pencil) md:text-base">{row.label}</span>
-            <span className="text-[15px] leading-[1.55] text-(--play-ink-soft)">
-              <span className="[font-family:var(--gallery-mono)] text-[11px] tracking-[1.2px] text-(--play-ink-soft) uppercase md:hidden">Galleries · </span>
-              {row.galleries}
-            </span>
-            <span className="text-[15px] leading-[1.55] text-(--dev-pencil)">
-              <span className="[font-family:var(--gallery-mono)] text-[11px] tracking-[1.2px] text-(--dev-blue) uppercase md:hidden">Snip · </span>
-              {row.snip}
-            </span>
-          </div>
-        ))}
-      </div>
-      {PUBLIC_SITE && (
-        <div className="flex flex-wrap gap-3">
-          {[
-            ["All alternatives", "/alternatives"],
-            ["Snip vs Mobbin", "/alternatives/mobbin"],
-            ["Snip vs Cosmos", "/alternatives/cosmos"],
-            ["Snip vs Refero", "/alternatives/refero"],
-          ].map(([label, href]) => (
-            <a key={href} href={href} className="site-link inline-flex items-center gap-1.5 rounded-full bg-(--ink-3) px-3.5 py-2 text-sm font-semibold text-(--dev-pencil) transition-colors hover:bg-(--dev-fiber)/70">
-              {label}
-              <ArrowRight className="size-3.5" />
-            </a>
-          ))}
-        </div>
-      )}
     </section>
   )
 }

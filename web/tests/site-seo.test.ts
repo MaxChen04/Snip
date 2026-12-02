@@ -150,6 +150,8 @@ test("docs chrome omits GitHub edit links and landing headings keep leading-none
   assert.equal(docsSource.includes("Edit this page on GitHub"), false)
 
   const landingSource = await readFile(path.join(repoRoot, "web/src/components/landing-page.tsx"), "utf8")
+  assert.equal(landingSource.includes('id="compare"'), false)
+  assert.equal(landingSource.includes("galleryComparison"), false)
   const h2Matches = [...landingSource.matchAll(/<h2\s+className=\{cn\(([\s\S]*?)\)\}>/g)].filter((m) => m[1].includes("leading-none"))
   assert.equal(h2Matches.length, 4)
   for (const match of h2Matches) {
