@@ -3,10 +3,16 @@ const assert = require("node:assert/strict")
 const fs = require("node:fs/promises")
 const os = require("node:os")
 const path = require("node:path")
-const { SourceUpdates, repositoryFrom, comparison, newestRelease } = require("../source-updates.cjs")
+const { SourceUpdates, repositoryFrom, comparison, compare, newestRelease } = require("../source-updates.cjs")
 
 const timers = { setTimeout: () => ({ unref() {} }), clearTimeout() {} }
-const response = (status, body) => ({ status, ok: status >= 200 && status < 300, text: async () => JSON.stringify(body), body: { cancel: async () => {} } })
+const response = (status, body, headers = {}) => ({
+  status,
+  ok: status >= 200 && status < 300,
+  headers: new Headers(headers),
+  text: async () => JSON.stringify(body),
+  body: { cancel: async () => {} },
+})
 // `tags` answers GitHub's tag list; `reply` answers the compare. A checkout follows main when `channel` is "main".
 function setup(t, { branch = "main", remote = "https://github.com/MaxChen04/Snip.git", channel, tags = [{ name: "v0.2.0" }], reply = response(200, { status: "identical", ahead_by: 0, commits: [] }) } = {}) {
   const urls = []
@@ -28,10 +34,64 @@ function setup(t, { branch = "main", remote = "https://github.com/MaxChen04/Snip
   return { updates, urls, root }
 }
 
-test("reads owner/name from https and ssh GitHub remotes", () => {
+test("reads owner/name only from anchored https and ssh GitHub remotes", () => {
   assert.equal(repositoryFrom("https://github.com/MaxChen04/Snip.git"), "MaxChen04/Snip")
+  assert.equal(repositoryFrom("https://github.com/MaxChen04/Snip"), "MaxChen04/Snip")
+  assert.equal(repositoryFrom("https://github.com/MaxChen04/Snip/"), "MaxChen04/Snip")
   assert.equal(repositoryFrom("git@github.com:someone/snip-fork.git\n"), "someone/snip-fork")
+  assert.equal(repositoryFrom("git@github.com:someone/snip-fork"), "someone/snip-fork")
+  assert.equal(repositoryFrom("ssh://git@github.com/MaxChen04/Snip.git"), "MaxChen04/Snip")
+  assert.equal(repositoryFrom("ssh://git@github.com/MaxChen04/Snip"), "MaxChen04/Snip")
   assert.equal(repositoryFrom("https://gitlab.com/a/b"), null)
+  assert.equal(repositoryFrom("https://evil.example/github.com/MaxChen04/Snip"), null)
+  assert.equal(repositoryFrom("https://github.com.evil.example/MaxChen04/Snip"), null)
+  assert.equal(repositoryFrom("https://notgithub.com/MaxChen04/Snip"), null)
+  assert.equal(repositoryFrom("http://github.com/MaxChen04/Snip"), null)
+  assert.equal(repositoryFrom("https://github.com/../Snip"), null)
+  assert.equal(repositoryFrom("https://github.com/MaxChen04/.."), null)
+})
+
+test("follows api.github.com redirects up to two hops and rejects other origins or loops", async () => {
+  const seen = []
+  const okBody = { status: "ahead", ahead_by: 1, commits: [{ sha: "b".repeat(40), commit: { message: "Moved" } }] }
+  const redirected = await compare("MaxChen04/Snip", "a".repeat(40), "v0.2.0", async (url, init) => {
+    seen.push({ url, redirect: init.redirect })
+    if (seen.length === 1) return response(301, {}, { location: "https://api.github.com/repositories/12345/compare/aaaa...v0.2.0" })
+    return response(200, okBody)
+  })
+  assert.equal(redirected.behind, 1)
+  assert.equal(redirected.head, "b".repeat(40))
+  assert.deepEqual(seen.map(item => item.redirect), ["manual", "manual"])
+  assert.equal(seen[1].url, "https://api.github.com/repositories/12345/compare/aaaa...v0.2.0")
+
+  // Cross-origin and non-HTTPS redirects are rejected without following.
+  for (const badLocation of [
+    "https://evil.example/repos/MaxChen04/Snip/compare/a...main",
+    "http://api.github.com/repositories/12345/compare/a...main",
+    "//evil.example/repositories/12345/compare/a...main",
+    "https://user:pass@api.github.com/repositories/12345/compare/a...main",
+  ]) {
+    let calls = 0
+    await assert.rejects(
+      compare("MaxChen04/Snip", "a".repeat(40), "main", async () => {
+        calls++
+        return response(301, {}, { location: badLocation })
+      }),
+      /unexpected redirect/,
+    )
+    assert.equal(calls, 1)
+  }
+
+  // Redirect loops exceeding two hops are rejected.
+  let loopCalls = 0
+  await assert.rejects(
+    compare("MaxChen04/Snip", "a".repeat(40), "main", async () => {
+      loopCalls++
+      return response(302, {}, { location: `https://api.github.com/repositories/12345/hop/${loopCalls}` })
+    }),
+    /unexpected redirect/,
+  )
+  assert.equal(loopCalls, 3)
 })
 
 test("summarizes commits main has beyond the checkout, newest first", () => {
