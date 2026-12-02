@@ -11,11 +11,18 @@ const BRANCH = "main"
 const RELEASE_TAG = /^v(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/
 const CHECK_INTERVAL = 60 * 60 * 1000
 const DEFAULT_REPOSITORY = "MaxChen04/Snip"
+const GITHUB_API_ORIGIN = "https://api.github.com"
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308])
+const MAX_REDIRECTS = 2
+const GITHUB_REMOTE = /^(?:https:\/\/github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/i
 
 // "owner/name" from an https or ssh GitHub remote, so forks check their own main.
 function repositoryFrom(remote) {
-  const match = /github\.com[:/]([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(String(remote || "").trim())
-  return match ? `${match[1]}/${match[2]}` : null
+  const match = GITHUB_REMOTE.exec(String(remote || "").trim())
+  if (!match) return null
+  const [, owner, repo] = match
+  if (owner === "." || owner === ".." || repo === "." || repo === "..") return null
+  return `${owner}/${repo}`
 }
 
 /** The newest vX.Y.Z among tag names, or null. */
@@ -53,12 +60,31 @@ const gitIn = root => (...args) => new Promise((resolve, reject) => {
 })
 
 async function github(url, fetcher) {
-  const response = await fetcher(url, { headers: { accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }, signal: AbortSignal.timeout(15000) })
-  if (response.status === 404) { await response.body?.cancel(); return null }
-  if (!response.ok) { await response.body?.cancel(); throw new Error("Could not reach GitHub. Try again later.") }
-  const text = await response.text()
-  if (text.length > 2 * 1024 * 1024) throw new Error("GitHub returned an unexpected response.")
-  return JSON.parse(text)
+  let current = url
+  const headers = { accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }
+  const deadline = Date.now() + 15000
+  for (let hops = 0; ; hops++) {
+    const remaining = deadline - Date.now()
+    if (remaining <= 0) throw new Error("Could not reach GitHub. Try again later.")
+    const response = await fetcher(current, { headers, redirect: "manual", signal: AbortSignal.timeout(remaining) })
+    if (REDIRECT_STATUSES.has(response.status)) {
+      await response.body?.cancel()
+      const location = response.headers?.get?.("location")
+      if (!location || hops >= MAX_REDIRECTS) throw new Error("GitHub returned an unexpected redirect.")
+      let next
+      try { next = new URL(location, current) } catch { throw new Error("GitHub returned an unexpected redirect.") }
+      if (next.origin !== GITHUB_API_ORIGIN || next.protocol !== "https:" || next.username || next.password) {
+        throw new Error("GitHub returned an unexpected redirect.")
+      }
+      current = next.href
+      continue
+    }
+    if (response.status === 404) { await response.body?.cancel(); return null }
+    if (!response.ok) { await response.body?.cancel(); throw new Error("Could not reach GitHub. Try again later.") }
+    const text = await response.text()
+    if (text.length > 2 * 1024 * 1024) throw new Error("GitHub returned an unexpected response.")
+    return JSON.parse(text)
+  }
 }
 
 async function compare(repository, sha, target = BRANCH, fetcher = fetch) {
