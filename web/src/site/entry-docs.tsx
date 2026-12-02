@@ -4,6 +4,7 @@ import { StrictMode } from "react"
 import { hydrateRoot } from "react-dom/client"
 import { Route, Router, Switch } from "wouter"
 import { DocsRoute } from "@/components/docs/docs-route"
+import { AlternativesHubPage } from "@/components/site/compare/alternatives-hub-page"
 import { ComparePage, isCompareSlug } from "@/components/site/compare/compare-page"
 import { gutter, Nav, SiteFooter } from "@/components/site/site-chrome"
 import { cn } from "@/lib/utils"
@@ -37,6 +38,7 @@ function DocsEntry() {
     <Switch>
       <Route path="/docs">{(params) => <DocsRoute slug="install" />}</Route>
       <Route path="/docs/:slug">{(params) => <DocsRoute slug={params.slug} />}</Route>
+      <Route path="/alternatives">{() => <AlternativesHubPage />}</Route>
       <Route path="/alternatives/:slug">{(params) => (isCompareSlug(params.slug) ? <ComparePage slug={params.slug} /> : <NotFound />)}</Route>
       <Route component={NotFound} />
     </Switch>

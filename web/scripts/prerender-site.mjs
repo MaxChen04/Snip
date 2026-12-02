@@ -19,23 +19,25 @@ const SITE_DIR = path.join(OUT, "site")
 
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/"/g, "&quot;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
 
-const { render, siteSeo, DOC_PATHS, buildStructuredData, serializeJsonLd } = await import(pathToFileURL(path.join(SSR, "entry-server.js")).href)
+const { render, siteSeo, ALL_SITE_PATHS, buildStructuredData, serializeJsonLd } = await import(pathToFileURL(path.join(SSR, "entry-server.js")).href)
 
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
 
-/** Every canonical page: the home entry, each docs page, and any compare page seo-copy knows about. */
-const paths = ["/", ...DOC_PATHS, ...Object.keys(siteSeo).filter((p) => p.startsWith("/alternatives/"))]
+/** Every canonical page: home, docs, /alternatives hub, and individual comparison pages. */
+const paths = [...ALL_SITE_PATHS]
 
 const sourceOf = (sitePath) =>
   sitePath === "/"
     ? "web/src/components/landing-page.tsx"
     : sitePath.startsWith("/docs/")
       ? `web/src/components/docs/content/${sitePath.slice("/docs/".length)}.tsx`
-      : sitePath.startsWith("/alternatives/")
-        ? "web/src/components/site/compare/compare-data.ts"
-        : "web/src/site/seo-copy.ts"
+      : sitePath === "/alternatives"
+        ? "web/src/components/site/compare/alternatives-hub-page.tsx"
+        : sitePath.startsWith("/alternatives/")
+          ? "web/src/components/site/compare/compare-data.ts"
+          : "web/src/site/seo-copy.ts"
 
 /** A real commit date for each page, never the build date. */
 const dateCache = new Map()
@@ -58,7 +60,7 @@ function lastModified(sitePath) {
 
 function headFor(sitePath, seo) {
   const url = `${ORIGIN}${sitePath}`
-  const type = sitePath === "/" ? "website" : "article"
+  const type = sitePath === "/" || sitePath === "/alternatives" ? "website" : "article"
   return [
     `<title>${esc(seo.title)}</title>`,
     `<meta name="description" content="${esc(seo.description)}" />`,
@@ -164,7 +166,7 @@ if (fs.existsSync(headersSource)) {
     headers += `\n\n# Prerender: the above-the-fold hero image and font, so both start with the HTML.\n/\n  Link: ${hero}, ${sans}\n`
   }
   if (!headers.includes("/site/fonts/BricolageGrotesque-Variable.woff2>")) {
-    headers += `\n/docs/*\n  Link: ${sans}, ${display}\n\n/alternatives/*\n  Link: ${sans}, ${display}\n`
+    headers += `\n/docs/*\n  Link: ${sans}, ${display}\n\n/alternatives\n  Link: ${sans}, ${display}\n\n/alternatives/*\n  Link: ${sans}, ${display}\n`
   }
   fs.writeFileSync(path.join(OUT, "_headers"), `${headers}\n`)
 }

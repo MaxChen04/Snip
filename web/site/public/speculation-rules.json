@@ -8,6 +8,7 @@
             "or": [
               { "href_matches": "/" },
               { "href_matches": "/docs/*" },
+              { "href_matches": "/alternatives" },
               { "href_matches": "/alternatives/*" }
             ]
           },
@@ -35,6 +36,7 @@
             "or": [
               { "href_matches": "/" },
               { "href_matches": "/docs/*" },
+              { "href_matches": "/alternatives" },
               { "href_matches": "/alternatives/*" }
             ]
           },

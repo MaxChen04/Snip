@@ -78,6 +78,7 @@ const BUDGET = {
 
 const ROUTE_TYPES = {
   index: ['Organization', 'WebSite', 'SoftwareApplication', 'FAQPage'],
+  alternatives: ['Organization', 'WebSite', 'CollectionPage', 'ItemList', 'BreadcrumbList', 'FAQPage'],
   compare: ['Organization', 'WebSite', 'TechArticle', 'BreadcrumbList', 'FAQPage'],
   docs: ['Organization', 'WebSite', 'TechArticle', 'BreadcrumbList'],
 }
@@ -203,7 +204,8 @@ function words(html) {
 
 function routeKind(pathname) {
   if (pathname === '/' || pathname === '/index.html') return 'index'
-  if (pathname === '/alternatives' || pathname.startsWith('/alternatives/')) return 'compare'
+  if (pathname === '/alternatives') return 'alternatives'
+  if (pathname.startsWith('/alternatives/')) return 'compare'
   if (pathname === '/docs' || pathname.startsWith('/docs/')) return 'docs'
   return 'docs'
 }
@@ -837,7 +839,7 @@ async function assertFiles(report, area, opts, base, pages) {
     return
   }
   const entries = rootEntries(opts.dir)
-  const referenced = new Set(['_headers', '_redirects', 'robots.txt', 'sitemap.xml', 'speculation-rules.json', 'llms.txt', 'llms-full.txt', 'og.jpg', 'og.png', '404.html', 'index.html'])
+  const referenced = new Set(['_headers', '_redirects', 'robots.txt', 'sitemap.xml', 'speculation-rules.json', 'llms.txt', 'llms-full.txt', 'alternatives.md', 'og.jpg', 'og.png', '404.html', 'index.html'])
   const scan = pages.map((page) => page.html).join('\n') + (fs.existsSync(path.join(opts.dir, 'sitemap.xml')) ? fs.readFileSync(path.join(opts.dir, 'sitemap.xml'), 'utf8') : '')
   for (const match of scan.matchAll(/(?:href|src|content)=["']\/([^"'#?]+)["']/gi)) {
     const target = match[1]
@@ -979,7 +981,7 @@ async function assertStaticFiles(report, area, opts, base, routes, pages) {
 
   const agentPaths = new Set(['/llms-full.txt'])
   for (const route of routes) {
-    if (route.startsWith('/docs/') || route.startsWith('/alternatives/')) agentPaths.add(`${route.replace(/\/$/, '')}.md`)
+    if (route === '/alternatives' || route.startsWith('/docs/') || route.startsWith('/alternatives/')) agentPaths.add(`${route.replace(/\/$/, '')}.md`)
   }
   for (const pathname of agentPaths) {
     const response = await httpGet(base.origin + pathname)
@@ -1814,7 +1816,7 @@ async function runCsp(report, opts, base) {
   const routes = await siteRoutes(base, opts)
   const list = routes.length
     ? routes
-    : ['/', '/docs/install', '/docs/use', '/docs/connect', '/docs/cloud', '/docs/privacy', '/docs/develop', '/alternatives/mobbin', '/alternatives/cosmos', '/alternatives/refero']
+    : ['/', '/docs/install', '/docs/use', '/docs/connect', '/docs/cloud', '/docs/privacy', '/docs/develop', '/alternatives', '/alternatives/mobbin', '/alternatives/cosmos', '/alternatives/refero']
   try {
     for (const route of list) {
       const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, ignoreHTTPSErrors: true })

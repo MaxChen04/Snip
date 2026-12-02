@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react"
-import { ArrowRight, ChevronDownIcon, GithubIcon, SearchIcon } from "@/components/site/site-icons"
+import { ArrowRight, ChevronDownIcon, SearchIcon } from "@/components/site/site-icons"
 import { cn } from "@/lib/utils"
 import { REPO_URL } from "@/lib/site"
 import { SITE_URL, siteSeo, type DocPath } from "@/site/seo-copy"
@@ -363,13 +363,9 @@ function Article({ page }: { page: DocPage }) {
         </section>
       )}
 
-      <nav aria-label="Pager" className="mt-12 flex w-full flex-col-reverse gap-4 border-t border-(--dev-fiber) pt-8 sm:flex-row sm:items-center sm:justify-between md:mt-14">
-        <a href={`${REPO_URL}/edit/main/web/src/components/docs/content/${page.slug}.tsx`} className="site-link flex items-center gap-2 text-[14.5px] font-medium text-(--play-ink-soft) transition-colors hover:text-(--dev-pencil)">
-          <GithubIcon className="size-4" />
-          Edit this page on GitHub
-        </a>
-        <div className="flex gap-3 max-sm:flex-col">
-          {prev && <PagerLink slug={prev.slug} dir="prev" />}
+      <nav aria-label="Pager" className="mt-12 flex w-full border-t border-(--dev-fiber) pt-8 md:mt-14">
+        <div className="flex w-full justify-between gap-3 max-sm:flex-col">
+          {prev ? <PagerLink slug={prev.slug} dir="prev" /> : <span className="hidden sm:block" />}
           {next && <PagerLink slug={next.slug} dir="next" />}
         </div>
       </nav>

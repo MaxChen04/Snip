@@ -45,10 +45,10 @@ export const COMPARE_DATA: Record<CompareSlug, ComparePageData> = {
     tool: "Mobbin",
     toolUrl: "https://mobbin.com",
     toolTagline: "Curated screens and flows from shipped apps",
-    title: "A local-first alternative to Mobbin",
-    eyebrow: "Alternatives / Mobbin",
+    title: "Mobbin alternative: capture the exact live site",
+    eyebrow: "Mobbin alternative",
     lede:
-      "Mobbin is a beautifully organized catalog of real app screens and flows. Snip is the private library you build from the exact live sites you are studying, with the styles and motion behind every page.",
+      "Mobbin is a curated catalog of real app screens and flows. Snip is a local-first agentic design gallery and design gallery MCP that captures the exact live sites you are studying, with the computed styles and motion behind every page.",
     summary: "Compare Mobbin's curated screen catalog with Snip's private, capture-your-own reference library.",
     shortVersion: {
       tool: "Browse a large, curated catalog of iOS, Android and web screens and flows.",
@@ -191,10 +191,10 @@ export const COMPARE_DATA: Record<CompareSlug, ComparePageData> = {
     tool: "Cosmos",
     toolUrl: "https://www.cosmos.so",
     toolTagline: "A visual field for taste and aesthetic discovery",
-    title: "A capture-first alternative to Cosmos",
-    eyebrow: "Alternatives / Cosmos",
+    title: "Cosmos alternative: exact styles, not just moodboards",
+    eyebrow: "Cosmos alternative",
     lede:
-      "Cosmos is a place to wander, collect and sharpen a visual point of view. Snip is a place to keep the exact page you are building from, with the styles, tokens and motion an agent can read.",
+      "Cosmos is a place to wander, collect and sharpen a visual point of view. Snip is a capture-first agentic design gallery and design gallery MCP for the exact page you are building from, with the styles, tokens and motion an agent can read.",
     summary: "Compare Cosmos's visual discovery and moodboards with Snip's exact, agent-ready page captures.",
     shortVersion: {
       tool: "Explore clusters and moodboards to develop taste and find a visual direction.",
@@ -337,10 +337,10 @@ export const COMPARE_DATA: Record<CompareSlug, ComparePageData> = {
     tool: "Refero",
     toolUrl: "https://refero.design",
     toolTagline: "Curated UI references and flows for product teams",
-    title: "A private, agent-ready alternative to Refero",
-    eyebrow: "Alternatives / Refero",
+    title: "Refero alternative: private capture with a local MCP",
+    eyebrow: "Refero alternative",
     lede:
-      "Refero is a focused search engine for curated web and mobile UI references. Snip is the private capture library for the exact live pages you want your coding agent to understand.",
+      "Refero is a focused search engine for curated web and mobile UI references. Snip is a private agentic design gallery and design gallery MCP for the exact live pages you want your coding agent to understand.",
     summary: "Compare Refero's curated UI search with Snip's private capture library and local MCP server.",
     shortVersion: {
       tool: "Search curated web and mobile UI references, screens and flows.",
@@ -477,4 +477,113 @@ export const COMPARE_DATA: Record<CompareSlug, ComparePageData> = {
       },
     ],
   },
+}
+
+export type AlternativesHubRow = {
+  label: string
+  snip: string
+  mobbin: string
+  cosmos: string
+  refero: string
+}
+
+export type AlternativesHubData = {
+  path: "/alternatives"
+  eyebrow: string
+  title: string
+  lede: string
+  intro: string[]
+  openSourceHeading: string
+  openSourceBody: string[]
+  matrixRows: AlternativesHubRow[]
+  faqs: CompareFaq[]
+}
+
+export const ALTERNATIVES_HUB: AlternativesHubData = {
+  path: "/alternatives",
+  eyebrow: "Design gallery alternatives",
+  title: "Mobbin, Cosmos & Design Gallery Alternatives",
+  lede:
+    "Hosted design galleries help you browse curated screenshots. Snip is a local-first agentic design gallery and design gallery MCP that captures the exact live websites you choose, with styles, tokens and motion your coding agent can read.",
+  intro: [
+    "Most design inspiration tools assume you want to search a shared catalog that someone else assembled. Mobbin curates iOS, Android and web app flows; Cosmos collects visual clusters and aesthetic moodboards; Refero organizes web and mobile UI screens for product research. Each one solves discovery well, and each one stops at the boundary of its hosted catalog.",
+    "Snip is built for the step where discovery turns into engineering. Instead of browsing someone else's gallery, you paste any URL you can reach (a competitor's pricing page, a client's marketing site, or a page behind your own sign-in), and Snip captures desktop and mobile screenshots, section crops, self-contained HTML, computed styles, CSS variables, design tokens and scroll or hover motion.",
+    "Everything stays in a private library on your Mac (or in your own Cloudflare account if you turn on cloud mode) and is served through a local 17-tool design gallery MCP server. Claude Code, Cursor, Codex and OpenCode read the real CSS values and motion timings directly instead of guessing from a static screenshot.",
+  ],
+  openSourceHeading: "Looking for an open-source design gallery?",
+  openSourceBody: [
+    "Many teams compare hosted tools because they want an open-source design gallery they can inspect, self-host and keep private. Snip's full source code is public on GitHub under the Apache License 2.0 with the Commons Clause.",
+    "To be completely accurate about licensing: Apache 2.0 with the Commons Clause is source-available, not OSI-approved open source. You can download, self-host, inspect, modify and fork Snip for free, including for commercial work inside your team. You simply cannot sell Snip itself or run a paid hosted service whose primary value comes from Snip.",
+  ],
+  matrixRows: [
+    {
+      label: "Primary model",
+      snip: "Local-first agentic design gallery: capture any live website you choose.",
+      mobbin: "Curated iOS, Android and web app screen & flow catalog.",
+      cosmos: "Hosted visual inspiration clusters and aesthetic moodboards.",
+      refero: "Curated web and mobile UI reference search and flows.",
+    },
+    {
+      label: "What gets saved",
+      snip: "Screenshots, section crops, HTML, computed styles, CSS variables, tokens and motion recordings.",
+      mobbin: "Curated screens and user flows organized by app and pattern.",
+      cosmos: "Images, visual elements and curated aesthetic collections.",
+      refero: "Curated UI screens, product patterns and flow sequences.",
+    },
+    {
+      label: "Coding agent MCP",
+      snip: "Built-in local design gallery MCP server (17 tools) for Claude Code, Cursor, Codex and OpenCode.",
+      mobbin: "MCP access has been tied to higher-tier plans; verify current availability.",
+      cosmos: "Built around visual browsing; agent integrations vary.",
+      refero: "Focused on UI research search; agent workflows vary by plan.",
+    },
+    {
+      label: "Pages behind your login",
+      snip: "Supported using your own saved Chromium profile on your Mac.",
+      mobbin: "Limited to what exists in Mobbin's shared catalog.",
+      cosmos: "Public or uploaded visual saves; not a live page crawler.",
+      refero: "Limited to what exists in Refero's curated catalog.",
+    },
+    {
+      label: "Storage & privacy",
+      snip: "Private on your Mac by default, or self-hosted in your own Cloudflare account.",
+      mobbin: "Hosted on Mobbin's servers under a Mobbin account.",
+      cosmos: "Hosted on Cosmos's servers under a Cosmos account.",
+      refero: "Hosted on Refero's servers under a Refero account.",
+    },
+    {
+      label: "Pricing & license",
+      snip: "Free to use and self-host; source-available (Apache 2.0 + Commons Clause).",
+      mobbin: "Paid subscription tiers with feature limits.",
+      cosmos: "Hosted product with its own free and paid tiers.",
+      refero: "Paid research subscription tiers.",
+    },
+  ],
+  faqs: [
+    {
+      question: "Which design gallery alternative is right for me?",
+      answer:
+        "Pick Mobbin or Refero when you want a pre-built catalog of product flows and native mobile screens during early discovery. Pick Cosmos when you are exploring art direction and moodboards. Pick Snip when you already have live websites you want to capture, inspect for CSS tokens and motion, and query from Claude Code, Cursor, Codex or OpenCode over MCP.",
+    },
+    {
+      question: "What is an agentic design gallery?",
+      answer:
+        "An agentic design gallery stores design references in a format coding agents can inspect programmatically, not just flat images. Snip pairs desktop and mobile screenshots with section crops, computed styles, CSS variables, design tokens and motion recordings, then exposes all of it over a local 17-tool MCP server.",
+    },
+    {
+      question: "Is Snip an open-source alternative to Mobbin, Cosmos and Refero?",
+      answer:
+        "Snip is source-available under Apache License 2.0 with the Commons Clause, not OSI open source. You can read every line of code, self-host it, modify it and fork it for free (including at work), with no subscription. The Commons Clause only prevents selling Snip or running a paid hosted competitor built mainly on Snip.",
+    },
+    {
+      question: "Can I use Snip alongside Mobbin, Cosmos or Refero?",
+      answer:
+        "Yes. Many designers and engineers browse Mobbin, Cosmos or Refero to discover a visual direction or flow pattern, then open the live website and capture it in Snip so their coding agent has exact computed styles, design tokens and motion timing.",
+    },
+    {
+      question: "Does Snip include a design gallery MCP server?",
+      answer:
+        "Yes. Snip ships with a local MCP server at http://localhost:5173/mcp exposing 17 tools for searching references, pages and animations, reading computed styles and motion profiles, starting captures and organizing boards. Cloud mode adds a remote endpoint for clients like Claude.ai.",
+    },
+  ],
 }

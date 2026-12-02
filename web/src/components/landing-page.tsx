@@ -86,14 +86,14 @@ function Hero() {
         </h1>
 
         <p className={cn(intro, "mt-5 max-w-[788px] text-[16px] leading-[1.75] font-[450] text-balance text-(--play-ink-soft) min-[414px]:mt-6 min-[414px]:text-[17px] md:mt-[22px] md:text-[17.5px] md:leading-[1.85]")}>
-          The websites you admire, saved for the{" "}
+          A local-first agentic design gallery for the{" "}
           <span className="hidden sm:inline">
             <AgentChip size="sm" logo={<ClaudeLogo />} name="Claude Code" />, <AgentChip size="sm" logo={<CodexLogo />} name="Codex" /> or{" "}
             <AgentChip size="sm" logo={<CursorLogo />} name="Cursor" />
           </span>
           {/* Phones get plain names: chips wrap badly in a 320 px column. */}
-          <span className="sm:hidden">Claude Code, Codex or Cursor</span> you already use. Snip keeps their pages,
-          colors, fonts and motion, so your agent builds from real values.
+          <span className="sm:hidden">Claude Code, Codex or Cursor</span> you already use. Snip captures the websites
+          you admire, including their pages, styles, tokens and motion, and serves them over a local design gallery MCP.
         </p>
 
         <div className="relative mt-7 flex w-full flex-col gap-2.5 sm:mt-[30px] sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-center">
@@ -357,7 +357,7 @@ function WatchIsland() {
 function Watch() {
   return (
     <section id="watch" className={cn("mx-auto flex max-w-[1440px] scroll-mt-20 flex-col gap-6 min-[414px]:gap-7 md:gap-10", sectionPad, gutter)}>
-      <h2 className={cn(display, "site-reveal leading-none tracking-[-0.04em]", sectionTitle)}>Watch Snip work.</h2>
+      <h2 className={cn(display, "site-reveal tracking-[-0.04em]", sectionTitle, "leading-none")}>Watch Snip work.</h2>
       <div className="flex flex-col lg:h-[752px]">
         <WatchIsland />
       </div>
@@ -394,7 +394,7 @@ function Places() {
   return (
     <section id="places" className={cn("mx-auto flex max-w-[1440px] scroll-mt-20 flex-col gap-8 pb-20 min-[375px]:pb-24 min-[414px]:gap-9 min-[414px]:pb-28 md:gap-10 md:pb-[168px]", sectionPad, gutter)}>
       <div className="site-reveal flex flex-col justify-between gap-4 md:gap-6 lg:flex-row lg:items-end lg:gap-12">
-        <h2 className={cn(display, "max-w-[820px] leading-none tracking-[-0.04em]", sectionTitle)}>
+        <h2 className={cn(display, "max-w-[820px] tracking-[-0.04em]", sectionTitle, "leading-none")}>
           All yours, <br className="max-md:hidden" />
           on your computer or cloud
         </h2>
@@ -440,7 +440,7 @@ function Comparison() {
     <section aria-labelledby="compare" className={cn("mx-auto flex max-w-[1440px] flex-col gap-8 pb-20 min-[375px]:pb-24 min-[414px]:gap-9 min-[414px]:pb-28 md:gap-10 md:pb-[168px]", gutter)}>
       <div className="site-reveal flex max-w-[820px] flex-col gap-4">
         <p className="[font-family:var(--gallery-mono)] text-xs font-medium tracking-[1.4px] text-(--dev-blue) uppercase">Compare</p>
-        <h2 id="compare" className={cn(display, "leading-none tracking-[-0.04em]", sectionTitle)}>
+        <h2 id="compare" className={cn(display, "tracking-[-0.04em]", sectionTitle, "leading-none")}>
           {galleryComparison.heading}
         </h2>
         <p className={cn(lede, "max-md:text-base")}>{galleryComparison.intro}</p>
@@ -468,6 +468,7 @@ function Comparison() {
       {PUBLIC_SITE && (
         <div className="flex flex-wrap gap-3">
           {[
+            ["All alternatives", "/alternatives"],
             ["Snip vs Mobbin", "/alternatives/mobbin"],
             ["Snip vs Cosmos", "/alternatives/cosmos"],
             ["Snip vs Refero", "/alternatives/refero"],
@@ -489,7 +490,7 @@ function Faq() {
     <section id="faq" className={cn("mx-auto flex max-w-[1440px] scroll-mt-20 flex-col gap-8 pb-20 min-[375px]:pb-24 min-[414px]:gap-9 min-[414px]:pb-28 md:gap-10 md:pb-[168px] lg:flex-row lg:gap-16", gutter)}>
       <div className="site-reveal flex w-full shrink-0 flex-col gap-4 md:gap-[18px] lg:w-[400px]">
         <img src={art("faq-sprite.webp")} alt="" width={904} height={512} loading="lazy" decoding="async" className="bob h-auto w-[220px] md:w-[316px]" />
-        <h2 className={cn(display, "leading-none tracking-[-0.04em]", sectionTitle, "md:text-[56px]")}>Before you snip.</h2>
+        <h2 className={cn(display, "tracking-[-0.04em]", sectionTitle, "md:text-[56px] leading-none")}>Before you snip.</h2>
         <p className="text-base leading-[1.55] md:text-[17px] text-(--play-ink-soft)">Snip naps between captures. Here are the short answers; the docs have the long ones.</p>
         <a href={docsHref} className="site-link group inline-flex w-fit items-center gap-2 pt-1 text-base font-semibold text-(--dev-blue)">
           Read the docs

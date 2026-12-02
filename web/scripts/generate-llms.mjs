@@ -11,7 +11,7 @@
  *   llms.txt
  *   llms-full.txt
  *   docs/install.md, docs/use.md, docs/connect.md, docs/cloud.md, docs/privacy.md, docs/develop.md
- *   alternatives/mobbin.md, alternatives/cosmos.md, alternatives/refero.md
+ *   alternatives.md, alternatives/mobbin.md, alternatives/cosmos.md, alternatives/refero.md
  *
  * The canonical facts, FAQ and tool list live in `web/src/site/seo-copy.ts`, not in this script. Tool descriptions
  * come from the Connect docs table, and comparison copy comes from compare-data.ts.
@@ -190,6 +190,25 @@ function pageToMarkdown(page, copy) {
   return `# ${page.title}\n\n> ${seo.description}\n\nCanonical: ${copy.SITE_URL}/docs/${page.slug}${facts}${intro}${introFigure}\n\n${sections}${next}\n`
 }
 
+function alternativesHubToMarkdown(compare, copy) {
+  const hub = compare.ALTERNATIVES_HUB
+  const seo = copy.siteSeo[hub.path]
+  const cards = compare.COMPARE_SLUGS.map((slug) => {
+    const item = compare.COMPARE_DATA[slug]
+    return `- [Snip vs ${item.tool}](${copy.SITE_URL}/alternatives/${slug}.md): ${item.summary}`
+  }).join("\n")
+  const matrix = [
+    "| Dimension | Snip | Mobbin | Cosmos | Refero |",
+    "| --- | --- | --- | --- | --- |",
+    ...hub.matrixRows.map(
+      (row) =>
+        `| ${escapeCell(row.label)} | ${escapeCell(row.snip)} | ${escapeCell(row.mobbin)} | ${escapeCell(row.cosmos)} | ${escapeCell(row.refero)} |`,
+    ),
+  ].join("\n")
+  const faqs = hub.faqs.map((item) => `### ${item.question}\n\n${item.answer}`).join("\n\n")
+  return `# ${hub.title}\n\n> ${seo.description}\n\nCanonical: ${copy.SITE_URL}${hub.path}\n\n${hub.intro.join("\n\n")}\n\n## Side-by-side guides\n\n${cards}\n\n## ${hub.openSourceHeading}\n\n${hub.openSourceBody.join("\n\n")}\n\n## Comparison matrix\n\n${matrix}\n\n## FAQ\n\n${faqs}\n\n## Links\n\n- [Install Snip](${copy.SITE_URL}/docs/install.md)\n- [Use Snip](${copy.SITE_URL}/docs/use.md)\n- [Design gallery MCP (Connect your agent)](${copy.SITE_URL}/docs/connect.md)\n- [Privacy and security](${copy.SITE_URL}/docs/privacy.md)\n- [llms.txt](${copy.SITE_URL}/llms.txt)\n`
+}
+
 function comparePageToMarkdown(data, copy) {
   const seo = copy.siteSeo[data.path]
   const rows = [
@@ -206,7 +225,7 @@ function comparePageToMarkdown(data, copy) {
       return `- [Snip vs ${other[0].toUpperCase()}${other.slice(1)}](${copy.SITE_URL}${path}.md)`
     })
     .join("\n")
-  return `# Snip vs ${data.tool}\n\n> ${seo.description}\n\nCanonical: ${copy.SITE_URL}${data.path}\n\n${data.intro.join("\n\n")}\n\n## The short version\n\n- **${data.tool}:** ${data.shortVersion.tool}\n- **Snip:** ${data.shortVersion.snip}\n\n## Why ${data.tool} works\n\n${strengths}\n\n## Where Snip is different\n\n${data.snipDifferences.map((point) => `- ${point}`).join("\n")}\n\n## ${data.tool} vs Snip\n\n${rows}\n\n## When to pick ${data.tool}\n\n${data.pickTool.map((point) => `- ${point}`).join("\n")}\n\n## When to pick Snip\n\n${data.pickSnip.map((point) => `- ${point}`).join("\n")}\n\n## Using both together\n\n${data.together.join("\n\n")}\n\n## The Snip workflow\n\n${workflow}\n\n## FAQ\n\n${faqs}\n\n## Keep comparing\n\n${others}\n- [Install Snip](${copy.SITE_URL}/docs/install.md)\n- [Use Snip](${copy.SITE_URL}/docs/use.md)\n- [Connect your agent](${copy.SITE_URL}/docs/connect.md)\n- [Privacy and security](${copy.SITE_URL}/docs/privacy.md)\n- [llms.txt](${copy.SITE_URL}/llms.txt)\n`
+  return `# ${data.title}\n\n> ${seo.description}\n\nCanonical: ${copy.SITE_URL}${data.path}\n\n${data.intro.join("\n\n")}\n\n## The short version\n\n- **${data.tool}:** ${data.shortVersion.tool}\n- **Snip:** ${data.shortVersion.snip}\n\n## Why ${data.tool} works\n\n${strengths}\n\n## Where Snip is different\n\n${data.snipDifferences.map((point) => `- ${point}`).join("\n")}\n\n## ${data.tool} vs Snip\n\n${rows}\n\n## When to pick ${data.tool}\n\n${data.pickTool.map((point) => `- ${point}`).join("\n")}\n\n## When to pick Snip\n\n${data.pickSnip.map((point) => `- ${point}`).join("\n")}\n\n## Using both together\n\n${data.together.join("\n\n")}\n\n## The Snip workflow\n\n${workflow}\n\n## FAQ\n\n${faqs}\n\n## Keep comparing\n\n- [All design gallery alternatives](${copy.SITE_URL}/alternatives.md)\n${others}\n- [Install Snip](${copy.SITE_URL}/docs/install.md)\n- [Use Snip](${copy.SITE_URL}/docs/use.md)\n- [Connect your agent](${copy.SITE_URL}/docs/connect.md)\n- [Privacy and security](${copy.SITE_URL}/docs/privacy.md)\n- [llms.txt](${copy.SITE_URL}/llms.txt)\n`
 }
 
 /** Read the 17 tool names and descriptions from the Connect docs table, in display order. */
@@ -254,17 +273,21 @@ function llmsText(pages, copy, toolRows, compare) {
       return `- [${page.title}](${copy.SITE_URL}/docs/${page.slug}.md): ${seo.summary}`
     })
     .join("\n")
-  const alternatives = compare.COMPARE_SLUGS.map((slug) => {
-    const page = compare.COMPARE_DATA[slug]
-    const seo = copy.siteSeo[page.path]
-    return `- [Snip vs ${page.tool}](${copy.SITE_URL}/alternatives/${slug}.md): ${seo.summary}`
-  }).join("\n")
+  const hubSeo = copy.siteSeo[copy.ALTERNATIVES_HUB_PATH]
+  const alternatives = [
+    `- [Mobbin, Cosmos & Design Gallery Alternatives](${copy.SITE_URL}/alternatives.md): ${hubSeo.summary}`,
+    ...compare.COMPARE_SLUGS.map((slug) => {
+      const page = compare.COMPARE_DATA[slug]
+      const seo = copy.siteSeo[page.path]
+      return `- [Snip vs ${page.tool}](${copy.SITE_URL}/alternatives/${slug}.md): ${seo.summary}`
+    }),
+  ].join("\n")
   const tools = toolRows.map((tool) => `- \`${tool.name}\``).join("\n")
   return `# Snip
 
-> Snip is a free, local-first website design reference library and MCP server for coding agents. Capture any site, then search its pages, computed styles, design tokens and motion from Claude Code, Cursor, Codex, OpenCode or any MCP client.
+> Snip is a free, local-first agentic design gallery and design gallery MCP server for coding agents. Capture any live website, then search its pages, computed styles, design tokens and motion from Claude Code, Cursor, Codex, OpenCode or any MCP client.
 
-Snip is made for people who collect real websites as references, and for the agents that build from them. It is not a hosted design gallery: the library lives on your Mac by default, and optional cloud mode writes to your own Cloudflare account. Snip has no server that stores your library and no account for local mode. The app sends zero analytics; only the public usesnip.dev site uses cookieless Cloudflare Web Analytics.
+Snip is made for people who collect real websites as references and for the agents that build from them. It is source-available under Apache License 2.0 with the Commons Clause (free to self-host, modify and fork, not OSI open source) rather than a hosted subscription gallery: the library lives on your Mac by default, and optional cloud mode writes to your own Cloudflare account. Snip has no server that stores your library and no account for local mode. The app sends zero analytics; only the public usesnip.dev site uses cookieless Cloudflare Web Analytics.
 
 ## Docs
 
@@ -347,16 +370,25 @@ function llmsFullText(pages, copy, docs) {
     const body = shifted.replace(/^## .*\n\n/, "")
     return `## ${page.title}\n\n${body}`
   })
-  const compiledCompare = docs.compare.COMPARE_SLUGS.map((slug) => {
-    const data = docs.compare.COMPARE_DATA[slug]
-    const shifted = shiftHeadings(docs.comparePages.get(slug))
-    const body = shifted.replace(/^## .*\n\n/, "")
-    return `## Snip vs ${data.tool}\n\n${body}`
-  })
-  const compareContents = docs.compare.COMPARE_SLUGS.map((slug) => {
-    const data = docs.compare.COMPARE_DATA[slug]
-    return `- [Snip vs ${data.tool}](#snip-vs-${data.tool.toLowerCase()})`
-  }).join("\n")
+  const hubShifted = shiftHeadings(docs.alternativesHub)
+  const hubBody = hubShifted.replace(/^## .*\n\n/, "")
+  const compiledHub = `## ${docs.compare.ALTERNATIVES_HUB.title}\n\n${hubBody}`
+  const compiledCompare = [
+    compiledHub,
+    ...docs.compare.COMPARE_SLUGS.map((slug) => {
+      const data = docs.compare.COMPARE_DATA[slug]
+      const shifted = shiftHeadings(docs.comparePages.get(slug))
+      const body = shifted.replace(/^## .*\n\n/, "")
+      return `## Snip vs ${data.tool}\n\n${body}`
+    }),
+  ]
+  const compareContents = [
+    `- [${docs.compare.ALTERNATIVES_HUB.title}](#${anchorFor(docs.compare.ALTERNATIVES_HUB.title)})`,
+    ...docs.compare.COMPARE_SLUGS.map((slug) => {
+      const data = docs.compare.COMPARE_DATA[slug]
+      return `- [Snip vs ${data.tool}](#snip-vs-${data.tool.toLowerCase()})`
+    }),
+  ].join("\n")
   return `# Snip: full documentation for agents
 
 > ${copy.entityDefinition}
@@ -398,12 +430,14 @@ export async function generateArtifacts() {
   const toolRows = extractToolRows(connectPage)
   assertToolParity(toolRows, copy)
   const byPage = new Map(pages.map((page) => [page.slug, pageToMarkdown(page, copy)]))
+  const alternativesHub = alternativesHubToMarkdown(compare, copy)
   const comparePages = new Map(compare.COMPARE_SLUGS.map((slug) => [slug, comparePageToMarkdown(compare.COMPARE_DATA[slug], copy)]))
-  const docs = { pages, byPage, toolRows, compare, comparePages }
+  const docs = { pages, byPage, toolRows, compare, alternativesHub, comparePages }
   const artifacts = new Map()
   artifacts.set("llms.txt", llmsText(pages, copy, toolRows, compare))
   artifacts.set("llms-full.txt", llmsFullText(pages, copy, docs))
   for (const page of pages) artifacts.set(`docs/${page.slug}.md`, byPage.get(page.slug))
+  artifacts.set("alternatives.md", alternativesHub)
   for (const slug of compare.COMPARE_SLUGS) artifacts.set(`alternatives/${slug}.md`, comparePages.get(slug))
   assertSafeArtifacts(artifacts)
   return { artifacts, pages, compare, copy, toolRows }

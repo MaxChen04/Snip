@@ -42,6 +42,7 @@ export function PaperButton({ href, children, className }: { href: string; child
 const navLinks = [
   ["Product", "/#watch"],
   ["Docs", docsHref],
+  ...(PUBLIC_SITE ? ([["Alternatives", "/alternatives"]] as [string, string][]) : []),
   ["Changelog", `${REPO_URL}/releases`],
 ]
 
@@ -177,7 +178,7 @@ export function SiteFooter() {
   const groups: [string, [string, string][]][] = [
     ["Product", [["Capture", "/#capture"], ["Watch it work", "/#watch"], ["Where it lives", "/#places"], ["FAQ", "/#faq"]]],
     ["Docs", PUBLIC_SITE ? [["Install Snip", "/docs/install"], ["Connect your agent", "/docs/connect"], ["Privacy and security", "/docs/privacy"], ["llms.txt", "/llms.txt"]] : [["Setup guide", "/guide#setup"], ["Privacy", "/guide#privacy"], ["llms.txt", "/llms.txt"]]],
-    ...(PUBLIC_SITE ? ([["Compare", [["Snip vs Mobbin", "/alternatives/mobbin"], ["Snip vs Cosmos", "/alternatives/cosmos"], ["Snip vs Refero", "/alternatives/refero"]]]] as [string, [string, string][]][]) : []),
+    ...(PUBLIC_SITE ? ([["Compare", [["All alternatives", "/alternatives"], ["Snip vs Mobbin", "/alternatives/mobbin"], ["Snip vs Cosmos", "/alternatives/cosmos"], ["Snip vs Refero", "/alternatives/refero"]]]] as [string, [string, string][]][]) : []),
     ["Source", [["GitHub", REPO_URL], ["License", `${REPO_URL}/blob/main/LICENSE`]]],
     ["Resources", [["Changelog", `${REPO_URL}/releases`], ["Security", `${REPO_URL}/blob/main/SECURITY.md`]]],
   ]
