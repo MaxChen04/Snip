@@ -133,7 +133,7 @@ export function Nav() {
                     active ? "font-semibold text-(--dev-pencil)" : "font-medium text-(--play-ink-soft) hover:bg-(--dev-fiber)/50 hover:text-(--dev-pencil)",
                   )}
                 >
-                  {active && <span aria-hidden="true" className="pixel-box is-ivory absolute inset-0 -z-10" />}
+                  {active && <span aria-hidden="true" className="pixel-pill is-ivory absolute inset-0 -z-10" />}
                   {label}
                 </SiteLink>
               )

@@ -343,7 +343,7 @@ function Tabs({ tabs, id }: { tabs: { label: string; blocks: Block[] }[]; id: st
               i === active ? "font-semibold text-(--dev-pencil)" : "font-medium text-(--play-ink-soft) hover:text-(--dev-pencil)",
             )}
           >
-            {i === active && <span aria-hidden="true" className="pixel-box is-ivory absolute inset-0 -z-10" />}
+            {i === active && <span aria-hidden="true" className="pixel-pill is-ivory absolute inset-0 -z-10" />}
             {tab.label}
           </button>
         ))}
