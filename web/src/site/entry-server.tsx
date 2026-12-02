@@ -8,11 +8,12 @@ import { renderToString } from "react-dom/server"
 import { Router } from "wouter"
 import { LandingPage } from "@/components/landing-page"
 import { DocsPage, isDocSlug } from "@/components/docs/docs-page"
+import { AlternativesHubPage } from "@/components/site/compare/alternatives-hub-page"
 import { ComparePage, isCompareSlug } from "@/components/site/compare/compare-page"
 import { gutter, Nav, SiteFooter } from "@/components/site/site-chrome"
 import { cn } from "@/lib/utils"
 
-export { DOC_PATHS, galleryComparison, siteSeo } from "@/site/seo-copy"
+export { ALL_SITE_PATHS, DOC_PATHS, galleryComparison, siteSeo } from "@/site/seo-copy"
 export type { SitePath } from "@/site/seo-copy"
 export { buildStructuredData, serializeJsonLd } from "@/site/structured-data"
 
@@ -48,6 +49,7 @@ function tree(pathname: string): { node: ReactNode; status: number; template: "h
     const slug = pathname.slice("/docs/".length)
     if (isDocSlug(slug)) return { node: <DocsPage slug={slug} />, status: 200, template: "docs" }
   }
+  if (pathname === "/alternatives") return { node: <AlternativesHubPage />, status: 200, template: "docs" }
   if (pathname.startsWith("/alternatives/")) {
     const slug = pathname.slice("/alternatives/".length)
     if (isCompareSlug(slug)) return { node: <ComparePage slug={slug} />, status: 200, template: "docs" }

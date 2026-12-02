@@ -2,7 +2,7 @@
 
 # Snip
 
-A private library of website design references. Paste a URL, choose **Landing page** or **Whole site**, and a capture agent on your machine records the selected page or crawls its links up to your page limit. Your agent reads them back over MCP.
+A local-first agentic design gallery and design gallery MCP server. Paste a URL, choose **Landing page** or **Whole site**, and a capture agent on your machine records the selected page or crawls its links up to your page limit, saving screenshots, computed styles, design tokens and motion for your coding agent to read back over MCP.
 
 ![Browsing the canvas, filtering to websites and opening a site scope in Snip](docs/media/browse.gif)
 

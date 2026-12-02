@@ -139,8 +139,8 @@ function AskRowsFigure() {
 
 export const connect: DocPage = {
   slug: "connect",
-  title: "Connect your agent",
-  lede: "Give Claude Code, Codex or another agent access to your library over MCP.",
+  title: "Design gallery MCP",
+  lede: "Connect Claude Code, Cursor, Codex, OpenCode or Claude.ai to your local Snip design gallery over MCP.",
   art: docs("connect-plugging-in.webp"),
   facts: [
     { label: "MCP server at /mcp", color: "blue" },
@@ -148,7 +148,7 @@ export const connect: DocPage = {
     { label: "You approve each agent", color: "yellow" },
   ],
   intro:
-    "Snip includes an MCP server. After you connect, your agent can search your library, read pages, styles, tokens and motion, and start captures. Snip asks you to approve each agent first.",
+    "Snip includes a local design gallery MCP server with 17 tools. After you connect, your agent can search your saved websites, read pages, computed styles, tokens and motion, and start captures. Snip asks you to approve each agent first.",
   sections: [
     {
       id: "before-you-connect",

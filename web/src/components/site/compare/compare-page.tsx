@@ -51,7 +51,9 @@ function Hero({ data }: { data: ComparePageData }) {
           Home
         </SiteLink>
         <span aria-hidden="true">/</span>
-        <span>Alternatives</span>
+        <SiteLink href="/alternatives" className="site-link hover:text-(--dev-pencil)">
+          Alternatives
+        </SiteLink>
         <span aria-hidden="true">/</span>
         <span aria-current="page" className="font-medium text-(--dev-pencil)">
           {data.tool}
@@ -387,6 +389,7 @@ function CrossLinks({ data }: { data: ComparePageData }) {
           <h2 className={cn(display, "mt-2 text-[30px] leading-[1.05] tracking-[-0.04em]")}>See how Snip fits the work.</h2>
           <div className="mt-5 grid gap-2 sm:grid-cols-2">
             {[
+              ["All alternatives", "/alternatives"],
               ["Install Snip", "/docs/install"],
               ["Use Snip", "/docs/use"],
               ["Connect your agent", "/docs/connect"],
