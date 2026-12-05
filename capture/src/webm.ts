@@ -153,3 +153,85 @@ export function muxWebm(opts: { width: number; height: number; frames: EncodedFr
   }
   return Buffer.concat([header, el(ID.Segment, info, tracks, ...clusterBufs, el(ID.Cues, ...cues))])
 }
+
+/** What demuxWebm reads back: the video track's size and codec, and its frames in order. */
+export interface DemuxedWebm {
+  width: number
+  height: number
+  codec: string
+  durationMs: number | null
+  frames: { data: Buffer; ms: number; key: boolean }[]
+}
+
+/** Read an EBML variable-length number at `at`: its value and length. `mask` keeps the length marker (element ids). */
+function readVint(buf: Buffer, at: number, keepMarker = false) {
+  const first = buf[at]!
+  let w = 1
+  while (w <= 8 && !(first & (0x80 >> (w - 1)))) w++
+  if (w > 8) throw new Error("bad EBML number")
+  let v = keepMarker ? first : first & (0xff >> w)
+  for (let i = 1; i < w; i++) v = v * 256 + buf[at + i]!
+  const unknown = !keepMarker && v === 2 ** (7 * w) - 1
+  return { value: unknown ? -1 : v, length: w }
+}
+
+const CONTAINERS = new Set([ID.Segment, ID.Tracks, ID.TrackEntry, ID.Video, ID.Cluster, ID.BlockGroup])
+
+/**
+ * Demux the first video track of a WebM file: the recordings muxWebm writes, and other single-track files with
+ * unlaced blocks. Frame times are milliseconds from the first cluster's timestamp scale.
+ */
+export function demuxWebm(buf: Buffer): DemuxedWebm {
+  const out: DemuxedWebm = { width: 0, height: 0, codec: "", durationMs: null, frames: [] }
+  let scale = 1_000_000
+  let duration: number | null = null
+  let cluster = 0
+  let track = 0
+  let pendingGroup: { data: Buffer; ms: number; reference: boolean } | null = null
+  const uintAt = (at: number, size: number) => { let v = 0; for (let i = 0; i < size; i++) v = v * 256 + buf[at + i]!; return v }
+  const finishGroup = () => {
+    if (pendingGroup) out.frames.push({ data: pendingGroup.data, ms: pendingGroup.ms, key: !pendingGroup.reference })
+    pendingGroup = null
+  }
+  const block = (at: number, size: number, simple: boolean) => {
+    const num = readVint(buf, at)
+    if (track && num.value !== track) return
+    const rel = buf.readInt16BE(at + num.length)
+    const flags = buf[at + num.length + 2]!
+    if (flags & 0x06) throw new Error("laced WebM blocks are not supported")
+    const data = buf.subarray(at + num.length + 3, at + size)
+    const ms = ((cluster + rel) * scale) / 1_000_000
+    if (simple) out.frames.push({ data, ms, key: !!(flags & 0x80) })
+    else pendingGroup = { data, ms, reference: false }
+  }
+  const walk = (start: number, end: number, parent: number) => {
+    let at = start
+    while (at < end) {
+      const id = readVint(buf, at, true)
+      const size = readVint(buf, at + id.length)
+      const body = at + id.length + size.length
+      const stop = size.value < 0 ? end : Math.min(end, body + size.value)
+      if (id.value === ID.BlockGroup) finishGroup()
+      if (CONTAINERS.has(id.value)) {
+        if (id.value === ID.TrackEntry && track) { at = stop; continue }
+        walk(body, stop, id.value)
+        if (id.value === ID.BlockGroup) finishGroup()
+      } else if (id.value === ID.TimestampScale) scale = uintAt(body, size.value)
+      else if (id.value === ID.Duration) duration = size.value === 8 ? buf.readDoubleBE(body) : buf.readFloatBE(body)
+      else if (id.value === ID.Info) walk(body, stop, id.value)
+      else if (id.value === ID.TrackNumber && parent === ID.TrackEntry) track = uintAt(body, size.value)
+      else if (id.value === ID.CodecID) out.codec = buf.toString("utf8", body, stop)
+      else if (id.value === ID.PixelWidth) out.width = uintAt(body, size.value)
+      else if (id.value === ID.PixelHeight) out.height = uintAt(body, size.value)
+      else if (id.value === ID.Timestamp && parent === ID.Cluster) cluster = uintAt(body, size.value)
+      else if (id.value === ID.SimpleBlock) block(body, stop - body, true)
+      else if (id.value === ID.Block) block(body, stop - body, false)
+      else if (id.value === ID.ReferenceBlock && pendingGroup) pendingGroup.reference = true
+      at = stop
+    }
+  }
+  walk(0, buf.length, 0)
+  finishGroup()
+  out.durationMs = duration == null ? null : (duration * scale) / 1_000_000
+  return out
+}

@@ -1,7 +1,18 @@
 import { gzip as zlibGzip } from "node:zlib"
 import { promisify } from "node:util"
-import type { CaptureControl, CrawlState, Job, JobComplete, PageUpload } from "../../web/shared/types"
+import type { AnimationFrame, AnimationKind, CaptureControl, CrawlState, Job, JobComplete, KeyFrames, MotionEntry, PageUpload } from "../../web/shared/types"
 import { packStyles, stylePartsKey, type CapturedStyles, type StylesSummary } from "./style-parts"
+
+/** A recording the Worker asks key frames for (GET /agent/key-frames/pending). */
+export interface PendingKeyFrames {
+  id: string
+  kind: AnimationKind
+  recordingKey: string
+  width: number
+  height: number
+  frames: AnimationFrame[]
+  motion: MotionEntry[]
+}
 
 export class CaptureAuthenticationError extends Error {
   constructor() { super("Snip rejected the capture token (401)") }
@@ -57,7 +68,7 @@ export class SnipApi {
     this.base = base.replace(/\/$/, "")
   }
 
-  private async call(path: string, init: RequestInit = {}, { read = path === "/agent/jobs/claim", conflict = false } = {}) {
+  private async call(path: string, init: RequestInit = {}, { read = path === "/agent/jobs/claim", conflict = false, missing = false } = {}) {
     const res = await fetch(`${this.base}${path}`, {
       ...init,
       signal: AbortSignal.any([...(init.signal ? [init.signal] : []), AbortSignal.timeout(path === "/agent/jobs/claim" ? this.claimTimeoutMs : this.requestTimeoutMs)]),
@@ -74,6 +85,10 @@ export class SnipApi {
     if (res.status === 410) {
       await res.body?.cancel()
       throw new JobGoneError()
+    }
+    if (missing && res.status === 404) {
+      await res.body?.cancel()
+      return null
     }
     if (conflict && res.status === 409) {
       await res.body?.cancel()
@@ -128,6 +143,21 @@ export class SnipApi {
     return (await this.call(`/agent/jobs/${jobId}/pause${release ? "?release" : ""}`, { ...json(state), signal }, { conflict: true })) !== null
   }
 
+  /** Recordings still to be given key frames, newest first. Null from a Worker that predates key frames. */
+  async keyFramesPending(version: number, limit: number): Promise<PendingKeyFrames[] | null> {
+    const res = await this.call(`/agent/key-frames/pending?version=${version}&limit=${limit}`, {}, { read: true, missing: true })
+    return res ? ((await res.json()) as { items: PendingKeyFrames[] }).items : null
+  }
+  /** A recording's bytes, or null once it is gone. */
+  async recording(animationId: string): Promise<Buffer | null> {
+    const res = await this.call(`/agent/animations/${animationId}/recording`, {}, { read: true, missing: true })
+    return res ? Buffer.from(await res.arrayBuffer()) : null
+  }
+  /** Store key frames, and their sheet as a JPEG. False when the recording was deleted or recaptured meanwhile. */
+  async saveKeyFrames(animationId: string, body: { recordingKey: string; keyFrames: KeyFrames; sheet: Buffer | null }) {
+    const res = await this.call(`/agent/animations/${animationId}/key-frames`, json({ ...body, sheet: body.sheet?.toString("base64") ?? null }), { missing: true })
+    return res !== null
+  }
   async fail(jobId: string, error: string) {
     await this.call(`/agent/jobs/${jobId}/fail`, json({ error })).catch(() => {})
   }

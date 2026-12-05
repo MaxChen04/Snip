@@ -110,22 +110,44 @@
     if (g) g.push({ e, el })
     else groups.set(key, [{ e, el }])
   }
+  // Where the animated elements sit, in page CSS px, read once here so recording stays cheap. key frames match pixels to entries by it.
+  const place = (els) => {
+    let box = null
+    let position = null
+    for (const el of els.slice(0, 50)) {
+      if (!el || !el.isConnected || !el.getBoundingClientRect) continue
+      const r = el.getBoundingClientRect()
+      if (r.width < 1 || r.height < 1) continue
+      const b = [r.left + scrollX, r.top + scrollY, r.right + scrollX, r.bottom + scrollY]
+      box = box ? [Math.min(box[0], b[0]), Math.min(box[1], b[1]), Math.max(box[2], b[2]), Math.max(box[3], b[3])] : b
+      const p = getComputedStyle(el).position
+      if (p === "fixed" || p === "sticky") position = p
+    }
+    if (!box) return {}
+    // A fixed element stays put on screen, so its box is kept in viewport px.
+    const dx = position === "fixed" ? scrollX : 0
+    const dy = position === "fixed" ? scrollY : 0
+    const out = { box: [Math.round(box[0] - dx), Math.round(box[1] - dy), Math.round(box[2] - box[0]), Math.round(box[3] - box[1])] }
+    if (position) out.position = position
+    return out
+  }
   const out = []
   for (const members of groups.values()) {
     const list = members.map((x) => x.e)
+    const where = place(members.map((x) => x.el))
     // A stagger plays across different elements: one element animated again and again (a pulse) is not one.
     const distinct = new Set(members.map((x) => x.el)).size === members.length
     const stagger = list.length >= 3 && distinct && staggerOf(list)
     if (stagger) {
       const first = list.reduce((a, b) => (b.startMs + b.delayMs < a.startMs + a.delayMs ? b : a))
-      out.push({ ...first, count: list.length, stagger })
+      out.push({ ...first, count: list.length, stagger, ...where })
       continue
     }
     const byDelay = new Map()
     for (const e of list) {
       const g = byDelay.get(e.delayMs)
       if (g) g.count = (g.count || 1) + 1
-      else byDelay.set(e.delayMs, e)
+      else byDelay.set(e.delayMs, { ...e, ...where })
     }
     out.push(...byDelay.values())
   }

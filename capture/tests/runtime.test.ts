@@ -129,3 +129,31 @@ test("authentication errors produce an actionable status and log line without di
   // npm run capture and capture.log readers see the same reason, not a generic poll failure.
   assert.deepEqual(logged, ["Capture token rejected (401). Check your capture token. Retrying."])
 })
+
+test("idle work runs only when there is no capture, a stop aborts it, and the browser it opened closes after idle", async () => {
+  let claims = 0, idleRuns = 0, closed = 0, launches = 0
+  let aborted = false
+  const order: string[] = []
+  const runtime = new CaptureRuntime({
+    api: { claim: async () => { claims++; order.push("claim"); return claims === 1 ? job : null }, heartbeat: async () => {}, fail: async () => {} },
+    launch: async () => { launches++; return { ...browser(), close: async () => { closed++ } } },
+    capture: async () => { order.push("capture") },
+    idle: async (open, signal) => {
+      idleRuns++
+      order.push("idle")
+      await open()
+      if (idleRuns === 1) return true // did work: claim again at once, then look for more
+      await new Promise<void>((resolve) => signal.addEventListener("abort", () => { aborted = true; resolve() }, { once: true }))
+      return false
+    },
+    status: () => {}, pollMs: 5, idleMs: 10, once: false,
+  })
+  const done = runtime.run()
+  await until(() => idleRuns === 2)
+  assert.deepEqual(order.slice(0, 5), ["claim", "capture", "claim", "idle", "claim"])
+  runtime.stop()
+  await done
+  assert.equal(aborted, true)
+  assert.equal(launches, 1, "idle work reuses the capture's browser")
+  assert.equal(closed, 1)
+})

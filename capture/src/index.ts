@@ -19,6 +19,9 @@ const seconds = (value: string | undefined, fallback: number) => {
 }
 const pollMs = seconds(process.env.POLL_SECONDS, 5)
 const api = new SnipApi(base, token)
+// Imported once settings are loaded, like the capture itself (the helper page reads them at initialization).
+let keyFramesLoaded: Promise<import("./keyframes-agent").KeyFramesWorker> | undefined
+const keyFrames = () => (keyFramesLoaded ??= import("./keyframes-agent").then((m) => m.keyFramesWorker(api)))
 const runtime = new CaptureRuntime({
   api,
   // A Playwright update can expect a browser build that was never downloaded.
@@ -32,10 +35,17 @@ const runtime = new CaptureRuntime({
       launch: () => chromium.launch({ headless, args: CHROMIUM_ARGS, executablePath: process.env.CHROMIUM_PATH || undefined, handleSIGINT: false, handleSIGTERM: false }),
       install: () => installBrowser(headless, (line) => console.log(`[browser install] ${line}`)),
       canInstall: !process.env.CHROMIUM_PATH && process.env.SNIP_BROWSER_AUTO_INSTALL !== "0",
-      onInstall: () => api.progress(job.id, "Installing the capture browser (one-time, about a minute)"),
+      onInstall: () => (job ? api.progress(job.id, "Installing the capture browser (one-time, about a minute)") : Promise.resolve()),
     })
   },
-  capture: async (browser, job, signal, progress) => (await import("./capture")).captureJob(browser, api, job, signal, progress),
+  capture: async (browser, job, signal, progress) => {
+    try {
+      await (await import("./capture")).captureJob(browser, api, job, signal, progress)
+    } finally {
+      void keyFrames().then((k) => k.nudge()) // its recordings get key frames as soon as the agent is idle
+    }
+  },
+  idle: async (browser, signal) => (await keyFrames()).run(browser, signal),
   status: (status) => {
     if (process.connected && process.send) {
       try { process.send(status, () => {}) } catch { /* parent disconnected */ }
