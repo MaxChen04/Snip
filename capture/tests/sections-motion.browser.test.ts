@@ -72,8 +72,13 @@ test("motion logging reports transitions, CSS animations and element.animate() w
     const entries = await motion({ op: "take" })
     const by = (target: string) => entries.find((e) => e.target === target)!
 
+    const { box, ...card } = by("div#card")
+    const rect = await page.evaluate(() => { const el = document.querySelector<HTMLElement>("#card")!; return [el.offsetLeft, el.offsetTop, el.offsetWidth, el.offsetHeight] })
+    const [x, y, w, h] = box as number[]
+    assert.deepEqual([x, w, h], [rect[0], rect[2], rect[3]], "where the element sits, in page px")
+    assert.ok(y <= rect[1] && y >= rect[1] - 8, "its top, mid-way through the translate")
     assert.deepEqual(
-      { ...by("div#card"), startMs: 0, scrollY: 0 },
+      { ...card, startMs: 0, scrollY: 0 },
       { type: "transition", target: "div#card", property: "transform", durationMs: 300, delayMs: 50, easing: "cubic-bezier(0.2, 0, 0, 1)", iterations: 1,
         keyframes: [{ offset: 0, transform: "none" }, { offset: 1, transform: "translateY(-8px)" }], startMs: 0, scrollY: 0 },
     )
@@ -98,6 +103,29 @@ test("motion logging reports transitions, CSS animations and element.animate() w
     assert.ok(done, "the finished transition was logged")
     assert.equal(done.durationMs, 200)
     assert.deepEqual(done.keyframes, [{ offset: 0, opacity: "1" }, { offset: 1, opacity: "0.5" }])
+  } finally {
+    await browser.close()
+  }
+})
+
+test("motion logging places each element in page px, and a fixed one in viewport px", async () => {
+  const browser = await launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    await page.setContent(`<style>body{margin:0;height:3000px} #bar{position:fixed;top:0;left:0;width:800px;height:40px;transition:opacity 200ms}
+      .card{position:absolute;left:100px;width:200px;height:50px;transition:opacity 200ms} .off{opacity:0}</style>
+      <div id="bar"></div><div class="card" style="top:1200px"></div><div class="card" style="top:1300px"></div>`)
+    const motion = (arg: object) => page.evaluate(`(${MOTION_JS})(${JSON.stringify(arg)})`) as Promise<Record<string, unknown>[]>
+    await motion({ op: "install" })
+    await page.evaluate(() => { scrollTo(0, 1000); document.querySelectorAll("#bar, .card").forEach((el) => el.classList.add("off")) })
+    await page.waitForTimeout(100)
+    const entries = await motion({ op: "take" })
+    const bar = entries.find((e) => e.target === "div#bar")!
+    assert.deepEqual([bar.box, bar.position], [[0, 0, 800, 40], "fixed"])
+    const cards = entries.find((e) => e.target === "div.card.off")!
+    assert.equal(cards.count, 2)
+    assert.deepEqual(cards.box, [100, 1200, 200, 150], "both cards, wherever the page was scrolled")
+    assert.equal(cards.position, undefined)
   } finally {
     await browser.close()
   }

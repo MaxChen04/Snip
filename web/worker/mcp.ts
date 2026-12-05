@@ -1,7 +1,7 @@
 import { createMcpHandler } from "agents/mcp/server"
 import { McpServer, ProtocolError, ProtocolErrorCode, type CallToolResult } from "@modelcontextprotocol/server"
 import { z } from "zod"
-import { isVideoKey, type Animation, type DesignTokens, type MotionProfile, type Page, type Reference } from "../shared/types"
+import { isVideoKey, type Animation, type AnimationMeta, type DesignTokens, type MotionProfile, type Page, type Reference } from "../shared/types"
 import { pageSummary } from "../shared/page-summary"
 import { agentAdvice, agentState } from "../shared/agent-state"
 import { diagnoseCaptureError } from "../shared/capture-errors"
@@ -51,7 +51,7 @@ To find something the user saved: search_pages(query) or search_references(query
 
 Typical flow: search_references -> get_reference(id, part "overview") -> get_page(page_id) for a screenshot, get_animation(animation_id) for motion, get_reference(id, part "tokens") or get_page_styles(page_id) for CSS. When the user hands you specific page or animation ids, call those tools directly instead of reading the whole reference. Ids belong to one capture (captureRun): a recapture replaces them. If a copied prompt's ids are not found or its capture run is behind, call resolve_selection with the prompt's Selection.
 
-The recommended parts and detail tools are bounded; the legacy full reference read may be large. When something is cut or unavailable the result says so under "omitted" or "unavailable" and gives the next call. Recordings are WebM videos (older captures: GIFs), which most models can't watch; use get_animation's contact sheet or individual frames. Report what you observed versus inferred: captured styles are a sampled rendering, and scroll recording timing is synthetic.
+The recommended parts and detail tools are bounded; the legacy full reference read may be large. When something is cut or unavailable the result says so under "omitted" or "unavailable" and gives the next call. Recordings are WebM videos (older captures: GIFs), which most models can't watch; use get_animation's key_frames (what moves, where and when), contact sheet or individual frames. Report what you observed versus inferred: captured styles are a sampled rendering, and scroll recording timing is synthetic.
 
 To capture a site for the user ("snip/scrape/gallerize example.com"): add_reference with the URL (mode "crawl" for a whole site). Clients with MCP Tasks get a background task that finishes with screenshots and a gallery link. Otherwise call wait_for_capture(reference_id) until done is true, then show the user the images and galleryUrl.
 
@@ -195,12 +195,14 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     collectionIds: p.collectionIds,
   })
 
-  const representations = (a: Pick<Animation, "sheetKey" | "gifKey">, frameCount: number) => ({
+  const representations = (a: Pick<Animation, "sheetKey" | "gifKey">, frameCount: number, keyFrames: boolean) => ({
     manifest: true,
     contact_sheet: !!a.sheetKey,
     frame: frameCount > 0,
     gif: !isVideoKey(a.gifKey),
+    key_frames: keyFrames,
   })
+  const hasKeyFrames = (m: AnimationMeta | null | undefined) => !!m?.keyFrames && !m.keyFrames.unavailable
 
   /** The full recording, by URL: a WebM video, or a GIF for older captures. */
   const recording = async (a: Animation) => ({ format: isVideoKey(a.gifKey) ? "webm" : "gif", width: a.width, height: a.height, url: await url(a.gifKey) })
@@ -218,10 +220,11 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     gifUrl: isVideoKey(a.gifKey) ? null : await url(a.gifKey),
     width: a.width,
     height: a.height,
-    representations: representations(a, a.meta?.frames.length ?? 0),
+    representations: representations(a, a.meta?.frames.length ?? 0, hasKeyFrames(a.meta)),
+    ...(hasKeyFrames(a.meta) ? { motionTags: a.meta!.keyFrames!.tags } : {}),
   })
 
-  const listedAnimation = (a: db.ListedAnimation) => ({ id: a.id, pageId: a.pageId, kind: a.kind, label: a.label, representations: representations(a, a.frameCount) })
+  const listedAnimation = (a: db.ListedAnimation) => ({ id: a.id, pageId: a.pageId, kind: a.kind, label: a.label, representations: representations(a, a.frameCount, a.hasKeyFrames) })
 
   // The same constant the HTTP routes report, so MCP and the update check cannot disagree (§5.4).
   const server = new McpServer({ name: "snip", version: WORKER_VERSION }, { instructions: INSTRUCTIONS })
@@ -746,11 +749,12 @@ Signed file URLs expire after 24 hours.`,
 - "contact_sheet" (default): one still image tiling evenly sampled frames, labelled with order, phase and time.
 - "frame": one sampled frame at capture resolution (pass frame, an index from the manifest).
 - "gif": the original GIF inline when small enough, for older captures recorded as GIFs. Newer recordings are WebM video: not returned inline, only by recording.url. Many models only see a GIF's first frame.
+- "key_frames": the recording dissected: a short summary, the key frames, what moves in each (boxes), fixed or pinned parts and the motion entries that ran there, plus one sheet of those frames with the moving parts outlined. The smallest way to understand a scroll recording.
 - "manifest": text only.
 Scroll timing is synthetic playback; hover offsets are measured. Treat easing and duration as estimates unless observedStyles states them.`,
       inputSchema: z.object({
         animation_id: z.string().describe("From get_reference, search_animations or a copied Snip prompt"),
-        representation: z.enum(["manifest", "contact_sheet", "frame", "gif"]).optional(),
+        representation: z.enum(["manifest", "contact_sheet", "frame", "gif", "key_frames"]).optional(),
         frame: z.number().int().min(0).optional().describe("With representation \"frame\": index into manifest.frames"),
         motion_offset: z.number().int().min(0).optional().describe("motion.nextOffset from a previous call, to read further motion entries"),
       }),
@@ -773,7 +777,7 @@ Scroll timing is synthetic playback; hover offsets are measured. Treat easing an
         recording: await recording(a),
         // Kept for clients written before recordings became video: null when the recording is a video.
         gif: isVideoKey(a.gifKey) ? null : { width: a.width, height: a.height, url: await url(a.gifKey) },
-        representations: representations(a, m?.frames.length ?? 0),
+        representations: representations(a, m?.frames.length ?? 0, hasKeyFrames(m)),
         timing: m
           ? {
               frameCount: m.frameCount,
@@ -790,7 +794,7 @@ Scroll timing is synthetic playback; hover offsets are measured. Treat easing an
         motion: m?.motion
           ? {
               note: "Animations the browser itself ran during the recording (CSS transitions, CSS animations, Web Animations), with their real duration, delay, easing and keyframes. These are exact, unlike timing read from frames. Motion that a script writes frame by frame (GSAP, scroll libraries) never appears here.",
-              ...bounded(m.motion, motion_offset, 40, 16_000, "use the frames instead"),
+              ...bounded(m.motion.map(({ box: _box, position: _position, ...e }) => e), motion_offset, 40, 16_000, "use the frames instead"),
               next: "pass motion_offset: nextOffset to read more",
             }
           : { unavailable: "Captured before motion logging existed. Recapture the reference in Snip to log it." },
@@ -829,6 +833,53 @@ Scroll timing is synthetic playback; hover offsets are measured. Treat easing an
           images.push(res.image)
           data.returned = { representation, note: "If you only see one still, use contact_sheet or frame." }
         } else data.returned = { representation, included: false, reason: res.reason, alternatives: ["representation \"contact_sheet\"", "recording.url"] }
+      } else if (representation === "key_frames") {
+        const k = m?.keyFrames
+        if (!k || k.unavailable) {
+          data.returned = {
+            representation, included: false,
+            reason: k?.unavailable ?? (m ? "Key frames are worked out by the capture agent in the Snip app when it has no capture to do; this recording hasn't been done yet. Try again in a few minutes, or update the Snip app if it stays missing." : "captured before contact sheets and frames existed"),
+            alternatives: ["representation \"contact_sheet\""],
+          }
+        } else {
+          // Its own compact shape: the motion entries that ran where things moved, not the whole manifest.
+          const { sheet, ...rest } = k
+          // One line per motion entry, the two best per place; the manifest's motion log has each in full by index.
+          const entry = (i: number) => {
+            const e = m!.motion?.[i]
+            if (!e) return null
+            const props = [...new Set(e.keyframes.flatMap((k) => Object.keys(k)).filter((p) => p !== "offset" && p !== "easing"))]
+            const p = props[0]
+            const from = p ? e.keyframes.find((k) => p in k)?.[p] : undefined
+            const to = p ? [...e.keyframes].reverse().find((k) => p in k)?.[p] : undefined
+            const change = p && from !== undefined && to !== undefined && from !== to ? `${p} ${from}→${to}` : (e.property ?? "")
+            return `#${i} ${e.type} ${change} ${e.durationMs}ms${e.delayMs ? ` delay ${e.delayMs}ms` : ""} ${e.easing.length > 48 ? (e.easing.startsWith("linear(") ? `linear(${e.easing.split(",").length} stops)` : `${e.easing.slice(0, 45)}…`) : e.easing}${e.iterations !== 1 ? ` ×${e.iterations}` : ""} on ${e.target}${e.count ? ` (${e.count} elements)` : ""}`.slice(0, 300)
+          }
+          const resolve = (list: number[] | undefined) => {
+            const shown = (list ?? []).slice(0, 2).map(entry).filter((e) => e !== null)
+            return (list?.length ?? 0) > 2 ? [...shown, `and #${list!.slice(2).join(", #")} in the manifest's motion log`] : shown
+          }
+          const compact: Record<string, unknown> = {
+            id: a.id, referenceId: a.referenceId, captureRun: a.captureRun, kind: a.kind, label: a.label, selector: a.selector, viewport: a.viewport,
+            page: data.page, recording: data.recording, representations: data.representations,
+            keyFrames: {
+              ...rest,
+              ...(rest.events ? { events: rest.events.map((e) => ({ ...e, motion: resolve(e.motion) })) } : {}),
+              ...(rest.hover ? { hover: { ...rest.hover, motion: resolve(rest.hover.motion) } } : {}),
+            },
+            ...(a.kind === "hover" && m!.observedStyles ? { observedStyles: m!.observedStyles } : {}),
+            more: "representation \"manifest\" has every sampled frame and the full motion log; \"frame\" shows one frame at full size",
+          }
+          if (sheet) {
+            compact.keyFramesSheetUrl = await url(sheet.key)
+            const res = await inlineImage(sheet.key)
+            if ("image" in res) {
+              images.push(res.image)
+              compact.returned = { representation, width: sheet.width, height: sheet.height, columns: sheet.columns, frameOrder: "left to right, top to bottom; matches keyFrames.frames" }
+            } else compact.returned = { representation, included: false, reason: res.reason, alternatives: ["keyFramesSheetUrl", "representation \"frame\""] }
+          } else compact.returned = { representation, sheet: false }
+          return ok(compact, images)
+        }
       } else data.returned = { representation }
       return ok(data, images)
     },
@@ -1049,9 +1100,9 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     {
       title: "Search animations",
       description:
-        "List captured scroll and hover animations across all references, newest first. With collection_id: animations of websites saved to the collection and of pages saved to it. Next: get_animation(animation_id).",
+        "List captured scroll and hover animations across all references, newest first. query matches word by word: the kind (scroll, hover) and motion words (fade, slide, scale, rotate, reveal, color, blur, sticky, pinned, pixel-only) must all match; other words match the label, page path or website. With collection_id: animations of websites saved to the collection and of pages saved to it. Next: get_animation(animation_id), representation \"key_frames\" to see what moves.",
       inputSchema: z.object({
-        query: z.string().optional().describe("Substring of the animation's label or its website's title or URL, e.g. \"marquee\" or \"linear.app\""),
+        query: z.string().optional().describe("Words, e.g. \"linear.app scroll\", \"fade\" or \"pricing hover\""),
         collection_id: z.string().optional().describe("From list_collections"),
         limit: z.number().int().min(1).max(50).optional().describe("Default 20"),
         cursor: z.string().optional().describe("nextCursor from a previous call"),
@@ -1059,7 +1110,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       annotations: READ,
     },
     async (args) => {
-      const res = await db.listAnimations(env.DB, { q: args.query, collectionId: args.collection_id, limit: args.limit ?? 20, cursor: args.cursor })
+      const res = await db.listAnimations(env.DB, { words: args.query ? db.animationWords(args.query) : undefined, collectionId: args.collection_id, limit: args.limit ?? 20, cursor: args.cursor })
       return ok({
         items: await Promise.all(res.items.map(async (a) => ({ ...(await describeAnimation(a)), reference: a.reference }))),
         nextCursor: res.nextCursor,

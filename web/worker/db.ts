@@ -2,6 +2,8 @@ import {
   type AgentPresence,
   type Animation,
   type AnimationMeta,
+  type KeyFrames,
+  type MotionEntry,
   type MotionProfile,
   type CaptureControl,
   type CaptureMode,
@@ -158,6 +160,8 @@ export interface ListFilter {
   referenceId?: string
   domain?: string
   status?: string
+  /** Animations only: search words from animationWords. Motion words and kinds must all match; any one of the rest must. */
+  words?: string[]
   sort?: SortOrder
   limit?: number
   cursor?: string | null
@@ -251,6 +255,35 @@ export async function getAnimation(db: D1Database, id: string) {
   return r ? { ...toAnimation(r), captureRun: (r.ref_capture_run as number) ?? 1 } : null
 }
 
+/** Recordings whose key frames are missing or older than `version`, newest first, with what the capture agent needs to work them out. */
+export async function keyFramesPending(db: D1Database, version: number, limit: number) {
+  const { results } = await db
+    .prepare(
+      `SELECT id, kind, gif_key, width, height, json_extract(meta_json, '$.frames') AS frames, json_extract(meta_json, '$.motion') AS motion FROM animations
+       WHERE meta_json IS NOT NULL AND coalesce(json_extract(meta_json, '$.keyFrames.version'), 0) < ? ORDER BY created_at DESC, id DESC LIMIT ?`,
+    )
+    .bind(version, limit)
+    .all<Row>()
+  return results.map((r) => ({
+    id: r.id as string,
+    kind: r.kind as Animation["kind"],
+    recordingKey: r.gif_key as string,
+    width: r.width as number,
+    height: r.height as number,
+    frames: parse<AnimationMeta["frames"]>(r.frames) ?? [],
+    motion: parse<MotionEntry[]>(r.motion) ?? [],
+  }))
+}
+
+/** Stores key frames on a recording, unless it was deleted or recaptured since (its recording key changed). */
+export async function setKeyFrames(db: D1Database, id: string, recordingKey: string, keyFrames: KeyFrames) {
+  const result = await db
+    .prepare(`UPDATE animations SET meta_json = json_set(meta_json, '$.keyFrames', json(?)) WHERE id = ? AND gif_key = ? AND meta_json IS NOT NULL`)
+    .bind(JSON.stringify(keyFrames), id, recordingKey)
+    .run()
+  return result.meta.changes > 0
+}
+
 /** One page's motion profile and where it sits, without the rest of its row. motion is null for older captures. */
 export async function getPageMotion(db: D1Database, id: string) {
   const r = await db.prepare(`SELECT id, reference_id, path, json_extract(tokens_json, '$.motion') AS motion FROM pages WHERE id = ?`).bind(id).first<Row>()
@@ -332,13 +365,14 @@ export async function listReferencePages(db: D1Database, referenceId: string, af
   return results.map((r) => ({ ...toPage(r), key: [r.ord, r.created_at, r.id] as PageKey }))
 }
 
-export type ListedAnimation = Omit<Animation, "meta"> & { frameCount: number; pagePath: string | null; key: AnimationKey }
+export type ListedAnimation = Omit<Animation, "meta"> & { frameCount: number; hasKeyFrames: boolean; pagePath: string | null; key: AnimationKey }
 
 export async function listReferenceAnimations(db: D1Database, referenceId: string, after: AnimationKey | null, limit: number): Promise<ListedAnimation[]> {
   const { results } = await db
     .prepare(
       `SELECT a.id, a.reference_id, a.page_id, a.kind, a.label, a.selector, a.viewport, a.gif_key, a.width, a.height, a.sheet_key, a.created_at,
-         coalesce(json_array_length(a.meta_json, '$.frames'), 0) AS frame_count, p.path AS page_path
+         coalesce(json_array_length(a.meta_json, '$.frames'), 0) AS frame_count, p.path AS page_path,
+         json_extract(a.meta_json, '$.keyFrames.sheet') IS NOT NULL AS has_key_frames
        FROM animations a LEFT JOIN pages p ON p.id = a.page_id
        WHERE a.reference_id = ? ${after ? "AND (a.created_at, a.id) > (?, ?)" : ""}
        ORDER BY a.created_at, a.id LIMIT ?`,
@@ -347,7 +381,7 @@ export async function listReferenceAnimations(db: D1Database, referenceId: strin
     .all<Row>()
   return results.map((r) => {
     const { meta: _meta, ...a } = toAnimation(r)
-    return { ...a, frameCount: (r.frame_count as number) ?? 0, pagePath: (r.page_path as string) ?? null, key: [r.created_at, r.id] as AnimationKey }
+    return { ...a, frameCount: (r.frame_count as number) ?? 0, hasKeyFrames: !!r.has_key_frames, pagePath: (r.page_path as string) ?? null, key: [r.created_at, r.id] as AnimationKey }
   })
 }
 
@@ -364,6 +398,28 @@ export async function getPageInCapture(db: D1Database, id: string) {
  * The pages or animations feed's q, collection and website filters. Alias the table as `t` and its refs row as `r`.
  * Within one website, q matches only the item: its site's title and link would match every item.
  */
+/**
+ * Motion words a search can use, with the words people use for them. Key frames tag recordings with these; recordings
+ * not yet given key frames still match on the properties in their motion log (MOTION_PROPERTIES).
+ */
+export const ANIMATION_WORDS: Record<string, string> = {
+  scroll: "scroll", scrolling: "scroll", scrolls: "scroll", hover: "hover", hovers: "hover", hovering: "hover", mouseover: "hover",
+  fade: "fade", fades: "fade", fading: "fade", opacity: "fade", slide: "slide", slides: "slide", sliding: "slide", translate: "slide", move: "slide",
+  scale: "scale", scales: "scale", zoom: "scale", grow: "scale", rotate: "rotate", rotates: "rotate", rotation: "rotate", spin: "rotate",
+  reveal: "reveal", reveals: "reveal", wipe: "reveal", clip: "reveal", mask: "reveal", color: "color", colour: "color", colors: "color",
+  blur: "blur", filter: "blur", sticky: "sticky", fixed: "sticky", pinned: "pinned", pin: "pinned", parallax: "pinned",
+  pixel: "pixel-only", canvas: "pixel-only", webgl: "pixel-only", video: "pixel-only", "pixel-only": "pixel-only",
+}
+const MOTION_PROPERTIES: Record<string, string[]> = {
+  fade: ["opacity"], slide: ["transform", "translate"], scale: ["scale"], rotate: ["rotate"], reveal: ["clip-path", "mask"],
+  color: ["color", "background-color", "border-color", "fill"], blur: ["filter", "backdrop-filter"],
+}
+const NOISE_WORDS = new Set(["animation", "animations", "animated", "motion", "effect", "effects", "the", "a", "an", "on", "of", "in", "with", "and"])
+/** Search words for animations: lower-cased, motion words mapped to their tag, filler dropped. */
+export function animationWords(query: string) {
+  return [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}.-]+/u).filter((w) => w && !NOISE_WORDS.has(w)).map((w) => ANIMATION_WORDS[w] ?? w))].slice(0, 8)
+}
+
 export function childWhere(table: "pages" | "animations", f: ListFilter): Where {
   const where: string[] = []
   const args: unknown[] = []
@@ -372,6 +428,21 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
     const fields = f.referenceId ? own : ["r.title", "r.url", ...own]
     where.push(`(${fields.map((x) => `${x} LIKE ?`).join(" OR ")})`)
     args.push(...fields.map(() => `%${f.q}%`))
+  }
+  if (table === "animations" && f.words?.length) {
+    // Motion words and the kind must all match; other words (a site, a label) need only one to match.
+    const motion = new Set(Object.values(ANIMATION_WORDS))
+    const required = f.words.filter((w) => motion.has(w))
+    const loose = f.words.filter((w) => !motion.has(w))
+    const clause = (word: string) => {
+      const like = `%${word}%`
+      const logged = MOTION_PROPERTIES[word] ?? []
+      args.push(like, like, like, word, like, `%"${word}"%`, ...logged.map((prop) => `%"property":"${prop}%`))
+      return `t.label LIKE ? OR r.title LIKE ? OR r.url LIKE ? OR t.kind = ? OR EXISTS (SELECT 1 FROM pages wp WHERE wp.id = t.page_id AND wp.path LIKE ?)
+        OR json_extract(t.meta_json, '$.keyFrames.tags') LIKE ?${logged.map(() => " OR t.meta_json LIKE ?").join("")}`
+    }
+    for (const word of required) where.push(`(${clause(word)})`)
+    if (loose.length) where.push(`(${loose.map(clause).join(" OR ")})`)
   }
   if (f.collectionId) {
     // In a collection: everything from websites saved whole, plus pages saved on their own

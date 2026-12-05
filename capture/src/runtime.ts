@@ -45,9 +45,12 @@ export class CaptureRuntime<B extends Browser> {
 
   constructor(private options: {
     api: Api
-    launch: (job: Job) => Promise<B>
+    /** `job` is null when the browser is wanted for idle work. */
+    launch: (job: Job | null) => Promise<B>
     /** `signal` aborts when the job should wind down (stop, lost lease, hung); `progress` says the capture is still moving. */
     capture: (browser: B, job: Job, signal: AbortSignal, progress: () => void) => Promise<void>
+    /** Background work for when there is no capture to do (key frames). True when it did some, to look for more at once. Stopping aborts `signal`. */
+    idle?: (browser: () => Promise<B>, signal: AbortSignal) => Promise<boolean>
     status: (status: CaptureStatus) => void
     pollMs: number
     idleMs: number
@@ -97,12 +100,31 @@ export class CaptureRuntime<B extends Browser> {
     } else if (this.closing) await this.closing
   }
 
-  private async getBrowser(job: Job) {
+  private async getBrowser(job: Job | null) {
     if (this.idleTimer) clearTimeout(this.idleTimer)
     this.idleTimer = undefined
     if (this.closing) await this.closing
     if (!this.browser?.isConnected()) this.browser = await this.options.launch(job)
     return this.browser
+  }
+
+  /** Idle work never holds up a capture for long: it runs in short batches between claims, and a failure only logs. */
+  private async idleWork() {
+    const abort = this.abort = new AbortController()
+    if (this.stopping) abort.abort()
+    let launched = false
+    try {
+      return await this.options.idle!(async () => { launched = true; return this.getBrowser(null) }, abort.signal)
+    } catch (error) {
+      this.options.logError?.(`Idle work failed: ${(error as Error)?.message?.split("\n")[0] ?? error}`)
+      return false
+    } finally {
+      this.abort = undefined
+      if (launched && !this.stopping && this.browser) {
+        if (this.idleTimer) clearTimeout(this.idleTimer)
+        this.idleTimer = setTimeout(() => { void this.closeBrowser() }, this.options.idleMs)
+      }
+    }
   }
 
   async run() {
@@ -174,6 +196,7 @@ export class CaptureRuntime<B extends Browser> {
         }
         if (this.stopping || this.options.once) break
         this.emit({ state: "idle" })
+        if (this.options.idle && (await this.idleWork())) continue
         await this.wait(idlePollDelay(this.options.pollMs, ++this.emptyPolls))
       }
     } finally {

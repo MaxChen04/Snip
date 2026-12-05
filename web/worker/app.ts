@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono"
-import { PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type PageUpload, type PageWarning } from "../shared/types"
+import { PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
 import { acceptsGzip, getFile } from "./files"
 import {
   type AppEnv,
@@ -528,6 +528,58 @@ agent.post("/jobs/:id/fail", async (c) => {
   if (!(await db.failJob(c.env.DB, c.req.param("id"), leaseFrom(c), error))) return c.json({ error: "job is gone" }, 410)
   await db.touchPresence(c.env.DB, "idle", null)
   return c.json({ ok: true })
+})
+
+// ---------- Key frames: worked out by the agent when it has no capture to do, for new and older recordings alike ----------
+
+const KEY_FRAMES_JSON_MAX = 64_000
+const KEY_FRAMES_SHEET_MAX = 2_000_000
+/** Where a recording's key-frame sheet is stored: next to it, under the same capture prefix, so it is cleaned up with it. */
+export const keyFramesSheetKey = (recordingKey: string) => recordingKey.replace(/\.[a-z0-9]+$/i, "") + "-keys.jpg"
+
+function validKeyFrames(k: unknown): k is KeyFrames {
+  if (!k || typeof k !== "object") return false
+  const v = k as Record<string, unknown>
+  const strings = (a: unknown, max: number, len: number) => Array.isArray(a) && a.length <= max && a.every((x) => typeof x === "string" && x.length <= len)
+  return Number.isInteger(v.version) && (v.version as number) >= 1 && typeof v.summary === "string" && v.summary.length <= 4_000 &&
+    strings(v.tags, 24, 24) && Array.isArray(v.frames) && v.frames.length <= 16
+}
+
+agent.get("/key-frames/pending", async (c) => {
+  const version = Math.max(1, Math.floor(Number(c.req.query("version")) || 1))
+  const limit = Math.min(20, Math.max(1, Math.floor(Number(c.req.query("limit")) || 5)))
+  return c.json({ items: await db.keyFramesPending(c.env.DB, version, limit) })
+})
+
+agent.get("/animations/:id/recording", async (c) => {
+  const a = await db.getAnimation(c.env.DB, c.req.param("id"))
+  const object = a && (await c.env.FILES.get(a.gifKey))
+  if (!a || !object) return c.json({ error: "recording not found" }, 404)
+  return new Response(object.body, { headers: { "content-type": object.httpMetadata?.contentType ?? "application/octet-stream", "x-snip-recording-key": a.gifKey } })
+})
+
+agent.post("/animations/:id/key-frames", async (c) => {
+  const text = await c.req.text()
+  const body = (() => { try { return JSON.parse(text) as { recordingKey?: unknown; keyFrames?: unknown; sheet?: unknown } } catch { return null } })()
+  if (!body || typeof body.recordingKey !== "string" || !validKeyFrames(body.keyFrames)) return c.json({ error: "bad key frames" }, 400)
+  const keyFrames = body.keyFrames
+  const sheet = typeof body.sheet === "string" ? Uint8Array.from(atob(body.sheet), (ch) => ch.charCodeAt(0)) : null
+  const sheetInfo = keyFrames.sheet
+  keyFrames.sheet = null
+  if (JSON.stringify(keyFrames).length > KEY_FRAMES_JSON_MAX) return c.json({ error: "key frames too large" }, 413)
+  if (sheet && (sheet.byteLength > KEY_FRAMES_SHEET_MAX || sheet[0] !== 0xff || sheet[1] !== 0xd8)) return c.json({ error: "bad sheet" }, 400)
+  const recordingKey = body.recordingKey
+  if ((await db.getAnimation(c.env.DB, c.req.param("id")))?.gifKey !== recordingKey) return c.json({ error: "recording is gone" }, 404)
+  let key: string | null = null
+  if (sheet && sheetInfo && num(sheetInfo.width) && num(sheetInfo.height) && num(sheetInfo.columns)) {
+    key = keyFramesSheetKey(recordingKey)
+    await c.env.FILES.put(key, sheet, { httpMetadata: { contentType: "image/jpeg" } })
+    keyFrames.sheet = { key, width: sheetInfo.width, height: sheetInfo.height, columns: sheetInfo.columns }
+  }
+  if (await db.setKeyFrames(c.env.DB, c.req.param("id"), recordingKey, keyFrames)) return c.json({ ok: true, sheetKey: key })
+  // Deleted or recaptured meanwhile: its prefix may already be cleaned, so don't leave the sheet behind.
+  if (key) await c.env.FILES.delete(key)
+  return c.json({ error: "recording is gone" }, 404)
 })
 
 app.route("/agent", agent)

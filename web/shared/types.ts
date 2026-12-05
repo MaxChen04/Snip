@@ -229,6 +229,10 @@ export interface MotionEntry {
    * delayMs is the first one's.
    */
   stagger?: MotionStagger
+  /** Page CSS px [x, y, width, height] of the element (all of them, for a count) when the log was read. Absent before element positions were logged. */
+  box?: MotionBox
+  /** Set when the element is position fixed (its box is then in viewport px) or sticky. */
+  position?: "fixed" | "sticky"
 }
 
 export type AnimationKind = "scroll" | "hover"
@@ -280,6 +284,73 @@ export interface AnimationMeta {
   observedStyles: Record<string, string> | null
   /** Animations the browser ran during the recording. Absent for captures made before motion logging existed. */
   motion?: MotionEntry[]
+  /** The recording dissected into key frames, worked out by the capture agent after the capture. Absent until then. */
+  keyFrames?: KeyFrames
+}
+
+/** [x, y, width, height]. */
+export type MotionBox = [number, number, number, number]
+
+/**
+ * Key frames of one recording: the frames worth looking at, what moves in them and where. Boxes are CSS px: page
+ * coordinates for scroll events, viewport coordinates for fixed and pinned things, the element's own for hovers.
+ * Frame indexes count every frame of the recording.
+ */
+export interface KeyFrames {
+  version: number
+  /** One paragraph for a model. */
+  summary: string
+  /** Motion words for search, e.g. fade, slide, sticky. */
+  tags: string[]
+  /** The recording as read: frame count and length. */
+  probe: { width: number; height: number; frames: number; durationMs: number; bytes: number }
+  frames: KeyFrame[]
+  /** The key frames tiled in order, with what moves outlined in red. */
+  sheet: { key: string; width: number; height: number; columns: number } | null
+  /** Scroll: things that stay put on screen while the page scrolls (a sticky header). */
+  fixed?: MotionBox[]
+  /** Scroll: regions that change beyond plain scrolling, in order. */
+  events?: KeyFrameEvent[]
+  hover?: KeyFrameHover
+  /** Set instead of the rest when the recording couldn't be read. */
+  unavailable?: string
+}
+
+export interface KeyFrame {
+  index: number
+  ms: number
+  role: string
+  scrollY: number | null
+  /** What moves in this frame, in the frame's own pixels. */
+  boxes: MotionBox[]
+}
+
+export interface KeyFrameEvent {
+  /** "pinned": a part of the page held on screen while the page scrolls past it, its contents changing. */
+  kind: "animates" | "pinned"
+  /** Scroll offsets (CSS px) over which it changes. */
+  scrollY: [number, number]
+  box: MotionBox
+  frames: [number, number]
+  peakFrame: number
+  tags: string[]
+  /** Indexes into the animation's motion log of the entries that ran there. */
+  motion: number[]
+  /** How motion entries were matched: by their logged element box, or only by scroll position (older captures). */
+  matchedBy: "box" | "scroll" | null
+}
+
+export interface KeyFrameHover {
+  /** Share of the element's pixels that differ from rest in the hover state. */
+  changed: number
+  regions: { box: MotionBox; change: "darker" | "lighter" | "recoloured" }[]
+  /** When the hover state (90% of its change) first shows, ms into the recording. The pointer arrives just after the rest frame. */
+  settledMs: number | null
+  returnsToRest: boolean
+  /** Something larger changes while the pointer leaves (a menu closing). */
+  leaveTransient: MotionBox[] | null
+  /** Indexes into the motion log of the entries the hover ran. */
+  motion: number[]
 }
 
 export interface AnimationFrame {
