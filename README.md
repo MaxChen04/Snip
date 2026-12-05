@@ -201,14 +201,14 @@ The **Connect MCP** button in the app's top bar shows these steps with your own 
 
 | Tool | What it does |
 | --- | --- |
-| `search_references` | Ranked website search across notes, titles, section labels, captured text and more; filter by collection or domain |
+| `search_references` | Ranked website search across site names and domains (typos tolerated), notes, page types, titles, section labels, captured text and more; filter by collection or domain |
 | `get_reference` | One reference in bounded parts: `overview`, `pages`, `animations`, `tokens` (optionally one `token_group`, paginated). `full` is the legacy everything-at-once read |
 | `get_page` | One page: signed screenshot URLs with coverage, a token summary, an optional inline viewport image and optional HTML in chunks. With `include_html: true`, `html_find` tries to return the element around a phrase, or gives a bounded snippet or reports no match |
 | `get_page_styles` | Valid, bounded computed styles: summary, filtered elements, keyframes, hover rules, font faces, CSS variables |
 | `get_motion_profile` | How a site moves: named motion tokens, easing curves and durations by use (each curve's shape described), staggers, entrance animations, hover timings, the animation tech found, and which motion is only pixels (canvas, WebGL) |
 | `get_animation` | One animation: a manifest (timing provenance, sampled frames, the element's observed styles) plus a contact sheet or a single frame, and a link to the recording |
 | `resolve_selection` | Finds a copied prompt's items in the current capture after a recapture: new page and animation ids, sections by label, whether the picked viewport and theme still exist, and whether copied token values are stale |
-| `search_pages` | Ranked page search across titles, section labels, notes and captured text; with a collection, searches its saved pages and the pages of its websites |
+| `search_pages` | Ranked page search across site names (typos tolerated), page types (pricing, careers, blog, docs...), titles, headings, section labels, notes and captured text, with misspelled words corrected; with a collection, searches its saved pages and the pages of its websites |
 | `search_animations` | Scroll and hover animations across all references |
 | `get_capture_status` | Job state, last progress and when the capture worker last checked in, with a suggested poll delay |
 | `wait_for_capture` | Waits up to 40s (max 50) for a capture, then returns the finished capture (page thumbnails, gallery link, page ids) or says whether to call again. For clients without MCP Tasks |

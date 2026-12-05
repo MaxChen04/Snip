@@ -180,11 +180,14 @@ function pullSteps({ stagedRoot, stagedState }) {
     title: 'Downloading the database',
     async run(ctx) {
       const output = path.join(stagedRoot, 'dump.sql');
-      const result = await ctx.wrangler.run(['d1', 'export', 'DB', '--remote', '--no-schema', '--output', output, '--config', deploy.configPath(ctx.dataRoot)], {
+      const run = (args, timeoutMs) => ctx.wrangler.run([...args, '--config', deploy.configPath(ctx.dataRoot)], {
         cwd: deploy.cloudDir(ctx.dataRoot),
         env: { CLOUDFLARE_ACCOUNT_ID: requireCloud(ctx).accountId },
-        timeoutMs: 30 * 60_000,
+        timeoutMs,
       });
+      // The cloud Worker's search index is derived and refused by the export; it rebuilds on the next search.
+      const dropped = await run(['d1', 'execute', 'DB', '--remote', '--command', deploy.SEARCH_INDEX_DROP_SQL], 5 * 60_000);
+      const result = dropped.ok ? await run(['d1', 'export', 'DB', '--remote', '--no-schema', '--output', output], 30 * 60_000) : dropped;
       if (!result.ok) {
         throw new StepError('PULL_D1_FAILED', 'The cloud database could not be exported.', {
           hint: 'Check the Cloudflare sign-in, then run `pull` again.',

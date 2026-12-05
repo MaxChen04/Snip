@@ -1,45 +1,24 @@
-import type { Page, Reference, RefSummary } from "../shared/types"
-import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row } from "./db"
+import type { Reference } from "../shared/types"
+import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row, type Where } from "./db"
+import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
+import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
 
-// Relevance search for agents. Results rank by how many terms match, then by where: each match location is a bit, so
-// a term's score is a bitmask whose order is the ranking (note > section label > page title/path > site > page text).
-//
-// Each term is a LIKE scan: FTS5 would index it, but `wrangler d1 export` (moves and backups) refuses virtual tables.
+// One search for the app and for agents. Independent retrievers each rank pages their own way, with a reason:
+//   site   the website's names (og:site_name, domain, title) matched exactly, by prefix or within a typo or two, and its notes
+//   tags   the page's type (pricing, careers, blog...) named by a query word
+//   text   the full-text index over title, path, headings, section labels and page text, with misspelled words corrected
+// Fusion ranks a page first by how many query terms some retriever covered for it, so "AI blogs" combines the blog tag
+// with "AI" in a site's name or a page's text, then by reciprocal rank fusion of where each retriever placed it.
+// Another retriever (embeddings, visual descriptors) plugs in as one more ranked list with a weight.
 
-export const FIELDS = { notes: 16, section_labels: 8, page_title: 4, site: 2, page_text: 1 } as const
-export type MatchField = keyof typeof FIELDS
-
-export interface SearchMatch {
-  /** Query terms (lowercased, crudely stemmed) that matched, and those that matched nowhere. */
-  matched: string[]
-  unmatched: string[]
-  /** Where any term matched, strongest first. */
-  in: MatchField[]
-}
-
-export interface PageHit {
-  page: Page
-  reference: RefSummary
-  /** The website's note: why the user saved it. */
-  notes: string | null
-  match: SearchMatch
-  /** The section whose label or text matched the most terms: pass its index to get_page(page_id, section). */
-  section: { index: number; label: string } | null
-  /** A few lines of the page's text around the first term that matched it. */
-  excerpt: string | null
-}
-
-export interface ReferenceHit {
-  reference: Reference
-  match: SearchMatch
-  /** The page of this website that matched best, when any page matched. */
-  bestPage: { id: string; path: string } | null
-}
+export { FIELDS, type MatchField, type PageHit, type ReferenceHit, type SearchAll, type SearchMatch } from "../shared/search-types"
+import { FIELDS, type MatchField, type PageHit, type ReferenceHit, type SearchAll, type SearchMatch } from "../shared/search-types"
 
 const MAX_TERMS = 8
 const STOP = new Set([
   "a", "an", "the", "and", "or", "of", "for", "with", "to", "in", "on", "at", "by", "from", "as", "is", "it", "its",
   "my", "me", "i", "we", "our", "you", "your", "us", "are", "be", "can", "do", "how", "what", "which", "this", "that", "these", "those", "some", "any", "like", "use", "using", "find", "show",
+  "http", "https", "www",
 ])
 
 /** Crude suffix stripping, so a substring match on the stem also finds the other forms (cards, card; pricing, price). */
@@ -51,38 +30,46 @@ function stem(w: string) {
   return w
 }
 
-/** The terms a query is matched by: words of two or more letters or digits, without stop words, at most eight. */
-export function searchTerms(query: string): string[] {
-  const out: string[] = []
-  for (const w of query.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []) {
+interface Parsed {
+  /** Stemmed terms, the unit of matching and of match.matched. */
+  terms: string[]
+  /** The word the user typed for each term. */
+  words: string[]
+  /** Domains in the query ("stripe.com"), and the terms each one spells. */
+  domains: { host: string; terms: number[] }[]
+  /** Whether the last word may still be being typed (no space or punctuation after it). */
+  open: boolean
+}
+
+const bytes = new TextEncoder()
+/** D1 refuses LIKE patterns over 50 bytes, so a word is cut to fit one with its two wildcards. */
+function fit(w: string) {
+  while (bytes.encode(w).length > 44) w = w.slice(0, -1)
+  return w
+}
+
+function parse(query: string): Parsed {
+  const terms: string[] = []
+  const words: string[] = []
+  const lower = query.toLowerCase()
+  for (const w of (lower.match(/[\p{L}\p{N}]+/gu) ?? []).map(fit)) {
     if (w.length < 2 || STOP.has(w)) continue
     const t = stem(w)
-    if (!out.includes(t)) out.push(t)
-    if (out.length === MAX_TERMS) break
+    if (!terms.includes(t)) {
+      terms.push(t)
+      words.push(w)
+    }
+    if (terms.length === MAX_TERMS) break
   }
-  return out
+  const domains = [...lower.matchAll(/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/g)].map((m) => ({
+    host: m[0].replace(/^www\./, ""),
+    terms: (m[0].match(/[a-z0-9]+/g) ?? []).map((w) => terms.indexOf(stem(w))).filter((i) => i >= 0),
+  }))
+  return { terms, words, domains, open: /[\p{L}\p{N}]$/u.test(query) }
 }
 
-function decodeMatch(terms: string[], masks: number[]): SearchMatch {
-  const all = masks.reduce((a, m) => a | m, 0)
-  return {
-    matched: terms.filter((_, i) => masks[i]! > 0),
-    unmatched: terms.filter((_, i) => !masks[i]),
-    in: (Object.keys(FIELDS) as MatchField[]).filter((f) => all & FIELDS[f]),
-  }
-}
-
-/** Numbered placeholders, so one bound term serves every field it is compared with. */
-function binder() {
-  const args: unknown[] = []
-  const bind = (v: unknown) => `?${args.push(v)}`
-  /** db.ts filters use plain `?`; renumber them in order. */
-  const adopt = (where: string[], values: unknown[]) => {
-    let i = 0
-    return where.map((w) => w.replace(/\?/g, () => bind(values[i++])))
-  }
-  return { args, bind, adopt }
-}
+/** The terms a query is matched by: words of two or more letters or digits, without stop words, at most eight. */
+export const searchTerms = (query: string): string[] => parse(query).terms
 
 const like = (t: string) => `%${t}%`
 
@@ -95,8 +82,6 @@ export function variants(t: string): string[] {
   return [...new Set([t, t.toUpperCase(), t[0]!.toUpperCase() + t.slice(1)])]
 }
 
-/** A field matched against every variant of one term. */
-const any = (field: string, ps: string[]) => `(${ps.map((p) => `${field} LIKE ${p}`).join(" OR ")})`
 const offsetFrom = (cursor?: string | null) => {
   try {
     const m = cursor ? /^rel:(\d+)$/.exec(atob(cursor)) : null
@@ -106,141 +91,456 @@ const offsetFrom = (cursor?: string | null) => {
   }
 }
 const cursorAt = (offset: number) => btoa(`rel:${offset}`)
+const ids = (list: string[]) => JSON.stringify(list)
+const scopeSql = (s: Where) => (s.where.length ? ` AND ${s.where.join(" AND ")}` : "")
 
-/** Ties go to the newest website, and within one website to its earlier pages (the start page first). */
-const rankSql = (n: number, tie: string) => {
-  const cols = Array.from({ length: n }, (_, i) => `m${i}`)
-  return {
-    cols: cols.join(", "),
-    any: cols.join(" + ") + " > 0",
-    order: `${cols.map((c) => `(${c} > 0)`).join(" + ")} DESC, ${cols.join(" + ")} DESC, ${tie}`,
-  }
+// ---------- Retrievers ----------
+
+/** A retriever's ranking: best first; equal scores share a rank. */
+interface Ranked {
+  id: string
+  score: number
+}
+interface Retriever {
+  name: string
+  weight: number
+  list: Ranked[]
 }
 
-/** A term's bitmask for one page; `t` is the page, `r` its website, `x` its page_text row. */
-const pageMask = (p: string[]) =>
-  `(CASE WHEN ${any("r.notes", p)} THEN 16 ELSE 0 END + CASE WHEN ${any("x.sections", p)} THEN 8 ELSE 0 END` +
-  ` + CASE WHEN ${any("t.title", p)} OR ${any("t.path", p)} THEN 4 ELSE 0 END` +
-  ` + CASE WHEN ${any("r.title", p)} OR ${any("r.url", p)} OR ${any("r.description", p)} THEN 2 ELSE 0 END + CASE WHEN ${any("x.body", p)} THEN 1 ELSE 0 END)`
+interface SiteMatch {
+  score: number
+  /** Term index -> how it matched, for coverage and reasons. */
+  terms: Map<number, "name" | "notes" | "about">
+  /** The name that matched, e.g. "Stripe". */
+  label: string | null
+  /** Every query word is in the site's name or domain. */
+  whole: boolean
+}
 
-export async function searchPages(
-  db: D1Database,
-  f: ListFilter & { q: string },
-): Promise<{ items: PageHit[]; nextCursor: string | null; terms: string[] }> {
-  const terms = searchTerms(f.q)
-  const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
-  const offset = offsetFrom(f.cursor)
-  const { args, bind, adopt } = binder()
-  const params = terms.map((t) => variants(t).map((v) => bind(like(v))))
-  const base = childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId })
-  const where = adopt(base.where, base.args)
-  const rank = rankSql(terms.length, "ref_created DESC, reference_id DESC, ord, id")
+/** How well a typed word names a site token: exact, a prefix of it, or within the typos its length allows. */
+function nameScore(w: string, token: string) {
+  if (w === token) return 1
+  if (w.length >= 3 && token.startsWith(w)) return 0.8
+  const max = maxEdits(w.length)
+  return max && editDistance(w, token, max) <= max ? 0.7 : 0
+}
+
+const boundary = (text: string, t: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "u").test(text)
+
+/** Which websites the query names, by name, domain, notes or description. */
+async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
+  const { results } = await db
+    .prepare(`SELECT r.id, r.domain, r.title, r.site_name, r.description, r.notes FROM refs r ${scope?.where.length ? `WHERE ${scope.where.join(" AND ")}` : ""}`)
+    .bind(...(scope?.args ?? []))
+    .all<{ id: string; domain: string; title: string | null; site_name: string | null; description: string | null; notes: string | null }>()
+  const out = new Map<string, SiteMatch>()
+  for (const r of results) {
+    const host = r.domain.toLowerCase().replace(/^www\./, "")
+    const names = siteNames({ domain: host, title: r.title, siteName: r.site_name })
+    const tokens = new Map<string, string>()
+    for (const n of names) {
+      const l = n.toLowerCase()
+      if (l === host) continue
+      // The first name to claim a token labels it: the site's declared name comes first.
+      const flat = l.replace(/[^\p{L}\p{N}]/gu, "")
+      if (!tokens.has(flat)) tokens.set(flat, n)
+      for (const w of l.match(/[\p{L}\p{N}]+/gu) ?? []) if (w.length >= 2 && !tokens.has(w)) tokens.set(w, n)
+    }
+    const m: SiteMatch = { score: 0, terms: new Map(), label: null, whole: false }
+    const take = (i: number, how: "name" | "notes" | "about", s: number, label?: string) => {
+      if (m.terms.has(i) && m.terms.get(i) === "name") return
+      if (m.terms.has(i) && how !== "name") return
+      m.terms.set(i, how)
+      m.score += s
+      if (label && !m.label) m.label = label
+    }
+    for (const d of p.domains) {
+      const exact = host === d.host
+      if (exact || host.endsWith("." + d.host) || d.host.endsWith("." + host)) for (const i of d.terms) take(i, "name", exact ? 1 : 0.6, r.site_name ?? host)
+    }
+    p.words.forEach((w, i) => {
+      let best = 0
+      let label = ""
+      for (const [token, name] of tokens) {
+        const s = nameScore(w, token)
+        if (s > best) [best, label] = [s, name]
+      }
+      // Two words that spell one name: "judgement labs" for "Judgment Labs".
+      const next = p.words[i + 1]
+      if (next && best < 1)
+        for (const [token, name] of tokens) {
+          const s = nameScore(w + next, token)
+          if (s >= 0.7 && s > best) {
+            take(i + 1, "name", s, name)
+            ;[best, label] = [s, name]
+          }
+        }
+      if (best) take(i, "name", best, label)
+      else if (r.notes && boundary(r.notes.toLowerCase(), p.terms[i]!)) take(i, "notes", 0.5)
+      else if (boundary(`${r.title ?? ""} ${r.description ?? ""}`.toLowerCase(), p.terms[i]!)) take(i, "about", 0.25)
+    })
+    if (!m.terms.size) continue
+    m.whole = p.terms.every((_, i) => m.terms.get(i) === "name")
+    out.set(r.id, m)
+  }
+  return out
+}
+
+/** The site retriever's pages: the named sites', strongest site first, each site's start page before its others. */
+async function siteList(db: D1Database, sites: Map<string, SiteMatch>, scope: Where): Promise<Ranked[]> {
+  const refs = [...sites.keys()]
+  if (!refs.length) return []
   const { results } = await db
     .prepare(
-      `SELECT id, ${rank.cols} FROM (SELECT t.id, t.reference_id, t.ord, r.created_at AS ref_created, ${params.map((p, i) => `${pageMask(p)} AS m${i}`).join(", ")}
-        FROM pages t JOIN refs r ON r.id = t.reference_id LEFT JOIN page_text x ON x.page_id = t.id
-        ${where.length ? `WHERE ${where.join(" AND ")}` : ""})
-      WHERE ${rank.any} ORDER BY ${rank.order} LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
+      `SELECT t.id, t.reference_id, t.ord, t.path FROM pages t JOIN refs r ON r.id = t.reference_id
+        WHERE t.reference_id IN (SELECT value FROM json_each(?))${scopeSql(scope)} ORDER BY t.ord, t.created_at LIMIT 2000`,
     )
-    .bind(...args)
-    .all<Row>()
-  const ranked = results.slice(0, limit)
-  if (!ranked.length) return { items: [], nextCursor: null, terms }
+    .bind(ids(refs), ...scope.args)
+    .all<{ id: string; reference_id: string; ord: number; path: string }>()
+  return results.map((t) => ({ id: t.id, score: sites.get(t.reference_id)!.score + (t.ord === 0 || t.path === "/" ? 0.5 : 0) }))
+}
 
-  // Details only for the pages returned: the excerpt and the best section.
-  const d = binder()
-  const dp = terms.map((t) => variants(t).map((v) => d.bind(like(v))))
-  const lower = terms.map((t) => d.bind(t))
-  const sectionScore = dp.map((p) => `(CASE WHEN ${any("json_extract(l.value, '$.label')", p)} OR ${any("json_extract(l.value, '$.kind')", p)} THEN 2 ELSE 0 END + CASE WHEN ${any("st.value", p)} THEN 1 ELSE 0 END)`).join(" + ")
-  const ids = ranked.map((r) => d.bind(r.id))
-  const { results: rows } = await db
+/** Page types the query names, and the terms that name them; misspellings of a type word count from five letters. */
+function queryTags(p: Parsed) {
+  const out = new Map<PageTag, number[]>()
+  p.words.forEach((w, i) => {
+    let tag = TAG_WORDS[w] ?? TAG_WORDS[p.terms[i]!]
+    if (!tag && w.length >= 5)
+      for (const [word, t] of Object.entries(TAG_WORDS)) if (Math.abs(word.length - w.length) <= 1 && editDistance(w, word, 1) <= 1) tag = t
+    if (tag) out.set(tag, [...(out.get(tag) ?? []), i])
+  })
+  return out
+}
+
+async function tagList(db: D1Database, tags: Map<PageTag, number[]>, scope: Where): Promise<Ranked[]> {
+  const names = [...tags.keys()]
+  if (!names.length) return []
+  const hits = names.map(() => "(CASE WHEN t.tags LIKE ? THEN 1 ELSE 0 END)").join(" + ")
+  const { results } = await db
+    .prepare(
+      `SELECT t.id, ${hits} AS n FROM pages t JOIN refs r ON r.id = t.reference_id WHERE (${names.map(() => "t.tags LIKE ?").join(" OR ")})${scopeSql(scope)}
+        ORDER BY n DESC, r.created_at DESC, t.ord LIMIT 500`,
+    )
+    .bind(...names.map((n) => `% ${n} %`), ...names.map((n) => `% ${n} %`), ...scope.args)
+    .all<{ id: string; n: number }>()
+  return results.map((r) => ({ id: r.id, score: r.n }))
+}
+
+const quote = (w: string) => `"${w}"`
+/** FTS5 query for one word: the corrected spelling, and while it is being typed, anything it starts. */
+const ftsWord = (w: string, prefix: boolean) => (prefix && w.length >= 3 ? `(${quote(w)} OR ${quote(w)}*)` : quote(w))
+
+async function textList(db: D1Database, fts: string[], open: boolean, scope: Where): Promise<Ranked[]> {
+  if (!fts.length) return []
+  const run = async (expr: string) =>
+    (
+      await db
+        .prepare(
+          `SELECT d.page_id AS id, bm25(search_fts, 4.0, 3.0, 3.0, 1.0, 2.0) AS s FROM search_fts JOIN search_docs d ON d.doc = search_fts.rowid
+            JOIN pages t ON t.id = d.page_id JOIN refs r ON r.id = t.reference_id WHERE search_fts MATCH ?${scopeSql(scope)} ORDER BY s LIMIT 300`,
+        )
+        .bind(expr, ...scope.args)
+        .all<{ id: string; s: number }>()
+    ).results
+  const parts = fts.map((w, i) => ftsWord(w, open && i === fts.length - 1))
+  const all = await run(parts.join(" AND "))
+  const seen = new Set(all.map((r) => r.id))
+  // Pages with every word come first; pages with some of them follow.
+  const some = fts.length > 1 && all.length < 50 ? (await run(parts.join(" OR "))).filter((r) => !seen.has(r.id)) : []
+  return [...all.map((r) => ({ id: r.id, score: 1000 - r.s })), ...some.map((r) => ({ id: r.id, score: -r.s }))]
+}
+
+/** Which of the given pages contain each word, from the full-text index. */
+async function textCoverage(db: D1Database, fts: string[], open: boolean, pages: string[]) {
+  const cover = new Map<string, Set<number>>()
+  if (!pages.length || !fts.length) return cover
+  const res = await db.batch(
+    fts.map((w, i) =>
+      db
+        .prepare("SELECT d.page_id AS id FROM search_fts JOIN search_docs d ON d.doc = search_fts.rowid WHERE search_fts MATCH ? AND d.page_id IN (SELECT value FROM json_each(?))")
+        .bind(ftsWord(w, open && i === fts.length - 1), ids(pages)),
+    ),
+  )
+  res.forEach((r, i) => {
+    for (const { id } of r.results as { id: string }[]) cover.set(id, (cover.get(id) ?? new Set()).add(i))
+  })
+  return cover
+}
+
+// ---------- Fusion ----------
+
+const RRF_K = 10
+const WEIGHTS = { site: 1.5, tags: 0.8, text: 1 }
+// What covering a term is worth, by how: a name, the user's note or a page type is a deliberate label; text is incidental.
+const QUALITY = { name: 1, notes: 1, tag: 1, text: 0.9, about: 0.6 }
+
+interface Scored {
+  id: string
+  referenceId: string
+  score: number
+  covered: Set<number>
+  reasons: string[]
+}
+
+interface Ranking {
+  parsed: Parsed
+  /** Typed word -> the indexed word it was read as. */
+  corrected: Record<string, string>
+  /** The words the full-text index and excerpts were matched with, one per term. */
+  textWords: string[]
+  sites: Map<string, SiteMatch>
+  pages: Scored[]
+}
+
+/** Dense ranks: equal scores share a rank, so every page of a named site counts the same to the site retriever. */
+function ranks(list: Ranked[]) {
+  const out = new Map<string, number>()
+  let rank = -1
+  let last: number | null = null
+  for (const r of list) {
+    if (out.has(r.id)) continue
+    if (r.score !== last) {
+      rank++
+      last = r.score
+    }
+    out.set(r.id, rank)
+  }
+  return out
+}
+
+/** Every page some retriever found, best first. */
+async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true } = {}): Promise<Ranking> {
+  const parsed = parse(query)
+  const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [] }
+  if (!parsed.terms.length) return empty
+  await ensureSearchIndex(db)
+  const [found, fixes] = await Promise.all([matchSites(db, parsed, refScope), correctWords(db, parsed.words)])
+  // Inside one website its own name would match every page, so pages are ranked without it.
+  const sites = bySite ? found : new Map<string, SiteMatch>()
+  const tags = queryTags(parsed)
+  // A word that names a site or a page type is not a typo for some other word.
+  const named = new Set<number>([...[...sites.values()].flatMap((s) => [...s.terms].filter(([, how]) => how === "name").map(([i]) => i)), ...[...tags.values()].flat()])
+  const corrected: Record<string, string> = {}
+  const textWords = parsed.words.map((w, i) => {
+    const fix = named.has(i) ? undefined : fixes.get(w)
+    if (fix && fix !== w) corrected[w] = fix
+    return fix ?? w
+  })
+  const [siteHits, tagHits, textHits] = await Promise.all([siteList(db, sites, scope), tagList(db, tags, scope), textList(db, textWords, parsed.open, scope)])
+  const retrievers: Retriever[] = [
+    { name: "site", weight: WEIGHTS.site, list: siteHits },
+    { name: "tags", weight: WEIGHTS.tags, list: tagHits },
+    { name: "text", weight: WEIGHTS.text, list: textHits },
+  ]
+  const fused = new Map<string, number>()
+  for (const r of retrievers) for (const [id, n] of ranks(r.list)) fused.set(id, (fused.get(id) ?? 0) + r.weight / (RRF_K + n))
+  const candidates = [...fused.keys()]
+  if (!candidates.length) return { ...empty, corrected, textWords, sites: found }
+
+  const rows: { id: string; reference_id: string; tags: string | null; ord: number; path: string; created: string }[] = []
+  for (let i = 0; i < candidates.length; i += 500) {
+    const { results } = await db
+      .prepare("SELECT t.id, t.reference_id, t.tags, t.ord, t.path, r.created_at AS created FROM pages t JOIN refs r ON r.id = t.reference_id WHERE t.id IN (SELECT value FROM json_each(?))")
+      .bind(ids(candidates.slice(i, i + 500)))
+      .all<(typeof rows)[number]>()
+    rows.push(...results)
+  }
+  const text = await textCoverage(db, textWords, parsed.open, candidates)
+  const n = parsed.terms.length
+  const pages: (Scored & { ord: number; created: string })[] = rows.map((row) => {
+    const covered = new Set<number>()
+    const worth = new Map<number, number>()
+    const credit = (i: number, q: number) => {
+      covered.add(i)
+      worth.set(i, Math.max(worth.get(i) ?? 0, q))
+    }
+    const reasons: string[] = []
+    const site = sites.get(row.reference_id)
+    let start = 0
+    if (site) {
+      for (const [i, how] of site.terms) credit(i, QUALITY[how])
+      const how = new Set(site.terms.values())
+      if (how.has("name")) reasons.push(site.label ?? "site")
+      if (how.has("notes")) reasons.push("your note")
+      // A query that is only a site's name means the site itself: its start page.
+      if (site.whole && (row.ord === 0 || row.path === "/")) {
+        start = WEIGHTS.site / RRF_K
+        reasons.push("start page")
+      }
+    }
+    const pageTags = readTags(row.tags)
+    for (const [tag, terms] of tags)
+      if (pageTags.includes(tag)) {
+        terms.forEach((i) => credit(i, QUALITY.tag))
+        reasons.push(`${tag} page`)
+      }
+    const inText = [...(text.get(row.id) ?? [])].filter((i) => (worth.get(i) ?? 0) < QUALITY.text)
+    inText.forEach((i) => credit(i, QUALITY.text))
+    if (inText.length) reasons.push(`text: ${inText.map((i) => textWords[i]).join(", ")}`)
+    return { id: row.id, referenceId: row.reference_id, score: [...worth.values()].reduce((a, b) => a + b, 0) / n + fused.get(row.id)! + start, covered, reasons, ord: row.ord, created: row.created }
+  })
+  pages.sort((a, b) => b.score - a.score || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || a.ord - b.ord || (a.id < b.id ? -1 : 1))
+  return { parsed, corrected, textWords, sites: found, pages }
+}
+
+const matchOf = (terms: string[], covered: Set<number>, fields: MatchField[]): SearchMatch => ({
+  matched: terms.filter((_, i) => covered.has(i)),
+  unmatched: terms.filter((_, i) => !covered.has(i)),
+  in: fields,
+})
+
+/** Where each word appears on these pages, by field (FIELDS bits), plus the best section and an excerpt. */
+async function pageDetails(db: D1Database, pageIds: string[], words: string[]) {
+  const args: unknown[] = []
+  const bind = (v: unknown) => `?${args.push(v)}`
+  const anyOf = (field: string, ps: string[]) => `(${ps.map((p) => `${field} LIKE ${p}`).join(" OR ")})`
+  const ps = words.map((w) => [...new Set([...variants(w), ...variants(stem(w))])].map((v) => bind(like(v))))
+  const mask = ps
+    .map(
+      (p) =>
+        `(CASE WHEN ${anyOf("r.notes", p)} THEN 16 ELSE 0 END + CASE WHEN ${anyOf("x.sections", p)} OR ${anyOf("x.headings", p)} THEN 8 ELSE 0 END` +
+        ` + CASE WHEN ${anyOf("t.title", p)} OR ${anyOf("t.path", p)} THEN 4 ELSE 0 END + CASE WHEN ${anyOf("r.title", p)} OR ${anyOf("r.url", p)} OR ${anyOf("r.description", p)} OR ${anyOf("r.site_name", p)} THEN 2 ELSE 0 END` +
+        ` + CASE WHEN ${anyOf("x.body", p)} THEN 1 ELSE 0 END)`,
+    )
+    .join(" | ")
+  const lower = words.map((w) => bind(stem(w)))
+  const sectionScore = ps
+    .map((p) => `(CASE WHEN ${anyOf("json_extract(l.value, '$.label')", p)} OR ${anyOf("json_extract(l.value, '$.kind')", p)} THEN 2 ELSE 0 END + CASE WHEN ${anyOf("st.value", p)} THEN 1 ELSE 0 END)`)
+    .join(" + ")
+  const list = bind(ids(pageIds))
+  const { results } = await db
     .prepare(
       `SELECT ${PAGE_LIST_COLUMNS}, r.title AS ref_title, r.domain AS ref_domain, r.favicon AS ref_favicon, r.notes AS ref_notes, ${PAGE_COLLECTIONS},
+        ${mask || "0"} AS fields, x.body IS NOT NULL AND (${lower.map((p) => `instr(lower(x.body), ${p}) > 0`).join(" OR ") || "0"}) AS in_text,
         CASE WHEN x.body IS NULL THEN NULL ELSE substr(x.body, max(1, coalesce(${lower.map((p) => `nullif(instr(lower(x.body), ${p}), 0)`).join(", ")}, 1) - 80), 240) END AS excerpt,
-        (SELECT k FROM (SELECT l.key AS k, ${sectionScore} AS sc FROM json_each(coalesce(t.sections_json, '[]')) l
+        (SELECT k FROM (SELECT l.key AS k, ${sectionScore || "0"} AS sc FROM json_each(coalesce(t.sections_json, '[]')) l
           LEFT JOIN json_each(coalesce(x.section_text_json, '[]')) st ON st.key = l.key) WHERE sc > 0 ORDER BY sc DESC, k LIMIT 1) AS best_section
-      FROM pages t JOIN refs r ON r.id = t.reference_id LEFT JOIN page_text x ON x.page_id = t.id WHERE t.id IN (${ids.join(", ")})`,
-    )
-    .bind(...d.args)
-    .all<Row>()
-  const byId = new Map(rows.map((r) => [r.id as string, r]))
-  const items: PageHit[] = []
-  for (const hit of ranked) {
-    const r = byId.get(hit.id as string)
-    if (!r) continue // deleted between the two reads
-    const page = toPage(r)
-    const best = r.best_section == null ? null : Number(r.best_section)
-    const section = best != null && page.sections[best] ? { index: best, label: page.sections[best]!.label } : null
-    const match = decodeMatch(terms, terms.map((_, i) => Number(hit[`m${i}`])))
-    // Only when a term is in the text: otherwise the start of the page says nothing about the match.
-    const excerpt = match.in.includes("page_text") && typeof r.excerpt === "string" ? r.excerpt.replace(/\s+/g, " ").trim() || null : null
-    items.push({
-      page,
-      reference: refSummary(r),
-      notes: (r.ref_notes as string | null) ?? null,
-      match,
-      section,
-      excerpt,
-    })
-  }
-  return { items, nextCursor: results.length > limit ? cursorAt(offset + limit) : null, terms }
-}
-
-export async function searchReferences(
-  db: D1Database,
-  f: ListFilter & { q: string },
-): Promise<{ items: ReferenceHit[]; nextCursor: string | null; terms: string[] }> {
-  const terms = searchTerms(f.q)
-  const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
-  const offset = offsetFrom(f.cursor)
-  const { args, bind, adopt } = binder()
-  const params = terms.map((t) => variants(t).map((v) => bind(like(v))))
-  const base = referenceWhere({ collectionId: f.collectionId, domain: f.domain, status: f.status })
-  const where = adopt(base.where, base.args)
-  const mask = (p: string[]) =>
-    `(CASE WHEN ${any("r.notes", p)} THEN 16 ELSE 0 END` +
-    ` + CASE WHEN EXISTS (SELECT 1 FROM page_text x WHERE x.reference_id = r.id AND ${any("x.sections", p)}) THEN 8 ELSE 0 END` +
-    ` + CASE WHEN EXISTS (SELECT 1 FROM pages t WHERE t.reference_id = r.id AND (${any("t.title", p)} OR ${any("t.path", p)})) THEN 4 ELSE 0 END` +
-    ` + CASE WHEN ${any("r.title", p)} OR ${any("r.url", p)} OR ${any("r.description", p)} THEN 2 ELSE 0 END` +
-    ` + CASE WHEN EXISTS (SELECT 1 FROM page_text x WHERE x.reference_id = r.id AND ${any("x.body", p)}) THEN 1 ELSE 0 END)`
-  const rank = rankSql(terms.length, "created_at DESC, id DESC")
-  const { results } = await db
-    .prepare(
-      `SELECT id, ${rank.cols} FROM (SELECT r.id, r.created_at, ${params.map((p, i) => `${mask(p)} AS m${i}`).join(", ")} FROM refs r
-        ${where.length ? `WHERE ${where.join(" AND ")}` : ""})
-      WHERE ${rank.any} ORDER BY ${rank.order} LIMIT ${bind(limit + 1)} OFFSET ${bind(offset)}`,
+      FROM pages t JOIN refs r ON r.id = t.reference_id LEFT JOIN page_text x ON x.page_id = t.id WHERE t.id IN (SELECT value FROM json_each(${list}))`,
     )
     .bind(...args)
     .all<Row>()
-  const ranked = results.slice(0, limit)
-  if (!ranked.length) return { items: [], nextCursor: null, terms }
+  return new Map(results.map((r) => [r.id as string, r]))
+}
 
-  const d = binder()
-  const dp = terms.map((t) => variants(t).map((v) => d.bind(like(v))))
-  const pageScore = dp.map((p, i) => `(CASE WHEN ${any("x.sections", p)} THEN 8 ELSE 0 END + CASE WHEN ${any("t.title", p)} OR ${any("t.path", p)} THEN 4 ELSE 0 END + CASE WHEN ${any("x.body", p)} THEN 1 ELSE 0 END) AS s${i}`)
-  const cols = terms.map((_, i) => `s${i}`)
-  const ids = ranked.map((r) => d.bind(r.id))
-  const { results: rows } = await db
-    .prepare(
-      `SELECT * FROM (${REF_SUMMARY_SELECT} WHERE r.id IN (${ids.join(", ")})) refs_hit LEFT JOIN (
-        SELECT reference_id AS best_ref, id AS best_page_id, path AS best_page_path FROM (
-          SELECT t.reference_id, t.id, t.path, row_number() OVER (PARTITION BY t.reference_id ORDER BY ${cols.map((c) => `(${c} > 0)`).join(" + ")} DESC, ${cols.join(" + ")} DESC, t.ord) AS n
-          FROM (SELECT t.reference_id, t.id, t.path, t.ord, ${pageScore.join(", ")} FROM pages t LEFT JOIN page_text x ON x.page_id = t.id
-            WHERE t.reference_id IN (${ids.join(", ")})) t WHERE ${cols.join(" + ")} > 0)
-        WHERE n = 1) best ON best.best_ref = refs_hit.id`,
-    )
-    .bind(...d.args)
-    .all<Row>()
-  const byId = new Map(rows.map((r) => [r.id as string, r]))
+const fieldsOf = (bits: number) => (Object.keys(FIELDS) as MatchField[]).filter((f) => bits & FIELDS[f])
+
+function pageHit(r: Row, s: Scored, terms: string[], site: SiteMatch | undefined): PageHit {
+  const page = toPage(r)
+  const best = r.best_section == null ? null : Number(r.best_section)
+  const section = best != null && page.sections[best] ? { index: best, label: page.sections[best]!.label } : null
+  let bits = Number(r.fields) || 0
+  if (site && [...site.terms.values()].includes("name")) bits |= FIELDS.site
+  if (site && [...site.terms.values()].includes("notes")) bits |= FIELDS.notes
+  // Only when a word is in the text: otherwise the start of the page says nothing about the match.
+  const excerpt = r.in_text && typeof r.excerpt === "string" ? r.excerpt.replace(/\s+/g, " ").trim() || null : null
+  return { page, reference: refSummary(r), notes: (r.ref_notes as string | null) ?? null, match: matchOf(terms, s.covered, fieldsOf(bits)), reasons: s.reasons, section, excerpt }
+}
+
+export interface SearchResult<T> {
+  items: T[]
+  nextCursor: string | null
+  terms: string[]
+  /** Typed words read as other words, e.g. { "paymnts": "payment" }. */
+  corrected: Record<string, string>
+}
+
+export async function searchPages(db: D1Database, f: ListFilter & { q: string }): Promise<SearchResult<PageHit>> {
+  const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
+  const offset = offsetFrom(f.cursor)
+  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }))
+  const slice = r.pages.slice(offset, offset + limit)
+  const rows = slice.length ? await pageDetails(db, slice.map((s) => s.id), r.textWords) : new Map<string, Row>()
+  const items = slice.flatMap((s) => {
+    const row = rows.get(s.id)
+    return row ? [pageHit(row, s, r.parsed.terms, r.sites.get(s.referenceId))] : [] // deleted between the two reads
+  })
+  return { items, nextCursor: r.pages.length > offset + limit ? cursorAt(offset + limit) : null, terms: r.parsed.terms, corrected: r.corrected }
+}
+
+/** Websites by their best page, plus websites the query names that have no matching page (or no pages yet). */
+async function rankReferences(db: D1Database, q: string, scope: Where) {
+  const r = await rank(db, q, scope, scope)
+  const n = r.parsed.terms.length
+  const byRef = new Map<string, { score: number; covered: Set<number>; reasons: string[]; best: Scored | null }>()
+  for (const p of r.pages) if (!byRef.has(p.referenceId)) byRef.set(p.referenceId, { score: p.score, covered: p.covered, reasons: p.reasons, best: p })
+  const siteRanks = ranks([...r.sites].map(([id, s]) => ({ id, score: s.score })).sort((a, b) => b.score - a.score))
+  for (const [id, s] of r.sites) {
+    const own = s.terms.size / n + WEIGHTS.site / (RRF_K + siteRanks.get(id)!)
+    const cur = byRef.get(id)
+    if (!cur) byRef.set(id, { score: own, covered: new Set(s.terms.keys()), reasons: [s.label ?? "your note"], best: null })
+    else if (own > cur.score) cur.score = own
+  }
+  const refs = [...byRef].sort((a, b) => b[1].score - a[1].score)
+  return { r, refs }
+}
+
+export async function searchReferences(db: D1Database, f: ListFilter & { q: string }): Promise<SearchResult<ReferenceHit>> {
+  const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
+  const offset = offsetFrom(f.cursor)
+  const { r, refs } = await rankReferences(db, f.q, referenceWhere({ collectionId: f.collectionId, domain: f.domain, status: f.status }))
+  const slice = refs.slice(offset, offset + limit)
+  if (!slice.length) return { items: [], nextCursor: null, terms: r.parsed.terms, corrected: r.corrected }
+  const { results } = await db.prepare(`${REF_SUMMARY_SELECT} WHERE r.id IN (SELECT value FROM json_each(?))`).bind(ids(slice.map(([id]) => id))).all<Row>()
+  const byId = new Map(results.map((row) => [row.id as string, row]))
+  const bestIds = slice.flatMap(([, s]) => (s.best ? [s.best.id] : []))
+  const details = bestIds.length ? await pageDetails(db, bestIds, r.textWords) : new Map<string, Row>()
   const items: ReferenceHit[] = []
-  for (const hit of ranked) {
-    const r = byId.get(hit.id as string)
-    if (!r) continue
+  for (const [id, s] of slice) {
+    const row = byId.get(id)
+    if (!row) continue
+    const page = s.best ? details.get(s.best.id) : undefined
+    const site = r.sites.get(id)
+    let bits = Number(page?.fields) || 0
+    if (site && [...site.terms.values()].includes("name")) bits |= FIELDS.site
+    if (site && [...site.terms.values()].includes("notes")) bits |= FIELDS.notes
     items.push({
-      reference: toReference(r),
-      match: decodeMatch(terms, terms.map((_, i) => Number(hit[`m${i}`]))),
-      bestPage: r.best_page_id ? { id: r.best_page_id as string, path: r.best_page_path as string } : null,
+      reference: toReference(row),
+      match: matchOf(r.parsed.terms, s.covered, fieldsOf(bits)),
+      reasons: s.reasons,
+      bestPage: page ? { id: page.id as string, path: page.path as string } : null,
     })
   }
-  return { items, nextCursor: results.length > limit ? cursorAt(offset + limit) : null, terms }
+  return { items, nextCursor: refs.length > offset + limit ? cursorAt(offset + limit) : null, terms: r.parsed.terms, corrected: r.corrected }
+}
+
+/**
+ * What the app's feeds keep for a query: the pages that cover the most query terms (every term, when any page does),
+ * and the websites whose own name, notes or description cover the most. Inside one website (referenceId), its name is
+ * left out of the page ranking, so "stripe" within Stripe matches no page. Null when the query has no searchable words,
+ * and the feeds fall back to their plain filter.
+ */
+export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilter, "collectionId" | "referenceId"> = {}): Promise<{ pages: string[]; refs: string[] } | null> {
+  const r = await rank(db, q, childWhere("pages", f), undefined, { bySite: !f.referenceId })
+  if (!r.parsed.terms.length) return null
+  const best = (sizes: number[]) => Math.max(0, ...sizes)
+  const pageTop = best(r.pages.map((p) => p.covered.size))
+  const siteTop = best([...r.sites.values()].map((s) => s.terms.size))
+  return {
+    pages: pageTop ? r.pages.filter((p) => p.covered.size === pageTop).slice(0, 500).map((p) => p.id) : [],
+    refs: siteTop ? [...r.sites].filter(([, s]) => s.terms.size === siteTop).slice(0, 500).map(([id]) => id) : [],
+  }
+}
+
+/** A feed filter with q resolved by search, so the app's websites, pages, sections and counts agree with it. */
+export async function withSearch<F extends ListFilter>(db: D1Database, f: F): Promise<F> {
+  if (!f.q?.trim()) return f
+  const match = await searchMatches(db, f.q, { collectionId: f.collectionId, referenceId: f.referenceId })
+  return match ? { ...f, match } : f
+}
+
+/**
+ * The search the app's search field calls: the closest saved site, the best websites and the best pages for a query,
+ * from the same ranking agents get. GET /api/search?q=...&limit=...
+ */
+export async function search(db: D1Database, q: string, { limit = 20, sites: siteLimit = 5 } = {}): Promise<SearchAll> {
+  const [refs, pages] = await Promise.all([searchReferences(db, { q, limit: siteLimit }), searchPages(db, { q, limit })])
+  const parsed = parse(q)
+  let site: SearchAll["site"] = null
+  const top = refs.items[0]
+  if (top && top.match.in.includes("site")) {
+    const names = siteNames({ domain: top.reference.domain, title: top.reference.title, siteName: top.reference.siteName }).map((n) => n.toLowerCase())
+    const typed = q.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "")
+    site = { reference: top.reference, exact: names.includes(typed) || parsed.domains.some((d) => d.host === top.reference.domain.replace(/^www\./, "")) }
+  }
+  return { query: q, terms: refs.terms, corrected: { ...refs.corrected, ...pages.corrected }, site, sites: refs.items, pages: pages.items }
 }

@@ -315,14 +315,39 @@ async function localQuery(wrangler, { dataRoot, sql, config, persistTo }) {
 }
 
 /**
+ * The Worker's full-text search index (web/worker/search-index.ts SEARCH_INDEX_DROP). `wrangler d1 export` refuses
+ * a database with virtual tables, so it is dropped before every export; the Worker rebuilds it on its next search.
+ */
+const SEARCH_INDEX_DROP = [
+  'DROP TRIGGER IF EXISTS search_docs_gone',
+  'DROP TABLE IF EXISTS search_vocab',
+  'DROP TABLE IF EXISTS search_fts',
+  'DROP TABLE IF EXISTS search_docs',
+];
+const SEARCH_INDEX_DROP_SQL = SEARCH_INDEX_DROP.map((s) => `${s};`).join(' ');
+const refusedVirtualTables = (result) => /virtual tables/i.test(`${result.stdout || ''}${result.stderr || ''}`);
+
+/**
  * Dump the local database to a file. `wrangler d1 export` has no --persist-to,
  * so it always reads <cwd>/web/.wrangler/state, which is exactly where the app
- * keeps this library's local state.
+ * keeps this library's local state. A search in the running app can rebuild the
+ * index between the drop and the export, so a refusal for it drops and tries again.
  */
 async function exportLocal(wrangler, { dataRoot, output, config }) {
+  const cwd = path.join(dataRoot, 'web');
   const args = ['d1', 'export', 'DB', '--local', '--no-schema', '--output', output];
   if (config) args.push('--config', config);
-  const result = await wrangler.run(args, { cwd: path.join(dataRoot, 'web') });
+  let result;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const drop = ['d1', 'execute', 'DB', '--local', '--command', SEARCH_INDEX_DROP_SQL];
+    if (config) drop.push('--config', config);
+    const dropped = await wrangler.run(drop, { cwd });
+    if (!dropped.ok) {
+      throw new StepError('EXPORT_FAILED', 'The local search index could not be set aside for the export.', { data: { output: failureMessage(dropped, 'wrangler d1 execute exited non-zero') } });
+    }
+    result = await wrangler.run(args, { cwd });
+    if (result.ok || !refusedVirtualTables(result)) break;
+  }
   if (!result.ok) {
     const known = classifyWranglerFailure(result);
     if (known) throw known;
@@ -414,6 +439,8 @@ async function importLocal(wrangler, { dataRoot, persistTo, statements, config }
 }
 
 module.exports = {
+  SEARCH_INDEX_DROP,
+  SEARCH_INDEX_DROP_SQL,
   appliedMigrations,
   applyMigrations,
   libraryStatements,

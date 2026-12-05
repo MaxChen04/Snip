@@ -2,6 +2,7 @@ import OAuthProvider from "@cloudflare/workers-oauth-provider"
 import { app } from "./app"
 import { cleanupRetiredFiles, sweepAbandoned } from "./db"
 import { mcpApiHandler } from "./mcp"
+import { searchUpkeep } from "./search-index"
 import { guardOAuthRequest, type OAuthCostGuardBindings } from "./oauth-cost-guards"
 
 // /mcp is protected by OAuth (tokens issued after GitHub login + consent).
@@ -34,8 +35,10 @@ export default {
     return getProvider(env).fetch(request, env, ctx)
   },
   // Otherwise a stop or pause left on an agent that went quiet waits for the next claim, and retired capture files for a claim, recapture or delete.
+  // Search upkeep also runs on requests; this covers a library nobody is browsing.
   async scheduled(_controller, env) {
     await sweepAbandoned(env.DB)
     await cleanupRetiredFiles(env.DB, env.FILES)
+    await searchUpkeep(env.DB, env.FILES, { budgetMs: 20_000 })
   },
 } satisfies ExportedHandler<Env & OAuthCostGuardBindings>

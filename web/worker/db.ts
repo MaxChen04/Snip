@@ -28,6 +28,8 @@ import { ABANDONED, STOPPED_EMPTY, WAITING } from "../shared/capture-errors"
 import { checkSiteUrl } from "../shared/site-url"
 import { outdatedHalf } from "../shared/capture-protocol"
 import { agentAdvice, agentState } from "../shared/agent-state"
+import { HEADING_LIMITS, pageTags, readTags, storeTags } from "./page-tags"
+import { cleanHeadings, SEARCH_META_VERSION } from "./search-index"
 import type { StylesSummary } from "../shared/style-parts"
 
 // Data access shared by the HTTP API and the MCP server.
@@ -70,6 +72,7 @@ export function toReference(r: Row): Reference {
     tokens: parse<DesignTokens>(r.tokens_json),
     collectionIds: r.collection_ids ? String(r.collection_ids).split(",") : [],
     notes: (r.notes as string) ?? null,
+    siteName: (r.site_name as string) ?? null,
     options: parse<CaptureOptions>(r.capture_options),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
@@ -103,6 +106,7 @@ export function toPage(r: Row): Page {
     sectionsCaptured: r.sections_json != null,
     altScheme: parse<AltScheme>(r.alt_scheme_json),
     warnings: parse<PageWarning[]>(r.warnings_json) ?? [],
+    tags: readTags(r.tags),
     collectionIds: r.collection_ids ? String(r.collection_ids).split(",") : [],
     createdAt: r.created_at as string,
   }
@@ -113,7 +117,7 @@ export function toPage(r: Row): Page {
  * them (toPage gives null). Alias the pages table as `t`.
  */
 export const PAGE_LIST_COLUMNS = `t.id, t.reference_id, t.url, t.path, t.title, t.ord, t.desktop_key, t.desktop_thumb_key, t.desktop_width, t.desktop_height,
-  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.sections_json, t.alt_scheme_json, t.created_at, t.warnings_json`
+  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.sections_json, t.alt_scheme_json, t.created_at, t.warnings_json, t.tags`
 
 /** Selects a page row plus the collections it was saved to individually. Alias the pages table as `t`. */
 export const PAGE_COLLECTIONS = `(SELECT group_concat(pc.collection_id) FROM page_collections pc WHERE pc.reference_id = t.reference_id AND pc.page_path = t.path) AS collection_ids`
@@ -161,6 +165,8 @@ export interface ListFilter {
   sort?: SortOrder
   limit?: number
   cursor?: string | null
+  /** What search matched for q (search.ts withSearch); when set, it replaces q's substring filter for websites and pages. */
+  match?: { pages: string[]; refs: string[] }
 }
 
 export const REF_SELECT = `SELECT r.*, (SELECT group_concat(collection_id) FROM reference_collections rc WHERE rc.reference_id = r.id) AS collection_ids,
@@ -173,7 +179,7 @@ export const REF_SELECT = `SELECT r.*, (SELECT group_concat(collection_id) FROM 
  * thumbnails, which summaries never return (toReference gives null or empty for them).
  */
 export const REF_SUMMARY_SELECT = `SELECT r.id, r.url, r.domain, r.title, r.description, r.favicon, r.mode, r.max_pages, r.status, r.capture_control,
-  r.progress, r.error, r.cover_key, r.page_count, r.animation_count, r.notes, r.created_at, r.updated_at, r.claimed_at, r.capture_run,
+  r.progress, r.error, r.cover_key, r.page_count, r.animation_count, r.notes, r.site_name, r.created_at, r.updated_at, r.claimed_at, r.capture_run,
   (SELECT group_concat(collection_id) FROM reference_collections rc WHERE rc.reference_id = r.id) AS collection_ids
   FROM refs r`
 
@@ -184,7 +190,10 @@ export const whereSql = (where: string[]) => (where.length ? "WHERE " + where.jo
 export function referenceWhere(f: ListFilter): Where {
   const where: string[] = []
   const args: unknown[] = []
-  if (f.q) {
+  if (f.match) {
+    where.push(`r.id IN (SELECT value FROM json_each(?))`)
+    args.push(JSON.stringify(f.match.refs))
+  } else if (f.q) {
     where.push(`(r.title LIKE ? OR r.url LIKE ? OR r.description LIKE ? OR r.notes LIKE ?)`)
     const like = `%${f.q}%`
     args.push(like, like, like, like)
@@ -367,7 +376,10 @@ export async function getPageInCapture(db: D1Database, id: string) {
 export function childWhere(table: "pages" | "animations", f: ListFilter): Where {
   const where: string[] = []
   const args: unknown[] = []
-  if (f.q) {
+  if (f.match && table === "pages") {
+    where.push(`t.id IN (SELECT value FROM json_each(?))`)
+    args.push(JSON.stringify(f.match.pages))
+  } else if (f.q) {
     const own = table === "pages" ? ["t.title", "t.path"] : ["t.label"]
     const fields = f.referenceId ? own : ["r.title", "r.url", ...own]
     where.push(`(${fields.map((x) => `${x} LIKE ?`).join(" OR ")})`)
@@ -855,12 +867,22 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
   // so a page from an older agent, which sends no text, is still found by them.
   const labels = Array.isArray(p.sections) && p.sections.length ? p.sections.map((s) => `${s.kind}: ${s.label}`).join(" | ") : null
   const sectionText = p.text?.sections && p.sections && p.text.sections.length === p.sections.length ? JSON.stringify(p.text.sections) : null
-  if (labels || p.text?.body)
+  // Page types come from the URL, title and first heading. An agent that sends no headings leaves the page to the
+  // backfill, which reads them from the saved HTML (search-index.ts).
+  const headings = cleanHeadings(p.text?.headings)
+  const tags = pageTags({ url: p.url, path: p.path, title: p.title, headings: headings?.split("\n") ?? [] })
+  stmts.push(
+    db.prepare(`UPDATE pages SET tags = ?, search_meta = ? WHERE id = ?`).bind(storeTags(tags), Array.isArray(p.text?.headings) ? SEARCH_META_VERSION : 0, pageId),
+  )
+  if (labels || p.text?.body || headings)
     stmts.push(
       db
-        .prepare(`INSERT INTO page_text (page_id, reference_id, sections, body, section_text_json) SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)`)
-        .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, pageId),
+        .prepare(`INSERT INTO page_text (page_id, reference_id, sections, body, section_text_json, headings) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)`)
+        .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, headings, pageId),
     )
+  const siteName = typeof p.text?.siteName === "string" ? p.text.siteName.replace(/\s+/g, " ").trim().slice(0, HEADING_LIMITS.length) : ""
+  if (siteName)
+    stmts.push(db.prepare(`UPDATE refs SET site_name = ? WHERE id = ? AND (site_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
   for (const a of p.animations) {
     stmts.push(
       db
@@ -1160,10 +1182,10 @@ const EPHEMERAL_TABLES = new Set(["owner_nonces", "webauthn_challenges", "d1_mig
 
 export type TableCounts = { tables: Record<string, number>; excluded: string[] }
 
-/** Row counts for every table a move or pull copies, plus the short-lived ones it does not. */
+/** Row counts for every table a move or pull copies, plus the short-lived ones it does not. The search index (search_*) is neither: it is dropped before an export and rebuilt. */
 export async function tableCounts(db: D1Database): Promise<TableCounts> {
   const { results } = await db
-    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name`)
+    .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'search\\_%' ESCAPE '\\' ORDER BY name`)
     .all<{ name: string }>()
   const all = results.map((r) => r.name)
   const names = all.filter((name) => !EPHEMERAL_TABLES.has(name))

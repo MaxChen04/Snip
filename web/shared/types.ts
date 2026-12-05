@@ -114,6 +114,8 @@ export interface Reference {
   collectionIds: string[]
   /** The owner's note: why this was saved. */
   notes: string | null
+  /** The name the site declares for itself (og:site_name), when the capture found one. */
+  siteName?: string | null
   options: CaptureOptions | null
   createdAt: string
   updatedAt: string
@@ -157,6 +159,8 @@ export interface Page {
   sectionsCaptured: boolean
   /** What the capture agent noticed about this page: it came out blank, or was cut short. Empty when nothing, and for older captures. */
   warnings: PageWarning[]
+  /** What kind of page it is ("pricing", "careers", "blog"...), read from its URL, title and first heading. Empty when none fits or not derived yet. */
+  tags?: string[]
   /** Collections this page was saved to on its own (not through its website). */
   collectionIds: string[]
   createdAt: string
@@ -381,7 +385,14 @@ export interface PageUpload {
    * The page's visible text, for search: the whole page, and each section's share of it (same order as sections).
    * Sent when the Worker advertises "text"; older agents send none.
    */
-  text?: { body: string; sections?: string[] }
+  text?: {
+    body: string
+    sections?: string[]
+    /** The page's h1-h3 headings in order. Agents before page tags send none, and the Worker reads them from the snapshot. */
+    headings?: string[]
+    /** The name the site declares (og:site_name, else application-name). */
+    siteName?: string | null
+  }
   animations: {
     kind: AnimationKind
     label: string | null
