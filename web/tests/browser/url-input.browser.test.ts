@@ -1,9 +1,9 @@
-// What the capture card and the Add dialog accept as a web address: the one shared rule, the same sentences in both,
+// What search and the Add dialog accept as a web address: the one shared rule, the same sentences in both,
 // and typed input that is added whole or refused whole.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { checkSiteUrl } from "../../shared/site-url.ts"
-import { boardOf, openAddDialog, pasteOnPage, startApp, until, type App } from "./harness.ts"
+import { boardOf, openAddDialog, openCreateFromSearch, pasteOnPage, searchField, startApp, until, type App } from "./harness.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -30,49 +30,46 @@ const REFUSED = [
   ["example.com, nonsense", "nonsense"],
 ] as const
 
-// ---------------------------------------------------------------- the capture card
+// ---------------------------------------------------------------- search
 
-const card = async () => {
+const home = async () => {
   const t = await app.session({ state: { boards: { board1: boardOf() } } })
   await t.goto("/")
-  // The field lives in the dock's + popover.
-  await t.page.getByRole("button", { name: "Add a site or images" }).click()
-  const field = t.page.getByRole("textbox", { name: "Link to capture" })
+  const field = searchField(t.page)
   await field.waitFor()
   return { t, field }
 }
 
-test("the card captures localhost with a port, as the Worker does", async () => {
-  const { t, field } = await card()
-  await field.fill("localhost:3000")
+test("search captures localhost with a port, as the Worker does", async () => {
+  const { t, field } = await home()
+  await openCreateFromSearch(t.page, "localhost:3000")
   await field.press("Enter")
   await until("POST sent", () => t.count("POST", "/api/references") === 1)
   assert.deepEqual(posted(t), ["https://localhost:3000/"])
-  assert.equal(await t.page.getByRole("alert").count(), 0)
 })
 
-test("the card says why an address is refused, with the shared sentences, and sends nothing", async () => {
-  const { t, field } = await card()
-  for (const [input, part] of REFUSED) {
-    const sentence = says(part)
+test("what the shared rule refuses is only ever a search: no capture is offered and nothing is sent", async () => {
+  const { t, field } = await home()
+  for (const [input] of REFUSED) {
     await field.fill(input)
+    await t.page.waitForTimeout(250)
+    assert.equal(await t.page.getByRole("option", { name: /Website not found|Scrape/ }).count(), 0, input)
     await field.press("Enter")
-    await t.page.getByRole("alert").filter({ hasText: sentence }).waitFor()
-    assert.equal(await field.inputValue(), input, "what was typed stays to be corrected")
   }
   assert.equal(t.count("POST", "/api/references"), 0)
 })
 
-test("typed addresses are added together, and one bad one stops the lot", async () => {
-  const { t, field } = await card()
+test("several addresses in search open the Add dialog with all of them", async () => {
+  const { t, field } = await home()
   await field.fill("one.example.com two.example.com, three.example.com")
+  await t.page.getByRole("option", { name: /Save 3 links/ }).waitFor()
   await field.press("Enter")
-  await until("three sent", () => t.count("POST", "/api/references") === 3)
-  assert.deepEqual(posted(t), ["https://one.example.com/", "https://two.example.com/", "https://three.example.com/"])
+  const dialog = t.page.getByRole("dialog", { name: "New reference" })
+  await dialog.getByText("3 websites", { exact: true }).waitFor()
 })
 
-test("a sentence pasted into the card gives up just its links", async () => {
-  const { t, field } = await card()
+test("a sentence pasted into search gives up just its links", async () => {
+  const { t, field } = await home()
   await field.focus()
   await t.page.evaluate(() => {
     const data = new DataTransfer()
@@ -80,19 +77,18 @@ test("a sentence pasted into the card gives up just its links", async () => {
     document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }))
   })
   assert.equal(await field.inputValue(), "https://aside.com/")
+  await t.page.getByRole("option", { name: /Website not found/ }).click()
   await field.press("Enter")
   await until("POST sent", () => t.count("POST", "/api/references") === 1)
   assert.deepEqual(posted(t), ["https://aside.com/"])
 })
 
-test("More options hands the typed text to the dialog as it was typed", async () => {
-  const { t, field } = await card()
-  await field.fill("exa mple.com")
+test("More options hands the address to the dialog", async () => {
+  const { t } = await home()
+  await openCreateFromSearch(t.page, "example.org/a")
   await t.page.getByRole("button", { name: "More options" }).click()
   const dialog = t.page.getByRole("dialog", { name: "New reference" })
-  assert.equal(await dialog.getByRole("textbox", { name: "Website URL" }).inputValue(), "exa mple.com")
-  await dialog.getByText(says("exa")).waitFor()
-  assert.equal(await dialog.getByRole("button", { name: /Save/ }).isDisabled(), true)
+  assert.equal(await dialog.getByRole("textbox", { name: "Website URL" }).inputValue(), "https://example.org/a")
 })
 
 // ---------------------------------------------------------------- the Add dialog

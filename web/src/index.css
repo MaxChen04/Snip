@@ -346,13 +346,6 @@
   .press:active { scale: 1 !important; }
 }
 
-/* The dock's + button on an empty library: a soft grey ring breathing out from its tinted fill. */
-@keyframes plus-glow {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in oklab, var(--ink-9) 40%, transparent); }
-  50% { box-shadow: 0 0 0 7px color-mix(in oklab, var(--ink-9) 0%, transparent); }
-}
-
-
 /*
  * Loading: one treatment per meaning, all on one 1.2s clock.
  * - Progress (a known share done): <Progress>, an ink-12 fill on a 4px ink-4 track. A run with no share to report

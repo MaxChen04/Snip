@@ -368,6 +368,18 @@ export async function closeDialog(page: Page) {
 }
 
 /** Paste text onto the page body as if from the clipboard (the app opens its Add dialog for pasted URLs). */
+/** The search field, which is also where a new site is added. */
+export const searchField = (page: Page) => page.getByRole("combobox", { name: /^Search your saves/ })
+
+/** Type a site that isn't saved into search and open its capture choices (landing page, this page, crawl). */
+export async function openCreateFromSearch(page: Page, address: string) {
+  const field = searchField(page)
+  await field.fill(address)
+  await page.getByRole("option", { name: /Website not found/ }).click()
+  await page.getByRole("option", { name: /Scrape the landing page/ }).waitFor()
+  return field
+}
+
 export async function pasteOnPage(page: Page, text: string) {
   await page.evaluate((text) => {
     const data = new DataTransfer()

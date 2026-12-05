@@ -67,9 +67,9 @@ const SITE = ["All", "Pages", "Sections", "Animations", "Tokens"]
 for (const width of WIDTHS) {
   test(`at ${width}px the bottom islands never touch and every control is reachable`, async () => {
     for (const [where, url, filters, tools] of [
-      ["All saves", "/", HOME, ["Add a site or images", "Arrow", "Hand", "Lens"]],
-      ["a filter", "/?filter=sections", HOME, ["Add a site or images", "Arrow", "Hand", "Lens"]],
-      ["a site", `/?site=${site.id}`, SITE, ["Add a site or images", "Arrow", "Hand"]],
+      ["All saves", "/", HOME, ["Arrow", "Hand", "Lens"]],
+      ["a filter", "/?filter=sections", HOME, ["Arrow", "Hand", "Lens"]],
+      ["a site", `/?site=${site.id}`, SITE, ["Arrow", "Hand"]],
       ["a board", "/b/board1", ["All", "Websites", "Pages", "Sections", "Animations", "Images"], []],
     ] as const) {
       const t = await open(width, url)
@@ -87,7 +87,7 @@ for (const width of WIDTHS) {
 test("with search, the islands still keep their gaps at every width", async () => {
   const t = await open(1280, "/")
   const searched = t.page.waitForResponse((r) => new URL(r.url()).searchParams.get("q") === "orbit")
-  await t.page.getByRole("textbox", { name: /^Search your saves/ }).fill("orbit")
+  await t.page.getByRole("combobox", { name: /^Search your saves/ }).fill("orbit")
   await searched
   const view = t.page.locator('[data-bottom-bar] [aria-label="Zoom"]')
   for (const width of WIDTHS) {
@@ -137,15 +137,16 @@ test("selecting for a prompt stacks the selection bar above the islands", async 
   }
 })
 
-test("a resize leaves focus in the add form alone", async () => {
+test("a resize leaves focus in search alone", async () => {
   const t = await open(1280, "/")
-  await t.page.getByRole("button", { name: "Add a site or images" }).click()
-  const field = t.page.getByRole("dialog").getByRole("textbox").first()
+  const field = t.page.getByRole("combobox", { name: /^Search your saves/ })
   await field.click()
-  await field.pressSequentially("orbit")
+  await field.pressSequentially("orbit.example")
+  await t.page.getByRole("option", { name: /Website not found/ }).click()
   await t.page.setViewportSize({ width: 900, height: HEIGHT })
   await t.page.waitForTimeout(200)
-  assert.ok(await field.evaluate((el) => el === document.activeElement), "the URL field keeps focus")
+  assert.ok(await field.evaluate((el) => el === document.activeElement), "search keeps focus")
+  assert.ok(await t.page.getByRole("option", { name: /Scrape the landing page/ }).isVisible(), "the capture choices stay open")
 })
 
 test("each filter's tooltip names it and its count", async () => {

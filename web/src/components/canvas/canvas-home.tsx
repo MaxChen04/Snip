@@ -923,9 +923,9 @@ export function CanvasHome({ login }: { login: string }) {
         note={chrome && view === "canvas" ? capped : undefined}
         dock={
           site ? (
-            <FilterDock<SiteFilter> value={siteFilter} onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })} counts={counts ?? null} site={domain ?? "this site"} canAdd />
+            <FilterDock<SiteFilter> value={siteFilter} onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })} counts={counts ?? null} site={domain ?? "this site"} />
           ) : (
-            <FilterDock<CanvasFilter> value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} canAdd glow={firstRun} />
+            <FilterDock<CanvasFilter> value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} />
           )
         }
         tools={chrome && view === "canvas" && feedFilter && <CanvasTools tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />}

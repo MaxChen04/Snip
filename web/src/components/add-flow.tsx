@@ -19,7 +19,7 @@ const typing = (target: EventTarget | null) => {
 }
 const dialogOpen = () => !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')
 /** The board being viewed (/b/:id, or the older /?collection=:id), so new material lands on it. */
-const currentBoard = () =>
+export const currentBoard = () =>
   window.location.pathname.match(/^\/b\/([^/]+)/)?.[1] ?? new URLSearchParams(window.location.search).get("collection") ?? undefined
 
 export function AddFlowProvider({ children }: { children: ReactNode }) {

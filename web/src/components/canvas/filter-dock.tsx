@@ -1,8 +1,7 @@
 import { useState } from "react"
-import { FileIcon, GlobeIcon, GridIcon, ImageIcon, LayersIcon, PaletteIcon, PlayIcon, PlusIcon, SectionsIcon, type Icon } from "@/components/icons"
+import { FileIcon, GlobeIcon, GridIcon, ImageIcon, LayersIcon, PaletteIcon, PlayIcon, SectionsIcon, type Icon } from "@/components/icons"
 import { BoardsList } from "@/components/canvas/boards-list"
 import { island, islandButton, IslandDivider } from "@/components/canvas/bottom-bar"
-import { CaptureForm } from "@/components/canvas/capture-card"
 import type { CanvasFilter, SiteFilter } from "@/components/canvas/types"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -38,14 +37,14 @@ function rove(e: React.KeyboardEvent<HTMLElement>) {
   if (!step) return
   const all = [...e.currentTarget.querySelectorAll<HTMLElement>("button")]
   const at = all.indexOf(document.activeElement as HTMLElement)
-  // Portal events bubble through React even though the capture form is outside this toolbar.
+  // Portal events bubble through React even though the boards popover is outside this toolbar.
   if (at < 0 || e.target !== document.activeElement) return
   all[(at + step + all.length) % all.length]?.focus()
   e.preventDefault()
 }
 
 /**
- * Bottom-centre dock: add (+), what the canvas shows, and the boards popover. Filters are icons; their tooltips name them
+ * Bottom-centre dock: what the canvas shows, and the boards popover. Filters are icons; their tooltips name them
  * and carry the count. Inside a site (`site`) the filters are that site's.
  */
 export function FilterDock<F extends CanvasFilter | SiteFilter>({
@@ -54,8 +53,6 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   counts,
   site,
   boardId,
-  canAdd,
-  glow,
 }: {
   value: F
   onChange: (f: F) => void
@@ -64,13 +61,8 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   /** For the tooltips; null while loading. */
   counts: LibraryTypeCounts | null
   boardId?: string
-  /** Show the + button: add a site (landing page or whole site) or upload images. */
-  canAdd?: boolean
-  /** Pulse the + button (an empty library): it is where everything starts. Stops while its popover is open. */
-  glow?: boolean
 }) {
   const [boards, setBoards] = useState(false)
-  const [adding, setAdding] = useState(false)
   const { collections } = useCollections()
   const place = boardId ? (collections.find((c) => c.id === boardId)?.name ?? "Board") : "All saves"
   const filters = (site ? SITE_FILTERS : FILTERS).map(({ value: f, label, icon, ...rest }) => ({
@@ -82,42 +74,7 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
     n: !counts || f === "tokens" ? null : boardId && f === "all" ? counts.websites + counts.pages + counts.images : countOf(counts, f),
   }))
   return (
-    <div role="toolbar" aria-label="Filter saves" onKeyDown={rove} className={cn(island, "max-w-full overflow-x-auto overflow-y-hidden [scrollbar-width:none]")}>
-      {canAdd && (
-        <>
-          <Popover open={adding} onOpenChange={setAdding}>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <PopoverTrigger
-                    render={
-                      <button
-                        type="button"
-                        aria-label="Add a site or images"
-                        tabIndex={-1}
-                        className={cn(
-                          islandButton,
-                          "bg-ink-3 text-foreground hover:bg-ink-4 data-popup-open:bg-ink-4 [&_svg]:transition-transform [&_svg]:duration-200 data-popup-open:[&_svg]:rotate-45",
-                          glow && !adding && "bg-ink-5 hover:bg-ink-6 motion-safe:animate-[plus-glow_2s_ease-in-out_infinite]",
-                        )}
-                      />
-                    }
-                  />
-                }
-              >
-                <PlusIcon />
-              </TooltipTrigger>
-              <TooltipContent sideOffset={10} className={tipClass}>
-                Add a site or images
-              </TooltipContent>
-            </Tooltip>
-            <PopoverContent side="top" sideOffset={12} className="w-auto rounded-2xl p-2">
-              <CaptureForm boardId={boardId} onDone={() => setAdding(false)} />
-            </PopoverContent>
-          </Popover>
-          <IslandDivider />
-        </>
-      )}
+    <div role="toolbar" aria-label="Filter saves" onKeyDown={rove} className={island}>
       {filters.map(({ value: f, label, icon: Glyph, tip, n }) => {
         const on = value === f
         return (

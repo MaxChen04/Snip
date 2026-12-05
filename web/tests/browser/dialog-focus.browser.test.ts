@@ -3,7 +3,9 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import type { Locator, Page } from "playwright"
-import { boardOf, pasteOnPage, reference, savedPage, startApp, type App } from "./harness.ts"
+import { boardOf, openCreateFromSearch, pasteOnPage, reference, savedPage, startApp, type App } from "./harness.ts"
+
+const SEARCH = "INPUT:Search your saves by site, page title, path or section, or enter a link to save"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -46,12 +48,12 @@ const withRef = async () => {
 /** The dialogs, each with the control that opens it. */
 const DIALOGS = [
   {
-    name: "Add (card options)",
+    name: "Add (search's More options)",
     start: "/",
     title: "New reference",
-    opener: "BUTTON:More options",
+    opener: SEARCH,
     open: async (page: Page) => {
-      await page.getByRole("button", { name: "Add a site or images" }).click()
+      await openCreateFromSearch(page, "example.org")
       await page.getByRole("button", { name: "More options" }).click()
     },
   },
@@ -114,9 +116,9 @@ test("the Add dialog opens with its URL field focused, every time it opens", asy
   const t = await withRef()
   const { page } = t
   await t.goto("/")
-  await page.getByRole("button", { name: "Add a site or images" }).click()
   const more = page.getByRole("button", { name: "More options" })
   for (let i = 0; i < 2; i++) {
+    await openCreateFromSearch(page, "example.org")
     await more.click()
     const dialog = page.getByRole("dialog", { name: "New reference" })
     await dialog.waitFor()
@@ -125,7 +127,7 @@ test("the Add dialog opens with its URL field focused, every time it opens", asy
     assert.equal(await focused(page), "INPUT:Website URL")
     await page.keyboard.press("Escape")
     await dialog.waitFor({ state: "detached" })
-    assert.equal(await focused(page), "BUTTON:More options")
+    assert.equal(await focused(page), SEARCH)
   }
 })
 

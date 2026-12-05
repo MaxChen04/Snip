@@ -47,8 +47,8 @@ test("on a phone a long board name stays on one line in the board's pill and in 
 
   // Into the website from the board, through search's Your sites: its Back pill is named for the board.
   t.on("GET", "/api/references", () => ({ json: { items: [r], nextCursor: null } }))
-  await page.getByRole("searchbox").or(page.getByRole("textbox", { name: /^Search your saves/ })).first().focus()
-  await page.getByRole("button", { name: "example.com" }).click()
+  await page.getByRole("searchbox").or(page.getByRole("combobox", { name: /^Search your saves/ })).first().focus()
+  await page.getByRole("option", { name: /example\.com/ }).click()
   const back = page.getByRole("button", { name: `Back to ${LONG}` })
   await back.waitFor()
   assert.ok((await back.boundingBox())!.height <= 44, `the Back pill is ${(await back.boundingBox())!.height}px tall`)
