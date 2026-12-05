@@ -26,7 +26,7 @@ for (const width of [720, 900, 1280, 1728]) {
     await t.goto("/")
     const { page } = t
     await page.addStyleTag({ content: macCSS() })
-    const field = page.getByRole("textbox", { name: /^Search your saves/ })
+    const field = page.getByRole("combobox", { name: /^Search your saves/ })
     await field.waitFor()
     const box = () => page.locator(".snip-toolbar-search").boundingBox()
     const initial = (await box())!

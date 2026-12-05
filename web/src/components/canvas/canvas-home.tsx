@@ -954,9 +954,9 @@ export function CanvasHome({ login }: { login: string }) {
         count={caption === `${total} saved`}
         dock={(fit) =>
           site ? (
-            <FilterDock<SiteFilter> fit={fit.dock} value={siteFilter} onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })} counts={counts ?? null} site={domain ?? "this site"} canAdd />
+            <FilterDock<SiteFilter> fit={fit.dock} value={siteFilter} onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })} counts={counts ?? null} site={domain ?? "this site"} />
           ) : (
-            <FilterDock<CanvasFilter> fit={fit.dock} countChosen={fit.caption === "in dock" && caption === `${total} saved`} value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} canAdd glow={firstRun} />
+            <FilterDock<CanvasFilter> fit={fit.dock} countChosen={fit.caption === "in dock" && caption === `${total} saved`} value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} />
           )
         }
         view={

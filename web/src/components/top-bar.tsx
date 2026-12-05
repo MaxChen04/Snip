@@ -1,10 +1,10 @@
 import { Fragment, useId, useState, type ReactElement, type ReactNode } from "react"
+import { SearchField, type SearchScope } from "@/components/search-field"
 import { Link } from "wouter"
 import { motion, useReducedMotion } from "motion/react"
-import { ArrowLeft, BookmarkIcon, KeyRound, LogOutIcon, McpServerIcon, MonitorIcon, MoonIcon, SearchIcon, SunIcon, XIcon } from "@/components/icons"
+import { ArrowLeft, BookmarkIcon, KeyRound, LogOutIcon, McpServerIcon, MonitorIcon, MoonIcon, SunIcon } from "@/components/icons"
 import { BookmarkletDialog } from "@/components/bookmarklet-dialog"
-import { api, type Reference, type StorageUsage } from "@/lib/api"
-import { SiteIcon } from "@/components/site-icon"
+import { api, type StorageUsage } from "@/lib/api"
 import { useAddFlow } from "@/components/add-flow"
 import { isLocalOrigin } from "@/lib/mcp"
 import { useTheme } from "@/components/theme-provider"
@@ -21,15 +21,12 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
 import { useGridSize, useHomeView, type GridSize, type HomeView } from "@/lib/prefs"
-import { enterSite } from "@/lib/scope"
 
 // Balanced toolbar lanes keep search centered on the window, not between unequal controls.
 
 // Raised white pills: a fine ring and a crisp drop instead of a border.
 const pill = "flex h-10 items-center rounded-full bg-control/90 shadow-button backdrop-blur-md"
 
-/** The website the canvas is scoped to: a removable chip at the front of search. */
-export type SearchScope = { domain: string; icon: string | null; details?: ReactNode; onLeave: () => void }
 
 export function TopBar({
   login,
@@ -96,107 +93,6 @@ export function TopBar({
         </div>
       </div>
     </header>
-  )
-}
-
-/**
- * Stable width preserves orientation while typing. While
- * focused and empty, a panel says what search matches and offers saved sites as one-click filters.
- */
-function SearchField({ query, onQuery, scope }: { query: string; onQuery: (q: string) => void; scope?: SearchScope }) {
-  const inputId = useId()
-  const [sites, setSites] = useState<Reference[] | null>(null)
-  const loadSites = () => api.references({ status: "ready" }, null, 8).then((p) => setSites(p.items.filter((r, i, a) => a.findIndex((x) => x.domain === r.domain) === i)), () => setSites([]))
-  return (
-    <div className="snip-toolbar-search group/search relative w-full min-w-0">
-      <div
-        className={cn(
-          pill,
-          "w-full min-w-0 gap-2 px-3 has-[input:focus-visible]:outline-2 has-[input:focus-visible]:outline-offset-2",
-          scope && "pointer-coarse:h-11",
-        )}
-      >
-        {scope ? (
-          <span className="-ml-1.5 flex h-7 max-w-[55%] shrink-0 items-center rounded-full bg-ink-3 pr-1 text-2xs font-medium text-foreground pointer-coarse:h-11 pointer-coarse:pr-0">
-            {scope.details ?? (
-              <span className="flex min-w-0 items-center gap-1.5 px-1.5">
-                <SiteIcon domain={scope.domain} icon={scope.icon} />
-                <span className="truncate max-md:sr-only">{scope.domain}</span>
-              </span>
-            )}
-            <button
-              type="button"
-              onClick={scope.onLeave}
-              aria-label={`Leave ${scope.domain}`}
-              title="Leave this site"
-              className="press grid size-5 shrink-0 place-items-center rounded-full text-ink-10 hover:bg-ink-5 hover:text-foreground active:scale-[0.92] pointer-coarse:size-11"
-            >
-              <XIcon className="size-3" />
-            </button>
-          </span>
-        ) : (
-          <label htmlFor={inputId} className="flex h-full items-center">
-            <SearchIcon aria-hidden className="size-3.5 shrink-0 text-ink-9" />
-          </label>
-        )}
-        <input
-          id={inputId}
-          data-search
-          value={query}
-          onFocus={() => scope || void loadSites()}
-          onChange={(e) => onQuery(e.target.value)}
-          onKeyDown={(e) => e.key === "Escape" && e.currentTarget.blur()}
-          placeholder={scope ? `Search ${scope.domain}` : "Search saves"}
-          aria-label={scope ? `Search in ${scope.domain} by page title, path or section` : "Search your saves by site, page title, path or section"}
-          aria-keyshortcuts="/"
-          className="peer h-full min-w-0 flex-1 bg-transparent text-xs outline-none placeholder:text-ink-10 pointer-coarse:text-base"
-        />
-        {!query && (
-          <kbd aria-hidden className="hidden h-5 min-w-5 place-items-center rounded-sm bg-ink-3 px-1 text-2xs text-ink-10 pointer-fine:grid pointer-fine:peer-focus:hidden">
-            /
-          </kbd>
-        )}
-        {query && (
-          <button type="button" onClick={() => onQuery("")} aria-label="Clear search" className="press grid size-5 place-items-center rounded-full bg-control text-ink-10 shadow-button hover:text-foreground active:scale-[0.92]">
-            <XIcon className="size-3" />
-          </button>
-        )}
-      </div>
-      {!query && scope && (
-        <div className="absolute inset-x-0 top-12 hidden flex-col gap-2.5 rounded-2xl bg-popover p-3 shadow-menu group-has-[input:focus]/search:flex">
-          <p className="text-2xs text-ink-10">Searches page titles, paths and section names in {scope.domain}. Remove the chip to search everything.</p>
-        </div>
-      )}
-      {!query && !scope && (
-        <div className="absolute inset-x-0 top-12 hidden flex-col gap-2.5 rounded-2xl bg-popover p-3 shadow-menu group-focus-within/search:flex">
-          <p className="text-2xs text-ink-10">Matches site names and links, page titles and paths, and section names like “pricing” or “footer”.</p>
-          {!!sites?.length && (
-            <div className="flex flex-col gap-1.5">
-              <span className="text-2xs font-medium text-ink-11">Your sites</span>
-              <div className="flex flex-wrap gap-1.5">
-                {sites.map((r) => (
-                  <button
-                    key={r.id}
-                    type="button"
-                    // Keep focus in the field so the panel stays put and the results show at once.
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      ;(document.activeElement as HTMLElement | null)?.blur()
-                      enterSite(r.id)
-                    }}
-                    title={`Show everything from ${r.domain}`}
-                    className="tactile press flex h-7 items-center gap-1.5 rounded-full pr-2.5 pl-1.5 text-2xs"
-                  >
-                    <SiteIcon domain={r.domain} icon={r.favicon} />
-                    {r.domain}
-                  </button>
-                ))}
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
   )
 }
 

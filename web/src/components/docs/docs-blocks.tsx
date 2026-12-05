@@ -39,16 +39,10 @@ function RunView({ run }: { run: Run }) {
   if (typeof run === "string") return <>{run}</>
   if ("b" in run) return <strong className="font-semibold text-(--dev-pencil)">{run.b}</strong>
   if ("code" in run) return <code className={inlineCode}>{run.code}</code>
-  if ("a" in run)
-    return (
-      <SiteLink href={run.href} className="site-link font-medium text-(--dev-blue) underline decoration-(--dev-blue)/30 underline-offset-4 transition-colors hover:decoration-(--dev-blue)">
-        {run.a}
-      </SiteLink>
-    )
   return (
-    <kbd className="mx-0.5 -mt-0.5 inline-flex size-6 items-center justify-center rounded-md border border-(--dev-fiber) bg-(--ink-3) align-middle text-[15px] leading-none">
-      +
-    </kbd>
+    <SiteLink href={run.href} className="site-link font-medium text-(--dev-blue) underline decoration-(--dev-blue)/30 underline-offset-4 transition-colors hover:decoration-(--dev-blue)">
+      {run.a}
+    </SiteLink>
   )
 }
 

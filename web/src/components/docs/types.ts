@@ -4,9 +4,9 @@ import type { ReactNode } from "react"
  * Docs content model. Each page is plain data rendered by docs-blocks.tsx, so copy edits never touch layout code.
  *
  * Rich text: a string, or an array of runs. `{ b }` is a UI label or emphasis (semibold), `{ code }` is inline code,
- * `{ a, href }` is a link, `{ key: "plus" }` draws the dock's + key.
+ * `{ a, href }` is a link.
  */
-export type Run = string | { b: string } | { code: string } | { a: string; href: string } | { key: "plus" }
+export type Run = string | { b: string } | { code: string } | { a: string; href: string }
 export type Rich = string | Run[]
 
 /** One terminal line. `$` lines are commands; the rest are output. */

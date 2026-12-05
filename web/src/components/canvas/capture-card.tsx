@@ -1,21 +1,15 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type ReactElement } from "react"
+import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
-import { AlertCircleIcon, ArrowRight, CheckIcon, FileIcon, GlobeIcon, ImageIcon, Link2, MoreHorizontalIcon, StopIcon, XIcon } from "@/components/icons"
-import { useAddFlow } from "@/components/add-flow"
+import { AlertCircleIcon, CheckIcon, StopIcon, XIcon } from "@/components/icons"
 import { CaptureControls, captureLabel, isStopped } from "@/components/capture-controls"
 import { diagnoseCaptureError, RetryCaptureButton } from "@/components/capture-retry"
-import { notify } from "@/components/notify"
 import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { reloadCanvas } from "@/components/canvas/types"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, DuplicateError, fileUrl, type CaptureMode, type Page, type Reference } from "@/lib/api"
-import { IMAGE_TYPES, uploadImages } from "@/lib/images"
 import { parseProgress } from "@/lib/capture-progress"
-import { CRAWL_LIMITS, extractUrls, typedUrls } from "@/lib/site-url"
-import { useCollections } from "@/lib/collections"
 import { cn } from "@/lib/utils"
 import { warningText } from "@/lib/page-warnings"
 import { WAITING } from "../../../shared/capture-errors"
@@ -103,214 +97,8 @@ const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 
 // ---------- The card ----------
 
-const MODES = [
-  { value: "single", label: "Landing page", hint: "Just the page you paste", icon: FileIcon },
-  { value: "crawl", label: "Whole site", hint: "Follow its links and save every page", icon: GlobeIcon },
-] as const
 const EXAMPLES = ["stripe.com", "linear.app", "vercel.com", "rauno.me"]
 const RUNNING: Reference["status"][] = ["queued", "capturing", "paused"]
-
-function Tip({ label, children }: { label: string; children: ReactElement }) {
-  return (
-    // These labels repeat the buttons' accessible names. When keyboard focus opens one over the URL field,
-    // keep the field clickable instead of letting the label catch the click.
-    <Tooltip disableHoverablePopup>
-      <TooltipTrigger render={children} />
-      <TooltipContent className="h-8 rounded-full px-2.5 text-xs">{label}</TooltipContent>
-    </Tooltip>
-  )
-}
-
-const iconButton = "press grid size-8 shrink-0 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92]"
-
-/**
- * The add form behind the dock's + button: paste a link (or several), choose the landing page or the whole site,
- * or upload images. Progress shows on the capture card at the canvas origin. Calls onDone once everything was sent.
- */
-export function CaptureForm({ boardId, onDone }: { boardId?: string; onDone?: () => void }) {
-  const { addReference } = useAddFlow()
-  const { collections } = useCollections()
-  const input = useRef<HTMLInputElement>(null)
-  const filePicker = useRef<HTMLInputElement>(null)
-  const [text, setText] = useState("")
-  const [mode, setMode] = useState<CaptureMode>("single")
-  const [maxPages, setMaxPages] = useState(25)
-  const [error, setError] = useState<string | null>(null)
-  const [submitting, setSubmitting] = useState(false)
-  const [uploading, setUploading] = useState<{ done: number; total: number } | null>(null)
-
-  const submit = async (e?: React.FormEvent) => {
-    e?.preventDefault()
-    if (submitting) return
-    const { urls, error: refused } = typedUrls(text)
-    if (!urls.length) {
-      setError(refused)
-      input.current?.focus()
-      return
-    }
-    setSubmitting(true)
-    setError(null)
-    const failed: { url: URL; message: string }[] = []
-    for (const url of urls) {
-      try {
-        await captureLink(url, { mode, maxPages, boardId })
-      } catch (err) {
-        failed.push({ url, message: (err as Error).message })
-      }
-    }
-    setSubmitting(false)
-    // Keep the links that failed in the field so they can be sent again as they were.
-    setText(failed.map((f) => f.url.href).join(" "))
-    if (failed.length) setError(urls.length === 1 ? failed[0].message : `${failed.length} of ${urls.length} couldn't be added. ${failed[0].message}`)
-    else onDone?.()
-  }
-
-  const upload = async (files: File[]) => {
-    if (!files.length) return
-    setUploading({ done: 0, total: files.length })
-    const { uploaded, failed } = await uploadImages(files, { collectionId: boardId, onProgress: (done, total) => setUploading({ done, total }) })
-    setUploading(null)
-    if (uploaded.length) {
-      reloadCanvas()
-      notify(`Added ${plural(uploaded.length, "image")}`)
-    }
-    if (failed.length) toast.error(uploadFailureText(failed))
-    else onDone?.()
-  }
-
-  const board = boardId ? collections.find((c) => c.id === boardId)?.name : undefined
-
-  return (
-    <form data-capture-input onSubmit={submit} className="flex w-[440px] max-w-[calc(100vw-2rem)] flex-col gap-2">
-      <label className={cn("well flex h-11 items-center gap-2.5 rounded-xl pr-1.5 pl-3.5", error && "shadow-[0_0_0_1px_var(--red-11)]")}>
-        <Link2 className="size-4 shrink-0 text-ink-10" />
-        <input
-          ref={input}
-          autoFocus
-          value={text}
-          onChange={(e) => {
-            setText(e.target.value)
-            setError(null)
-          }}
-          onPaste={(e) => {
-            // Pasted text gives up its links, however it is worded: a sentence, or lines a text field would glue together.
-            const found = extractUrls(e.clipboardData.getData("text"))
-            if (!found.length) return
-            e.preventDefault()
-            setText(found.map((u) => u.href).join(" "))
-            setError(null)
-          }}
-          inputMode="url"
-          autoComplete="off"
-          spellCheck={false}
-          aria-label="Link to capture"
-          aria-invalid={!!error}
-          aria-describedby={error ? "capture-error" : undefined}
-          placeholder="Paste a link"
-          className="h-full min-w-0 flex-1 bg-transparent text-sm outline-none placeholder:text-ink-10 pointer-coarse:text-base"
-        />
-        <button
-          type="submit"
-          disabled={submitting}
-          className="press flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-primary px-3 text-xs tracking-[-0.01em] text-primary-foreground shadow-primary hover:bg-(--primary-hover) disabled:opacity-60"
-        >
-          Snip
-          {submitting ? <Spinner aria-hidden className="size-3.5" /> : <ArrowRight className="size-3.5" />}
-        </button>
-      </label>
-
-      {error && (
-        <p id="capture-error" role="alert" className="px-1.5 text-2xs text-(--red-11)">
-          {error}
-        </p>
-      )}
-
-      <div role="radiogroup" aria-label="What to capture" className="grid grid-cols-2 gap-1.5">
-        {MODES.map((m) => (
-          <button
-            key={m.value}
-            type="button"
-            role="radio"
-            aria-checked={mode === m.value}
-            onClick={() => setMode(m.value)}
-            className={cn(
-              "press flex items-start gap-2.5 rounded-xl p-2.5 text-left shadow-[0_0_0_1px_var(--ink-5)] hover:bg-ink-2",
-              mode === m.value && "bg-ink-2 shadow-[0_0_0_1.5px_var(--ink-12)]",
-            )}
-          >
-            <m.icon className="mt-0.5 size-4 shrink-0 text-ink-11" />
-            <span className="flex flex-col gap-0.5">
-              <span className="text-xs font-medium text-ink-12">{m.label}</span>
-              <span className="text-2xs text-ink-10">{m.hint}</span>
-            </span>
-          </button>
-        ))}
-      </div>
-
-      {mode === "crawl" && (
-        <div className="flex items-center justify-between px-1 text-2xs text-ink-11">
-          Up to
-          <div role="group" aria-label="Pages to crawl" className="tactile-track flex h-8 items-center">
-            {CRAWL_LIMITS.map((n) => (
-              <button
-                key={n}
-                type="button"
-                aria-label={`Up to ${n} pages`}
-                aria-pressed={maxPages === n}
-                onClick={() => setMaxPages(n)}
-                className={cn("press h-7 min-w-9 rounded-full px-2 text-2xs text-ink-11 tabular-nums hover:text-foreground", maxPages === n && "tactile-chosen")}
-              >
-                {n}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      <div className="my-0.5 h-px bg-ink-4" />
-
-      <div className="flex items-center gap-1">
-        <button
-          type="button"
-          disabled={!!uploading}
-          onClick={() => filePicker.current?.click()}
-          className="press flex h-8 items-center gap-2 rounded-full px-2.5 text-xs text-ink-11 hover:bg-ink-3 hover:text-foreground disabled:opacity-40"
-        >
-          <ImageIcon className="size-4" />
-          Upload images
-        </button>
-        <Tip label="More options">
-          <button type="button" aria-label="More options" onClick={() => addReference(boardId, text.trim() || undefined)} className={iconButton}>
-            <MoreHorizontalIcon className="size-4" />
-          </button>
-        </Tip>
-        <span aria-live="polite" className="ml-auto flex min-w-0 items-center gap-1.5 pr-1 text-2xs text-ink-10">
-          {uploading ? (
-            <>
-              <Spinner aria-hidden className="size-3" />
-              Uploading {Math.min(uploading.done + 1, uploading.total)} of {uploading.total}…
-            </>
-          ) : board ? (
-            <span className="truncate">Saves to {board}</span>
-          ) : (
-            "PNG, JPG, WebP or GIF"
-          )}
-        </span>
-        <input
-          ref={filePicker}
-          type="file"
-          multiple
-          hidden
-          accept={IMAGE_TYPES.join(",")}
-          onChange={(e) => {
-            void upload([...(e.target.files ?? [])])
-            e.target.value = ""
-          }}
-        />
-      </div>
-    </form>
-  )
-}
 
 /**
  * The running capture's progress with pause/stop, at the canvas origin (or atop the grid). Self-contained: it polls and
@@ -394,7 +182,7 @@ export function CaptureCard({
       {firstRun && !compact && (
         <div className="flex flex-col items-center gap-1.5 text-center">
           <h1 className="text-2xl text-ink-12">Start your library</h1>
-          <p className="max-w-[440px] text-sm text-ink-11">Press + below to save a site or upload images. Snip keeps its pages, sections, colors and type here.</p>
+          <p className="max-w-[440px] text-sm text-ink-11">Type or paste a site’s address in search above to save it. Snip keeps its pages, sections, colors and type here.</p>
         </div>
       )}
 

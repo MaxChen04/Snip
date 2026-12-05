@@ -1,7 +1,7 @@
 // Toasts: removing several items and creating a board in the popover say so, and the same news twice replaces its toast.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
-import { boardOf, gate, noteItem, reference, sleep, startApp, until, type App } from "./harness.ts"
+import { boardOf, gate, noteItem, openCreateFromSearch, reference, searchField, sleep, startApp, until, type App } from "./harness.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -47,19 +47,15 @@ test("asking to add a saved site again replaces its Already saved toast", async 
     return { status: 409, json: { error: "This URL is already saved", existing: saved } }
   })
   await t.goto("/")
-  const field = page.getByRole("textbox", { name: "Link to capture" })
-  const submit = page.getByRole("button", { name: "Snip", exact: true })
+  const field = searchField(page)
   for (let i = 1; i <= 3; i++) {
-    // The field lives in the dock's + popover, which closes once the link is sent.
-    await page.getByRole("button", { name: "Add a site or images" }).click()
-    await field.fill("example.com")
+    await openCreateFromSearch(page, "example.org")
     await field.press("Enter")
     await until("POST sent", () => t.count("POST", "/api/references") === i)
-    assert.equal(await submit.isDisabled(), true, "the form waits for the response")
+    await page.getByRole("status").filter({ hasText: "Starting" }).waitFor()
     replies[i - 1]!.open()
-    // A previous "Already saved" toast stays visible during the next request. Only the popover closing proves this
-    // response has arrived and it is safe to start another capture.
-    await until("the popover closes once the reply arrives", async () => !(await field.isVisible()))
+    // Search clears once the reply has arrived, so the next capture can start.
+    await until("search clears once the reply arrives", async () => (await field.inputValue()) === "")
     await page.getByText("Already saved").first().waitFor()
   }
   await sleep(500)

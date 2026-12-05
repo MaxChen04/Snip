@@ -51,7 +51,7 @@ test("the seed journey takes two actions: the inspector's site link enters the s
   await page.getByRole("dialog").getByRole("link", { name: /judgmentlabs\.ai/ }).click()
   await until("scoped", () => search(page.url()).site === "judgment")
   await page.getByRole("button", { name: "Leave judgmentlabs.ai" }).waitFor()
-  await page.getByRole("textbox", { name: /Search in judgmentlabs\.ai/ }).waitFor()
+  await page.getByRole("combobox", { name: /Search in judgmentlabs\.ai/ }).waitFor()
   const dock = page.getByRole("toolbar", { name: "Filter saves" })
   assert.deepEqual(
     await dock.getByRole("button").evaluateAll((bs) => bs.map((b) => b.getAttribute("aria-label")).filter((l) => l && !/Add|Boards/.test(l))),
@@ -93,18 +93,18 @@ for (const [label, leave] of scopeExits) {
     await until("scoped", () => search(page.url()).site === "linear")
     await page.getByRole("button", { name: "Back to Search: pricing" }).waitFor()
     // The scope starts on its own search: the library's query stays behind.
-    assert.equal(await page.getByRole("textbox", { name: /Search in linear\.app/ }).inputValue(), "")
+    assert.equal(await page.getByRole("combobox", { name: /Search in linear\.app/ }).inputValue(), "")
     await leave(page)
     await page.waitForURL(start, { timeout: 8000 })
-    assert.equal(await page.getByRole("textbox", { name: /Search your saves/ }).inputValue(), "pricing", "the search comes back")
+    assert.equal(await page.getByRole("combobox", { name: /Search your saves/ }).inputValue(), "pricing", "the search comes back")
     assert.equal(await page.getByRole("toolbar", { name: "Filter saves" }).getByRole("button", { name: /^Sections/ }).getAttribute("aria-pressed"), "true")
   })
 }
 
 test("search's \"Your sites\" enter a site's scope", async () => {
   const { page } = await open("/")
-  await page.getByRole("textbox", { name: /Search your saves/ }).focus()
-  await page.getByRole("button", { name: "linear.app", exact: true }).click()
+  await page.getByRole("combobox", { name: /Search your saves/ }).focus()
+  await page.getByRole("option", { name: "linear.app" }).click()
   await until("scoped", () => search(page.url()).site === "linear")
   await page.getByRole("button", { name: "Back to All saves" }).waitFor()
 })
@@ -129,7 +129,7 @@ test("inside a site, the dock and search ask for that site's material only", asy
   await page.getByRole("toolbar", { name: "Filter saves" }).getByRole("button", { name: /^Sections/ }).click()
   await until("sections", () => search(page.url()).filter === "sections")
   await until("site sections", () => t.list("GET", "/api/sections").length)
-  await page.getByRole("textbox", { name: /Search in judgmentlabs\.ai/ }).fill("zzz")
+  await page.getByRole("combobox", { name: /Search in judgmentlabs\.ai/ }).fill("zzz")
   await page.getByText("Nothing in judgmentlabs.ai matches “zzz”").waitFor()
   const urls = await page.evaluate(() => performance.getEntriesByType("resource").map((e) => e.name).filter((n) => /\/api\/(sections|counts)\?/.test(n)))
   assert.ok(urls.every((u) => new URL(u).searchParams.get("reference") === "judgment"), "scoped requests carry ?reference=")
@@ -148,7 +148,7 @@ test("site details and clear scope are separate stops, and Escape dismisses deta
   await page.getByRole("link", { name: "Show everything from linear.app" }).click()
   const trigger = page.locator("header").getByRole("button", { name: "Site details: Linear" })
   const clear = page.getByRole("button", { name: "Leave linear.app" })
-  const field = page.getByRole("textbox", { name: /Search in linear\.app/ })
+  const field = page.getByRole("combobox", { name: /Search in linear\.app/ })
   const panel = page.getByRole("dialog", { name: "Site details: Linear" })
   const dock = page.getByRole("toolbar", { name: "Filter saves" })
   const focused = (locator: typeof field) => locator.evaluate((el) => document.activeElement === el)
@@ -288,8 +288,8 @@ test("a late answer for the site just left does not replace the site entered aft
     return undefined
   })
   const enter = async (domain: string) => {
-    await page.getByRole("textbox", { name: /Search your saves/ }).focus()
-    await page.getByRole("button", { name: domain, exact: true }).click()
+    await page.getByRole("combobox", { name: /Search your saves/ }).focus()
+    await page.getByRole("option", { name: domain }).click()
   }
   await enter("judgmentlabs.ai")
   await until("in Judgment's scope", () => search(page.url()).site === "judgment")
@@ -307,12 +307,12 @@ test("a late answer for the site just left does not replace the site entered aft
 
 test("a search typed in a site and not yet written stays in that site when the user leaves at once", async () => {
   const { page } = await open("/?site=linear")
-  await page.getByRole("textbox", { name: /Search in linear\.app/ }).fill("pricing")
+  await page.getByRole("combobox", { name: /Search in linear\.app/ }).fill("pricing")
   await page.getByRole("button", { name: "Leave linear.app" }).click()
   await until("left", () => !search(page.url()).site)
   await sleep(600)
   assert.equal(search(page.url()).q, undefined, "the site's draft was written into All saves")
-  assert.equal(await page.getByRole("textbox", { name: /Search your saves/ }).inputValue(), "")
+  assert.equal(await page.getByRole("combobox", { name: /Search your saves/ }).inputValue(), "")
 })
 
 test("Back from a site entered on a board returns to the board's pan, zoom and search", async () => {
@@ -326,7 +326,7 @@ test("Back from a site entered on a board returns to the board's pan, zoom and s
   for (const key of ["ArrowRight", "ArrowRight", "ArrowDown", "Minus"]) await page.keyboard.press(key)
   await sleep(400)
   const before = await worldTransform(page)
-  await page.getByRole("textbox", { name: /^Search/ }).fill("example")
+  await page.getByRole("combobox", { name: /^Search/ }).fill("example")
   await until("the search is in the board's URL", () => search(page.url()).q === "example")
 
   // On a board a click selects the item and Enter opens it.
@@ -340,7 +340,7 @@ test("Back from a site entered on a board returns to the board's pan, zoom and s
   await page.keyboard.press("Escape")
   await sleep(500)
   assert.equal(await worldTransform(page), before)
-  assert.equal(await page.getByRole("textbox", { name: /^Search/ }).inputValue(), "example")
+  assert.equal(await page.getByRole("combobox", { name: /^Search/ }).inputValue(), "example")
 })
 
 test("a site that fails to load says so with Try again, and an old Tokens link to a deleted site says it is gone", async () => {
@@ -348,8 +348,8 @@ test("a site that fails to load says so with Try again, and an old Tokens link t
   const { page } = t
   let failing = true
   t.on("GET", /^\/api\/references\/linear$/, () => (failing ? { status: 500, json: { error: "Boom" } } : undefined))
-  await page.getByRole("textbox", { name: /Search your saves/ }).focus()
-  await page.getByRole("button", { name: "linear.app", exact: true }).click()
+  await page.getByRole("combobox", { name: /Search your saves/ }).focus()
+  await page.getByRole("option", { name: "linear.app" }).click()
   await page.getByText("Couldn't load this website").waitFor()
   failing = false
   await page.getByRole("button", { name: "Try again" }).click()
@@ -382,8 +382,8 @@ test("a Re-capture and a note save started on one site and finishing on another 
   t.on("POST", "/api/references/judgment/recapture", held)
   t.on("PATCH", "/api/references/judgment", held)
   const enter = async (domain: string) => {
-    await page.getByRole("textbox", { name: /Search your saves/ }).focus()
-    await page.getByRole("button", { name: domain, exact: true }).click()
+    await page.getByRole("combobox", { name: /Search your saves/ }).focus()
+    await page.getByRole("option", { name: domain }).click()
   }
   await enter("judgmentlabs.ai")
   await page.getByRole("button", { name: "Site details: Judgment Labs" }).click()

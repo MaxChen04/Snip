@@ -1,8 +1,7 @@
 import { useLayoutEffect, useRef, useState } from "react"
-import { ChevronDownIcon, FileIcon, GlobeIcon, GridIcon, ImageIcon, LayersIcon, PaletteIcon, PlayIcon, PlusIcon, SectionsIcon, type Icon } from "@/components/icons"
+import { ChevronDownIcon, FileIcon, GlobeIcon, GridIcon, ImageIcon, LayersIcon, PaletteIcon, PlayIcon, SectionsIcon, type Icon } from "@/components/icons"
 import { BoardsList } from "@/components/canvas/boards-list"
 import { island, islandButton, IslandDivider, type Fit } from "@/components/canvas/bottom-bar"
-import { CaptureForm } from "@/components/canvas/capture-card"
 import type { CanvasFilter, SiteFilter } from "@/components/canvas/types"
 import { DropdownMenu, DropdownMenuContent, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -48,7 +47,7 @@ function rove(e: React.KeyboardEvent<HTMLElement>) {
 }
 
 /**
- * Bottom-centre dock: add (+), what the canvas shows, and the boards popover. Tooltips carry the count. Inside a site
+ * Bottom-centre dock: what the canvas shows, and the boards popover. Tooltips carry the count. Inside a site
  * (`site`) the filters are that site's, with its counts beside them. `fit` names the filters in full, keeps only the
  * chosen one's name, or folds them into one menu.
  */
@@ -58,8 +57,6 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   counts,
   site,
   boardId,
-  canAdd,
-  glow,
   fit = "labels",
   countChosen,
 }: {
@@ -70,16 +67,11 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   /** For the tooltips and labels; null while loading. */
   counts: LibraryTypeCounts | null
   boardId?: string
-  /** Show the + button: add a site (landing page or whole site) or upload images. */
-  canAdd?: boolean
-  /** Pulse the + button (an empty library): it is where everything starts. Stops while its popover is open. */
-  glow?: boolean
   fit?: Fit["dock"]
   /** Name the chosen filter's count beside its label (the bar folded the saved count in). */
   countChosen?: boolean
 }) {
   const [boards, setBoards] = useState(false)
-  const [adding, setAdding] = useState(false)
   const { collections } = useCollections()
   const place = boardId ? (collections.find((c) => c.id === boardId)?.name ?? "Board") : "All saves"
   const filters = (site ? SITE_FILTERS : FILTERS).map(({ value: f, label, icon, ...rest }) => ({
@@ -108,41 +100,6 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
       onBlur={(e) => (focused.current = !!e.relatedTarget && e.currentTarget.contains(e.relatedTarget as Node))}
       className={island}
     >
-      {canAdd && (
-        <>
-          <Popover open={adding} onOpenChange={setAdding}>
-            <Tooltip>
-              <TooltipTrigger
-                render={
-                  <PopoverTrigger
-                    render={
-                      <button
-                        type="button"
-                        aria-label="Add a site or images"
-                        tabIndex={-1}
-                        className={cn(
-                          islandButton,
-                          "bg-ink-3 text-foreground hover:bg-ink-4 data-popup-open:bg-ink-4 [&_svg]:transition-transform [&_svg]:duration-200 data-popup-open:[&_svg]:rotate-45",
-                          glow && !adding && "bg-ink-5 hover:bg-ink-6 motion-safe:animate-[plus-glow_2s_ease-in-out_infinite]",
-                        )}
-                      />
-                    }
-                  />
-                }
-              >
-                <PlusIcon />
-              </TooltipTrigger>
-              <TooltipContent sideOffset={10} className={tipClass}>
-                Add a site or images
-              </TooltipContent>
-            </Tooltip>
-            <PopoverContent side="top" sideOffset={12} className="w-auto rounded-2xl p-2">
-              <CaptureForm boardId={boardId} onDone={() => setAdding(false)} />
-            </PopoverContent>
-          </Popover>
-          <IslandDivider />
-        </>
-      )}
       {fit === "menu" ? (
         <DropdownMenu>
           <DropdownMenuTrigger aria-label={`Showing ${chosen.label}${chosen.n === null ? "" : `, ${chosen.n}`}. Choose what to show`} tabIndex={0} className={cn(filterButton, "pr-2.5 text-foreground data-popup-open:bg-ink-3")}>

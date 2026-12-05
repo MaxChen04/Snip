@@ -1,5 +1,4 @@
 import type { DocPage } from "../types"
-import { CaptureFormFigure } from "../figures"
 
 const docs = (name: string) => `/site/docs/${name}`
 
@@ -119,14 +118,11 @@ export const install: DocPage = {
         {
           t: "actions",
           items: [
-            ["Click ", { key: "plus" }, " in the bottom dock."],
-            ["Paste a link in the field. For example, paste ", { b: "linear.app" }, "."],
-            ["Select ", { b: "Landing page" }, " to save one page. Select ", { b: "Whole site" }, " to follow its links and save every page."],
-            ["If you selected ", { b: "Whole site" }, ", select the page limit: 10, 25, 50 or 100."],
-            ["Click ", { b: "Snip" }, "."],
+            ["Type or paste a site’s address in the search bar at the top. For example, ", { b: "linear.app" }, "."],
+            ["Click ", { b: "Website not found. Click to scrape a new website here." }],
+            ["Select ", { b: "Scrape the landing page" }, " to save one page, ", { b: "Scrape this page" }, " for the exact page you typed, or ", { b: "Crawl the site" }, " to follow its links and save up to 10, 25, 50 or 100 pages."],
           ],
         },
-        { t: "node", node: <CaptureFormFigure /> },
         { t: "result", text: "The capture card shows the progress. Each page shows in your library when it is done." },
       ],
     },
