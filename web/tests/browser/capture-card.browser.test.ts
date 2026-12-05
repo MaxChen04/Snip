@@ -150,9 +150,9 @@ test("while a site captures, search shows it capturing instead of offering it ag
   await site.filter({ hasText: "Capturing" }).waitFor()
   assert.equal(await t.page.getByRole("option", { name: /again/ }).count(), 0)
   await openCreateFromSearch(t.page, "another.example.org")
-  for (const name of [/Scrape the landing page/, /Crawl the site/]) assert.equal(await t.page.getByRole("option", { name }).isVisible(), true)
+  for (const name of [/Scrape the landing page/, /Crawl the site/]) await t.page.getByRole("option", { name }).waitFor()
   await field.fill("")
-  assert.equal(await t.page.getByRole("option", { name: /Upload images/ }).isVisible(), true)
+  await t.page.getByRole("option", { name: /Upload images/ }).waitFor()
 })
 
 test("a queued capture reads the Worker's progress text on the card and the reference page, agent online or not", async () => {
