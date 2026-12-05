@@ -10,7 +10,7 @@ import { TokensPanel } from "@/components/tokens-panel"
 import { TopBar } from "@/components/top-bar"
 import { CaptureCard } from "@/components/canvas/capture-card"
 import { DropOverlay } from "@/components/canvas/drop-overlay"
-import { BottomBar, island, islandButton, IslandDivider, type Fit } from "@/components/canvas/bottom-bar"
+import { BottomBar, cornerButton, cornerIsland, IslandDivider } from "@/components/canvas/bottom-bar"
 import { countOf, FilterDock } from "@/components/canvas/filter-dock"
 import { GAP, layoutHome, placedByHand, onColumnGrid, PLAZA, settleKept, stageTiles, visibleTiles, type HomeItem, type HomeLayout, type Placement, type Plaza, type Slot } from "@/components/canvas/home-layout"
 import { boundsOf, useGalleryEditing } from "@/components/canvas/gallery-editing"
@@ -26,7 +26,7 @@ import { CapturePill, isBusy, SiteScopeDetails, useSite, type SiteDetail } from 
 import { CanvasTile, HomeTile, homeImage } from "@/components/canvas/tiles"
 import { keepPageScreens, pageScreensVersion, subscribePageScreens } from "@/components/canvas/page-screens"
 import { itemAspect, RELOAD_EVENT, reloadCanvas, type CanvasFilter, type CanvasItem, type SiteFilter } from "@/components/canvas/types"
-import { ZoomControls } from "@/components/canvas/zoom-controls"
+import { Zoom } from "@/components/canvas/zoom-controls"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { api, type Filters, type LibraryTypeCounts, type Paged } from "@/lib/api"
@@ -292,52 +292,34 @@ const Ghosts = memo(function Ghosts({ loading, plaza }: { loading: boolean; plaz
   )
 })
 
-/** The view controls' island (tools, lens, zoom) with its own zoom state, so zooming re-renders only the island. */
-export function Zoom({ canvas, sink, min, tool, onToolChange, movable, lens, fit }: {
-  canvas: RefObject<InfiniteCanvasHandle | null>
-  /** The farthest zoom out. */
-  min?: number
-  sink: RefObject<((zoom: number) => void) | null>
-  tool?: GalleryTool
+/** Bottom-left island: the Arrow and Hand tools and the lens toggle. */
+function CanvasTools({ tool, onToolChange, movable, lens }: {
+  tool: GalleryTool
   onToolChange?: (tool: GalleryTool) => void
   movable?: boolean
   /** The fisheye lens's toggle (home only). Unavailable under reduced motion, where the lens is always off. */
   lens?: { on: boolean; available: boolean; onToggle: () => void }
-  fit: Fit
 }) {
-  const [zoom, setZoom] = useState(() => canvas.current?.getView().zoom ?? 1)
-  useEffect(() => {
-    sink.current = setZoom
-    return () => {
-      sink.current = null
-    }
-  }, [sink])
-  const pressable = cn(islandButton, "aria-pressed:bg-ink-4 aria-pressed:text-foreground")
+  const pressable = cn(cornerButton, "aria-pressed:bg-ink-4 aria-pressed:text-foreground")
   return (
-    <div data-island role="group" aria-label="View" className={island}>
-      {tool && (
-        <>
-          <div role="group" aria-label="Canvas tools" className="flex items-center gap-0.5">
-            {(["arrow", "hand"] as const).map((name) => (
-              <button
-                key={name}
-                type="button"
-                aria-label={name === "arrow" ? "Arrow" : "Hand"}
-                aria-pressed={tool === name}
-                aria-keyshortcuts={name === "arrow" ? "V" : "H"}
-                title={name === "arrow" ? movable ? "Arrow (V) · Open a tile or drag its edge" : "Arrow (V) · Open a tile or select with Shift" : "Hand (H) · Pan"}
-                className={pressable}
-                onClick={() => onToolChange?.(name)}
-              >
-                <HugeiconsIcon icon={name === "arrow" ? Cursor02Icon : HandIcon} />
-              </button>
-            ))}
-          </div>
-          <IslandDivider />
-        </>
-      )}
+    <div role="group" aria-label="Canvas tools" className={cornerIsland}>
+      {(["arrow", "hand"] as const).map((name) => (
+        <button
+          key={name}
+          type="button"
+          aria-label={name === "arrow" ? "Arrow" : "Hand"}
+          aria-pressed={tool === name}
+          aria-keyshortcuts={name === "arrow" ? "V" : "H"}
+          title={name === "arrow" ? movable ? "Arrow (V) · Open a tile or drag its edge" : "Arrow (V) · Open a tile or select with Shift" : "Hand (H) · Pan"}
+          className={pressable}
+          onClick={() => onToolChange?.(name)}
+        >
+          <HugeiconsIcon icon={name === "arrow" ? Cursor02Icon : HandIcon} />
+        </button>
+      ))}
       {lens && (
         <>
+          <IslandDivider />
           <button
             type="button"
             aria-label="Lens"
@@ -350,17 +332,8 @@ export function Zoom({ canvas, sink, min, tool, onToolChange, movable, lens, fit
           >
             <HugeiconsIcon icon={ZoomInAreaIcon} />
           </button>
-          <IslandDivider />
         </>
       )}
-      <ZoomControls
-        compact={fit.zoom === "menu"}
-        zoom={zoom}
-        min={min}
-        onZoom={(f) => canvas.current?.zoomBy(f, undefined, { animate: true })}
-        onReset={() => canvas.current?.setZoom(1, undefined, { animate: true })}
-        onRecenter={() => canvas.current?.recenter({ animate: true })}
-      />
     </div>
   )
 }
@@ -720,11 +693,8 @@ export function CanvasHome({ login }: { login: string }) {
   const list = items ?? []
   // Each feed stops at CAP items. Say so, or a big library looks like it lost its older saves.
   const inFilter = counts && feedFilter ? countOf(counts, feedFilter) : 0
-  const caption =
-    firstRun || q || !total ? undefined
-    : list.length >= CAP && list.length < inFilter ? `Showing the newest ${list.length} of ${inFilter}. Search to find older saves.`
-    : site ? undefined
-    : `${total} saved`
+  const capped = !firstRun && !q && !!total && list.length >= CAP && list.length < inFilter ? `Showing the newest ${list.length} of ${inFilter}. Search to find older saves.` : undefined
+  const caption = capped ?? (firstRun || q || !total || site ? undefined : `${total} saved`)
   const index = open ? list.findIndex((it) => keyOf(it) === open) : -1
   // A page asked for by link (an old /r/:id?tab=…&page= link, or Tokens with a page open) may be outside this feed:
   // the site's own pages have it.
@@ -950,20 +920,16 @@ export function CanvasHome({ login }: { login: string }) {
       </div>
       {/* The dock is the way to every board and filter: it never waits on the counts, which fill in when they arrive. */}
       <BottomBar
-        caption={chrome && view === "canvas" ? caption : undefined}
-        count={caption === `${total} saved`}
-        dock={(fit) =>
+        note={chrome && view === "canvas" ? capped : undefined}
+        dock={
           site ? (
-            <FilterDock<SiteFilter> fit={fit.dock} value={siteFilter} onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })} counts={counts ?? null} site={domain ?? "this site"} />
+            <FilterDock<SiteFilter> value={siteFilter} onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })} counts={counts ?? null} site={domain ?? "this site"} />
           ) : (
-            <FilterDock<CanvasFilter> fit={fit.dock} countChosen={fit.caption === "in dock" && caption === `${total} saved`} value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} />
+            <FilterDock<CanvasFilter> value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} />
           )
         }
-        view={
-          chrome && view === "canvas" && feedFilter
-            ? (fit) => <Zoom fit={fit} canvas={canvas} sink={zoomSink} min={farView.floor} tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />
-            : undefined
-        }
+        tools={chrome && view === "canvas" && feedFilter && <CanvasTools tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />}
+        view={chrome && view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} min={farView.floor} />}
         above={
           <>
             {picking && detail && (
