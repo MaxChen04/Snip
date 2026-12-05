@@ -9,10 +9,11 @@ import { GlobeIcon, LayersIcon, MoreHorizontalIcon, StickyNoteIcon, Trash2Icon }
 import { notify } from "@/components/notify"
 import { TopBar } from "@/components/top-bar"
 import { at, autoPlace, bounds, centred, fitFrame, FRAME_PAD, frameAt, inRow, intersects, moveOnBoard, readingOrder, rowAt, type Box, type Placed } from "@/components/canvas/board-layout"
-import { keyOf, useCanvasRoute, Zoom } from "@/components/canvas/canvas-home"
+import { keyOf, useCanvasRoute } from "@/components/canvas/canvas-home"
 import { DropOverlay } from "@/components/canvas/drop-overlay"
 import { BottomBar } from "@/components/canvas/bottom-bar"
 import { FilterDock } from "@/components/canvas/filter-dock"
+import { Zoom } from "@/components/canvas/zoom-controls"
 import { frameCountLabel, GroupFrame } from "@/components/canvas/group-frame"
 import { InfiniteCanvas, type CanvasView, type InfiniteCanvasHandle } from "@/components/canvas/infinite-canvas"
 import { ItemInspector } from "@/components/canvas/item-inspector"
@@ -1179,8 +1180,8 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
       )}
       {/* The dock is how you leave for another board: it shows while this one loads or fails, without counts. */}
       <BottomBar
-        dock={(fit) => <FilterDock fit={fit.dock} value={filter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={status === "ready" ? counts : null} boardId={id} />}
-        view={status === "ready" && !empty ? (fit) => <Zoom fit={fit} canvas={canvas} sink={zoomSink} /> : undefined}
+        dock={<FilterDock value={filter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={status === "ready" ? counts : null} boardId={id} />}
+        view={status === "ready" && !empty && <Zoom canvas={canvas} sink={zoomSink} />}
       />
       {showToolbar && (
         <SelectionToolbar
