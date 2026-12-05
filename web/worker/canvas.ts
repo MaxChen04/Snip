@@ -2,6 +2,7 @@ import { Hono, type Context } from "hono"
 import { MAX_NAME, type BoardCanvas, type BoardGroup, type BoardItem, type BoardItemKind, type BoardItemStyle, type LibraryTypeCounts, type PageSection, type Paged, type SavedImage, type SectionItem } from "../shared/types"
 import type { AppEnv } from "./auth"
 import * as db from "./db"
+import { withSearch } from "./search"
 
 // The canvas: uploaded images, sections listed on their own, per-kind counts for the filter dock,
 // and where things sit on a board. Mounted on /api, so it shares the session and origin checks.
@@ -240,7 +241,7 @@ async function listSections(database: D1Database, f: db.ListFilter): Promise<Pag
 }
 
 /** What each list endpoint would return in total for the same q, collection and website. */
-async function typeCounts(database: D1Database, f: Pick<db.ListFilter, "q" | "collectionId" | "referenceId">): Promise<LibraryTypeCounts> {
+async function typeCounts(database: D1Database, f: Pick<db.ListFilter, "q" | "collectionId" | "referenceId" | "match">): Promise<LibraryTypeCounts> {
   const count = (sql: string, { where, args }: db.Where) => database.prepare(`${sql} ${db.whereSql(where)}`).bind(...args)
   const [websites, pages, animations, images] = await database.batch<{ n: number; sections: number }>([
     count(`SELECT count(*) AS n FROM refs r`, db.referenceWhere(f)),
@@ -252,10 +253,10 @@ async function typeCounts(database: D1Database, f: Pick<db.ListFilter, "q" | "co
   return { websites: n(websites), pages: n(pages), sections: pages?.results[0]?.sections ?? 0, animations: n(animations), images: n(images) }
 }
 
-canvas.get("/sections", async (c) => c.json(await listSections(c.env.DB, feedFilter(c.req.query()))))
+canvas.get("/sections", async (c) => c.json(await listSections(c.env.DB, await withSearch(c.env.DB, feedFilter(c.req.query())))))
 canvas.get("/counts", async (c) => {
-  const { q, collectionId, referenceId } = feedFilter(c.req.query())
-  return c.json(await typeCounts(c.env.DB, { q, collectionId, referenceId }))
+  const { q, collectionId, referenceId, match } = await withSearch(c.env.DB, feedFilter(c.req.query()))
+  return c.json(await typeCounts(c.env.DB, { q, collectionId, referenceId, match }))
 })
 
 // ---------- Boards ----------

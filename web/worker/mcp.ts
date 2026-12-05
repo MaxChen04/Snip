@@ -9,7 +9,8 @@ import { currentEpoch, isLocalOrigin, signFileUrl } from "./auth"
 import * as db from "./db"
 import { readStylePart, readText } from "./files"
 import { capturedScheme, resolveSelection, type CopiedSelection } from "../shared/selection"
-import { searchPages, searchReferences, searchTerms, type SearchMatch } from "./search"
+import { searchPages, searchReferences, searchTerms, withSearch, type SearchMatch } from "./search"
+import { searchUpkeep } from "./search-index"
 import { packStyles, stylePartsKey, type CapturedStyles, type StyleElement, type StyleIndexEntry, type StyleRules, type StylesSummary } from "../shared/style-parts"
 import { bounded, decodeCursor, encodeCursor } from "./mcp-bounds"
 import { enclosingElement, findInHtml } from "./html-find"
@@ -340,7 +341,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     {
       title: "Search design references",
       description:
-        "Search saved websites. query is matched word by word against the user's notes on each website (why they saved it), its pages' section labels (hero, pricing, footer...) and titles, the site's title, URL and description, and the visible text captured on its pages; results are ranked by how many words matched and where, and each says what matched (match.matched, match.unmatched, match.in) and its best-matching page. Matching is on words, not on how things look: describe what a page says or is for (\"pricing plans\", \"changelog\", \"testimonials\"), then check screenshots with get_page. With collection_id this lists websites saved to the collection as a whole; use search_pages(collection_id) for every page in it, including pages saved on their own. Next: get_reference(id, part \"overview\") or get_page(bestPage.id).",
+        "Search saved websites. query is matched word by word against each website's name and domain (typos tolerated), the user's notes on it (why they saved it), its pages' types (pricing, careers, blog, docs...), section labels, headings and titles, and the visible text captured on its pages; misspelled words are corrected (corrected). Results are ranked by how many words matched and how strongly, and each says what matched (match.matched, match.unmatched, match.in), why it ranked (reasons) and its best-matching page. Matching is on words, not on how things look: describe what a page says or is for (\"pricing plans\", \"changelog\", \"testimonials\"), then check screenshots with get_page. With collection_id this lists websites saved to the collection as a whole; use search_pages(collection_id) for every page in it, including pages saved on their own. Next: get_reference(id, part \"overview\") or get_page(bestPage.id).",
       inputSchema: z.object({
         query: z.string().optional().describe("Words to look for, e.g. \"pricing plans\" or \"borrow this navigation\""),
         collection_id: z.string().optional().describe("From list_collections"),
@@ -355,15 +356,17 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
       const ranked = !!args.query && (args.sort ?? "relevance") === "relevance" && searchTerms(args.query).length > 0
       if (ranked) {
         const res = await searchReferences(env.DB, { q: args.query!, collectionId: args.collection_id, domain: args.domain, limit: args.limit ?? 20, cursor: args.cursor })
+        ctx.waitUntil(searchUpkeep(env.DB, env.FILES))
         return ok({
           terms: res.terms,
-          items: await Promise.all(res.items.map(async (h) => ({ ...(await summarizeRef(h.reference)), match: h.match, bestPage: h.bestPage }))),
+          ...(Object.keys(res.corrected).length ? { corrected: res.corrected } : {}),
+          items: await Promise.all(res.items.map(async (h) => ({ ...(await summarizeRef(h.reference)), match: h.match, reasons: h.reasons, bestPage: h.bestPage }))),
           nextCursor: res.nextCursor,
           ...(res.items.length ? {} : { hint: "Nothing matched any of these words. Try other words for what the page says or is for, or list_collections to browse." }),
         })
       }
       const res = await db.listReferences(env.DB, {
-        q: args.query,
+        ...(await withSearch(env.DB, { q: args.query })),
         collectionId: args.collection_id,
         domain: args.domain,
         sort: args.sort === "relevance" ? undefined : args.sort,
@@ -1006,7 +1009,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     {
       title: "Search pages",
       description:
-        "Find captured pages across all references. With query, pages are ranked by how many of its words they match and where: the user's note on the website (why they saved it), the page's section labels, its title and path, the website's title and URL, and the text captured on the page. Each hit says what matched (match), carries the website's notes, the best-matching section (pass section.index to get_page) and a short excerpt. Matching is on words, not on how things look: check the screenshot before relying on a hit. Without query, pages are listed newest first. With collection_id, returns the collection's pages: pages saved to it individually (savedTo \"page\") and pages of websites saved to it whole (savedTo \"website\"). Next: get_page(page_id, section).",
+        "Find captured pages across all references. With query, pages are ranked by how many of its words they match and how strongly: the website's name or domain (typos tolerated), the user's note on the website (why they saved it), the page's type (pricing, careers, blog, docs...), its section labels, headings, title and path, and the text captured on the page; misspelled words are corrected (corrected). Each hit says what matched (match) and why it ranked (reasons), carries the website's notes, the best-matching section (pass section.index to get_page) and a short excerpt. Matching is on words, not on how things look: check the screenshot before relying on a hit. Without query, pages are listed newest first. With collection_id, returns the collection's pages: pages saved to it individually (savedTo \"page\") and pages of websites saved to it whole (savedTo \"website\"). Next: get_page(page_id, section).",
       inputSchema: z.object({
         query: z.string().optional().describe("Words to look for, e.g. \"pricing plans\" or \"customer logos\""),
         collection_id: z.string().optional().describe("From list_collections"),
@@ -1017,7 +1020,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       annotations: READ,
     },
     async (args) => {
-      const summarize = async (p: Page & { reference: unknown }, extra: { match?: SearchMatch; notes?: string | null; section?: unknown; excerpt?: string | null } = {}) => ({
+      const summarize = async (p: Page & { reference: unknown }, extra: { match?: SearchMatch; reasons?: string[]; notes?: string | null; section?: unknown; excerpt?: string | null } = {}) => ({
         ...pageSummary(p),
         referenceId: p.referenceId,
         thumbUrl: await url(p.desktopThumbKey ?? p.mobileThumbKey),
@@ -1028,9 +1031,11 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       })
       if (args.query && searchTerms(args.query).length) {
         const res = await searchPages(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor })
+        ctx.waitUntil(searchUpkeep(env.DB, env.FILES))
         return ok({
           terms: res.terms,
-          items: await Promise.all(res.items.map((h) => summarize({ ...h.page, reference: h.reference }, { match: h.match, notes: h.notes, section: h.section, excerpt: h.excerpt }))),
+          ...(Object.keys(res.corrected).length ? { corrected: res.corrected } : {}),
+          items: await Promise.all(res.items.map((h) => summarize({ ...h.page, reference: h.reference }, { match: h.match, reasons: h.reasons, notes: h.notes, section: h.section, excerpt: h.excerpt }))),
           nextCursor: res.nextCursor,
           ...(res.items.length ? {} : { hint: "Nothing matched any of these words. Try other words for what the page says or is for." }),
         })
