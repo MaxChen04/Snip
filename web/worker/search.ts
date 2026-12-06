@@ -144,6 +144,8 @@ interface SiteMatch {
   whole: boolean
   /** Terms that are the site's name exactly (a domain, or a whole name token), not by prefix or typo. */
   exact: Set<number>
+  /** The query spells out this site's domain. */
+  domain: boolean
 }
 
 /** How well a typed word names a site token: exact, a prefix of it, or within the typos its length allows. */
@@ -175,7 +177,7 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
       if (!tokens.has(flat)) tokens.set(flat, n)
       for (const w of l.match(/[\p{L}\p{N}]+/gu) ?? []) if (w.length >= 2 && !tokens.has(w)) tokens.set(w, n)
     }
-    const m: SiteMatch = { score: 0, terms: new Map(), label: null, whole: false, exact: new Set() }
+    const m: SiteMatch = { score: 0, terms: new Map(), label: null, whole: false, exact: new Set(), domain: false }
     const take = (i: number, how: "name" | "notes" | "about", s: number, label?: string) => {
       if (how === "name" && s >= 1) m.exact.add(i)
       if (m.terms.has(i) && m.terms.get(i) === "name") return
@@ -186,6 +188,7 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
     }
     for (const d of p.domains) {
       const exact = host === d.host
+      if (exact) m.domain = true
       if (exact || host.endsWith("." + d.host) || d.host.endsWith("." + host)) for (const i of d.terms) take(i, "name", exact ? 1 : 0.6, r.site_name ?? host)
     }
     p.words.forEach((w, i) => {
@@ -357,7 +360,6 @@ function ranks(list: Ranked[]) {
   return out
 }
 
-/** Every page some retriever found, best first. */
 /** The summary retriever: pages whose summary line is nearest the query, when a text model is ready. */
 async function summaryList(db: D1Database, words: string[], scope: Where, env?: SearchEnv): Promise<Ranked[]> {
   const e = env ? await servingEncoder(db, env) : null
@@ -412,6 +414,7 @@ async function rerankTop(db: D1Database, query: string, pages: (Scored & { ord: 
   return [...order.map(({ p }) => p), ...pages.slice(top.length)]
 }
 
+/** Every page some retriever found, best first. */
 async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, top = false, env, rerank = false }: { bySite?: boolean; top?: boolean; env?: SearchEnv; rerank?: boolean } = {}): Promise<Ranking> {
   const parsed = parse(query)
   if (env) noteSearch()
@@ -537,9 +540,9 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
   pages.sort((a, b) => b.score - a.score || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || a.ord - b.ord || (a.id < b.id ? -1 : 1))
   // The re-ranker reads text, so it helps topic queries and hurts looks (SNIP-29: category top-1 +14 points, visual top-1
   // -18); a query that names a site already says which pages it means.
-  // A spelled-out domain counts; otherwise only an exact name counts, and not on a word that is a page type, a look or generic ("blog" in "Blog Weekly").
+  // A saved site's spelled-out domain counts; otherwise only an exact name counts, and not on a word that is a page type, a look or generic ("blog" in "Blog Weekly").
   const tagTerms = new Set([...tags.values()].flat())
-  const namesSite = parsed.domains.length > 0 || [...sites.values()].some((s) => [...s.exact].some((i) => filters.includes(i) && !tagTerms.has(i)))
+  const namesSite = [...sites.values()].some((s) => s.domain || [...s.exact].some((i) => filters.includes(i) && !tagTerms.has(i)))
   const ordered = rerank && env && route.visual === 0 && !namesSite ? await rerankTop(db, query, pages, env) : pages
   return { parsed, corrected, textWords, sites: found, pages: ordered, route }
 }
@@ -638,6 +641,10 @@ async function rankReferences(db: D1Database, q: string, scope: Where, env: Sear
     else if (own > cur.score) cur.score = own
   }
   const refs = [...byRef].sort((a, b) => (a[1].rerank ?? Infinity) - (b[1].rerank ?? Infinity) || b[1].score - a[1].score)
+  // A website whose name the query matches keeps the lead it has before the re-rank ("bread" for Breadly).
+  const lead = [...byRef].reduce<(typeof refs)[number] | undefined>((a, b) => (!a || b[1].score > a[1].score ? b : a), undefined)
+  const named = lead && [...(r.sites.get(lead[0])?.terms.values() ?? [])].includes("name")
+  if (named && refs[0] !== lead) refs.splice(refs.indexOf(lead), 1), refs.unshift(lead)
   return { r, refs }
 }
 
