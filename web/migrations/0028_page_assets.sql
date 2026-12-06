@@ -30,7 +30,9 @@ CREATE TABLE page_assets (
 );
 CREATE INDEX page_assets_page ON page_assets (page_id, ord);
 CREATE INDEX page_assets_ref ON page_assets (reference_id, sha256);
-CREATE INDEX page_assets_file ON page_assets (file_key);
+-- Covering, so the storage sum (each file counted once) reads the indexes, not the table.
+CREATE INDEX page_assets_file ON page_assets (file_key, bytes);
+CREATE INDEX page_assets_thumb ON page_assets (thumb_key, thumb_bytes);
 -- Whether a page's assets were kept: 'collected', 'limit' (the library's asset storage was full), 'signed-in' (captured
 -- with a saved sign-in, so withheld). NULL for pages captured before Snip kept assets, whose bytes no longer exist.
 ALTER TABLE pages ADD COLUMN assets_status TEXT;

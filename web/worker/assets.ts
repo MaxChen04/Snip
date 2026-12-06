@@ -12,7 +12,7 @@ import {
 } from "../shared/types"
 import type { AppEnv } from "./auth"
 
-// A page's images, icons, videos and animations (migration 0027): what the agent may send, where its files may go, and how
+// A page's images, icons, videos and animations (migration 0028): what the agent may send, where its files may go, and how
 // the app and MCP read them. Files are content-addressed under the capture's own prefix, so they share its lifecycle:
 // deleting or recapturing a website deletes them, and a move to cloud copies them with the rest of refs/.
 
@@ -41,7 +41,34 @@ export function assetFile(key: string, prefix: string): AssetFile | null {
 }
 
 /** SVG that could run anything when opened on its own. The agent strips these; the Worker refuses an SVG that still has them. */
-export const UNSAFE_SVG = /<\s*script\b|<\s*foreignObject\b|<\s*(iframe|embed|object|meta|link)\b|\son[a-z]+\s*=|(java|vb)script\s*:|<!ENTITY|<\?xml-stylesheet/i
+export const UNSAFE_SVG = /<\s*([\w-]+:)?(script|foreignObject|iframe|embed|object|meta|link|handler)\b|\son[a-z]+\s*=|(java|vb)script\s*:|<!ENTITY|<\?xml-stylesheet|@import|\s([\w-]+:)?href\s*=\s*(?!["']?\s*(#|data:image\/(png|jpe?g|gif|webp|avif);))|attributeName\s*=\s*["']?\s*([\w-]+:)?(href|on[a-z]+)\b|url\(\s*["']?\s*(?!#|data:image\/(png|jpe?g|gif|webp|avif);)/i
+
+/**
+ * Whether an SVG's text could run or fetch anything: the pattern above, checked after character references are spelled out so that
+ * `&#106;avascript:` or `javascript&colon;` can't hide from it, and again without tabs and newlines, which browsers drop from URLs.
+ * The pattern reads the whole text, so a drawing whose own words look like an attribute is refused too: it costs that one asset.
+ * The agent runs the same check before it uploads.
+ */
+export function unsafeSvg(text: string) {
+  const spelled = text
+    .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
+    .replace(/&#(\d+);?/g, (_, d: string) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
+    .replace(/&(colon|tab|newline);/gi, (_, n: string) => ({ colon: ":", tab: "\t", newline: "\n" })[n.toLowerCase()]!)
+  return UNSAFE_SVG.test(spelled) || UNSAFE_SVG.test(spelled.replace(/[\t\n\r]/g, ""))
+}
+
+/** SVG text, or null when it isn't plain UTF-8: a UTF-16 or other declared encoding would be read differently by a browser than by the check. */
+function svgText(body: ArrayBuffer) {
+  const head = new Uint8Array(body, 0, Math.min(body.byteLength, 4))
+  if ((head[0] === 0xfe && head[1] === 0xff) || (head[0] === 0xff && head[1] === 0xfe) || new Uint8Array(body).includes(0)) return null
+  try {
+    const text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(body)
+    const declared = /^\s*<\?xml[^>]*\bencoding\s*=\s*["']([^"']*)["']/i.exec(text.replace(/^\uFEFF/, ""))?.[1]
+    return declared && !/^utf-?8$/i.test(declared) ? null : text
+  } catch {
+    return null
+  }
+}
 
 const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, "0")).join("")
 
@@ -52,9 +79,31 @@ const hex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((b) => b.toSt
 export async function checkAssetBody(file: AssetFile, body: ArrayBuffer): Promise<string | null> {
   const cap = file.kind === "thumb" ? ASSET_LIMITS.thumbBytes : ASSET_LIMITS.fileBytes
   if (body.byteLength > cap) return "asset too large"
-  if (file.mime === "image/svg+xml" && UNSAFE_SVG.test(new TextDecoder().decode(body))) return "unsafe svg"
+  if (file.mime === "image/svg+xml") {
+    const text = svgText(body)
+    if (text === null || unsafeSvg(text)) return "unsafe svg"
+  }
   if (file.kind === "file" && hex(await crypto.subtle.digest("SHA-256", body)) !== file.sha256) return "asset hash mismatch"
   return null
+}
+
+/** A request body, or null as soon as its declared length or the bytes read so far pass `cap`. */
+export async function readCapped(req: Request, cap: number): Promise<ArrayBuffer | null> {
+  if (Number(req.headers.get("content-length") ?? 0) > cap) return null
+  if (!req.body) return new ArrayBuffer(0)
+  const out = new Uint8Array(cap)
+  let length = 0
+  const reader = req.body.getReader()
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) return out.slice(0, length).buffer
+    if (length + value.byteLength > cap) {
+      await reader.cancel()
+      return null
+    }
+    out.set(value, length)
+    length += value.byteLength
+  }
 }
 
 const int = (n: unknown, min: number, max: number) => typeof n === "number" && Number.isInteger(n) && n >= min && n <= max
@@ -73,7 +122,7 @@ export function validAssets(assets: unknown, prefix: string): assets is PageAsse
       if (sha !== null || a.role !== "video" || a.bytes !== 0) return false
     } else {
       const file = typeof a.key === "string" ? assetFile(a.key, prefix) : null
-      if (!file || file.kind !== "file" || file.sha256 !== sha) return false
+      if (!file || file.kind !== "file" || file.sha256 !== sha || pageFiles.has(a.key as string)) return false
     }
     if (a.thumbKey !== null) {
       const thumb = typeof a.thumbKey === "string" ? assetFile(a.thumbKey, prefix) : null
@@ -211,6 +260,17 @@ export async function assetStorage(db: D1Database): Promise<AssetStorage> {
 
 export async function setAssetLimit(db: D1Database, limitBytes: number) {
   await db.prepare(`INSERT INTO library_settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2`).bind(LIMIT_KEY, String(limitBytes)).run()
+}
+
+/** Deletes the files of assets that were sent but not kept, unless another page lists them. */
+export async function dropUnlisted(db: D1Database, files: R2Bucket, assets: PageAssetUpload[]) {
+  const keys = [...new Set(assets.flatMap((a) => [a.key, a.thumbKey]).filter((k): k is string => !!k))]
+  if (!keys.length) return
+  const used = await db.prepare(`SELECT j.value AS k FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM page_assets WHERE file_key = j.value) OR EXISTS (SELECT 1 FROM page_assets WHERE thumb_key = j.value)`)
+    .bind(JSON.stringify(keys)).all<{ k: string }>()
+  const keep = new Set(used.results.map((r) => r.k))
+  const drop = keys.filter((k) => !keep.has(k))
+  if (drop.length) await files.delete(drop)
 }
 
 /** Whether a capture used the agent's saved sign-in: its pages keep no assets. */
