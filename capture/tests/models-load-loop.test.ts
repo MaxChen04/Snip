@@ -10,12 +10,13 @@ import path from "node:path"
 import type { ModelSpec } from "../src/models/registry"
 import { ModelRuntime, NotReadyError } from "../src/models/runtime"
 import { ModelStore } from "../src/models/store"
+import { modelFile } from "./model-files"
 
 // Checksum-valid files that ONNX Runtime refuses: refetching can never help, so nothing may be downloaded again.
 test("a model whose intact files won't load stays in error and is never refetched", async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-loop-"))
   const model = Buffer.from("this is not an onnx graph")
-  const tokenizer = readFileSync(new URL("./fixtures/tokenizers/minilm-rerank/tokenizer.json", import.meta.url))
+  const tokenizer = readFileSync(await modelFile("minilm-rerank"))
   let downloads = 0
   const files = http.createServer((req, res) => {
     downloads++
