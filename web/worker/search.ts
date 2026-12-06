@@ -289,6 +289,7 @@ const SIMILAR_TOP = 20
 const SIMILAR_SHARE = 0.5
 /** How many of the look retriever's first pages count as looking like the query. */
 const LOOK_TOP = 10
+const LOOK_SHOWN = 3
 /** Words too generic to say what a page is about in a reason. */
 const GENERIC = new Set(["page", "pages", "site", "sites", "website", "websites", "web"])
 /** Design words that ask for a look without naming one. */
@@ -392,7 +393,7 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
   const similar = near(summaryHits)
   // CLIP's text-to-image similarities sit in a band about 0.02 wide on any library, so only their order means anything:
   // the first few in that order look the part.
-  const looksLike = new Set(lookHits.slice(0, LOOK_TOP).map((h) => h.id))
+  const looksLike = new Map(lookHits.slice(0, LOOK_TOP).map((h, i) => [h.id, i]))
   const candidates = [...fused.keys()]
   if (!candidates.length) return { ...empty, corrected, textWords, sites: found, route }
 
@@ -442,16 +443,17 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     // match: it stays out of `covered`, so match.matched and the feeds' filters still mean the words were found.
     const lift = new Map<number, number>()
     const best = (i: number) => Math.max(worth.get(i) ?? 0, lift.get(i) ?? 0)
-    if (looksLike.has(row.id)) {
+    // A word that names a site or page type is the user's own filter: a look only re-orders the pages that pass it.
+    if (looksLike.has(row.id) && [...named].every((i) => covered.has(i))) {
       // In a mostly visual query the other words describe the look too ("lots of whitespace"), so the screenshot
       // answers them better than a page that happens to say "lots". Graded by place, so the closest look leads.
-      // A word that names a site or page type is the user's own filter, never something a look can stand in for.
       const q = QUALITY.look * (1 - (0.5 * (placed.get(row.id)?.look ?? 0)) / LOOK_TOP)
       const seen = parsed.terms.map((_, i) => i).filter((i) => !named.has(i) && (route.design.has(i) || route.visual >= 0.5) && best(i) < q)
       seen.forEach((i) => lift.set(i, q))
       const shown = seen.filter((i) => route.design.has(i))
       const looks = [...new Set(shown.filter((i) => !LOOK_GENERIC.has(parsed.words[i]!)).flatMap((i) => looksOf(parsed.words[i]!).split(", ")))]
-      if (looks.length) reasons.push(`looks: ${looks.join(", ")}`)
+      // The reason is for the few that lead the look list; the rest are lifted only by their place in it.
+      if (looks.length && looksLike.get(row.id)! < LOOK_SHOWN) reasons.push(`looks: ${looks.join(", ")}`)
     }
     if (similar.has(row.id)) {
       const lacking = parsed.terms.map((_, i) => i).filter((i) => best(i) < QUALITY.similar && !route.design.has(i))
