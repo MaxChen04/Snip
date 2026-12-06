@@ -39,11 +39,16 @@ export async function migratedDatabase() {
   const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', d1Databases: ["DB"], r2Buckets: ["FILES"] }))
   const database = (await mf.getD1Database("DB")) as unknown as D1Database
   const files = (await mf.getR2Bucket("FILES")) as unknown as R2Bucket
+  await migrate(database)
+  return { mf, database, files }
+}
+
+/** Applies every migration in web/migrations, in order, to an empty D1. */
+export async function migrate(database: D1Database) {
   const dir = new URL("../../web/migrations/", import.meta.url)
   for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL(migration, dir), "utf8")
     const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
     await database.batch(statements.map((statement) => database.prepare(statement)))
   }
-  return { mf, database, files }
 }

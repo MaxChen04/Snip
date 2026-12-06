@@ -2,6 +2,7 @@
 //   ?models=off | downloading | verifying | ready | error | starting | stopped | none   (Search by look)
 //   &theme=off | downloading | verifying | ready | error                      (More accurate theme search)
 //   &defaults=ready | off | downloading | verifying | error                  (Theme search models, both default models)
+//   &search=unreachable                                                       (the library's search can't reach the service)
 // "stopped" is a crashed model service. "none" leaves window.snipModels unset, as in a plain browser. Enable runs a fake download to the end.
 import type { ModelState, ModelStatus, ModelsBridge, ModelsState } from "../types"
 
@@ -60,7 +61,8 @@ export function createModelsFixture(): ModelsBridge | undefined {
   }
   if (scenario === "starting") window.setTimeout(() => { running = true; emit() }, 1500)
   return {
-    state: async () => snapshot(),
+    // Like the real bridge: only state() asks the Worker; progress pushes come from the model service and carry no search.
+    state: async () => ({ ...snapshot(), ...(params.get("search") === "unreachable" ? { search: { reachable: false } } : {}) }),
     enable: async id => {
       running = true
       crashed = false

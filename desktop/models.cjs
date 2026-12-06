@@ -33,9 +33,10 @@ async function endpointFor(current, dataRoot) {
 
 /**
  * What Settings' bridge calls. `available()` says whether this library runs the service at all (local mode);
- * `service` is the desktop Service; `start()` launches it again after it stopped.
+ * `service` is the desktop Service; `start()` launches it again after it stopped; `web()` is the local Worker's
+ * origin, asked whether search itself reaches the service.
  */
-function modelsBridge({ service, endpoint, available, start, fetch = globalThis.fetch, readyTimeoutMs = 15000 }) {
+function modelsBridge({ service, endpoint, available, start, web = () => null, fetch = globalThis.fetch, readyTimeoutMs = 15000 }) {
   const call = async (method, pathname, timeoutMs = 5000) => {
     const { token } = endpoint()
     const response = await fetch(`${service.url}${pathname}`, { method, headers: { authorization: `Bearer ${token}`, accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) })
@@ -56,13 +57,25 @@ function modelsBridge({ service, endpoint, available, start, fetch = globalThis.
     }
     service.on("change", check)
   })
+  // The service answering Settings doesn't mean search can use it: only the Worker knows whether its own calls get through.
+  const searchReach = async () => {
+    const origin = web()
+    if (!origin) return null
+    try {
+      const response = await fetch(`${origin}/api/search-models`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(2000) })
+      const reachable = response.ok ? (await response.json())?.service?.reachable : undefined
+      return typeof reachable === "boolean" ? { reachable } : null
+    } catch {
+      return null
+    }
+  }
   return {
     async state() {
       if (!available()) return { available: false }
       if (!service.url) return { available: true, running: false, starting: service.status === "starting", error: service.status === "crashed" ? service.detail || "The model service stopped." : null }
       try {
-        const { models } = await call("GET", "/status")
-        return { available: true, running: true, models }
+        const [{ models }, search] = await Promise.all([call("GET", "/status"), searchReach()])
+        return { available: true, running: true, models, ...(search ? { search } : {}) }
       } catch (error) {
         return { available: true, running: false, starting: false, error: error.message }
       }
