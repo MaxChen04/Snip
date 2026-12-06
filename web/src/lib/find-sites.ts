@@ -13,6 +13,8 @@ export type SiteMatch = {
   pages: PageHit[]
   /** The query as searched when a word was corrected, else null. */
   corrected: string | null
+  /** With a correction, the query as typed with the corrected words in quotes, which search keeps as typed. */
+  instead?: string
   /** For a link with a path on the named site: that page if it is saved, else null. */
   page?: Page | null
   /** The library could not be searched, so nothing is known about what is saved. */
@@ -36,8 +38,10 @@ export async function findSites(intent: Intent, query: string, signal?: AbortSig
   const sites = onePerDomain([...(r.site ? [r.site.reference] : []), ...r.sites.map((h) => h.reference)])
   const named = r.site ? sites.find((s) => bareHost(s.domain) === bareHost(r.site!.reference.domain))! : undefined
   const site = named && r.site ? { reference: named, exact: r.site.exact } : null
-  const corrected = Object.keys(r.corrected).length ? q.replace(/[\p{L}\p{N}]+/gu, (w) => r.corrected[w.toLowerCase()] ?? w) : null
-  const match: SiteMatch = { site, sites, pages: r.pages, corrected }
+  const fix = (w: string) => r.corrected[w.toLowerCase()]
+  const corrected = Object.keys(r.corrected).length ? q.replace(/[\p{L}\p{N}]+/gu, (w) => fix(w) ?? w) : null
+  const instead = corrected ? q.replace(/"?([\p{L}\p{N}]+)"?/gu, (m, w: string) => (fix(w) ? `"${w}"` : m)) : undefined
+  const match: SiteMatch = { site, sites, pages: r.pages, corrected, instead }
   if (intent.kind !== "link" || !intent.path || !named || !site?.exact) return match
   const saved = await api.pages({ reference: named.id, path: intent.url.pathname }, null, 1, { signal }).catch(() => null)
   if (signal?.aborted || !saved) return match

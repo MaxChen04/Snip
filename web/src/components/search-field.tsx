@@ -112,7 +112,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const match = found?.query === query ? found.match : null
   const { caption, options, preferred = 0 } = create
     ? createOptions(create, maxPages, capture)
-    : resultOptions({ intent, scope, match, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur() })
+    : resultOptions({ intent, scope, match, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })
   const open = focused && (!!caption || options.length > 0 || !!create)
   const at = active === AUTO ? (options.length ? preferred : -1) : Math.min(active, options.length - 1)
   const crawlAt = create ? options.findIndex((o) => o.key === "crawl") : -1
@@ -334,7 +334,19 @@ function siteOption(r: Reference, leave: () => void, label?: ReactNode): Option 
   }
 }
 
-const correctedLine = (m: SiteMatch) => (m.corrected ? <>Showing results for <span className="text-ink-12">{m.corrected}</span></> : null)
+/** Says a word was corrected, with the query as typed one click away (its corrected words quoted, so search keeps them). */
+function correctedLine(m: SiteMatch, searchInstead: (q: string) => void) {
+  if (!m.corrected || !m.instead) return null
+  const instead = m.instead
+  return (
+    <>
+      Showing results for <span className="text-ink-12">{m.corrected}</span>. Search instead for{" "}
+      <button type="button" className="cursor-pointer text-ink-12 underline decoration-ink-8 underline-offset-2 hover:decoration-ink-12" onClick={() => searchInstead(instead)}>
+        {instead.replace(/"/g, "")}
+      </button>
+    </>
+  )
+}
 
 /**
  * A page row's subtitle. A page the capture agent flagged (a sign-in wall instead of the page, blank, cut off) says what
@@ -375,6 +387,7 @@ function resultOptions(o: {
   addLinks: (urls: URL[]) => void
   pickFiles: () => void
   leave: () => void
+  searchInstead: (q: string) => void
 }): { caption: ReactNode; options: Option[]; preferred?: number } {
   const { intent, scope, match, leave } = o
   if (intent.kind === "links")
@@ -396,7 +409,7 @@ function resultOptions(o: {
       if (intent.path && match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: hasWarning(match.page) ? warningText(match.page) : pageLabel(match.page, same), trail: hasWarning(match.page) ? <><TriangleAlertIcon aria-hidden className="size-3.5" /> Open</> : "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
       else if (!intent.path && !isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
       options.push(...libraryOptions(match, leave, same.id, match.page?.id))
-      return { caption: correctedLine(match), options, preferred: 0 }
+      return { caption: correctedLine(match, o.searchInstead), options, preferred: 0 }
     }
     const mentions = libraryOptions(match, leave)
     if (mentions[0]) mentions[0] = { ...mentions[0], before: "In your library" }
@@ -411,7 +424,7 @@ function resultOptions(o: {
       },
       ...mentions,
     )
-    return { caption: correctedLine(match), options, preferred: 0 }
+    return { caption: correctedLine(match, o.searchInstead), options, preferred: 0 }
   }
 
   if (intent.kind === "refused") return { caption: intent.error, options: [] }
@@ -422,7 +435,7 @@ function resultOptions(o: {
     if (!match) return { caption: null, options: [] }
     if (match.failed) return { caption: "Couldn't search your library. Try again in a moment.", options: [] }
     const options = libraryOptions(match, leave)
-    return { caption: options.length ? correctedLine(match) : "Nothing saved matches. To save a new site, type its address, like stripe.com.", options }
+    return { caption: options.length ? correctedLine(match, o.searchInstead) : "Nothing saved matches. To save a new site, type its address, like stripe.com.", options }
   }
 
   const upload: Option = {

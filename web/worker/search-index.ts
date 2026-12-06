@@ -1,6 +1,7 @@
 import { relabelSites } from "./site-labels"
 import { fetchTextModel, indexSummaries, reembed, type EmbedEnv } from "./embeddings"
 import { readText } from "./files"
+import { isKnownWord } from "./known-words"
 import { indexLooks, lastSearchAt, type ModelsEnv } from "./models"
 
 /** How long after a search the model service is left to queries before indexing uses it again. */
@@ -90,13 +91,15 @@ export function editDistance(a: string, b: string, max = Infinity): number {
 const quote = (w: string) => `"${w.replace(/"/g, '""')}"`
 
 /**
- * Words that match nothing in the index, mapped to the indexed word nearest in spelling (and most used, on a tie).
+ * Misspelled words, mapped to the indexed word nearest in spelling (and most used, on a tie). A word is misspelled
+ * when it matches nothing in the index and is not a real word (see known-words.ts): a real word the library lacks
+ * finds nothing rather than a neighbour ("black" never becomes "back").
  * Candidates share the first letter: most typos keep it, and that keeps the scan to one slice of the vocabulary.
  * Index words are stemmed ("payments" is "payment"), so a candidate is compared with the word and its plain stem.
  */
 export async function correctWords(db: D1Database, words: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  const todo = [...new Set(words)].filter((w) => maxEdits(w.length) > 0 && !/\d/.test(w))
+  const todo = [...new Set(words)].filter((w) => maxEdits(w.length) > 0 && !/\d/.test(w) && !isKnownWord(w))
   if (!todo.length) return out
   const found = await db.batch(todo.map((w) => db.prepare("SELECT 1 AS hit FROM search_fts WHERE search_fts MATCH ? LIMIT 1").bind(quote(w))))
   const missing = todo.filter((_, i) => !found[i]?.results.length)
