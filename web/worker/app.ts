@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono"
-import { PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
+import { PAGE_LANDINGS, PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
 import { acceptsGzip, getFile } from "./files"
 import {
   type AppEnv,
@@ -532,6 +532,7 @@ agent.post("/jobs/:id/pages", async (c) => {
     return c.json({ error: "bad altScheme" }, 400)
   if (page.text !== undefined && !validText(page.text)) return c.json({ error: "bad text" }, 400)
   if (page.warnings !== undefined && !validWarnings(page.warnings)) return c.json({ error: "bad warnings" }, 400)
+  if (page.landing !== undefined && !(PAGE_LANDINGS as readonly unknown[]).includes(page.landing)) return c.json({ error: "bad landing" }, 400)
   const keys = [page.desktopKey, page.desktopThumbKey, page.mobileKey, page.mobileThumbKey, page.snapshotKey, page.stylesKey, ...(page.sections ?? []).flatMap((s) => [s.key, s.thumbKey, s.live?.key]), alt?.desktopKey, alt?.desktopThumbKey, ...(alt?.sectionKeys ?? []), ...page.animations.flatMap((a) => [a.gifKey, a.sheetKey])]
   if (keys.some((key) => key && !key.startsWith(prefix))) return c.json({ error: "bad file key" }, 400)
   // A summary that doesn't check out is dropped, not refused: the page still has its full styles file.

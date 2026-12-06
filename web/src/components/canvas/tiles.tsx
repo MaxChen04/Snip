@@ -1,6 +1,6 @@
 import { memo, useRef, useState, useSyncExternalStore, type AnchorHTMLAttributes, type CSSProperties, type FocusEvent, type PointerEvent, type Ref } from "react"
 import { CheckIcon, ChevronRightIcon, TriangleAlertIcon } from "@/components/icons"
-import { warningText } from "@/lib/page-warnings"
+import { hasWarning, warningText } from "@/lib/page-warnings"
 import { captureLabel } from "@/components/capture-controls"
 import { SiteIcon } from "@/components/site-icon"
 import { fileUrl } from "@/lib/api"
@@ -208,7 +208,7 @@ export const CanvasTile = memo(function CanvasTile({
   const src = source(item)
   const name = tileLabel(item)
   // A page the capture agent flagged (blank, cut off) says so on its tile.
-  const warning = item.kind === "page" && item.page.warnings?.length ? warningText(item.page) : ""
+  const warning = item.kind === "page" && hasWarning(item.page) ? warningText(item.page) : ""
   // ink-3, not surface-top: a quiet placeholder until the image loads, and letterboxing that stays dark in dark mode.
   const face = "relative block size-full cursor-pointer overflow-hidden rounded-md bg-ink-3 shadow-card transition-[scale,opacity,box-shadow] duration-150 ease-out active:scale-[0.99] motion-reduce:active:scale-100"
   const inner = (
@@ -348,7 +348,7 @@ export const HomeTile = memo(function HomeTile({
   const face = useRef<HTMLButtonElement>(null)
   const chip = useRef<HTMLAnchorElement>(null)
   const name = tileLabel(item)
-  const warning = item.kind === "page" && item.page.warnings?.length ? warningText(item.page) : ""
+  const warning = item.kind === "page" && hasWarning(item.page) ? warningText(item.page) : ""
   // Pointer or focus moving between the tile and its chip (a sibling element) keeps the chip.
   const leave = (e: PointerEvent | FocusEvent) => {
     const to = e.relatedTarget
