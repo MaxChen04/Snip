@@ -3,6 +3,10 @@ import assert from "node:assert/strict"
 import type { AnimationFrame, MotionEntry } from "../../web/shared/types"
 import { analyzeHover, analyzeScroll, entryTags, entryText, pageOffsets, type GrayFrames } from "../src/keyframes"
 import { demuxWebm, muxWebm } from "../src/webm"
+import { keyFramesWorker } from "../src/keyframes-agent"
+import sharp from "sharp"
+import type { Browser } from "playwright"
+import type { PendingKeyFrames } from "../src/api"
 
 const entry = (o: Partial<MotionEntry>): MotionEntry => ({
   type: "transition", target: "div.card", property: "opacity", durationMs: 400, delayMs: 0, easing: "ease-out", iterations: 1,
@@ -139,4 +143,30 @@ test("scroll offsets follow the recorder's step when the stills agree with it, e
   // Stills that don't fit a fixed step (the page jumped): the pixels are stretched between them instead.
   assert.deepEqual(pageOffsets([0, 40, 80, 120, 160], [anchor(0, 0), anchor(2, 80), anchor(4, 800)], 5), [0, 40, 80, 440, 800])
   assert.deepEqual(pageOffsets(seen, [], 6), seen, "without stills, what the pixels did")
+})
+
+test("the idle worker stores key frames as unavailable only when the recording itself can't be read, and retries what a broken browser stopped", async () => {
+  const webm = muxWebm({ width: 64, height: 48, frames: [0, 33_000, 66_000].map((timestamp, i) => ({ data: Buffer.from([i, i, i]), timestamp, key: i === 0 })), durationMs: 100 })
+  const oneFrameGif = await sharp({ create: { width: 16, height: 16, channels: 3, background: { r: 0, g: 0, b: 0 } } }).gif().toBuffer()
+  const files: Record<string, Buffer | null> = { crash: webm, garbage: Buffer.from("not a video"), single: oneFrameGif, missing: null }
+  const item = (id: string): PendingKeyFrames => ({ id, kind: "hover", recordingKey: `refs/r/1/p0/${id}.webm`, width: 64, height: 48, frames: [], motion: [] })
+  const saved = new Map<string, string | undefined>()
+  const logged: string[] = []
+  const worker = keyFramesWorker({
+    keyFramesPending: async () => Object.keys(files).filter((id) => !saved.has(id)).map(item),
+    recording: async (id) => files[id] ?? null,
+    saveKeyFrames: async (id, body) => { saved.set(id, body.keyFrames.unavailable); return true },
+  }, (m) => logged.push(m))
+  const signal = new AbortController().signal
+  const crashed = { newContext: async () => { throw new Error("Target page, context or browser has been closed") }, isConnected: () => true } as unknown as Browser
+
+  assert.equal(await worker.run(async () => { throw new Error("browserType.launch: Executable doesn't exist") }, signal), false, "no browser: try again later")
+  assert.equal(saved.size, 0, "a browser that won't start says nothing about the recordings")
+  worker.nudge()
+  for (let i = 0; i < 8; i++) { worker.nudge(); await worker.run(async () => crashed, signal) }
+  assert.equal(saved.has("crash"), false, "a browser that crashes mid-analysis leaves the recording to be tried again")
+  assert.match(saved.get("garbage") ?? "", /couldn't be worked out/)
+  assert.match(saved.get("single") ?? "", /fewer than two frames/)
+  assert.match(saved.get("missing") ?? "", /missing from storage/)
+  assert.ok(logged.some((m) => /not saved for crash/.test(m)), logged.join("\n"))
 })
