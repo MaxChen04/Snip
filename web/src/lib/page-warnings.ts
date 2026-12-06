@@ -1,4 +1,4 @@
-import type { Page, PageWarning } from "../../shared/types"
+import type { Page, PageLanding, PageWarning } from "../../shared/types"
 
 /** What a warning the capture agent put on a page says to the person looking at it. */
 const WARNING_TEXT: Record<PageWarning, string> = {
@@ -6,5 +6,21 @@ const WARNING_TEXT: Record<PageWarning, string> = {
   truncated: "The page was taller than Snip captures and was cut off.",
 }
 
-/** The sentences for one page's warnings, or an empty string when it has none. */
-export const warningText = (page: Pick<Page, "warnings">) => page.warnings.map((w) => WARNING_TEXT[w]).join(" ")
+/** What a page that is not the one asked for says it is instead. */
+const LANDING_TEXT: Record<PageLanding, string> = {
+  "sign-in": "The site showed a sign-in page instead of this page.",
+  "bot-wall": "The site showed a bot check instead of this page.",
+  "consent-wall": "The site showed a cookie or consent page instead of this page.",
+  error: "The site showed an error page instead of this page.",
+  "other-site": "The site sent Snip to another website instead of this page.",
+  locale: "The site opened its version of this page for one language or region.",
+}
+
+type Flags = Pick<Page, "warnings" | "landing">
+
+/** Whether a page has anything to say about how its capture went. */
+export const hasWarning = (page: Partial<Flags>) => !!page.landing || !!page.warnings?.length
+
+/** The sentences for one page's landing and warnings, or an empty string when it has none. */
+export const warningText = (page: Partial<Flags>) =>
+  [...(page.landing ? [LANDING_TEXT[page.landing]] : []), ...(page.warnings ?? []).map((w) => WARNING_TEXT[w])].join(" ")

@@ -25,7 +25,7 @@ import { RecaptureDialog, trackRecapture } from "@/components/capture-retry"
 import { CssPanel, HtmlPanel, ResizeHandle, useSidebarWidth } from "@/components/page-files"
 import { DeviceSwitch, LiveClips, LiveSwitch, LiveTag, SchemeSwitch, usePageLook, type Device, type LiveReason, type PageLook } from "@/components/page-look"
 import { SelectCheck } from "@/components/prompt-selection"
-import { warningText } from "@/lib/page-warnings"
+import { hasWarning, warningText } from "@/lib/page-warnings"
 import { RecordingTile } from "@/components/recording-tile"
 import { SiteIcon } from "@/components/site-icon"
 import { TokensPanel } from "@/components/tokens-panel"
@@ -484,7 +484,7 @@ function Body({
           <div className="grid gap-1">
             <DialogTitle className="line-clamp-2 text-xl leading-7 tracking-tight text-balance text-ink-12">{info.title}</DialogTitle>
             <DialogDescription className="truncate text-xs text-ink-10">{meta}</DialogDescription>
-            {showsPage && !!page?.warnings?.length && <p className="text-xs text-pretty text-ink-11">{warningText(page)}</p>}
+            {showsPage && !!page && hasWarning(page) && <p className="text-xs text-pretty text-ink-11">{warningText(page)}</p>}
           </div>
           <div className="flex items-center gap-2 pt-1">
             <Popover>
