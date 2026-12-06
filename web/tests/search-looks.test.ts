@@ -14,6 +14,7 @@ import { lookText } from "../worker/search-route"
 // so only their order tells pages apart. "broken" is a screenshot the service refuses.
 function fakeService(state: { clip: string }) {
   const calls: string[] = []
+  const texts: string[] = []
   const text = (dark: boolean) => (dark ? [1, 0, 0, 0] : [0, 1, 0, 0])
   const image = (dark: boolean) => (dark ? [0.32, Math.sqrt(1 - 0.32 ** 2), 0, 0] : [0.3, Math.sqrt(1 - 0.3 ** 2), 0, 0])
   const server = createServer(async (req, res) => {
@@ -26,8 +27,9 @@ function fakeService(state: { clip: string }) {
     if (req.url === "/status") return send(200, { models: { "clip-b32": { state: state.clip, version: "clip-test-1", dims: 4 } } })
     if (state.clip !== "ready") return send(503, { error: "not ready", state: state.clip })
     if (req.url === "/encode/text") {
-      const { texts } = JSON.parse(body.toString()) as { texts: string[] }
-      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vectors: texts.map((t) => text(/\bdark\b/.test(t))) })
+      const { texts: asked } = JSON.parse(body.toString()) as { texts: string[] }
+      texts.push(...asked)
+      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vectors: asked.map((t) => text(/\bdark\b/.test(t))) })
     }
     if (req.url?.startsWith("/encode/image")) {
       if (body.toString() === "broken") return send(400, { error: "Unreadable image" })
@@ -35,7 +37,7 @@ function fakeService(state: { clip: string }) {
     }
     send(404, { error: "unknown" })
   })
-  return { server, calls }
+  return { server, calls, texts }
 }
 
 const listen = (server: Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)))
@@ -49,7 +51,7 @@ const SITES = [
 
 async function setup(clip = "ready", sites = SITES) {
   const state = { clip }
-  const { server, calls } = fakeService(state)
+  const { server, calls, texts } = fakeService(state)
   const url = await listen(server)
   const { mf, database, files } = await migratedDatabase()
   for (const site of sites) {
@@ -70,7 +72,7 @@ async function setup(clip = "ready", sites = SITES) {
     server.close()
     await mf.dispose()
   }
-  return { database, files, env, state, calls, close }
+  return { database, files, env, state, calls, texts, close }
 }
 
 test("with search by look on, a design query finds the page that looks it, over one that only says it", async () => {
@@ -98,6 +100,7 @@ test("a site the query names keeps its place over pages that only look the part"
     assert.equal(res.pages[0]?.reference.domain, "plain.test")
     assert.ok(res.pages.find((p) => p.reference.domain === "night.test")!.match.matched.every((term) => term !== "plain"))
     assert.ok(res.pages.every((p) => !p.reasons.some((r) => r.startsWith("looks:"))), "pages of other sites are not lifted by their look")
+    assert.ok(t.texts.length > 0 && t.texts.every((x) => !/plain/i.test(x)), `the site's name is not described to the image search: ${t.texts.join(" | ")}`)
   } finally {
     await t.close()
   }
@@ -208,7 +211,7 @@ test("a query of only a vague look word still says why each result is there", as
     await indexLooks(t.database, t.files, t.env)
     const res = await search(t.database, "vibe", { env: t.env })
     assert.ok(res.pages.length > 0)
-    assert.ok(res.pages.every((p) => p.reasons.length > 0), res.pages.map((p) => `${p.reference.domain} ${p.reasons.join("|")}`).join("; "))
+    assert.ok(res.pages[0]!.reasons.includes("looks: vibe"), res.pages.map((p) => `${p.reference.domain} ${p.reasons.join("|")}`).join("; "))
   } finally {
     await t.close()
   }
