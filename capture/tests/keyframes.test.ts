@@ -170,3 +170,41 @@ test("the idle worker stores key frames as unavailable only when the recording i
   assert.match(saved.get("missing") ?? "", /missing from storage/)
   assert.ok(logged.some((m) => /not saved for crash/.test(m)), logged.join("\n"))
 })
+
+test("the idle worker's time limit leaves out a slow browser launch, and a helper page that opens after it is closed again", async () => {
+  const webm = muxWebm({ width: 64, height: 48, frames: [0, 33_000].map((timestamp, i) => ({ data: Buffer.from([i]), timestamp, key: i === 0 })), durationMs: 66 })
+  const item = (id: string): PendingKeyFrames => ({ id, kind: "hover", recordingKey: `refs/r/1/p0/${id}.webm`, width: 64, height: 48, frames: [], motion: [] })
+  const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+  const saved: string[] = []
+  const logged: string[] = []
+  const files: Record<string, Buffer> = { garbage: Buffer.from("not a video") }
+  const worker = keyFramesWorker({
+    keyFramesPending: async () => Object.keys(files).filter((id) => !saved.includes(id)).map(item),
+    recording: async (id) => files[id] ?? null,
+    saveKeyFrames: async (id) => { saved.push(id); return true },
+  }, (m) => logged.push(m))
+  const signal = new AbortController().signal
+  let launches = 0
+  assert.equal(await worker.run(async () => { launches++; await delay(80); return {} as Browser }, signal, 20), true)
+  assert.equal(launches, 1)
+  assert.deepEqual(saved, ["garbage"], "a launch slower than the limit still gets its recording worked out")
+
+  let contexts = 0, closed = 0, pages = 0
+  const lateBrowser = {
+    isConnected: () => true,
+    newContext: async () => {
+      contexts++
+      await delay(50)
+      return { newPage: async () => { pages++; return {} }, close: async () => { closed++ } }
+    },
+  } as unknown as Browser
+  files.late = webm
+  worker.nudge()
+  assert.equal(await worker.run(async () => lateBrowser, signal, 20), true)
+  await delay(100)
+  assert.equal(contexts, 1)
+  assert.equal(pages, 0, "no helper page opens for work that was given up on")
+  assert.equal(closed, 1, "the context that opened late is closed")
+  assert.ok(!saved.includes("late"))
+  assert.ok(logged.some((m) => /not saved for late: it took longer than/.test(m)), logged.join("\n"))
+})
