@@ -231,7 +231,7 @@ export async function listPageAssets(db: D1Database, pageId: string, f: { sectio
 export type SiteAsset = PageAsset & { pages: number }
 
 /** A website's assets, each file once (the first page and place it appeared), with how many of its pages used it. */
-export async function listReferenceAssets(db: D1Database, referenceId: string, f: { role?: AssetRole; offset?: number; limit?: number } = {}) {
+export async function listReferenceAssets(db: D1Database, referenceId: string, f: { role?: AssetRole | AssetRole[]; offset?: number; limit?: number } = {}) {
   const limit = Math.min(Math.max(f.limit ?? 100, 1), 200)
   const offset = Math.max(Math.floor(f.offset ?? 0), 0)
   const { results } = await db
@@ -239,10 +239,10 @@ export async function listReferenceAssets(db: D1Database, referenceId: string, f
       `SELECT *, count(*) OVER () AS total FROM (
          SELECT a.*, p.ord AS page_ord, row_number() OVER (PARTITION BY coalesce(a.sha256, a.source_url, a.id) ORDER BY p.ord, a.ord) AS rn,
            count(*) OVER (PARTITION BY coalesce(a.sha256, a.source_url, a.id)) AS pages
-         FROM page_assets a JOIN pages p ON p.id = a.page_id WHERE a.reference_id = ?1 AND (?2 IS NULL OR a.role = ?2)
-       ) WHERE rn = 1 ORDER BY page_ord, ord LIMIT ?3 OFFSET ?4`,
+         FROM page_assets a JOIN pages p ON p.id = a.page_id WHERE a.reference_id = ?1 AND (?2 IS NULL OR a.role IN (SELECT value FROM json_each(?2)))
+       ) WHERE rn = 1 ORDER BY page_ord, ord, id LIMIT ?3 OFFSET ?4`,
     )
-    .bind(referenceId, f.role ?? null, limit, offset)
+    .bind(referenceId, f.role === undefined ? null : JSON.stringify([f.role].flat()), limit, offset)
     .all<Row>()
   const total = (results[0]?.total as number) ?? 0
   return {
@@ -250,6 +250,12 @@ export async function listReferenceAssets(db: D1Database, referenceId: string, f
     total,
     nextOffset: offset + results.length < total ? offset + results.length : null,
   }
+}
+
+/** A website's pages by why they have what they have: "collected", "limit", or "none" for pages captured before assets were kept. */
+export async function referenceAssetStatuses(db: D1Database, referenceId: string): Promise<Record<string, number>> {
+  const { results } = await db.prepare(`SELECT assets_status AS s, count(*) AS n FROM pages WHERE reference_id = ? GROUP BY assets_status`).bind(referenceId).all<{ s: string | null; n: number }>()
+  return Object.fromEntries(results.map((r) => [r.s ?? "none", r.n]))
 }
 
 export async function getAsset(db: D1Database, id: string) {
@@ -294,6 +300,11 @@ export async function dropUnlisted(db: D1Database, files: R2Bucket, assets: Page
 export const assetsApi = new Hono<AppEnv>()
 
 export const roleParam = (v: string | undefined): AssetRole | undefined => ((ASSET_ROLES as readonly string[]).includes(v ?? "") ? (v as AssetRole) : undefined)
+/** One role, or several separated by commas (the app's Motion filter is "animation,video"); unknown names are dropped. */
+const rolesParam = (v: string | undefined): AssetRole[] | undefined => {
+  const roles = (v ?? "").split(",").map(roleParam).filter((r): r is AssetRole => !!r)
+  return roles.length ? roles : undefined
+}
 
 assetsApi.get("/pages/:id/assets", async (c) => {
   const page = await c.env.DB.prepare(`SELECT assets_status FROM pages WHERE id = ?`).bind(c.req.param("id")).first<Row>()
@@ -309,10 +320,13 @@ assetsApi.get("/pages/:id/assets", async (c) => {
 assetsApi.get("/references/:id/assets", async (c) => {
   const id = c.req.param("id")
   if (!(await c.env.DB.prepare(`SELECT 1 FROM refs WHERE id = ?`).bind(id).first())) return c.json({ error: "website not found" }, 404)
-  const statuses = await c.env.DB.prepare(`SELECT assets_status AS s, count(*) AS n FROM pages WHERE reference_id = ? GROUP BY assets_status`).bind(id).all<{ s: string | null; n: number }>()
-  const list = await listReferenceAssets(c.env.DB, id, { role: roleParam(c.req.query("role")), offset: Number(c.req.query("offset")) || 0, limit: Number(c.req.query("limit")) || 100 })
-  // Pages by why they have what they have: "collected", "limit", or "none" for pages captured before assets were kept.
-  return c.json({ ...list, statuses: Object.fromEntries(statuses.results.map((r) => [r.s ?? "none", r.n])) })
+  const [statuses, roles] = await Promise.all([
+    referenceAssetStatuses(c.env.DB, id),
+    // Files per role, counted the way the list dedupes them, so the app can hide a role filter that would show nothing.
+    c.env.DB.prepare(`SELECT role AS s, count(DISTINCT coalesce(sha256, source_url, id)) AS n FROM page_assets WHERE reference_id = ? GROUP BY role`).bind(id).all<{ s: string; n: number }>(),
+  ])
+  const list = await listReferenceAssets(c.env.DB, id, { role: rolesParam(c.req.query("role")), offset: Number(c.req.query("offset")) || 0, limit: Number(c.req.query("limit")) || 100 })
+  return c.json({ ...list, statuses, roles: Object.fromEntries(roles.results.map((r) => [r.s, r.n])) })
 })
 
 assetsApi.get("/assets/storage", async (c) => c.json(await assetStorage(c.env.DB)))
