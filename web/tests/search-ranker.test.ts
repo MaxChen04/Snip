@@ -223,6 +223,97 @@ test("a pasted link or a very long word is still a search", async () => {
   }
 })
 
+test("a domain's ending is not a search word, so an unsaved domain matches nothing", async () => {
+  const { mf, database } = await migratedDatabase()
+  try {
+    await capture(database, SITES)
+    const unsaved = await search(database, "figma.test")
+    assert.equal(unsaved.site, null)
+    assert.deepEqual(unsaved.terms, ["figma"])
+    assert.deepEqual(where(unsaved.pages), [])
+    const saved = await search(database, "stripe.test")
+    assert.equal(saved.site?.exact, true)
+    assert.ok(where(saved.pages).every((p) => p.startsWith("stripe.test/")))
+    assert.deepEqual((await search(database, "bakery test")).terms, ["bakery", "test"], "an ending typed as its own word still counts")
+    assert.deepEqual((await search(database, "bbc.co.uk news")).terms, ["bbc", "new"], "a country ending takes its co with it")
+    assert.deepEqual((await search(database, "next.config")).terms, ["next", "config"], "a file name keeps its ending")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+for (const order of ["stripe.test first", "stripe.dev first"]) {
+  test(`the domain typed is the named site, exact, even with a namesake on another ending (${order})`, async () => {
+    const { mf, database } = await migratedDatabase()
+    try {
+      const dev: FixtureSite = { url: "https://stripe.dev", title: "Stripe Developers", siteName: "Stripe", pages: [{ path: "/", title: "Stripe Developers", body: "Build on Stripe." }] }
+      const stripe = SITES[0]!
+      await capture(database, order === "stripe.test first" ? [stripe, dev] : [dev, stripe])
+      for (const q of ["stripe.test", "STRIPE.TEST", "https://stripe.test/docs"]) {
+        const all = await search(database, q)
+        assert.equal(all.site?.reference.domain, "stripe.test", q)
+        assert.equal(all.site?.exact, true, q)
+        assert.equal(all.sites[0]?.reference.domain, "stripe.test", `${q} ranks its own site first`)
+      }
+      const other = await search(database, "stripe.dev")
+      assert.equal(other.site?.reference.domain, "stripe.dev")
+      assert.equal(other.site?.exact, true)
+    } finally {
+      await mf.dispose()
+    }
+  })
+}
+
+test("a typed domain finds its saved site whatever the words or ranking", async () => {
+  const { mf, database } = await migratedDatabase()
+  try {
+    const acme: FixtureSite = { url: "https://acme.test", title: "Acme", pages: [{ path: "/pricing", title: "Linear app pricing plans", body: "Pricing plans for the linear app." }] }
+    const x: FixtureSite = { url: "https://x.com", title: "X", pages: [{ path: "/", title: "X", body: "What is happening" }] }
+    await capture(database, [acme, x])
+    const queued = await db.createReference(database, { url: "https://linear.app", mode: "crawl" })
+    for (const q of ["x.com", "https://x.com", "X.COM/home"]) {
+      const r = await search(database, q)
+      assert.equal(r.site?.reference.domain, "x.com", q)
+      assert.equal(r.site?.exact, true, q)
+    }
+    for (const q of ["linear.app/pricing", "https://linear.app/pricing/plans"]) {
+      const r = await search(database, q)
+      assert.equal(r.site?.reference.id, queued.id, q)
+      assert.equal(r.site?.exact, true, q)
+      assert.equal(r.sites.filter((h) => h.reference.id === queued.id).length, 1, q)
+    }
+    assert.equal((await search(database, "t.co")).site, null, "an unsaved domain is not a site")
+    const only = await withSearch(database, { q: "x.com" })
+    assert.deepEqual(only.match?.refs.length, 1, "a domain alone lists that site")
+    const listed = (await db.listPages(database, only)).items
+    assert.ok(listed.length > 0)
+    assert.equal(listed.every((p) => p.referenceId === only.match!.refs[0]), true)
+    for (const [url, q] of [["http://localhost:3000", "localhost:3000"], ["http://localhost:3000", "http://localhost:3000/docs"], ["http://127.0.0.1:8080", "127.0.0.1:8080"], ["https://münchen.de", "münchen.de"]] as const) {
+      const ref = (await db.listReferences(database, { limit: 100 })).items.find((r) => r.url.startsWith(url)) ?? (await db.createReference(database, { url, mode: "crawl" }))
+      const r = await search(database, q)
+      assert.equal(r.site?.reference.id, ref.id, q)
+      assert.equal(r.site?.exact, true, q)
+    }
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("with two copies of a site, the named site is the one still capturing", async () => {
+  const { mf, database } = await migratedDatabase()
+  try {
+    await capture(database, [SITES[0]!])
+    const again = await db.createReference(database, { url: "https://www.stripe.test", mode: "crawl" })
+    for (const q of ["stripe.test", "stripe.test/pricing"]) {
+      const r = await search(database, q)
+      assert.equal(r.site?.reference.id, again.id, q)
+      assert.equal(r.site?.exact, true, q)
+    }
+  } finally {
+    await mf.dispose()
+  }
+})
+
 test("a word on hundreds of pages finds every one of them, in the feeds and across search pages", { timeout: 120_000 }, async () => {
   const { mf, database } = await migratedDatabase()
   try {

@@ -1091,7 +1091,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
           ...(res.items.length ? {} : { hint: "Nothing matched any of these words. Try other words for what the page says or is for." }),
         })
       }
-      const res = await db.listPages(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor })
+      const res = await db.listPages(env.DB, await withSearch(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor }))
       return ok({
         items: await Promise.all(res.items.map((p) => summarize(p))),
         nextCursor: res.nextCursor,

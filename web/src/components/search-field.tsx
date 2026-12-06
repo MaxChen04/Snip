@@ -9,7 +9,7 @@ import { SiteIcon } from "@/components/site-icon"
 import { Spinner } from "@/components/ui/spinner"
 import { api, type Reference } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
-import { findSites, type SiteMatch } from "@/lib/find-sites"
+import { findSites, NO_MATCH, type SiteMatch } from "@/lib/find-sites"
 import { IMAGE_TYPES, uploadImages } from "@/lib/images"
 import { enterSite } from "@/lib/scope"
 import { isRunning, readQuery, type Intent } from "@/lib/search-intent"
@@ -19,9 +19,11 @@ import { cn } from "@/lib/utils"
 /** The website the canvas is scoped to: a removable chip at the front of search. */
 export type SearchScope = { domain: string; icon: string | null; details?: ReactNode; onLeave: () => void }
 
-type Option = { key: string; icon: ReactNode; label: ReactNode; detail?: ReactNode; trail?: ReactNode; pill?: boolean; run: () => void }
+type Option = { key: string; icon: ReactNode; label: ReactNode; detail?: ReactNode; trail?: ReactNode; pill?: boolean; before?: ReactNode; run: () => void }
 type Create = { url: URL; again: boolean }
 
+/** The row Enter picks before the arrows move: the add row when the address isn't saved, else the first. */
+const AUTO = -2
 const pill = "flex h-10 items-center rounded-full bg-control/90 shadow-button backdrop-blur-md"
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 const shortUrl = (u: URL) => `${u.hostname.replace(/^www\./, "")}${u.pathname === "/" ? "" : u.pathname}${u.search}`
@@ -45,6 +47,8 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const [maxPages, setMaxPages] = useState(25)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** The query Enter was pressed on before its lookup answered; the preferred row runs once it does. */
+  const [pending, setPending] = useState<string | null>(null)
   const [uploading, setUploading] = useState<{ done: number; total: number } | null>(null)
   const intent = useMemo(() => readQuery(query), [query])
   const board = currentBoard()
@@ -54,14 +58,14 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   useEffect(() => {
     setCreate(null)
     setError(null)
-    setActive(intent.kind === "link" || intent.kind === "links" ? 0 : -1)
+    setPending(null)
+    setActive(intent.kind === "link" || intent.kind === "links" ? AUTO : -1)
   }, [query, intent.kind])
 
   useEffect(() => {
     if (intent.kind !== "link" && (intent.kind !== "words" || scope)) return
     const ctl = new AbortController()
-    const settle = (match: SiteMatch) => !ctl.signal.aborted && setFound({ query, match })
-    const t = setTimeout(() => findSites(intent, ctl.signal).then(settle, () => settle({ sites: [] })), 120)
+    const t = setTimeout(() => findSites(intent, query, ctl.signal).catch(() => NO_MATCH).then((match) => !ctl.signal.aborted && setFound({ query, match })), 120)
     return () => {
       clearTimeout(t)
       ctl.abort()
@@ -104,11 +108,11 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   }
 
   const match = found?.query === query ? found.match : null
-  const { caption, options } = create
+  const { caption, options, preferred = 0 } = create
     ? createOptions(create, maxPages, capture)
     : resultOptions({ intent, scope, match, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur() })
   const open = focused && (!!caption || options.length > 0 || !!create)
-  const at = Math.min(active, options.length - 1)
+  const at = active === AUTO ? (options.length ? preferred : -1) : Math.min(active, options.length - 1)
   const crawlAt = create ? options.findIndex((o) => o.key === "crawl") : -1
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -120,7 +124,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && options.length) {
       e.preventDefault()
       const step = e.key === "ArrowDown" ? 1 : -1
-      setActive((a) => (a < 0 ? (step > 0 ? 0 : options.length - 1) : (a + step + options.length) % options.length))
+      setActive(at < 0 ? (step > 0 ? 0 : options.length - 1) : (at + step + options.length) % options.length)
     } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && create && at === crawlAt) {
       e.preventDefault()
       const i = CRAWL_LIMITS.indexOf(maxPages) + (e.key === "ArrowRight" ? 1 : -1)
@@ -128,8 +132,17 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     } else if (e.key === "Enter" && at >= 0) {
       e.preventDefault()
       options[at]!.run()
+    } else if (e.key === "Enter" && intent.kind === "link" && !match && !create) {
+      e.preventDefault()
+      setPending(query)
     }
   }
+
+  useEffect(() => {
+    if (pending === null || !match) return
+    setPending(null)
+    if (pending === query && at >= 0) options[at]!.run()
+  }, [pending, match])
 
   return (
     <div className={cn("snip-toolbar-search relative h-10 w-full min-w-0", scope && "pointer-coarse:h-11")}>
@@ -152,7 +165,12 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
               )}
               {caption && <p className="px-2.5 py-1.5 text-2xs text-ink-10">{caption}</p>}
               <div role="listbox" id={listId} aria-label={create ? "What to capture" : "Search results"} className="flex flex-col gap-0.5">
-                {options.map((o, i) => (
+                {options.map((o, i) => [
+                  o.before && (
+                    <p key={`${o.key}-before`} role="none" className="px-2.5 pt-1.5 pb-0.5 text-2xs text-ink-10">
+                      {o.before}
+                    </p>
+                  ),
                   <div
                     key={o.key}
                     id={`${listId}-${i}`}
@@ -172,8 +190,8 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
                       {o.detail && <span className="truncate text-2xs text-ink-10">{o.detail}</span>}
                     </span>
                     {o.trail && <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-2 text-2xs text-ink-10">{o.trail}</span>}
-                  </div>
-                ))}
+                  </div>,
+                ])}
               </div>
               {create && (
                 <div className="flex items-center gap-2 px-2.5 pt-1 pb-0.5 text-2xs text-ink-10">
@@ -302,6 +320,8 @@ function siteOption(r: Reference, leave: () => void, label?: ReactNode): Option 
       <>
         <Spinner aria-hidden className="size-3" /> {r.status === "paused" ? "Paused" : "Capturing"}
       </>
+    ) : r.status === "failed" ? (
+      "Capture failed"
     ) : (
       "Open"
     ),
@@ -310,6 +330,27 @@ function siteOption(r: Reference, leave: () => void, label?: ReactNode): Option 
       enterSite(r.id)
     },
   }
+}
+
+const correctedLine = (m: SiteMatch) => (m.corrected ? <>Showing results for <span className="text-ink-12">{m.corrected}</span></> : null)
+
+/** Saved sites, then pages with why each matched, leaving out the rows already shown above them. */
+function libraryOptions(m: SiteMatch, leave: () => void, skipSite?: string, skipPage?: string): Option[] {
+  const sites = m.sites.filter((s) => s.id !== skipSite).slice(0, 4).map((s) => siteOption(s, leave))
+  const pages = m.pages
+    .filter((h) => h.page.id !== skipPage)
+    .slice(0, 5)
+    .map((h): Option => {
+      const where = `${h.reference.domain.replace(/^www\./, "")}${h.page.path === "/" ? "" : h.page.path}`
+      return {
+        key: `page-${h.page.id}`,
+        icon: <SiteIcon domain={h.reference.domain} icon={h.reference.favicon} />,
+        label: h.page.title || where,
+        detail: [...h.reasons, where].join(" · "),
+        run: () => (leave(), enterSite(h.reference.id, `page:${h.page.id}`)),
+      }
+    })
+  return [...sites, ...pages]
 }
 
 function resultOptions(o: {
@@ -322,45 +363,48 @@ function resultOptions(o: {
   addLinks: (urls: URL[]) => void
   pickFiles: () => void
   leave: () => void
-}): { caption: ReactNode; options: Option[] } {
+}): { caption: ReactNode; options: Option[]; preferred?: number } {
   const { intent, scope, match, leave } = o
   if (intent.kind === "links")
     return { caption: null, options: [{ key: "links", icon: <PlusIcon />, label: `Save ${intent.urls.length} links`, detail: intent.urls.map(shortUrl).join(", "), trail: <ArrowRight className="size-3.5" />, run: () => o.addLinks(intent.urls) }] }
 
   if (intent.kind === "link") {
-    if (!match) return { caption: null, options: [] }
-    const host = intent.host
-    const same = match.sites[0]?.domain.replace(/^www\./, "") === host ? match.sites[0] : undefined
-    const others = match.sites.filter((s) => s !== same).map((s) => siteOption(s, leave))
-    if (!same)
-      return {
-        caption: "Do you want to add this new website?",
-        options: [
-          {
-            key: "new",
-            pill: true,
-            icon: <PlusIcon />,
-            label: "Website not found. Click to scrape a new website here.",
-            run: () => o.openCreate({ url: intent.url, again: false }),
-          },
-          ...others,
-        ],
+    if (!match) return { caption: "Checking your library…", options: [] }
+    if (match.failed)
+      return { caption: "Couldn't check your library, so this site may already be saved.", options: [{ key: "new", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, run: () => o.openCreate({ url: intent.url, again: false }) }], preferred: -1 }
+    const same = match.site?.exact ? match.site.reference : undefined
+    const options: Option[] = []
+    if (same) {
+      options.push(siteOption(same, leave))
+      if (intent.path) {
+        if (match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: match.page.title ?? undefined, trail: "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
+        else if (match.page === null) options.push({ key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) })
+      } else if (!isRunning(same)) {
+        options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
       }
-    const options = [siteOption(same, leave)]
-    if (intent.path) {
-      if (match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: match.page.title ?? undefined, trail: "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
-      else if (match.page === null) options.push({ key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) })
-    } else if (!isRunning(same)) {
-      options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
     }
-    return { caption: null, options: [...options, ...others] }
+    options.push(...libraryOptions(match, leave, same?.id, match.page?.id))
+    if (same) return { caption: correctedLine(match), options, preferred: 0 }
+    options.push({
+      key: "new",
+      pill: true,
+      before: "Do you want to add this new website?",
+      icon: <PlusIcon />,
+      label: "Website not found. Click to scrape it here.",
+      run: () => o.openCreate({ url: intent.url, again: false }),
+    })
+    return { caption: correctedLine(match), options, preferred: options.length - 1 }
   }
+
+  if (intent.kind === "refused") return { caption: intent.error, options: [] }
 
   if (scope) return { caption: intent.kind === "empty" ? `Searches page titles, paths and section names in ${scope.domain}. Remove the chip to search everything.` : null, options: [] }
 
   if (intent.kind === "words") {
-    const sites = match?.sites ?? []
-    return { caption: match && !sites.length ? "To save a new site, type its address, like stripe.com." : null, options: sites.map((s) => siteOption(s, leave)) }
+    if (!match) return { caption: null, options: [] }
+    if (match.failed) return { caption: "Couldn't search your library. Try again in a moment.", options: [] }
+    const options = libraryOptions(match, leave)
+    return { caption: options.length ? correctedLine(match) : "Nothing saved matches. To save a new site, type its address, like stripe.com.", options }
   }
 
   const upload: Option = {
@@ -376,7 +420,7 @@ function resultOptions(o: {
   }
 }
 
-function createOptions(c: Create, maxPages: number, capture: (url: URL, mode: "single" | "crawl") => void): { caption: ReactNode; options: Option[] } {
+function createOptions(c: Create, maxPages: number, capture: (url: URL, mode: "single" | "crawl") => void): { caption: ReactNode; options: Option[]; preferred?: number } {
   const landing = new URL("/", c.url)
   const options: Option[] = [{ key: "landing", icon: <FileIcon />, label: "Scrape the landing page", detail: shortUrl(landing), run: () => capture(landing, "single") }]
   if (c.url.href !== landing.href) options.push({ key: "page", icon: <FileIcon />, label: "Scrape this page", detail: shortUrl(c.url), run: () => capture(c.url, "single") })

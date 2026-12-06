@@ -237,6 +237,7 @@ const listFilter = (q: Record<string, string>): db.ListFilter => ({
   q: q.q || undefined,
   collectionId: q.collection || undefined,
   referenceId: q.reference || undefined,
+  path: q.path || undefined,
   domain: q.domain || undefined,
   status: q.status || undefined,
   sort: (q.sort as db.SortOrder) || "newest",

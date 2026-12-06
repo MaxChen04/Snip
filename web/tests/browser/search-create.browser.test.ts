@@ -1,27 +1,37 @@
 // Search is the one way in: a saved site opens, a new address offers the landing page, this page or a crawl.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
-import { boardOf, reference, savedPage, searchField, sleep, startApp, until, type App } from "./harness.ts"
+import { boardOf, searchField, sleep, startApp, until, type App } from "./harness.ts"
+import { realLibrary } from "./real-library.ts"
 
 let app: App
-before(async () => void (app = await startApp()))
-after(async () => app?.stop())
+let library: Awaited<ReturnType<typeof realLibrary>>
+before(async () => {
+  app = await startApp()
+  library = await realLibrary([
+    { url: "https://stripe.com/", title: "Stripe", pages: [{ path: "/", title: "Stripe", body: "Payments for thousands of businesses." }, { path: "/pricing", title: "Pricing", body: "Stripe pricing." }] },
+  ])
+})
+after(async () => {
+  await app?.stop()
+  await library?.dispose()
+})
 
-const stripe = reference({ id: "stripe", url: "https://stripe.com/", domain: "stripe.com", title: "Stripe" })
-
-/** Home, with stripe.com saved (one page: /pricing) and the search lookup answering like the Worker. */
-async function home(o: { board?: boolean } = {}) {
-  const t = await app.session({ state: { references: { stripe }, boards: { board1: boardOf() } } })
-  t.on("GET", "/api/references", (req) => {
-    const q = req.query.get("q")
-    return { json: { items: !q || stripe.url.includes(q) ? [stripe] : [], nextCursor: null } }
-  })
-  t.on("GET", "/api/references/stripe", () => ({ json: { reference: stripe, pages: [savedPage({ id: "pricing", referenceId: "stripe", path: "/pricing", title: "Pricing" })], animations: [] } }))
+/** Home, with a real library behind search: by default stripe.com saved with its start page and /pricing. */
+async function home(o: { board?: boolean; lib?: typeof library } = {}) {
+  const lib = o.lib ?? library
+  const references = Object.fromEntries(lib.references.map((r) => [r.id, r]))
+  const t = await app.session({ state: { references, boards: { board1: boardOf() } } })
+  t.on("GET", "/api/references", () => ({ json: { items: lib.references, nextCursor: null } }))
+  lib.serve(t)
   await t.goto(o.board ? "/b/board1" : "/")
   const field = searchField(t.page)
   await field.waitFor()
   return { t, page: t.page, field }
 }
+const stripe = () => library.site("https://stripe.com/")
+const pricing = () => library.page("https://stripe.com/pricing")
+
 const posted = (t: Awaited<ReturnType<typeof home>>["t"]) => t.list("POST", "/api/references").map((r) => ({ url: r.body.url, mode: r.body.mode, maxPages: r.body.maxPages, collectionIds: r.body.collectionIds, allowDuplicate: r.body.allowDuplicate }))
 
 test("the dock has no + button and the placeholder is plain words", async () => {
@@ -71,7 +81,7 @@ test("a saved site comes first and opens; a saved domain is never offered as not
   assert.equal(await page.getByRole("option", { name: /Website not found/ }).count(), 0)
   await page.getByRole("option", { name: /Capture stripe\.com again/ }).waitFor()
   await field.press("Enter")
-  await until("in stripe's scope", () => new URL(page.url()).searchParams.get("site") === "stripe")
+  await until("in stripe's scope", () => new URL(page.url()).searchParams.get("site") === stripe().id)
 })
 
 test("capturing a saved site again sends it as a deliberate duplicate", async () => {
@@ -87,7 +97,7 @@ test("a saved path opens that page; an unsaved path on a saved site offers to ad
   const { t, page, field } = await home()
   await field.fill("stripe.com/pricing")
   await page.getByRole("option", { name: /Open \/pricing/ }).click()
-  await until("page open", () => new URL(page.url()).searchParams.get("open") === "page:pricing")
+  await until("page open", () => new URL(page.url()).searchParams.get("open") === `page:${pricing()}`)
 
   await t.goto("/")
   await field.fill("stripe.com/careers")
@@ -97,13 +107,42 @@ test("a saved path opens that page; an unsaved path on a saved site offers to ad
   assert.equal(posted(t)[0]!.url, "https://stripe.com/careers")
 })
 
-test("plain words search and suggest saved sites, never a capture", async () => {
+test("plain words show saved sites, then pages with why they matched, and never a capture", async () => {
   const { page, field } = await home()
-  await field.fill("stripe")
-  await page.getByRole("option", { name: /stripe\.com/ }).waitFor()
+  await field.fill("stripe pricing")
+  const options = page.getByRole("option")
+  await until("site then pages", async () => (await options.count()) === 3)
+  assert.match((await options.nth(0).textContent()) ?? "", /stripe\.com.*Open$/, "the stripe.com site row")
+  assert.match((await options.nth(1).textContent()) ?? "", /Pricing.*pricing page · stripe\.com\/pricing/)
+  assert.equal(await page.getByRole("option", { name: /Website not found/ }).count(), 0)
+  await options.nth(1).click()
+  await until("page open", () => new URL(page.url()).searchParams.get("open") === `page:${pricing()}`)
+})
+
+test("a corrected query says what it searched for", async () => {
+  const { page, field } = await home()
+  await field.fill("thousnds")
+  await page.getByText("Showing results for thousand").waitFor()
+  await page.getByRole("option", { name: /stripe\.com/ }).first().waitFor()
+})
+
+test("nothing saved matches: words say how to add a site", async () => {
+  const { page, field } = await home()
   await field.fill("hockey")
-  await page.getByText("To save a new site, type its address, like stripe.com.").waitFor()
+  await page.getByText("Nothing saved matches. To save a new site, type its address, like stripe.com.").waitFor()
   assert.equal(await page.getByRole("option").count(), 0)
+})
+
+test("an address that only resembles a saved site lists it first and keeps the add row last, ready for Enter", async () => {
+  const { page, field } = await home()
+  await field.fill("stripe.dev")
+  const add = page.getByRole("option", { name: /Website not found/ })
+  await add.waitFor()
+  const options = page.getByRole("option")
+  assert.match((await options.first().textContent()) ?? "", /stripe\.com.*Open$/, "the stripe.com site row")
+  assert.equal(await options.last().getAttribute("aria-selected"), "true")
+  await field.press("Enter")
+  await page.getByRole("option", { name: /Scrape the landing page/ }).waitFor()
 })
 
 test("on a board, a capture from search lands on the board", async () => {
@@ -137,23 +176,92 @@ test("results share the pill's corner radius, and search grows on hover and focu
   assert.equal(parseFloat(radii[1]!), parseFloat(radii[0]!) / 2, "the surface rounds like the pill")
 })
 
+test("when the library search fails, an address can still be added, but not by Enter alone", async () => {
+  const { t, page, field } = await home()
+  t.on("GET", "/api/search", () => ({ status: 500, json: { error: "down" } }))
+  await field.fill("figma.com")
+  await page.getByText("Couldn't check your library").waitFor()
+  assert.equal(await page.getByRole("option", { name: /Website not found/ }).count(), 0)
+  await field.press("Enter")
+  await sleep(300)
+  assert.equal(await page.getByRole("option", { name: /Scrape the landing page/ }).count(), 0, "Enter does not start adding")
+  await page.getByRole("option", { name: /Add figma\.com/ }).click()
+  await page.getByRole("option", { name: /Scrape the landing page/ }).waitFor()
+})
+
+test("a site with a second copy still capturing shows once, capturing, with no third capture offered", async () => {
+  const lib = await realLibrary([
+    { url: "https://stripe.com/", title: "Stripe", pages: [{ path: "/", title: "Stripe" }] },
+    { url: "https://www.stripe.com/", title: "Stripe", status: "capturing" },
+  ])
+  try {
+    const { page, field } = await home({ lib })
+    for (const q of ["stripe.com", "https://www.stripe.com/"]) {
+      await field.fill(q)
+      await page.getByRole("option", { name: /stripe\.com.*Capturing/ }).waitFor()
+      assert.equal(await page.getByRole("option", { name: /^\W*stripe\.com(?!\/)/ }).count(), 1, `${q}: one row for stripe.com`)
+      assert.equal(await page.getByRole("option", { name: /again/ }).count(), 0, q)
+    }
+  } finally {
+    await lib.dispose()
+  }
+})
+
+test("a saved site is never 'not found': one-letter names, a path on a queued site, local addresses", async () => {
+  const lib = await realLibrary([
+    { url: "https://acme.test/", title: "Acme", pages: [{ path: "/pricing", title: "Linear app pricing plans" }] },
+    { url: "https://x.com/", title: "X", pages: [{ path: "/", title: "X" }] },
+    { url: "http://localhost:3000/", title: "Local", pages: [{ path: "/", title: "Local" }] },
+    { url: "https://linear.app/", title: "Linear", status: "queued" },
+  ])
+  try {
+    const { page, field } = await home({ lib })
+    for (const [q, domain] of [["x.com", "x.com"], ["https://x.com/home", "x.com"], ["localhost:3000", "localhost"], ["linear.app/pricing", "linear.app"]]) {
+      await field.fill(q)
+      await page.getByRole("option", { name: new RegExp(domain.replace(".", "\\.")) }).first().waitFor()
+      await until(`${q} answered`, async () => !(await page.getByText("Checking your library").count()))
+      assert.equal(await page.getByRole("option", { name: /Website not found/ }).count(), 0, q)
+    }
+  } finally {
+    await lib.dispose()
+  }
+})
+
+test("Enter pressed before the lookup answers runs the row it was going to choose", async () => {
+  const { t, page, field } = await home()
+  let release!: () => void
+  const gate = new Promise<void>((r) => (release = r))
+  t.on("GET", "/api/search", async (req) => (req.query.get("q") === "figma.com" ? (await gate, undefined) : undefined))
+  await field.fill("figma.com")
+  await page.getByText("Checking your library").waitFor()
+  await field.press("Enter")
+  release()
+  await page.getByRole("option", { name: /Scrape the landing page/ }).waitFor()
+})
+
+test("an Enter pressed while checking is dropped once the query changes", async () => {
+  const { t, page, field } = await home()
+  let release!: () => void
+  const gate = new Promise<void>((r) => (release = r))
+  t.on("GET", "/api/search", async (req) => (req.query.get("q") === "figma.com" ? (await gate, undefined) : undefined))
+  await field.fill("figma.com")
+  await page.getByText("Checking your library").waitFor()
+  await field.press("Enter")
+  await field.fill("")
+  release()
+  await field.fill("figma.com")
+  await page.getByRole("option", { name: /Website not found/ }).waitFor()
+  await sleep(300)
+  assert.equal(await page.getByRole("option", { name: /Scrape the landing page/ }).count(), 0)
+})
+
 test("keys that pick an input-method candidate don't run a search result", async () => {
   const { page, field } = await home()
   await field.fill("stripe")
-  await page.getByRole("option", { name: /stripe\.com/ }).waitFor()
+  await page.getByRole("option", { name: /stripe\.com/ }).first().waitFor()
   for (const key of ["ArrowDown", "Enter"])
     await field.evaluate((el, key) => el.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode: 229, isComposing: true, bubbles: true, cancelable: true })), key)
   await sleep(150)
   assert.equal(new URL(page.url()).searchParams.get("site"), null, "Enter while composing commits the text, it doesn't open a site")
   assert.equal(await page.getByRole("option", { selected: true }).count(), 0, "arrows while composing move the candidate, not the results")
-})
-
-test("a new address can still be captured when the saved-site lookup fails", async () => {
-  const { t, page, field } = await home()
-  t.on("GET", "/api/references", () => ({ status: 500, json: { error: "boom" } }))
-  await field.fill("figma.com")
-  await page.getByRole("option", { name: /Website not found/ }).click()
-  await page.getByRole("option", { name: /Scrape the landing page/ }).click()
-  await until("POST sent", () => t.count("POST", "/api/references") === 1)
-  assert.equal(posted(t)[0]!.url, "https://figma.com/")
 })

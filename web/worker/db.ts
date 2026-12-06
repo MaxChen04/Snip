@@ -162,6 +162,8 @@ export interface ListFilter {
   collectionId?: string
   /** Pages and animations of one website. */
   referenceId?: string
+  /** Pages only: the one page at this path ("/pricing"), with or without a trailing slash. */
+  path?: string
   domain?: string
   status?: string
   /** Animations only: search words from animationWords. Motion words and kinds must all match; any one of the rest must. */
@@ -444,6 +446,11 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
     const fields = f.referenceId ? own : ["r.title", "r.url", ...own]
     where.push(`(${fields.map((x) => `${x} LIKE ?`).join(" OR ")})`)
     args.push(...fields.map(() => `%${f.q}%`))
+  }
+  if (table === "pages" && f.path) {
+    const bare = f.path.replace(/\/$/, "") || "/"
+    where.push(`t.path IN (?, ?)`)
+    args.push(bare, bare === "/" ? "/" : `${bare}/`)
   }
   if (table === "animations" && f.words?.length) {
     // Motion words and the kind must all match; other words (a site, a label) need only one to match. A motion word
