@@ -4,7 +4,7 @@ import { test } from "node:test"
 import { migratedDatabase } from "../../qa/discovery/load"
 import * as db from "../worker/db"
 import { fetchTextModel, indexSummaries, loadTextModel, nearest, SUMMARY, TEXT_MODELS, tokenize, embed, type TextModel } from "../worker/embeddings"
-import { search } from "../worker/search"
+import { search, searchMatches } from "../worker/search"
 import { searchUpkeep } from "../worker/search-index"
 import { routeQuery } from "../worker/search-route"
 
@@ -94,6 +94,21 @@ test("a page is found by what it is about, with the reason, once upkeep has embe
   }
 })
 
+test("being about a query ranks a page without claiming its words matched", async () => {
+  const { mf, database, env } = await library()
+  try {
+    await fetchTextModel(env, fetcher)
+    await indexSummaries(database, env)
+    const pay = await search(database, "payments", { env })
+    assert.deepEqual(pay.pages.map((p) => p.reference.domain), ["pay.test"], "pages with nothing in common are not neighbours")
+    const ai = await search(database, "ai", { env })
+    assert.deepEqual(ai.pages[0]!.match.matched, [])
+    assert.deepEqual(await searchMatches(database, "ai", {}, env), { pages: [], refs: [] }, "the feeds' filter still means the word was found")
+  } finally {
+    await mf.dispose()
+  }
+})
+
 test("changing the model re-embeds every page instead of mixing vectors", async () => {
   const { mf, database, env } = await library()
   try {
@@ -105,7 +120,7 @@ test("changing the model re-embeds every page instead of mixing vectors", async 
     assert.equal((await nearest(database, SUMMARY, "toy@2", embed(l, "bread", "query")!, { where: [], args: [] })).length, 0, "old vectors are not read")
     assert.equal((await indexSummaries(database, env)).done, 3)
     const hits = await nearest(database, SUMMARY, "toy@2", embed(l, "bread", "query")!, { where: [], args: [] })
-    assert.equal(hits.length, 3)
+    assert.equal(hits.length, 1, "only the bakery shares a direction with bread")
     assert.ok(hits[0]!.score > 0.9)
   } finally {
     TEXT_MODELS.toy = TOY

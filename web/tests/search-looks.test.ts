@@ -88,7 +88,7 @@ test("search by look is absent until it is on, and a topic query never asks for 
     assert.equal(off.pages[0]?.reference.domain, "bright.test", "without looks, the page that says dark wins")
     assert.equal(off.pages[0]!.ranks?.look, undefined)
     assert.ok(!t.calls.some((c) => c.startsWith("/encode")))
-    const n = await t.database.prepare("SELECT count(*) AS n FROM page_vectors WHERE kind = 'look'").first<{ n: number }>()
+    const n = await t.database.prepare("SELECT count(*) AS n FROM search_vectors WHERE kind = 'look'").first<{ n: number }>()
     assert.equal(n?.n, 0)
 
     t.state.clip = "ready"

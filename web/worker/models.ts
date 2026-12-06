@@ -84,7 +84,7 @@ export async function indexLooks(db: D1Database, files: R2Bucket | undefined, en
   if (!files || !version) return { done: 0, more: false }
   const { results } = await db
     .prepare(
-      `SELECT p.id, p.desktop_thumb_key AS thumb FROM pages p LEFT JOIN page_vectors v ON v.page_id = p.id AND v.kind = ?
+      `SELECT p.id, p.desktop_thumb_key AS thumb FROM pages p LEFT JOIN search_vectors v ON v.page_id = p.id AND v.kind = ?
        WHERE p.desktop_thumb_key IS NOT NULL AND (v.page_id IS NULL OR v.model <> ?) ORDER BY p.created_at DESC, p.id LIMIT ?`,
     )
     .bind(LOOK, version, limit)
@@ -107,7 +107,7 @@ export async function indexLooks(db: D1Database, files: R2Bucket | undefined, en
     const { scale, bytes } = quantize(Float32Array.from(res.vector))
     await db
       .prepare(
-        `INSERT INTO page_vectors (page_id, kind, model, dims, scale, vec) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)
+        `INSERT INTO search_vectors (page_id, kind, model, dims, scale, vec) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)
          ON CONFLICT (page_id, kind) DO UPDATE SET model = excluded.model, dims = excluded.dims, scale = excluded.scale, vec = excluded.vec`,
       )
       .bind(p.id, LOOK, version, res.vector.length, scale, bytes, p.id)
