@@ -107,9 +107,15 @@ test("the agent stores a page's assets under its capture, checked, and the app r
     assert.deepEqual((await get<{ items: PageAsset[] }>(`/api/pages/${pages[0]!.id}/assets?section=1`)).items.map((a) => a.role), ["image", "video"])
     assert.deepEqual((await get<{ items: PageAsset[] }>(`/api/pages/${pages[0]!.id}/assets?role=logo`)).items.length, 1)
     assert.equal((await get<{ status: string | null }>(`/api/pages/${pages[2]!.id}/assets`)).status, null, "an old page says its assets were never kept")
-    const site = await get<{ items: (PageAsset & { pages: number })[]; total: number; statuses: Record<string, number> }>(`/api/references/${ref.id}/assets`)
+    type SiteList = { items: (PageAsset & { pages: number })[]; total: number; statuses: Record<string, number>; roles: Record<string, number> }
+    const site = await get<SiteList>(`/api/references/${ref.id}/assets`)
     assert.deepEqual(site.items.map((a) => [a.role, a.pages]), [["logo", 1], ["image", 2], ["video", 1]])
     assert.deepEqual(site.statuses, { collected: 2, none: 1 })
+    assert.deepEqual(site.roles, { image: 1, logo: 1, video: 1 }, "the image used on two pages counts once")
+    // The app's Motion filter asks for two roles at once; an unknown name among them is dropped (alone, it filters nothing, as before).
+    const motion = await get<SiteList>(`/api/references/${ref.id}/assets?role=animation,video,nope`)
+    assert.deepEqual([motion.items.map((a) => a.role), motion.total], [["video"], 1])
+    assert.deepEqual((await get<SiteList>(`/api/references/${ref.id}/assets?role=logo`)).items.map((a) => a.role), ["logo"])
 
     // Storage counts each stored file once, thumbnails included, against the limit; a lower limit leaves less budget at the next claim.
     const used = SVG.length + PNG.length + WEBP.length

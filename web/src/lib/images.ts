@@ -1,4 +1,4 @@
-import { api, type SavedImage } from "@/lib/api"
+import { api, fileUrl, type PageAsset, type SavedImage } from "@/lib/api"
 
 /** Image types the server accepts. SVG is excluded: it can carry script. */
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"] as const
@@ -133,4 +133,25 @@ export async function uploadImages(
   await Promise.all(Array.from({ length: Math.min(3, files.length) }, worker))
   // Keep the order they were chosen in, so a board can lay them out that way.
   return { uploaded: results.filter((r): r is SavedImage => !!r), failed }
+}
+
+/**
+ * Save one of a page's assets as an image, linked back to its page and section. The original goes up when it is a raster the
+ * server takes; an SVG, a video, JPEG XL, Lottie, Rive or anything else a browser can't decode goes up as its raster preview, so
+ * nothing that can carry script ever becomes an image.
+ */
+export async function saveAssetToImages(asset: PageAsset, name: string): Promise<SavedImage> {
+  const original = !!asset.key && isImageType(asset.mime)
+  const key = original ? asset.key : asset.thumbKey
+  if (!key) throw new Error("This asset has no picture to save")
+  const res = await fetch(fileUrl(key)!)
+  if (!res.ok) throw new Error(`Couldn't load this asset (${res.status})`)
+  const blob = await res.blob()
+  const type = isImageType(blob.type) ? blob.type : original ? asset.mime : key.endsWith(".png") ? "image/png" : "image/webp"
+  const ext = type === "image/jpeg" ? "jpg" : type.slice("image/".length)
+  const file = new File([blob], `${name.replace(/[\\/:*?"<>|]+/g, " ").trim().slice(0, 100) || "Asset"}.${ext}`, { type })
+  const prepared = await prepareImage(file).catch(() => {
+    throw new Error("Couldn't read this image")
+  })
+  return api.uploadImage({ file, fileName: file.name, assetId: asset.id, ...prepared })
 }
