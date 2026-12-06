@@ -36,9 +36,9 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { SiteLink, siteOf } from "@/components/canvas/tiles"
-import { AssetsPanel } from "@/components/canvas/assets-panel"
+import { AssetsPanel, forgetSavedImage } from "@/components/canvas/assets-panel"
 import { RELOAD_EVENT, reloadCanvas, type CanvasItem } from "@/components/canvas/types"
-import { api, fileUrl, type Animation, type Page, type Reference, type SavedImage, type SectionItem } from "@/lib/api"
+import { api, fileUrl, NotFoundError, type Animation, type Page, type Reference, type SavedImage, type SectionItem } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
 import { cn } from "@/lib/utils"
 import type { PageView } from "../../../shared/selection"
@@ -69,7 +69,7 @@ const loadDetail = (id: string) => {
 }
 
 function useDetail(id: string | null) {
-  const [state, setState] = useState<{ id: string; data?: Detail; error?: string }>()
+  const [state, setState] = useState<{ id: string; data?: Detail; error?: string; gone?: boolean }>()
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (!id) return
@@ -77,7 +77,7 @@ function useDetail(id: string | null) {
     setState({ id })
     loadDetail(id).then(
       (data) => live && setState({ id, data }),
-      (e: Error) => live && setState({ id, error: e.message }),
+      (e: Error) => live && setState({ id, error: e.message, gone: e instanceof NotFoundError }),
     )
     return () => {
       live = false
@@ -94,7 +94,7 @@ function useDetail(id: string | null) {
     details.set(id, Promise.resolve(data))
     setState({ id, data })
   }
-  return { detail: current?.data, error: current?.error, retry: () => setAttempt((n) => n + 1), update }
+  return { detail: current?.data, error: current?.error, gone: !!current?.gone, retry: () => setAttempt((n) => n + 1), update }
 }
 
 const savedOn = (iso: string) => {
@@ -327,6 +327,7 @@ function Body({
     if (item.kind !== "image") return
     try {
       await api.deleteImage(item.image.id)
+      forgetSavedImage(item.image.id)
       reloadCanvas()
       void refresh().catch(() => {})
       notify("Deleted image")
@@ -384,7 +385,8 @@ function Body({
   // ---- Tabs: only the ones with something in them; Motion shows its own empty state ----
   const tabs: { value: Tab; label: string }[] = []
   if (showsPage && page?.sections.length) tabs.push({ value: "sections", label: "Sections" })
-  if ((showsPage && page) || item.kind === "website") tabs.push({ value: "assets", label: "Assets" })
+  // A website keeps opening on its Tokens or Motion: its Assets tab comes last, so opening one doesn't list every asset it has.
+  if (showsPage && page) tabs.push({ value: "assets", label: "Assets" })
   if (item.kind === "image" && item.image.palette.length) tabs.push({ value: "palette", label: "Colors" })
   if (tokens) tabs.push({ value: "tokens", label: "Tokens" })
   if (refId) {
@@ -393,6 +395,7 @@ function Body({
     if (item.kind === "animation") tabs.unshift(motion)
     else tabs.push(motion)
   }
+  if (item.kind === "website") tabs.push({ value: "assets", label: "Assets" })
   if (full && showsPage && page?.snapshotKey) tabs.push({ value: "html", label: "HTML" })
   if (full && showsPage && page?.stylesKey) tabs.push({ value: "css", label: "CSS" })
   const tab = tabs.some((t) => t.value === tabPref) ? tabPref : tabs[0]?.value
@@ -648,10 +651,20 @@ function Body({
 
 /** Where an image saved from a page's assets came from, linking back to that page and section. */
 function ImageFrom({ source }: { source: ImageSource }) {
-  const { detail, error } = useDetail(source.referenceId)
+  const { detail, error, gone, retry } = useDetail(source.referenceId)
   const page = detail?.pages.find((p) => p.id === source.pageId)
   const section = page && source.section !== null ? page.sections[source.section] : undefined
-  if (error || (detail && !page)) return <p className="text-xs text-ink-10">From a page that's no longer saved</p>
+  if (gone || (detail && !page)) return <p className="text-xs text-ink-10">From a page that's no longer saved</p>
+  if (error) {
+    return (
+      <p className="flex items-center gap-1.5 text-xs text-ink-10">
+        Couldn't load where this came from.
+        <button type="button" onClick={retry} className="press underline underline-offset-2 hover:text-ink-12">
+          Try again
+        </button>
+      </p>
+    )
+  }
   if (!page) return <Skeleton className="h-5 w-48 rounded-sm" />
   const label = [page.title || page.path, section ? section.label || section.kind : null].filter(Boolean).join(" · ")
   return (

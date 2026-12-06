@@ -168,7 +168,7 @@ export async function listReferenceAssets(db: D1Database, referenceId: string, f
          SELECT a.*, p.ord AS page_ord, row_number() OVER (PARTITION BY coalesce(a.sha256, a.source_url, a.id) ORDER BY p.ord, a.ord) AS rn,
            count(*) OVER (PARTITION BY coalesce(a.sha256, a.source_url, a.id)) AS pages
          FROM page_assets a JOIN pages p ON p.id = a.page_id WHERE a.reference_id = ?1 AND (?2 IS NULL OR a.role IN (SELECT value FROM json_each(?2)))
-       ) WHERE rn = 1 ORDER BY page_ord, ord LIMIT ?3 OFFSET ?4`,
+       ) WHERE rn = 1 ORDER BY page_ord, ord, id LIMIT ?3 OFFSET ?4`,
     )
     .bind(referenceId, f.role === undefined ? null : JSON.stringify([f.role].flat()), limit, offset)
     .all<Row>()

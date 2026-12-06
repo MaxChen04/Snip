@@ -44,7 +44,7 @@ const fileName = (a: PageAsset) => {
     return ""
   }
 }
-const nameOf = (a: PageAsset) => a.alt?.trim() || fileName(a) || ROLE_LABEL[a.role]
+const nameOf = (a: PageAsset) => a.alt?.trim() || fileName(a).replace(/\.[a-z0-9]{1,5}$/i, "") || ROLE_LABEL[a.role]
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 const sectionLabel = (page: Page | undefined, i: number | null) => (i === null ? null : page?.sections[i] ? page.sections[i].label || page.sections[i].kind : `Section ${i + 1}`)
 
@@ -60,8 +60,14 @@ function cached<T>(key: string, load: () => Promise<T>): Promise<T> {
   }
   return p
 }
-// Assets saved this session, to the image they became. Saving again would only make a duplicate.
+// Files saved this session, to the image they became, by their hash so the same file on another page counts too. Saving again
+// would only make a duplicate.
 const saved = new Map<string, string>()
+const fileOf = (a: PageAsset) => a.sha256 ?? a.id
+/** An image was deleted: its asset can be saved again. */
+export function forgetSavedImage(imageId: string) {
+  for (const [k, v] of saved) if (v === imageId) saved.delete(k)
+}
 
 export type AssetsScope =
   | { kind: "page"; page: Page; section?: number }
@@ -194,7 +200,9 @@ function useAssets(scope: AssetsScope, filter: Filter): Loaded {
   const [state, setState] = useState<{ key: string; page?: { status: AssetsStatus | null; items: PageAsset[] }; site?: SiteList; error?: string }>()
   // The unfiltered list's counts: a website's role filters stay put while one is chosen.
   const [siteTotals, setSiteTotals] = useState<{ id: string; statuses: AssetStatusCounts; roles: SiteList["roles"] }>()
-  const [loadingMore, setLoadingMore] = useState(false)
+  // Which list a "Show more" is loading for, so another filter's list isn't held up by it.
+  const [loadingKey, setLoadingKey] = useState<string | null>(null)
+  const loadingMore = loadingKey === key
 
   useEffect(() => {
     let live = true
@@ -212,7 +220,8 @@ function useAssets(scope: AssetsScope, filter: Filter): Loaded {
     }
   }, [key, attempt])
 
-  const current = state?.key === key ? state : undefined
+  // A website's previous list stays up while another filter's loads, so the filters and grid don't blink away.
+  const current = state?.key === key ? state : scope.kind === "website" && state?.site && state.key.startsWith(`${id}:`) ? state : undefined
   const totals = siteTotals?.id === id ? siteTotals : current?.site ? { statuses: current.site.statuses, roles: current.site.roles } : undefined
   const retry = () => setAttempt((n) => n + 1)
   if (!current || current.error) return { loaded: false, error: current?.error, retry, items: [], total: 0, status: null, statuses: {}, roleCounts: {}, loadingMore }
@@ -223,18 +232,20 @@ function useAssets(scope: AssetsScope, filter: Filter): Loaded {
   }
   const site = current.site!
   const more =
-    site.nextOffset === null || scope.kind !== "website"
+    site.nextOffset === null || scope.kind !== "website" || current.key !== key
       ? undefined
       : () => {
-          setLoadingMore(true)
+          setLoadingKey(key)
           api
             .referenceAssets(scope.reference.id, { roles: roles ?? undefined, offset: site.nextOffset! })
             .then((next) => {
-              const merged = { ...next, items: [...site.items, ...next.items] }
+              // A re-capture between pages can shift the list; an asset already shown is not shown twice.
+              const have = new Set(site.items.map((a) => a.id))
+              const merged = { ...next, items: [...site.items, ...next.items.filter((a) => !have.has(a.id))] }
               cache.set(key, Promise.resolve(merged))
               setState((s) => (s?.key === key ? { key, site: merged } : s))
             }, (e: Error) => toast.error(e.message))
-            .finally(() => setLoadingMore(false))
+            .finally(() => setLoadingKey((k) => (k === key ? null : k)))
         }
   return { loaded: true, retry, items: site.items, total: site.total, status: null, statuses: totals?.statuses ?? {}, roleCounts: totals?.roles ?? {}, more, loadingMore }
 }
@@ -346,7 +357,7 @@ function Grid({ items, onOpen }: { items: (PageAsset | SiteAsset)[]; onOpen: (a:
 }
 
 function Tile({ asset: a, onOpen }: { asset: PageAsset | SiteAsset; onOpen: () => void }) {
-  const isSaved = saved.has(a.id)
+  const isSaved = saved.has(fileOf(a))
   const used = "pages" in a && a.pages > 1 ? `Used on ${a.pages} pages` : null
   const facts = [ROLE_LABEL[a.role], sizeText(a), used].filter(Boolean).join(" · ")
   return (
@@ -421,7 +432,7 @@ function AssetDetail({
   const [copied, setCopied] = useState(false)
   const timer = useRef<number | undefined>(undefined)
   useEffect(() => () => window.clearTimeout(timer.current), [])
-  const imageId = saved.get(a.id)
+  const imageId = saved.get(fileOf(a))
 
   const page = scope.kind === "page" ? scope.page : scope.pages?.find((p) => p.id === a.pageId)
   const section = sectionLabel(page, a.section)
@@ -432,7 +443,7 @@ function AssetDetail({
     setSaving(true)
     try {
       const image = await saveAssetToImages(a, nameOf(a))
-      saved.set(a.id, image.id)
+      saved.set(fileOf(a), image.id)
       onSaved()
       reloadCanvas()
     } catch (e) {
@@ -450,8 +461,23 @@ function AssetDetail({
     window.clearTimeout(timer.current)
     timer.current = window.setTimeout(() => setCopied(false), 1200)
     const done = isSvg(a)
-      ? fetch(url).then((r) => r.text()).then((text) => navigator.clipboard.writeText(text))
-      : navigator.clipboard.write([new ClipboardItem({ "image/png": fetch(url).then((r) => r.blob()).then(toPng) })])
+      ? // A promised ClipboardItem keeps the click's permission to write while the file loads (Safari drops it across an await).
+        navigator.clipboard.write([
+          new ClipboardItem({
+            "text/plain": fetch(url).then(async (r) => {
+              if (!r.ok) throw new Error(`Couldn't load the SVG (${r.status})`)
+              return new Blob([await r.text()], { type: "text/plain" })
+            }),
+          }),
+        ])
+      : navigator.clipboard.write([
+          new ClipboardItem({
+            "image/png": fetch(url).then((r) => {
+              if (!r.ok) throw new Error(`Couldn't load the image (${r.status})`)
+              return r.blob().then(toPng)
+            }),
+          }),
+        ])
     done.catch(() => {
       setCopied(false)
       toast.error("Copy failed")
@@ -520,6 +546,9 @@ function AssetDetail({
           </a>
         )}
       </div>
+      {!imageId && !canSave(a) && (
+        <p className="-mt-2 text-2xs text-pretty text-ink-10">{canCopy(a) ? "This one has no picture Snip can save. Copy it instead." : "This one has no picture Snip can save."}</p>
+      )}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
         <dt className="text-ink-10">Found in</dt>
         <dd className="min-w-0 truncate">{foundIn}</dd>

@@ -106,7 +106,7 @@ test("the agent stores a page's assets under its capture, checked, and the app r
     assert.deepEqual(site.items.map((a) => [a.role, a.pages]), [["logo", 1], ["image", 2], ["video", 1]])
     assert.deepEqual(site.statuses, { collected: 2, none: 1 })
     assert.deepEqual(site.roles, { image: 1, logo: 1, video: 1 }, "the image used on two pages counts once")
-    // The app's Motion filter asks for two roles at once; an unknown role is ignored rather than matching everything.
+    // The app's Motion filter asks for two roles at once; an unknown name among them is dropped (alone, it filters nothing, as before).
     const motion = await get<SiteList>(`/api/references/${ref.id}/assets?role=animation,video,nope`)
     assert.deepEqual([motion.items.map((a) => a.role), motion.total], [["video"], 1])
     assert.deepEqual((await get<SiteList>(`/api/references/${ref.id}/assets?role=logo`)).items.map((a) => a.role), ["logo"])

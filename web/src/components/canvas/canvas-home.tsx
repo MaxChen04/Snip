@@ -48,7 +48,7 @@ const sectionItem = (page: Page, index: number, reference: RefSummary): CanvasIt
   const s = page.sections[index]!
   const section: SectionItem = {
     id: `${page.id}:${index}`, pageId: page.id, referenceId: page.referenceId, index, kind: s.kind, label: s.label, key: s.key, thumbKey: s.thumbKey ?? null,
-    width: page.desktopWidth ?? 0, height: Math.round(s.height), path: page.path, url: page.url, reference, createdAt: page.createdAt,
+    width: page.desktopWidth ?? 1440, height: Math.round(s.height), path: page.path, url: page.url, reference, createdAt: page.createdAt,
   }
   return { kind: "section", id: section.id, section }
 }

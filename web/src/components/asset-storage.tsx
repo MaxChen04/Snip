@@ -42,6 +42,8 @@ export function AssetLimitDialog({ open, onOpenChange, onSaved }: { open: boolea
     if (!open) return
     let live = true
     setChoice(null)
+    // Not the last open's figures: nothing is chosen until this open's arrive.
+    setStorage(null)
     api.assetStorage().then(
       (s) => live && setStorage(s),
       (e: Error) => live && toast.error(e.message),
@@ -92,7 +94,7 @@ export function AssetLimitDialog({ open, onOpenChange, onSaved }: { open: boolea
         </div>
         <div className="flex flex-col gap-2">
           <span id={labelId} className="text-xs text-ink-11">Limit</span>
-          <div role="radiogroup" aria-labelledby={labelId} className="tactile-track flex flex-wrap self-start">
+          <div role="radiogroup" aria-labelledby={labelId} className="tactile-track grid grid-cols-3 gap-0.5 rounded-xl">
             {options.map((n) => (
               <button
                 key={n}
@@ -101,7 +103,7 @@ export function AssetLimitDialog({ open, onOpenChange, onSaved }: { open: boolea
                 aria-checked={value === n}
                 disabled={!storage}
                 onClick={() => setChoice(n)}
-                className={cn("press h-7 min-w-11 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-ink-11 tabular-nums hover:text-foreground", value === n && "tactile-chosen text-foreground")}
+                className={cn("press h-8 rounded-[10px] px-2.5 text-xs font-medium whitespace-nowrap text-ink-11 tabular-nums hover:text-foreground", value === n && "tactile-chosen text-foreground")}
               >
                 {limitLabel(n)}
               </button>

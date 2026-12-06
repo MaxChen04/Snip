@@ -49,6 +49,10 @@ const openAssets = async (t: { page: import("playwright").Page }) => {
 
 test("a page's assets are grouped under its sections in page order, and the role filters narrow them", async () => {
   const { t } = await site()
+  // A real SVG body with a marker: if the app ever put the file's markup into the page, the marker would be there.
+  await t.page.route(/\/files\/refs\/ref1\/1\/assets\/logo\.svg$/, (route) =>
+    route.fulfill({ status: 200, contentType: "image/svg+xml", body: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><g id="snip-svg-marker"><rect width="10" height="10"/></g></svg>' }),
+  )
   await t.goto("/?site=ref1&open=page:page1")
   await openAssets(t)
   await tiles(t).first().waitFor()
@@ -57,7 +61,9 @@ test("a page's assets are grouped under its sections in page order, and the role
   assert.deepEqual(await groups.evaluateAll((els) => els.map((e) => e.querySelectorAll("[data-asset]").length)), [2, 2, 1])
   // An SVG is only ever an <img src>, never markup in the page.
   assert.equal(await t.page.locator('[data-asset="logo"] img').getAttribute("src"), "/files/refs/ref1/1/assets/logo.svg")
-  assert.equal(await t.page.getByRole("dialog").locator("svg[viewBox] path[d^='M0 0h24']").count(), 0)
+  await until("the logo is drawn", () => t.page.locator('[data-asset="logo"] img').evaluate((img: HTMLImageElement) => img.complete && img.naturalWidth > 0))
+  assert.equal(await t.page.locator("#snip-svg-marker").count(), 0)
+  assert.equal(await t.page.locator('[data-asset="logo"] svg').count(), 0)
   // The video has no file: its preview shows.
   assert.equal(await t.page.locator('[data-asset="clip"] img').getAttribute("src"), "/files/refs/ref1/1/assets/clip-thumb.webp")
 
@@ -90,6 +96,37 @@ test("a section's Assets tab asks for that section only, and Found in shows the 
   await t.page.getByText("Found in").waitFor()
   await t.page.getByRole("button", { name: "Hero", exact: true }).click()
   await until("the section is picked on the page", async () => (await t.page.locator('[data-section="1"]').getAttribute("class"))?.includes("outline-2"))
+})
+
+test("an SVG or a video is saved from its raster preview, never from the original file", async () => {
+  const badge = asset("badge", { role: "icon", mime: "image/svg+xml", key: "refs/ref1/1/assets/badge.svg", thumbKey: "refs/ref1/1/assets/badge-thumb.png", section: 0 })
+  const { t } = await site({ items: [...ASSETS, badge] })
+  const files: string[] = []
+  const all: string[] = []
+  const forms: string[] = []
+  t.page.on("request", (req) => {
+    const path = new URL(req.url()).pathname
+    if (path.startsWith("/files/")) files.push(path), all.push(path)
+    if (req.method() === "POST" && path === "/api/images") forms.push(req.postDataBuffer()?.toString("latin1") ?? "")
+  })
+  t.on("POST", "/api/images", () => ({ status: 201, json: image({ id: `img${forms.length}`, collectionIds: [] }) }))
+  await t.goto("/?site=ref1&open=page:page1")
+  await openAssets(t)
+  for (const id of ["badge", "clip"]) {
+    await t.page.locator(`[data-asset="${id}"]`).click()
+    files.length = 0
+    await t.page.getByRole("button", { name: "Save to Images" }).click()
+    await t.page.getByRole("link", { name: "Saved to Images" }).waitFor()
+    await t.page.getByRole("button", { name: "All assets" }).click()
+  }
+  assert.equal(forms.length, 2)
+  assert.match(forms[0]!, /name="assetId"\r\n\r\nbadge\r\n/)
+  assert.match(forms[1]!, /name="assetId"\r\n\r\nclip\r\n/)
+  for (const f of forms) assert.doesNotMatch(f, /<svg/, "no SVG markup is ever uploaded")
+  // The last save fetched the video's preview; the SVG's own file was never fetched to save.
+  assert.ok(files.includes("/files/refs/ref1/1/assets/clip-thumb.webp"), files.join(", "))
+  assert.ok(forms[0]!.includes('filename="badge.png"'), "the SVG went up as its PNG preview")
+  assert.ok(!all.includes("/files/refs/ref1/1/assets/badge.svg"), all.join(", "))
 })
 
 test("Save to Images uploads the asset with its id, marks it saved, and the image links back to its page and section", async () => {
