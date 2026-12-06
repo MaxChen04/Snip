@@ -743,8 +743,8 @@ const bare = (domain: string) => domain.replace(/^www\./, "")
 
 /**
  * The search the app's search field calls: the closest saved site, the best websites and the best pages for a query,
- * from the same ranking agents get. GET /api/search?q=...&limit=... With the `debug` option, which tests use, each page
- * also says where each retriever placed it, and the response how the query was routed.
+ * from the same ranking agents get. GET /api/search?q=...&limit=...; with debug (?debug=1, used by the workerd search test),
+ * each page also says where each retriever placed it, and the response how the query was routed.
  */
 export async function search(db: D1Database, q: string, { limit = 20, sites: siteLimit = 5, env, debug = false }: { limit?: number; sites?: number; env?: SearchEnv; debug?: boolean } = {}): Promise<SearchAll> {
   const parsed = parse(q)
