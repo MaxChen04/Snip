@@ -41,18 +41,20 @@ export function assetFile(key: string, prefix: string): AssetFile | null {
 }
 
 /** SVG that could run anything when opened on its own. The agent strips these; the Worker refuses an SVG that still has them. */
-export const UNSAFE_SVG = /<\s*([\w-]+:)?(script|foreignObject|iframe|embed|object|meta|link|handler)\b|\son[a-z]+\s*=|(java|vb)script\s*:|<!ENTITY|<\?xml-stylesheet|@import|\s(xlink:)?href\s*=\s*(?!["']?\s*(#|data:image\/(png|jpe?g|gif|webp|avif);))/i
+export const UNSAFE_SVG = /<\s*([\w-]+:)?(script|foreignObject|iframe|embed|object|meta|link|handler)\b|\son[a-z]+\s*=|(java|vb)script\s*:|<!ENTITY|<\?xml-stylesheet|@import|\s([\w-]+:)?href\s*=\s*(?!["']?\s*(#|data:image\/(png|jpe?g|gif|webp|avif);))|attributeName\s*=\s*["']?\s*([\w-]+:)?(href|on[a-z]+)\b|url\(\s*["']?\s*(?!#|data:image\/(png|jpe?g|gif|webp|avif);)/i
 
 /**
  * Whether an SVG's text could run or fetch anything: the pattern above, checked after character references are spelled out so that
- * `&#106;avascript:` or `javascript&colon;` can't hide from it. The agent runs the same check before it uploads.
+ * `&#106;avascript:` or `javascript&colon;` can't hide from it, and again without tabs and newlines, which browsers drop from URLs.
+ * The pattern reads the whole text, so a drawing whose own words look like an attribute is refused too: it costs that one asset.
+ * The agent runs the same check before it uploads.
  */
 export function unsafeSvg(text: string) {
   const spelled = text
     .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
     .replace(/&#(\d+);?/g, (_, d: string) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
     .replace(/&(colon|tab|newline);/gi, (_, n: string) => ({ colon: ":", tab: "\t", newline: "\n" })[n.toLowerCase()]!)
-  return UNSAFE_SVG.test(spelled)
+  return UNSAFE_SVG.test(spelled) || UNSAFE_SVG.test(spelled.replace(/[\t\n\r]/g, ""))
 }
 
 /** SVG text, or null when it isn't plain UTF-8: a UTF-16 or other declared encoding would be read differently by a browser than by the check. */
@@ -252,6 +254,17 @@ export async function assetStorage(db: D1Database): Promise<AssetStorage> {
 
 export async function setAssetLimit(db: D1Database, limitBytes: number) {
   await db.prepare(`INSERT INTO library_settings (key, value) VALUES (?1, ?2) ON CONFLICT (key) DO UPDATE SET value = ?2`).bind(LIMIT_KEY, String(limitBytes)).run()
+}
+
+/** Deletes the files of assets that were sent but not kept, unless another page lists them. */
+export async function dropUnlisted(db: D1Database, files: R2Bucket, assets: PageAssetUpload[]) {
+  const keys = [...new Set(assets.flatMap((a) => [a.key, a.thumbKey]).filter((k): k is string => !!k))]
+  if (!keys.length) return
+  const used = await db.prepare(`SELECT j.value AS k FROM json_each(?1) j WHERE EXISTS (SELECT 1 FROM page_assets WHERE file_key = j.value) OR EXISTS (SELECT 1 FROM page_assets WHERE thumb_key = j.value)`)
+    .bind(JSON.stringify(keys)).all<{ k: string }>()
+  const keep = new Set(used.results.map((r) => r.k))
+  const drop = keys.filter((k) => !keep.has(k))
+  if (drop.length) await files.delete(drop)
 }
 
 /** Whether a capture used the agent's saved sign-in: its pages keep no assets. */

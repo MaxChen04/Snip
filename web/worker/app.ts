@@ -20,7 +20,7 @@ import { search, withSearch } from "./search"
 import { searchUpkeep } from "./search-index"
 import { validStylesSummary } from "../shared/style-parts"
 import { canvas } from "./canvas"
-import { assetFile, assetStorage, assetsApi, capturedSignedIn, checkAssetBody, readCapped, validAssets } from "./assets"
+import { assetFile, assetStorage, assetsApi, capturedSignedIn, checkAssetBody, dropUnlisted, readCapped, validAssets } from "./assets"
 import { libraryPositions } from "./library-positions"
 import { signInPath } from "../shared/safe-next"
 import { CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, parseProtocol, refusalMessage } from "../shared/capture-protocol"
@@ -578,6 +578,8 @@ agent.post("/jobs/:id/pages", async (c) => {
   // A summary that doesn't check out is dropped, not refused: the page still has its full styles file.
   const stylesSummary = page.stylesKey && validStylesSummary(page.stylesSummary, prefix) ? page.stylesSummary : null
   const pageId = await db.addPage(c.env.DB, id, lease, { ...page, stylesSummary }, assets)
+  // Files the agent uploaded for assets that were not kept would sit unlisted and uncounted until the website goes: remove those no page uses.
+  if (pageId && assets && !assets.list.length && page.assets?.length) c.executionCtx.waitUntil(dropUnlisted(c.env.DB, c.env.FILES, page.assets))
   return pageId ? c.json({ id: pageId }) : c.json({ error: "job is gone" }, 410)
 })
 
