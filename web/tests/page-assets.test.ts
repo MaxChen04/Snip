@@ -7,7 +7,11 @@ import { DEFAULT_ASSET_LIMIT_BYTES } from "../shared/types"
 import { app } from "../worker/app"
 import * as db from "../worker/db"
 import { UNSAFE_SVG } from "../worker/assets"
+import { validKey } from "../worker/transfer"
 import { applyMigrations } from "./helpers/d1"
+import { createRequire } from "node:module"
+
+const engine = createRequire(import.meta.url)("../../desktop/provision/transfer.cjs") as { validKey: (key: string) => boolean }
 
 // A page's assets end to end on real local D1 and R2: what the agent may store and send, what the app reads back, the storage limit
 // that stops collection, sign-in captures that keep nothing, and deletion taking everything with the website.
@@ -75,7 +79,7 @@ test("the agent stores a page's assets under its capture, checked, and the app r
     const huge = new Uint8Array(4 * 1024 * 1024 + 1)
     assert.equal((await put(job, `${prefix}assets/${sha(huge)}.png`, huge)).status, 413)
     for (const key of [`${prefix}assets/${sha(PNG)}.html`, `${prefix}assets/sub/${sha(PNG)}.png`, `${prefix}assets/${sha(PNG).toUpperCase()}.png`])
-      assert.ok([400, 404].includes((await put(job, key, PNG)).status), key)
+      assert.equal((await put(job, key, PNG)).status, 400, key)
 
     // Served as an inert file with no scripts, even an SVG opened on its own.
     const served = await app.request(`http://localhost/files/${prefix}assets/${sha(SVG)}.svg`, {}, env, ctx)
@@ -172,16 +176,47 @@ test("cancelling a capture keeps the assets of the pages it already saved and re
   }
 })
 
-test("a capture made with a saved sign-in keeps no assets, whatever the agent sends", async () => {
-  const { mf, database, claim, put, addPage, get } = await setup()
+test("a move to the cloud carries a page's asset rows and files", async () => {
+  const { mf, database, files, claim, put, addPage, env, ctx } = await setup()
   try {
-    const ref = await db.createReference(database, { url: "https://example.com", mode: "single", options: { signedIn: true } })
+    const ref = await db.createReference(database, { url: "https://example.com", mode: "single" })
     const job = await claim()
     const prefix = `refs/${ref.id}/${job.attempt}/`
-    assert.equal((await put(job, `${prefix}assets/${sha(PNG)}.png`, PNG)).status, 200)
+    const thumb = `${prefix}assets/${sha(WEBP)}-thumb.webp`
+    await put(job, `${prefix}assets/${sha(PNG)}.png`, PNG)
+    await put(job, thumb, WEBP)
+    await addPage(job, page(0, { assets: [asset(prefix, PNG, "png", { thumbKey: thumb, thumbBytes: WEBP.length })], assetsStatus: "collected" }))
+    const moving = { ...env, TRANSFER_TOKEN: "transfer-token" } as Env
+    const bearer = { authorization: "Bearer transfer-token" }
+    const manifest = (await (await app.request("http://localhost/transfer/manifest", { headers: bearer }, moving, ctx)).json()) as { tables: Record<string, number>; keys: { key: string; size: number }[] }
+    assert.equal(manifest.tables.page_assets, 1, "the asset rows travel with the database")
+    assert.equal(manifest.tables.library_settings, 0)
+    for (const [key, bytes] of [[`${prefix}assets/${sha(PNG)}.png`, PNG], [thumb, WEBP]] as const) {
+      assert.equal(manifest.keys.find((k) => k.key === key)?.size, bytes.length, key)
+      assert.ok(validKey(key) && engine.validKey(key), `both sides of a move accept ${key}`)
+      const res = await app.request(`http://localhost/transfer/file/${key}`, { headers: bearer }, moving, ctx)
+      assert.deepEqual(Buffer.from(await res.arrayBuffer()), Buffer.from(bytes))
+    }
+    assert.equal(manifest.keys.length, (await files.list()).objects.length)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a capture made with a saved sign-in keeps no assets, whatever the agent sends", async () => {
+  const { mf, database, files, claim, put, addPage, get } = await setup()
+  try {
+    const ref = await db.createReference(database, { url: "https://example.com", mode: "crawl", maxPages: 5, options: { signedIn: true } })
+    const job = await claim()
+    assert.equal(job.assetBudget, 0, "the agent is given nothing to spend")
+    const prefix = `refs/${ref.id}/${job.attempt}/`
+    assert.equal((await put(job, `${prefix}assets/${sha(PNG)}.png`, PNG)).status, 403)
+    assert.equal((await files.list({ prefix: `${prefix}assets/` })).objects.length, 0, "no byte seen through the sign-in is stored")
     assert.equal((await addPage(job, page(0, { assets: [asset(prefix, PNG, "png")], assetsStatus: "collected" }))).status, 200)
+    // An agent that sends nothing about assets still gets the page marked, so the app says why it has none.
+    assert.equal((await addPage(job, page(1))).status, 200)
     const { pages } = await get<{ pages: Page[] }>(`/api/references/${ref.id}`)
-    assert.deepEqual([pages[0]!.assetsStatus, pages[0]!.assetCount], ["signed-in", 0])
+    assert.deepEqual(pages.map((p) => [p.assetsStatus, p.assetCount]), [["signed-in", 0], ["signed-in", 0]])
     assert.deepEqual((await get<{ status: string; items: unknown[] }>(`/api/pages/${pages[0]!.id}/assets`)), { status: "signed-in", items: [] })
   } finally {
     await mf.dispose()
@@ -226,4 +261,69 @@ test("the unsafe-SVG check catches script, handlers and external entities, and p
     assert.ok(UNSAFE_SVG.test(bad), bad)
   for (const good of [SVG.toString(), '<svg><use href="#a"/><style>.on{fill:red}</style><g data-online="1"/></svg>'])
     assert.ok(!UNSAFE_SVG.test(good), good)
+})
+
+test("the Worker refuses SVG that hides active content behind namespaces, character references, encodings or outside references", async () => {
+  const { mf, claim, put, database } = await setup()
+  try {
+    const ref = await db.createReference(database, { url: "https://example.com", mode: "single" })
+    const job = await claim()
+    const prefix = `refs/${ref.id}/${job.attempt}/`
+    const svg = (inner: string) => `<svg xmlns="http://www.w3.org/2000/svg">${inner}</svg>`
+    const bad = [
+      svg('<s:script xmlns:s="http://www.w3.org/2000/svg">alert(1)</s:script>'),
+      svg('<h:script xmlns:h="http://www.w3.org/1999/xhtml">alert(1)</h:script>'),
+      svg('<a href="&#106;avascript:alert(1)"><rect/></a>'),
+      svg('<a href="javascript&#58;alert(1)"><rect/></a>'),
+      svg('<a href="java&#x73;cript&colon;alert(1)"><rect/></a>'),
+      svg('<a><set attributeName="href" to="&#x6a;avascript:alert(1)"/></a>'),
+      svg('<image href="https://tracker.example/p.gif"/>'),
+      svg('<use xlink:href="https://evil.example/s.svg#a"/>'),
+      svg("<style>@import url(https://evil.example/a.css);</style>"),
+      '<?xml version="1.0" encoding="UTF-7"?>' + svg("<rect/>"),
+    ].map((s) => Buffer.from(s))
+    bad.push(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(svg("<script>alert(1)</script>"), "utf16le")]))
+    for (const body of bad) {
+      assert.equal((await put(job, `${prefix}assets/${sha(body)}.svg`, body)).status, 400, body.toString())
+    }
+    const good = Buffer.from('<?xml version="1.0" encoding="utf-8"?>' + svg('<defs><path id="a" d="M0 0h1v1z"/></defs><use href="#a"/><image href="data:image/png;base64,AAAA"/><text>A&#160;B</text>'))
+    assert.equal((await put(job, `${prefix}assets/${sha(good)}.svg`, good)).status, 200)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a page that arrives once the library's asset storage is full keeps none, whatever budget the agent was given", async () => {
+  const { mf, database, claim, put, addPage, get } = await setup()
+  try {
+    const ref = await db.createReference(database, { url: "https://example.com", mode: "crawl", maxPages: 5 })
+    const job = await claim()
+    const prefix = `refs/${ref.id}/${job.attempt}/`
+    await put(job, `${prefix}assets/${sha(PNG)}.png`, PNG)
+    await put(job, `${prefix}assets/${sha(SVG)}.svg`, SVG)
+    assert.equal((await addPage(job, page(0, { assets: [asset(prefix, PNG, "png")], assetsStatus: "collected" }))).status, 200)
+    // The owner lowers the limit below what is kept while the capture runs.
+    await get("/api/assets/storage", { method: "PUT", body: JSON.stringify({ limitBytes: 1 }), headers: { "content-type": "application/json", origin: "http://localhost" } })
+    assert.equal((await addPage(job, page(1, { assets: [asset(prefix, SVG, "svg")], assetsStatus: "collected" }))).status, 200)
+    const { pages } = await get<{ pages: Page[] }>(`/api/references/${ref.id}`)
+    assert.deepEqual(pages.map((p) => [p.assetsStatus, p.assetCount]), [["collected", 1], ["limit", 0]])
+    // Nothing already kept is deleted to make room.
+    assert.equal((await get<{ items: PageAsset[] }>(`/api/pages/${pages[0]!.id}/assets`)).items.length, 1)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a page may not list the same file twice", async () => {
+  const { mf, database, claim, put, addPage } = await setup()
+  try {
+    const ref = await db.createReference(database, { url: "https://example.com", mode: "single" })
+    const job = await claim()
+    const prefix = `refs/${ref.id}/${job.attempt}/`
+    await put(job, `${prefix}assets/${sha(PNG)}.png`, PNG)
+    const a = asset(prefix, PNG, "png")
+    assert.equal((await addPage(job, page(0, { assets: [a, { ...a, section: 1 }], assetsStatus: "collected" }))).status, 400)
+  } finally {
+    await mf.dispose()
+  }
 })
