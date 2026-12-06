@@ -2,11 +2,11 @@ import type { Reference } from "../shared/types"
 import { checkSiteUrl, FILE_ENDING } from "../shared/site-url"
 import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row, type Where } from "./db"
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
-import { embed, modelTag, nearest, peekTextModel, SUMMARY, summaryLine, type EmbedEnv } from "./embeddings"
+import { nearest, servingEncoder, summaryLine, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
 import { lookText, looksOf, routeQuery, routeWeights, type Route } from "./search-route"
 import { DESIGN_WORD_SET } from "./design-words"
-import { LOOK, lookQueryVector, rerankScores, type ModelsEnv } from "./models"
+import { LOOK, lookQueryVector, noteSearch, rerankScores, type ModelsEnv } from "./models"
 
 // One search for the app and for agents. Independent retrievers each rank pages their own way, with a reason:
 //   site   the website's names (og:site_name, domain, title) matched exactly, by prefix or within a typo or two, and its notes
@@ -360,11 +360,11 @@ function ranks(list: Ranked[]) {
   return out
 }
 
-/** The summary retriever: pages whose summary line is nearest the query, when the text model is loaded. */
+/** The summary retriever: pages whose summary line is nearest the query, when a text model is ready. */
 async function summaryList(db: D1Database, words: string[], scope: Where, env?: SearchEnv): Promise<Ranked[]> {
-  const l = env ? peekTextModel(env) : null
-  const q = l && embed(l, words.join(" "), "query")
-  return q ? nearest(db, SUMMARY, modelTag(l.model), q, scope, { floor: l.model.minSimilarity }) : []
+  const e = env ? await servingEncoder(db, env) : null
+  const q = e && (await e.query(words.join(" ")))
+  return e && q ? nearest(db, e.kind, e.tag, q, scope, { floor: e.model.minSimilarity }) : []
 }
 
 /** The look retriever: pages whose screenshot is nearest the query as CLIP reads it, when search by look is on. */
@@ -417,6 +417,7 @@ async function rerankTop(db: D1Database, query: string, pages: (Scored & { ord: 
 /** Every page some retriever found, best first. */
 async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, top = false, env, rerank = false }: { bySite?: boolean; top?: boolean; env?: SearchEnv; rerank?: boolean } = {}): Promise<Ranking> {
   const parsed = parse(query)
+  if (env) noteSearch()
   const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [], route: { visual: 0, design: new Set() } }
   if (!parsed.terms.length) return empty
   await ensureSearchIndex(db)
