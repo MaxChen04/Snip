@@ -168,10 +168,10 @@ test("signed-in captures are marked, withheld from MCP and the export until the 
     assert.deepEqual([plan.files.length, plan.withheld], [0, { pages: 1, animations: 1 }])
     assert.equal(plan.metadata.pages.length, 0)
     assert.equal((plan.metadata.reference as { title?: string }).title, undefined, "nor its title")
-    const named = exportPlan({ ...detail.reference, siteName: "Sam's Mail", tokens: { colors: [{ value: "#123456", count: 1 }] } as unknown as Reference["tokens"] }, detail.pages, detail.animations)
+    const named = exportPlan({ ...detail.reference, siteName: "Sam's Mail", name: "Sam's Mail", tokens: { colors: [{ value: "#123456", count: 1 }] } as unknown as Reference["tokens"] }, detail.pages, detail.animations)
     assert.equal(named.name, "snip-mail-acme-test.zip", "named by its domain, not its title")
-    const kept = named.metadata.reference as { siteName?: string; tokens?: unknown; domain: string }
-    assert.deepEqual([kept.siteName, kept.tokens, kept.domain], [undefined, undefined, "mail.acme.test"])
+    const kept = named.metadata.reference as { siteName?: string; name?: string; tokens?: unknown; domain: string }
+    assert.deepEqual([kept.siteName, kept.name, kept.tokens, kept.domain], [undefined, undefined, undefined, "mail.acme.test"])
 
     // The owner allows it for this website: agents and the export read it. Withdrawing it hides it again at once.
     assert.equal((await http(`/api/references/${signed.refId}`, { method: "PATCH", body: JSON.stringify({ shareSignedIn: "yes" }), headers: { "content-type": "application/json" } })).status, 400)
