@@ -5,6 +5,9 @@ on:
     branches: [main]
 permissions:
   contents: read
+env:
+  # onnxruntime-node bundles its CPU binding; skip the postinstall that fetches CUDA binaries on Linux.
+  ONNXRUNTIME_NODE_INSTALL: skip
 concurrency:
   # A new push to a pull request supersedes the run in flight; main keeps every run.
   group: checks-${{ github.event.pull_request.number || github.sha }}

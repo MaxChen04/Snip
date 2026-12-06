@@ -98,3 +98,12 @@ test("an action restarts a stopped model service before it calls it", async () =
   assert.deepEqual(await bridge.action("clip-b32", "enable"), { model: "clip-b32", state: "downloading" })
   assert.deepEqual(seen, [["http://127.0.0.1:5999/models/clip-b32/enable", "POST", "Bearer launch-token"]])
 })
+
+test("a different library gets a fresh endpoint; the same library keeps its own", async () => {
+  const { endpointFor } = require("../models.cjs")
+  const first = await endpointFor(null, "/library-a")
+  assert.equal(await endpointFor(first, "/library-a"), first)
+  const moved = await endpointFor(first, "/library-b")
+  assert.equal(moved.dir, path.join("/library-b", "models"))
+  assert.notEqual(moved.token, first.token)
+})
