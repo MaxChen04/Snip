@@ -136,3 +136,24 @@ test("results share the pill's corner radius, and search grows on hover and focu
   })
   assert.equal(parseFloat(radii[1]!), parseFloat(radii[0]!) / 2, "the surface rounds like the pill")
 })
+
+test("keys that pick an input-method candidate don't run a search result", async () => {
+  const { page, field } = await home()
+  await field.fill("stripe")
+  await page.getByRole("option", { name: /stripe\.com/ }).waitFor()
+  for (const key of ["ArrowDown", "Enter"])
+    await field.evaluate((el, key) => el.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode: 229, isComposing: true, bubbles: true, cancelable: true })), key)
+  await sleep(150)
+  assert.equal(new URL(page.url()).searchParams.get("site"), null, "Enter while composing commits the text, it doesn't open a site")
+  assert.equal(await page.getByRole("option", { selected: true }).count(), 0, "arrows while composing move the candidate, not the results")
+})
+
+test("a new address can still be captured when the saved-site lookup fails", async () => {
+  const { t, page, field } = await home()
+  t.on("GET", "/api/references", () => ({ status: 500, json: { error: "boom" } }))
+  await field.fill("figma.com")
+  await page.getByRole("option", { name: /Website not found/ }).click()
+  await page.getByRole("option", { name: /Scrape the landing page/ }).click()
+  await until("POST sent", () => t.count("POST", "/api/references") === 1)
+  assert.equal(posted(t)[0]!.url, "https://figma.com/")
+})

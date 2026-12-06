@@ -60,7 +60,8 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   useEffect(() => {
     if (intent.kind !== "link" && (intent.kind !== "words" || scope)) return
     const ctl = new AbortController()
-    const t = setTimeout(() => findSites(intent, ctl.signal).then((match) => !ctl.signal.aborted && setFound({ query, match }), () => {}), 120)
+    const settle = (match: SiteMatch) => !ctl.signal.aborted && setFound({ query, match })
+    const t = setTimeout(() => findSites(intent, ctl.signal).then(settle, () => settle({ sites: [] })), 120)
     return () => {
       clearTimeout(t)
       ctl.abort()
@@ -111,6 +112,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const crawlAt = create ? options.findIndex((o) => o.key === "crawl") : -1
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === "Escape") {
       e.preventDefault()
       if (create) setCreate(null)
