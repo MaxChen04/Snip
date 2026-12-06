@@ -10,7 +10,28 @@ export const STOPPED_EMPTY = "Stopped before any pages were captured"
 /** Error recorded when the capture agent has died on a capture too often to hand it out again. */
 export const ABANDONED = "The capture agent stopped responding too many times while capturing this"
 
+/** A capture with "Use my Google account" was shown Google's sign-in page, or its saved sign-in has run out: nothing was saved. */
+export const SIGN_IN_AGAIN = "Your saved Google sign-in has expired or was signed out"
+
+/** A capture with "Use my Google account" ran with no Google account saved in Snip.app on the capturing Mac. */
+export const NO_GOOGLE_ACCOUNT = "This capture uses your Google account, but no Google account is saved in Snip"
+
+/** A capture marked signed in is not on a Google page (one saved before Google accounts, which used any sign-in file). */
+export const NOT_A_GOOGLE_PAGE = "Your Google account signs in to Google pages only, and this isn't one"
+
 const KNOWN: { match: RegExp; diagnosis: CaptureDiagnosis }[] = [
+  {
+    match: /^Your saved Google sign-in has expired or was signed out$/,
+    diagnosis: { summary: "Google signed you out, so Snip stopped instead of saving a sign-in page.", fix: "Sign in again in Snip's Settings, under Accounts, then retry." },
+  },
+  {
+    match: /^This capture uses your Google account, but no Google account is saved in Snip$/,
+    diagnosis: { summary: "This capture uses your Google account, but none is added to Snip.", fix: "Add your Google account in Snip's Settings, under Accounts, then retry." },
+  },
+  {
+    match: /^Your Google account signs in to Google pages only, and this isn't one$/,
+    diagnosis: { summary: "Snip signs in to Google pages only, and this isn't one.", fix: "Add the page again; it captures without a sign-in." },
+  },
   {
     match: /^Stopped before any pages were captured$/,
     diagnosis: { summary: "You stopped this capture before any pages were saved.", fix: "Retry starts it again from the first page." },

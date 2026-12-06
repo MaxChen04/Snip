@@ -12,7 +12,7 @@ export interface CaptureOptions {
   colorScheme?: "light" | "dark"
   /** Desktop viewport width in px. Default 1440. */
   desktopWidth?: number
-  /** Use the capture agent's saved sign-in (STORAGE_STATE in capture/.env). */
+  /** Use the owner's saved Google account ("Use my Google account"), which Snip.app keeps on the capturing Mac. Never set over MCP. */
   signedIn?: boolean
 }
 
@@ -177,7 +177,7 @@ export interface Page {
   redirects?: Hop[]
   /** What the capture landed on instead of the page asked for. Null when it is that page, and for older captures. */
   landing?: PageLanding | null
-  /** Captured with the capture agent's saved sign-in (STORAGE_STATE), so it can show the owner's account. */
+  /** Captured with the owner's saved Google account, so it can show the owner's account. */
   signedIn?: boolean
   /** Collections this page was saved to on its own (not through its website). */
   collectionIds: string[]

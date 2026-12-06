@@ -97,7 +97,7 @@ Installs set up earlier with GitHub sign-in keep working: their secrets stay in 
 - **Page sections** with individual crops, plus bounded **live clips** for moving sections and alternate light/dark captures when the site responds to the color-scheme change
 - **Motion measurements** from CSS transitions, CSS animations and Web Animations, with a per-site motion profile available to agents
 
-Pages behind a login can be captured with a saved sign-in (`STORAGE_STATE`, see [capture options](#capture-agent-options-captureenv)). Pages captured that way are marked as signed in; agents (MCP) and the .zip export skip them until you tick **Let agents and exports use these pages** in the site's details.
+Google pages behind a sign-in can be captured with your Google account, added once in Snip.app's **Settings → Accounts**. Pages captured that way are marked as signed in; agents (MCP) and the .zip export skip them until you tick **Let agents and exports use these pages** in the site's details.
 
 ## Using it
 
@@ -250,7 +250,6 @@ Normal successful tool results carry the same JSON as text and as `structuredCon
 | `SHEET_WIDTH` | `1536` | Max contact sheet width in px |
 | `BROWSER_IDLE_SECONDS` | `120` | Seconds Chromium stays open after the last capture |
 | `ALLOW_PRIVATE_URLS` | `false` | `true` lets the agent capture localhost and private-network sites (your own dev servers). Off so an agent connected over MCP can't make your machine capture internal pages |
-| `STORAGE_STATE` | | Path to a Playwright sign-in file, used by captures with "Use my saved sign-in". Create one with `npx playwright open --save-storage=auth.json https://example.com` |
 
 `npm run once -w capture` drains the queue and exits.
 

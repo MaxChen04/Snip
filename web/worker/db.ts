@@ -964,7 +964,7 @@ export async function renewLease(db: D1Database, id: string, lease: string) {
 
 /**
  * 1 when a website's capture options ask for the agent's saved sign-in, else 0, from the refs row in scope. The agent loads its
- * sign-in (STORAGE_STATE) only for such a capture, so this is what marks a page as captured signed in.
+ * saved Google account only for such a capture, so this is what marks a page as captured signed in.
  */
 const SIGNED_IN_OPTION = `CASE WHEN (CASE WHEN json_valid(capture_options) THEN json_extract(capture_options, '$.signedIn') END) = 1 THEN 1 ELSE 0 END`
 

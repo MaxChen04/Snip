@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs"
+import { readFileSync } from "node:fs"
 import sharp from "sharp"
 import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page as PwPage, Response as PwResponse } from "playwright"
 import type { CrawlState, DesignTokens, Job, JobComplete, MotionEntry, PageSection, PageUpload, PageWarning } from "../../web/shared/types"
@@ -14,6 +14,7 @@ import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, type Recording } from "./video"
 import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget } from "./assets"
+import { providerFor, readAccount, signedIn, type Provider, type StorageState } from "./accounts"
 
 // Playwright's page.screenshot waits for document.fonts.ready bounded only by its 30 s timeout, so one unanswered web font fails
 // the page. That wait is off here and done, capped, by screenshot() below. Playwright reads the variable at every screenshot, so
@@ -89,6 +90,10 @@ const MAX_SAVED_QUEUE = 2000 // URLs kept when a crawl pauses
 // Same text as STOPPED_EMPTY in web/shared/capture-errors.ts. Released apps ship capture/src without
 // web/shared, so the agent may only import types from there.
 const STOPPED_EMPTY = "Stopped before any pages were captured"
+// Same texts as SIGN_IN_AGAIN, NO_GOOGLE_ACCOUNT and NOT_A_GOOGLE_PAGE in web/shared/capture-errors.ts.
+const SIGN_IN_AGAIN = "Your saved Google sign-in has expired or was signed out"
+const NO_GOOGLE_ACCOUNT = "This capture uses your Google account, but no Google account is saved in Snip"
+const NOT_A_GOOGLE_PAGE = "Your Google account signs in to Google pages only, and this isn't one"
 const FONT_BUDGET = 4_000_000
 // Closing what a page opened (its tabs, the helper page) is waited on this long: a browser that no longer answers must not hold up the next page.
 const TEARDOWN_MS = 10_000
@@ -1317,12 +1322,24 @@ function mergeTokens(list: DesignTokens[]): DesignTokens | null {
   }
 }
 
-/** The saved sign-in a capture asked for: a Playwright storage-state file named by STORAGE_STATE. */
-export function signedInState(env = process.env): string {
-  const file = env.STORAGE_STATE
-  if (!file) throw new Error("This capture uses your saved sign-in, but STORAGE_STATE isn't set in capture/.env. Create one with `npx playwright open --save-storage=auth.json <site>` and set STORAGE_STATE to its path.")
-  if (!existsSync(file)) throw new Error(`STORAGE_STATE points at ${file}, which doesn't exist.`)
-  return file
+/** A capture made with the saved sign-in found it expired or rejected: it stops rather than save the sign-in page. */
+export class SignInAgainError extends Error {
+  constructor() {
+    super(SIGN_IN_AGAIN)
+  }
+}
+
+/**
+ * The saved sign-in a capture asked for ("Use my Google account"): the provider that covers the page and its saved cookies
+ * and localStorage, read from the accounts folder Snip.app gives the agent (SNIP_ACCOUNTS_DIR). Nothing else loads it.
+ */
+export function savedSignIn(url: string, dir = process.env.SNIP_ACCOUNTS_DIR, now = Date.now()): { provider: Provider; state: StorageState } {
+  const provider = providerFor(url)
+  if (!provider) throw new Error(NOT_A_GOOGLE_PAGE)
+  const saved = readAccount(dir, provider)
+  if (!saved) throw new Error(NO_GOOGLE_ACCOUNT)
+  if (!signedIn(saved.state.cookies, provider, now)) throw new SignInAgainError()
+  return { provider, state: saved.state }
 }
 
 /**
@@ -1339,7 +1356,8 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
   await assertPublicUrl(job.url)
   const options = job.options ?? {}
   const colorScheme = options.colorScheme === "dark" ? "dark" : "light"
-  const storageState = options.signedIn ? signedInState() : undefined
+  const account = options.signedIn ? savedSignIn(job.url) : null
+  const storageState = account?.state
   const network = allowPrivateUrls() ? null : await createCaptureNetwork()
   const contexts: BrowserContext[] = []
   let sidecarNetwork: CaptureNetwork = null
@@ -1405,7 +1423,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
         return api.complete(id, result, cancelled.signal)
       } },
     })
-    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs, liveCrawlPages)
+    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs, liveCrawlPages, account?.provider ?? null)
     cancelled.signal.throwIfAborted()
   } catch (error) {
     cancelled.signal.throwIfAborted()
@@ -1419,7 +1437,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
   }
 }
 
-async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number) {
+async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number, account: Provider | null) {
   const root = new URL(job.url)
   const prefix = `refs/${job.id}/${job.attempt}`
   // Protocol 3 predates video. Missing capabilities mean the Worker still renders recordings as GIF images.
@@ -1572,6 +1590,13 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       const chain = await redirectChain(response, settledUrl).catch(() => null)
       // What it landed on, when that isn't the page asked for: a sign-in page, a bot check, another site...
       const landing = chain ? await landingFor(dPage, url, chain.finalUrl).catch(() => null) : null
+      // A capture with the saved sign-in that was shown a sign-in page, or whose sign-in cookie the site took back, is signed
+      // out: the starting page stops it with "Sign in again", and a later page is not saved as a sign-in page.
+      if (account && (landing === "sign-in" || !signedIn(await desktop.cookies(), account))) {
+        if (job.mode === "single" || url === start) throw new SignInAgainError()
+        log(`  - ${path} was signed out, skipped`)
+        return
+      }
       const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; orgName?: string | null; headings?: string[] }>(dPage, META_JS)
       tick()
       const duplicate = duplicateOf(url, dPage.url(), pageMeta.canonical, pageMeta.title, root, titles)
@@ -1879,7 +1904,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         queue.unshift(url)
         continue
       }
-      if (e instanceof InitialPageHttpError) throw e
+      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError) throw e
       failures++
       if (url === start) startError = e
       log(`  ✗ ${url}: ${(e as Error).message.split("\n")[0]}`)

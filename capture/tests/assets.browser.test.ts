@@ -2,9 +2,6 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import http from "node:http"
 import { createHash } from "node:crypto"
-import { mkdtemp, writeFile } from "node:fs/promises"
-import { tmpdir } from "node:os"
-import { join } from "node:path"
 import { chromium } from "playwright"
 import sharp from "sharp"
 import type { Job, PageUpload } from "../../web/shared/types"
@@ -80,7 +77,7 @@ test("a capture keeps every asset the page used, tied to its element and section
   await withSite(async (url) => {
     const browser = await chromium.launch()
     try {
-      const capture = async (o: { features?: Job["features"]; budget?: number; signedIn?: boolean } = {}) => {
+      const capture = async (o: { features?: Job["features"]; budget?: number } = {}) => {
         const uploads = new Map<string, { body: Buffer; type: string }>()
         const pages: PageUpload[] = []
         const api = {
@@ -90,7 +87,7 @@ test("a capture keeps every asset the page used, tied to its element and section
           addPage: async (_id: string, page: PageUpload) => { pages.push(page) },
           complete: async () => {},
         } as unknown as SnipApi
-        const job: Job = { id: "assets", url, mode: "single", maxPages: 1, attempt: "a".repeat(32), lease: "b".repeat(32), resume: null, options: o.signedIn ? { signedIn: true } : null,
+        const job: Job = { id: "assets", url, mode: "single", maxPages: 1, attempt: "a".repeat(32), lease: "b".repeat(32), resume: null, options: null,
           features: o.features ?? ["sections", "assets"], assetBudget: o.budget ?? 5 * 1024 ** 3 }
         const started = Date.now()
         await captureJob(browser, api, job)
@@ -139,19 +136,6 @@ test("a capture keeps every asset the page used, tied to its element and section
           if (a.mime === "image/svg+xml") assert.ok(!UNSAFE_SVG.test(file.body.toString()), "stored SVG is sanitised")
         }
         assert.ok(!uploads.get(at("/logo.svg")!.key!)!.body.toString().includes("onload"))
-      })
-
-      await t.test("a capture with the saved sign-in keeps its assets, for the Worker to mark with the page", async () => {
-        const state = join(await mkdtemp(join(tmpdir(), "snip-state-")), "state.json")
-        await writeFile(state, JSON.stringify({ cookies: [], origins: [] }))
-        const previous = process.env.STORAGE_STATE
-        process.env.STORAGE_STATE = state
-        const { uploads, page } = await capture({ signedIn: true }).finally(() => {
-          if (previous === undefined) delete process.env.STORAGE_STATE
-          else process.env.STORAGE_STATE = previous
-        })
-        assert.equal(page.assetsStatus, "collected")
-        assert.ok(page.assets!.length > 0 && page.assets!.every((a) => !a.key || uploads.has(a.key)))
       })
 
       await t.test("a full library keeps nothing new and says so", async () => {

@@ -1,0 +1,209 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs"
+import https from "node:https"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { chromium } from "playwright"
+import type { Job, JobComplete, PageUpload } from "../../web/shared/types"
+import { GOOGLE, readAccount, saveAccount, type Provider } from "../src/accounts"
+import { captureJob, SignInAgainError } from "../src/capture"
+import { signIn } from "../src/sign-in"
+import { closeRenderer } from "../src/sheet"
+
+// The sign-in window against a fake Google: every host goes to a local HTTPS server (a host resolver rule), so the real
+// Google provider and its google.com filter are what is tested. Chrome for Testing stands in for the installed Chrome.
+// The fake password is typed into the fake page and must never reach the saved file.
+
+const PASSWORD = "not-a-real-password-7731"
+const prose = "Your Google Account settings and privacy controls. ".repeat(60)
+
+function certificate(dir: string) {
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "1", "-subj", "/CN=snip-test"], { stdio: "ignore" })
+  return { key: readFileSync(join(dir, "key.pem")), cert: readFileSync(join(dir, "cert.pem")) }
+}
+
+const cookieOf = (header: string | undefined, name: string) => header?.split(/;\s*/).find((c) => c.startsWith(`${name}=`))?.slice(name.length + 1)
+
+async function withFakeGoogle(run: (rules: string) => Promise<void>) {
+  const certs = mkdtempSync(join(tmpdir(), "snip-cert-"))
+  const server = https.createServer(certificate(certs), (req, res) => {
+    const host = req.headers.host?.split(":")[0]
+    const path = req.url!.split("?")[0]
+    const query = new URL(req.url!, "https://x").searchParams
+    const html = (body: string, headers: Record<string, string | string[]> = {}) => {
+      res.writeHead(200, { "content-type": "text/html", ...headers })
+      res.end(`<!doctype html>${body}`)
+    }
+    const redirect = (location: string, cookies: string[] = []) => {
+      res.writeHead(302, { location, "set-cookie": cookies })
+      res.end()
+    }
+    const year = "Max-Age=31536000; Path=/; Secure; HttpOnly; SameSite=Lax"
+    if (host === "accounts.google.com" && path === "/signin" && req.method === "POST") {
+      req.resume()
+      // Like Google: sign-in cookies for google.com, then a hop through another site that sets its own.
+      req.on("end", () => redirect("https://tracker.example/pixel?next=https://myaccount.google.com/", [`SID=good; Domain=google.com; ${year}`, `LSID=l; ${year}`, "NID=n; Domain=google.com; Max-Age=31536000; Path=/; Secure"]))
+      return
+    }
+    if (host === "accounts.google.com" && path === "/signin") {
+      // "auto" types the password and submits, as a person would; "close" closes the window; otherwise it waits.
+      const script = query.has("auto")
+        ? `localStorage.setItem("acct", "1"); setTimeout(() => { document.querySelector("[name=pw]").value = ${JSON.stringify(PASSWORD)}; document.forms[0].submit() }, 500)`
+        : query.has("close") ? "setTimeout(() => window.close(), 500)" : ""
+      return html(`<title>Sign in - Google Accounts</title><form method="post" action="/signin"><input name="email" value="someone@example.com"><input type="password" name="pw"><button>Next</button></form><script>${script}</script>`)
+    }
+    if (host === "tracker.example") return redirect(query.get("next") ?? "/", [`track=1; ${year}`])
+    if (host === "myaccount.google.com" && path === "/logo.svg") {
+      res.writeHead(200, { "content-type": "image/svg+xml" })
+      return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80"><rect width="240" height="80" fill="#4285f4"/><path d="M20 20h200v40H20z" fill="#fff"/></svg>`)
+    }
+    if (host === "myaccount.google.com") {
+      const sid = cookieOf(req.headers.cookie, "SID")
+      if (path === "/ServiceLogin") return html(`<title>Sign in - Google Accounts</title><form><input name="email"><input type="password" name="pw"></form>`)
+      // A page that signs this visitor out on its own host, so a crawl reaches it (another host is skipped as off-site anyway).
+      if (path === "/security") return redirect("/ServiceLogin?continue=/security")
+      if (!sid || sid === "stale") return redirect("https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com/")
+      // Google taking a sign-in back: the cookie is cleared, the page itself still loads.
+      const clear = sid === "revoked" ? { "set-cookie": "SID=; Domain=google.com; Max-Age=0; Path=/; Secure" } : {}
+      return html(`<title>Google Account</title><h1>Welcome back</h1><nav><a href="/personal-info">Personal info</a> <a href="/security">Security</a></nav><p>${prose}</p><img src="/logo.svg" width="240" height="80" alt="Google"><script>localStorage.setItem("seen", "1")</script>`, clear)
+    }
+    if (host === "accounts.google.com" && path === "/ServiceLogin") return html(`<title>Sign in - Google Accounts</title><form><input name="email"><input type="password" name="pw"></form>`)
+    res.writeHead(404).end()
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const port = (server.address() as { port: number }).port
+  const previous = process.env.ALLOW_PRIVATE_URLS
+  process.env.ALLOW_PRIVATE_URLS = "true"
+  try {
+    await run(`MAP * 127.0.0.1:${port}`)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    rmSync(certs, { recursive: true, force: true })
+    if (previous === undefined) delete process.env.ALLOW_PRIVATE_URLS
+    else process.env.ALLOW_PRIVATE_URLS = previous
+  }
+}
+
+const chrome = chromium.executablePath()
+const fakeGoogle = (query: string): Provider => ({ ...GOOGLE, signInUrl: `https://accounts.google.com/signin?${query}` })
+const chromeArgs = (rules: string) => [`--host-resolver-rules=${rules}`, "--ignore-certificate-errors", "--headless=new", "--no-sandbox"]
+const running = (marker: string) => {
+  try {
+    return execFileSync("pgrep", ["-f", marker], { encoding: "utf8" }).trim().length > 0
+  } catch {
+    return false
+  }
+}
+
+async function withFolders(run: (f: { dir: string; profiles: string }) => Promise<void>) {
+  const root = mkdtempSync(join(tmpdir(), "snip-sign-in-test-"))
+  try {
+    await run({ dir: join(root, "accounts"), profiles: mkdtempSync(join(root, "profiles-")) })
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+}
+
+test("the sign-in window notices the sign-in, keeps only Google's state, and leaves nothing behind", { timeout: 120_000 }, async () => {
+  await withFakeGoogle(async (rules) => {
+    await withFolders(async ({ dir, profiles }) => {
+      let opened = false
+      const result = await signIn({ provider: fakeGoogle("auto"), chrome, dir, chromeArgs: chromeArgs(rules), profileParent: profiles, pollMs: 200, settleMs: 1500, onOpen: () => (opened = true) })
+      assert.equal(result, "saved")
+      assert.ok(opened)
+      const file = join(dir, "google.json")
+      assert.equal(statSync(file).mode & 0o777, 0o600)
+      const text = readFileSync(file, "utf8")
+      assert.ok(!text.includes(PASSWORD), "the password is never saved")
+      assert.ok(!text.includes("tracker.example") && !text.includes("track"), "another site's cookie is dropped")
+      const saved = readAccount(dir, GOOGLE)!
+      assert.deepEqual(saved.state.cookies.map((c) => `${c.domain}:${c.name}`).sort(), [".google.com:NID", ".google.com:SID", "accounts.google.com:LSID"])
+      const origins = saved.state.origins.map((o) => o.origin).sort()
+      assert.ok(origins.includes("https://myaccount.google.com"), JSON.stringify(origins))
+      assert.ok(origins.every((o) => /^https:\/\/([a-z]+\.)?google\.com$/.test(o)), JSON.stringify(origins))
+      assert.deepEqual(readdirSync(profiles), [], "the throwaway profile is deleted")
+      assert.equal(running(profiles), false, "its Chrome has quit")
+    })
+  })
+})
+
+test("stopping the wait, or closing the window, saves nothing and deletes the profile", { timeout: 120_000 }, async () => {
+  await withFakeGoogle(async (rules) => {
+    await withFolders(async ({ dir, profiles }) => {
+      const stop = new AbortController()
+      const result = await signIn({ provider: fakeGoogle("wait"), chrome, dir, chromeArgs: chromeArgs(rules), profileParent: profiles, pollMs: 200, signal: stop.signal, onOpen: () => setTimeout(() => stop.abort(), 1000) })
+      assert.equal(result, "cancelled")
+      assert.equal(existsSync(join(dir, "google.json")), false)
+      assert.deepEqual(readdirSync(profiles), [])
+      assert.equal(running(profiles), false)
+
+      assert.equal(await signIn({ provider: fakeGoogle("close"), chrome, dir, chromeArgs: chromeArgs(rules), profileParent: profiles, pollMs: 200, timeoutMs: 30_000 }), "cancelled")
+      assert.equal(existsSync(join(dir, "google.json")), false)
+      assert.deepEqual(readdirSync(profiles), [])
+
+      assert.equal(await signIn({ provider: fakeGoogle("wait"), chrome, dir, chromeArgs: chromeArgs(rules), profileParent: profiles, pollMs: 200, timeoutMs: 3000 }), "timed-out")
+      assert.deepEqual(readdirSync(profiles), [])
+    })
+  })
+})
+
+const sid = (value: string) => ({ name: "SID", value, domain: ".google.com", path: "/", expires: Date.now() / 1000 + 86400, httpOnly: true, secure: true, sameSite: "Lax" as const })
+
+async function capture(browser: import("playwright").Browser, url: string, { mode = "single", signedIn = true }: { mode?: "single" | "crawl"; signedIn?: boolean } = {}) {
+  const saved = { pages: [] as PageUpload[], completed: null as JobComplete | null }
+  const api = {
+    control: async () => null,
+    progress: async () => {},
+    upload: async (key: string) => key,
+    addPage: async (_id: string, page: PageUpload) => void saved.pages.push(page),
+    complete: async (_id: string, complete: JobComplete) => void (saved.completed = complete),
+  }
+  const job = { id: "signed-in", url, mode, maxPages: 4, attempt: "c".repeat(32), resume: null, options: signedIn ? { signedIn: true } : null, features: ["text", "assets"], assetBudget: 1024 ** 3 }
+  await captureJob(browser, api as never, job as unknown as Job).catch((error) => { throw Object.assign(error, { saved }) })
+  return saved
+}
+
+test("a later capture of a Google page uses the saved sign-in, and a signed-out one stops with Sign in again", { timeout: 240_000 }, async () => {
+  await withFakeGoogle(async (rules) => {
+    await withFolders(async ({ dir }) => {
+      const previous = process.env.SNIP_ACCOUNTS_DIR
+      process.env.SNIP_ACCOUNTS_DIR = dir
+      const browser = await chromium.launch({ headless: true, args: [`--host-resolver-rules=${rules}`, "--ignore-certificate-errors"] })
+      try {
+        const url = "https://myaccount.google.com/"
+        const baseline = await capture(browser, url, { signedIn: false })
+        assert.equal(baseline.pages[0]?.landing, "sign-in", "without the account the page is a sign-in page")
+
+        saveAccount(dir, GOOGLE, { cookies: [sid("good")], origins: [] })
+        const signedIn = await capture(browser, url)
+        assert.equal(signedIn.pages.length, 1)
+        assert.equal(signedIn.pages[0]!.landing, undefined)
+        assert.equal(signedIn.pages[0]!.title, "Google Account")
+        // Its assets are kept like any page's; the Worker withholds them with the page (pages.signed_in).
+        assert.equal(signedIn.pages[0]!.assetsStatus, "collected")
+        assert.ok(signedIn.pages[0]!.assets?.some((a) => a.url?.endsWith("/logo.svg")), JSON.stringify(signedIn.pages[0]!.assets))
+
+        const crawl = await capture(browser, url, { mode: "crawl" })
+        const paths = crawl.pages.map((p) => p.path).sort()
+        assert.ok(paths.includes("/") && paths.includes("/personal-info"), JSON.stringify(paths))
+        assert.ok(!paths.includes("/security"), "a page that was signed out is not saved")
+        assert.ok(!crawl.pages.some((p) => p.landing === "sign-in"))
+
+        for (const value of ["stale", "revoked"]) {
+          saveAccount(dir, GOOGLE, { cookies: [sid(value)], origins: [] })
+          const error = await capture(browser, url).then(() => null, (e) => e)
+          assert.ok(error instanceof SignInAgainError, `${value}: ${error}`)
+          assert.equal(error.saved.pages.length, 0, `${value}: no sign-in page is saved`)
+        }
+      } finally {
+        await closeRenderer()
+        await browser.close()
+        if (previous === undefined) delete process.env.SNIP_ACCOUNTS_DIR
+        else process.env.SNIP_ACCOUNTS_DIR = previous
+      }
+    })
+  })
+})
