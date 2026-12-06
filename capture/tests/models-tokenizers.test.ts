@@ -2,19 +2,21 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { fileURLToPath } from "node:url"
+import { readFile } from "node:fs/promises"
 import sharp from "sharp"
 import { MODELS, type ModelId } from "../src/models/registry"
+import { modelFile } from "./model-files"
 import { clipPixels } from "../src/models/runtime"
 import { ClipTokenizer, SentencePieceBpeTokenizer, WordPieceTokenizer } from "../src/models/tokenizers"
 
 // Ids from the Python `tokenizers` package (truncation 77 for CLIP, 256 for MiniLM pairs) on the pinned
-// tokenizer.json files, which are committed as fixtures (they are not weights) and checked against registry.ts.
+// tokenizer.json files, which the tests fetch from their pinned URLs (see model-files.ts) rather than commit.
 const expected = JSON.parse(readFileSync(new URL("./fixtures/model-tokenizer-ids.json", import.meta.url), "utf8")) as {
   clip: Array<{ text: string; ids: number[] }>
   minilm: Array<{ query: string; doc: string; ids: number[]; typeIds: number[] }>
 }
-const tokenizerFile = (id: ModelId) => fileURLToPath(new URL(`./fixtures/tokenizers/${id}/tokenizer.json`, import.meta.url))
+const tokenizers = { "clip-b32": await modelFile("clip-b32"), "minilm-rerank": await modelFile("minilm-rerank") } as Partial<Record<ModelId, string>>
+const tokenizerFile = (id: ModelId) => tokenizers[id]!
 
 test("the tokenizer fixtures are the files the registry pins", () => {
   for (const id of ["clip-b32", "minilm-rerank"] as const) {
@@ -62,11 +64,10 @@ test("bge-small pins the same tokenizer.json as MiniLM and encodes single texts 
   assert.ok(cases.some(({ ids }) => ids.length === 512))
 })
 
-// Gemma's tokenizer.json is 32 MB, so the fixture is a subset: every vocabulary entry and merge that can apply to
-// these strings (anything that is a substring of them, plus the byte tokens), with the original ids and merge
-// order. Python `tokenizers` gives identical ids on the subset and the full file for each string.
-test("Gemma's byte-fallback BPE matches Python, with special tokens parsed or read as text", () => {
-  const json = JSON.parse(readFileSync(new URL("./fixtures/tokenizers/gemma2-text-subset/tokenizer.json", import.meta.url), "utf8"))
+// Gemma's full pinned tokenizer.json (32 MB, fetched and cached like the others); the ids are Python `tokenizers` on it.
+const gemmaTokenizer = async () => JSON.parse(await readFile(await modelFile("gemma2-text"), "utf8"))
+test("Gemma's byte-fallback BPE matches Python, with special tokens parsed or read as text", async () => {
+  const json = await gemmaTokenizer()
   const cases = JSON.parse(readFileSync(new URL("./fixtures/gemma-tokenizer-ids.json", import.meta.url), "utf8")) as Record<"parse" | "text", Array<{ text: string; ids: number[] }>>
   const parse = new SentencePieceBpeTokenizer(json, 512)
   const text = new SentencePieceBpeTokenizer(json, 512, { specialAsText: true })
@@ -77,8 +78,8 @@ test("Gemma's byte-fallback BPE matches Python, with special tokens parsed or re
   assert.ok(cases.parse.some(({ ids }) => ids.length === 512))
 })
 
-test("Gemma's prefix cut keeps exactly the tokens a whole-text BPE would keep", () => {
-  const tokenizer = new SentencePieceBpeTokenizer(JSON.parse(readFileSync(new URL("./fixtures/tokenizers/gemma2-text-subset/tokenizer.json", import.meta.url), "utf8")), 512)
+test("Gemma's prefix cut keeps exactly the tokens a whole-text BPE would keep", async () => {
+  const tokenizer = new SentencePieceBpeTokenizer(await gemmaTokenizer(), 512)
   const long = [
     "Snip captures design references from websites, with screenshots, styles and motion. ".repeat(80),
     "dark minimal landing page    ".repeat(200),

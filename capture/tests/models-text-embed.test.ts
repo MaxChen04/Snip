@@ -3,11 +3,10 @@ import assert from "node:assert/strict"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import { fileURLToPath } from "node:url"
 import type { InferenceSession, Tensor } from "onnxruntime-node"
 import { ModelRuntime } from "../src/models/runtime"
+import { modelFile } from "./model-files"
 
-const fixture = (name: string) => fileURLToPath(new URL(`./fixtures/tokenizers/${name}/tokenizer.json`, import.meta.url))
 
 /** A fake ONNX session: records its feeds and answers with the given outputs. */
 function fakeSession(inputNames: string[], outputs: (seq: number) => Record<string, { data: Float32Array; dims: number[] }>) {
@@ -24,10 +23,10 @@ function fakeSession(inputNames: string[], outputs: (seq: number) => Record<stri
   return { session, feeds }
 }
 
-async function runtimeFor(t: { after: (fn: () => Promise<void>) => void }, id: "bge-small" | "gemma2-text", tokenizer: string, session: InferenceSession) {
+async function runtimeFor(t: { after: (fn: () => Promise<void>) => void }, id: "bge-small" | "gemma2-text", session: InferenceSession) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-text-embed-"))
   t.after(() => fs.rm(dir, { recursive: true, force: true }))
-  await fs.copyFile(fixture(tokenizer), path.join(dir, "tokenizer.json"))
+  await fs.copyFile(await modelFile(id), path.join(dir, "tokenizer.json"))
   const opened: string[] = []
   const runtime = new ModelRuntime({ dirFor: () => dir, createSession: async file => { opened.push(path.relative(dir, file)); return session } })
   return { runtime, opened, id }
@@ -39,7 +38,7 @@ test("bge-small pools the CLS row of last_hidden_state, L2-normalised, with zero
     hidden.set([3, 4, 0, 0], 0)
     return { last_hidden_state: { data: hidden, dims: [1, seq, 4] } }
   })
-  const { runtime, opened } = await runtimeFor(t, "bge-small", "minilm-rerank", session)
+  const { runtime, opened } = await runtimeFor(t, "bge-small", session)
   const [vector, long] = await runtime.encodeTexts(["Dark minimal landing page", "word ".repeat(2000)], "bge-small")
   assert.deepEqual(opened, ["onnx/model_quantized.onnx"])
   assert.deepEqual(vector, [0.6, 0.8, 0, 0])
@@ -58,7 +57,7 @@ test("EmbeddingGemma uses the pooled sentence_embedding and passes empty image, 
     last_hidden_state: { data: new Float32Array(seq * 4).fill(7), dims: [1, seq, 4] },
     sentence_embedding: { data: Float32Array.from([0, 0, 5, 12]), dims: [1, 4] },
   }))
-  const { runtime } = await runtimeFor(t, "gemma2-text", "gemma2-text-subset", session)
+  const { runtime } = await runtimeFor(t, "gemma2-text", session)
   const [vector] = await runtime.encodeTexts(["<bos> literal special <eos> tokens <|image|> inside"], "gemma2-text")
   assert.deepEqual(vector, [0, 0, 5 / 13, 12 / 13])
   const [feed] = feeds
@@ -84,7 +83,7 @@ test("EmbeddingGemma batches texts shortest first and returns each vector in its
     for (let r = 0; r < rows; r++) data.set([mask.slice(r * width, (r + 1) * width).reduce((a, b) => a + b, 0), 1], r * 2)
     return { sentence_embedding: { data, dims: [rows, 2] } }
   }
-  const { runtime } = await runtimeFor(t, "gemma2-text", "gemma2-text-subset", gemma.session)
+  const { runtime } = await runtimeFor(t, "gemma2-text", gemma.session)
   const texts = ["a much longer line of text that has many more tokens in it than the others", "a", "dark minimal landing page"]
   const vectors = await runtime.encodeTexts(texts, "gemma2-text")
   const lengths = vectors.map(([x, y]) => Math.round(x / y))
@@ -95,7 +94,7 @@ test("EmbeddingGemma batches texts shortest first and returns each vector in its
   assert.ok(firstRow.includes(0), "the shortest text comes first, padded")
 
   const bge = fakeSession(["input_ids", "attention_mask", "token_type_ids"], seq => ({ last_hidden_state: { data: new Float32Array(seq * 2).fill(1), dims: [1, seq, 2] } }))
-  const { runtime: small } = await runtimeFor(t, "bge-small", "minilm-rerank", bge.session)
+  const { runtime: small } = await runtimeFor(t, "bge-small", bge.session)
   await small.encodeTexts(texts, "bge-small")
   assert.deepEqual(bge.feeds.map(feed => (feed.input_ids.dims as number[])[0]), [1, 1, 1])
 })
@@ -107,7 +106,7 @@ test("Gemma's padded batches stay within 4,096 tokens each", async t => {
     const rows = Number(feeds.input_ids.dims[0])
     return { sentence_embedding: { data: new Float32Array(rows * 2).fill(1), dims: [rows, 2] } }
   }
-  const { runtime } = await runtimeFor(t, "gemma2-text", "gemma2-text-subset", gemma.session)
+  const { runtime } = await runtimeFor(t, "gemma2-text", gemma.session)
   const texts = Array.from({ length: 16 }, (_, i) => `text ${i}: ` + "dark minimal landing page ".repeat(200))
   const vectors = await runtime.encodeTexts(texts, "gemma2-text")
   assert.equal(vectors.length, 16)
