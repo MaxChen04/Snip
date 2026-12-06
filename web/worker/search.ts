@@ -641,9 +641,9 @@ async function rankReferences(db: D1Database, q: string, scope: Where, env: Sear
   }
   const refs = [...byRef].sort((a, b) => (a[1].rerank ?? Infinity) - (b[1].rerank ?? Infinity) || b[1].score - a[1].score)
   // A website whose name the query matches keeps the lead it has before the re-rank ("bread" for Breadly).
-  const lead = [...byRef].reduce<(typeof refs)[number] | undefined>((a, b) => (!a || b[1].score > a[1].score ? b : a), undefined)
-  const named = lead && [...(r.sites.get(lead[0])?.terms.values() ?? [])].includes("name")
-  if (named && refs[0] !== lead) refs.splice(refs.indexOf(lead), 1), refs.unshift(lead)
+  const lead = refs.reduce<(typeof refs)[number] | undefined>((a, b) => (!a || b[1].score > a[1].score ? b : a), undefined)
+  const at = lead && [...(r.sites.get(lead[0])?.terms.values() ?? [])].includes("name") ? refs.indexOf(lead) : -1
+  if (at > 0) refs.unshift(...refs.splice(at, 1))
   return { r, refs }
 }
 
