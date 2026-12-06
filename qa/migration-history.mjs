@@ -15,13 +15,23 @@ const source = path.join(root, 'web/migrations');
 const wrangler = path.join(root, 'node_modules/wrangler/bin/wrangler.js');
 const files = fs.readdirSync(source).filter(name => name.endsWith('.sql')).sort();
 const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
+const read = name => fs.readFileSync(path.join(source, name), 'utf8');
 const shippedAt = tag => git('ls-tree', '--name-only', tag, 'web/migrations/').map(file => path.basename(file)).filter(name => name.endsWith('.sql'));
 const histories = new Map();
 for (const tag of git('tag', '--list', 'v*', 'beta-v*', 'nightly-v*', '--sort=creatordate')) {
   const shipped = shippedAt(tag);
-  if (shipped.length && !histories.has(shipped.join())) histories.set(shipped.join(), { tag, shipped });
+  for (const name of shipped) {
+    assert.ok(files.includes(name), `${tag} shipped ${name}, which is no longer in web/migrations`);
+    assert.equal(execFileSync('git', ['show', `${tag}:web/migrations/${name}`], { cwd: root, encoding: 'utf8' }), read(name), `${name} was edited after ${tag} shipped it`);
+  }
+  if (shipped.length && !histories.has(shipped.join())) histories.set(shipped.join(), { label: tag, shipped });
 }
 assert.ok(histories.size, 'No release tags: run git fetch --tags first');
+// Source checkouts between releases could stop before page_text existed, with sections it must backfill.
+const pageText = files.find(name => /CREATE (VIRTUAL )?TABLE page_text\b/.test(read(name)));
+assert.ok(pageText, 'No migration creates page_text');
+const beforePageText = files.filter(name => name < pageText);
+if (!histories.has(beforePageText.join())) histories.set(beforePageText.join(), { label: 'source_before_page_text', shipped: beforePageText });
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'snip-migration-history-'));
 const results = [];
 
@@ -103,7 +113,7 @@ function rehearsal(label, initial) {
 
 try {
   rehearsal('fresh', null);
-  for (const { tag, shipped } of histories.values()) rehearsal(`from_${tag}`, shipped);
+  for (const { label, shipped } of histories.values()) rehearsal(`from_${label}`, shipped);
   console.log(JSON.stringify({ engine: 'Wrangler local D1 (not hosted D1)', wrangler: JSON.parse(fs.readFileSync(path.join(root, 'node_modules/wrangler/package.json'))).version, results }, null, 2));
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });

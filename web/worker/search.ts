@@ -730,11 +730,6 @@ export async function withSearch<F extends ListFilter>(db: D1Database, f: F, env
   return match ? { ...f, match } : f
 }
 
-/**
- * The search the app's search field calls: the closest saved site, the best websites and the best pages for a query,
- * from the same ranking agents get. GET /api/search?q=...&limit=... With the `debug` option, which tests use, each page
- * also says where each retriever placed it, and the response how the query was routed.
- */
 /** Saved sites whose domain is one of these hosts (with or without www.), oldest first. */
 async function sitesByHost(db: D1Database, hosts: string[]): Promise<Reference[]> {
   if (!hosts.length) return []
@@ -746,6 +741,11 @@ async function sitesByHost(db: D1Database, hosts: string[]): Promise<Reference[]
 const running = (r: Reference) => r.status === "queued" || r.status === "capturing" || r.status === "paused"
 const bare = (domain: string) => domain.replace(/^www\./, "")
 
+/**
+ * The search the app's search field calls: the closest saved site, the best websites and the best pages for a query,
+ * from the same ranking agents get. GET /api/search?q=...&limit=... With the `debug` option, which tests use, each page
+ * also says where each retriever placed it, and the response how the query was routed.
+ */
 export async function search(db: D1Database, q: string, { limit = 20, sites: siteLimit = 5, env, debug = false }: { limit?: number; sites?: number; env?: SearchEnv; debug?: boolean } = {}): Promise<SearchAll> {
   const parsed = parse(q)
   // An address the parser has no domain for (localhost:3000, 127.0.0.1, münchen.de) still names its host.
