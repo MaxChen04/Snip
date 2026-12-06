@@ -68,8 +68,17 @@ test("a site's app, docs and other hosts read as parts of the same site, not as 
   assert.equal(siteNameOf({ name: null, domain: "app.example.com" }), "app.example.com")
   assert.equal(siteNameOf({ name: "BBC", domain: "www.bbc.co.uk" }), "BBC")
   assert.equal(siteNameOf({ name: "Wikipedia", domain: "en.wikipedia.org" }), "Wikipedia", "a language host is not a part of the site")
-  assert.deepEqual(["app.linear.app", "help.figma.com", "status.openai.com", "careers.google.com", "shop.lego.com", "linear.app", "www.app.com", "api.github.com"].map(surfaceOf),
-    ["App", "Help", "Status", "Careers", "Store", null, null, "Docs"])
+  assert.deepEqual(["app.linear.app", "help.figma.com", "status.openai.com", "careers.google.com", "shop.lego.com", "linear.app", "www.app.com", "api.github.com", "dev.azure.com", "docs.acme.webflow.io", "acme.webflow.io"].map(surfaceOf),
+    ["App", "Help", "Status", "Careers", "Store", null, null, null, null, "Docs", null])
+  // A name that contains the part's word is not a name that says it.
+  assert.equal(siteNameOf({ name: "WhatsApp", domain: "web.whatsapp.com" }), "WhatsApp · App")
+  assert.equal(siteNameOf({ name: "Apple", domain: "apps.apple.com" }), "Apple · App")
+  assert.equal(siteNameOf({ name: "Blogger", domain: "blog.blogger.com" }), "Blogger · Blog")
+  // A name that says it in other words is left alone.
+  assert.equal(siteNameOf({ name: "Stripe Dashboard", domain: "dashboard.stripe.com" }), "Stripe Dashboard")
+  assert.equal(siteNameOf({ name: "Google Accounts", domain: "accounts.google.com" }), "Google Accounts")
+  assert.equal(siteNameOf({ name: "Stripe Documentation", domain: "docs.stripe.com" }), "Stripe Documentation")
+  assert.equal(siteNameOf({ name: "LEGO Shop", domain: "shop.lego.com" }), "LEGO Shop")
 })
 
 test("a page is labelled by its title without the site's name, else its path", () => {

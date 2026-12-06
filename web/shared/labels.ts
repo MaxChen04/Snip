@@ -146,7 +146,7 @@ export const SITE_LABEL_VERSION = 1
 /** What a host is for, said by its first subdomain, so app.notion.com reads as Notion's app rather than a second Notion. */
 const SURFACES: [RegExp, string][] = [
   [/^(app|apps|dashboard|console|portal|my|admin|account|accounts|web)$/, "App"],
-  [/^(docs?|developers?|dev|api)$/, "Docs"],
+  [/^(docs?|developers?|documentation|reference)$/, "Docs"],
   [/^(help|support|kb)$/, "Help"],
   [/^blog$/, "Blog"],
   [/^status$/, "Status"],
@@ -156,20 +156,27 @@ const SURFACES: [RegExp, string][] = [
   [/^learn$/, "Learn"],
 ]
 
-/** The part of a site a saved host is ("App", "Docs"...), or null for the site's main host (example.com, www.example.com). */
-export function surfaceOf(domain: string): string | null {
+const surfaceEntry = (domain: string) => {
   const first = hostParts(domain).subdomains[0]
-  return (first && SURFACES.find(([re]) => re.test(first))?.[1]) || null
+  return (first && SURFACES.find(([re]) => re.test(first))) || null
 }
+
+/** The part of a site a saved host is ("App", "Docs"...), or null for the site's main host (example.com, www.example.com). */
+export const surfaceOf = (domain: string): string | null => surfaceEntry(domain)?.[1] ?? null
 
 /**
  * What the app calls a saved website: its label, with the part of the site it is when that is not its main host and the label
  * doesn't say so already ("Notion · App", but "Stripe Docs"), or its domain until it has a label.
  */
 export function siteNameOf(r: { name?: string | null; domain: string }) {
-  const host = r.domain.replace(/^www\d?\./, "")
+  const host = r.domain.replace(/^www\./, "")
   if (!r.name) return host
-  const surface = surfaceOf(r.domain)
-  if (!surface || flat(r.name) === flat(host) || flat(r.name).includes(flat(surface))) return r.name
+  const entry = surfaceEntry(r.domain)
+  if (!entry || flat(r.name) === flat(host)) return r.name
+  // A word of the label that already names the part ("Stripe Docs", "Stripe Dashboard", "LEGO Shop"), never a word that merely
+  // contains it ("WhatsApp", "Appian").
+  const [re, surface] = entry
+  const words = r.name.toLowerCase().normalize("NFKD").split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  if (words.some((w) => re.test(w) || w === surface.toLowerCase())) return r.name
   return `${r.name} · ${surface}`
 }
