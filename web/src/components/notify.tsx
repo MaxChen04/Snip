@@ -4,7 +4,7 @@ import { toast } from "sonner"
 /** Confirmation toast: a raised overlay pill with one action. */
 export function notify(
   text: string,
-  opts: { action?: { label: string; onClick: () => void }; position?: "top-center" | "bottom-center" } = {},
+  opts: { action?: { label: string; onClick: () => void }; position?: "top-center" | "bottom-center"; id?: string } = {},
 ) {
   toast.custom(
     (id) => (
@@ -26,7 +26,8 @@ export function notify(
         ) : null}
       </div>
     ),
-    // The text is the id, so the same news twice (a second copy, the same site added again) replaces the toast instead of stacking.
-    { id: text, duration: 4000, unstyled: true, position: opts.position, className: "flex! justify-center! w-full!" },
+    // The text is the id, so the same news twice (a second copy, the same site added again) replaces the toast instead of
+    // stacking; an id names news that changes (a toggle's on and off) so the latest replaces the last.
+    { id: opts.id ?? text, duration: 4000, unstyled: true, position: opts.position, className: "flex! justify-center! w-full!" },
   )
 }
