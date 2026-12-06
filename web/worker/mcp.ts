@@ -124,6 +124,9 @@ function tokenSummary(t: DesignTokens | null, perGroup = 6) {
 }
 
 /** Ids come from one capture: a recapture replaces them. A copied prompt carries what resolve_selection needs to find them again. */
+/** What an agent is told about a website captured with the owner's sign-in, which it may not read. */
+export const SIGNED_IN_WITHHELD =
+  "This website was captured while signed in to it, so Snip keeps its pages from agents: they can show the owner's account. Tell the user; they can allow it in Snip from the website's details (\"Let agents and exports use these pages\")."
 const GONE_HINT = "If it came from a copied Snip prompt, the website was probably recaptured since: call resolve_selection with the prompt's Selection."
 
 const PAGE_CLIP_PX = 15_990 // capture clips full-page screenshots near 16,000 physical px
@@ -231,6 +234,11 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
   const server = new McpServer({ name: "snip", version: WORKER_VERSION }, { instructions: INSTRUCTIONS })
   server.server.registerCapabilities({ extensions: { [TASKS_EXTENSION]: {} } })
 
+  // Websites captured with the agent's saved sign-in are kept from agents unless the owner allows it per website: their pages can
+  // hold the owner's account. Read fresh on every call, so allowing or withdrawing it takes effect at once.
+  const withheld = () => db.withheldReferenceIds(env.DB)
+  const withheldFail = () => fail(SIGNED_IN_WITHHELD)
+
   /**
    * What a capture hands back when it ends: a summary with the gallery link and a few
    * inline page thumbnails. The same result serves a finished task, wait_for_capture
@@ -248,6 +256,8 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
       }
     }
     const full = (await db.getReferenceRecord(env.DB, ref.id)) ?? ref
+    if ((await withheld()).has(full.id))
+      return ok({ ...extra, referenceId: full.id, state: full.status, url: full.url, domain: full.domain, pageCount: full.pageCount, signedIn: true, withheld: SIGNED_IN_WITHHELD, galleryUrl: `${origin}/r/${full.id}` })
     // Ten pages are listed; the eleventh row only says whether more exist.
     const pages = await db.listReferencePages(env.DB, ref.id, null, 11)
     const images: Content[] = []
@@ -360,10 +370,11 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
       if (ranked) {
         const res = await searchReferences(env.DB, { q: args.query!, collectionId: args.collection_id, domain: args.domain, limit: args.limit ?? 20, cursor: args.cursor }, env)
         ctx.waitUntil(searchUpkeep(env.DB, env.FILES, { env }))
+        const hidden = await withheld()
         return ok({
           terms: res.terms,
           ...(Object.keys(res.corrected).length ? { corrected: res.corrected } : {}),
-          items: await Promise.all(res.items.map(async (h) => ({ ...(await summarizeRef(h.reference)), match: h.match, reasons: h.reasons, bestPage: h.bestPage }))),
+          items: await Promise.all(res.items.filter((h) => !hidden.has(h.reference.id)).map(async (h) => ({ ...(await summarizeRef(h.reference)), match: h.match, reasons: h.reasons, bestPage: h.bestPage }))),
           nextCursor: res.nextCursor,
           ...(res.items.length ? {} : { hint: "Nothing matched any of these words. Try other words for what the page says or is for, or list_collections to browse." }),
         })
@@ -377,8 +388,9 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
         cursor: args.cursor,
         summary: true,
       })
+      const hidden = await withheld()
       return ok({
-        items: await Promise.all(res.items.map(summarizeRef)),
+        items: await Promise.all(res.items.filter((r) => !hidden.has(r.id)).map(summarizeRef)),
         nextCursor: res.nextCursor,
         ...(res.items.length ? {} : { hint: "No matches. Try a shorter query, or list_collections to browse." }),
       })
@@ -407,6 +419,7 @@ Signed file URLs expire after 24 hours.`,
     async ({ id, part = "full", token_group, limit: limitArg, cursor }) => {
       const limit = limitArg ?? 25
       // Every part but "full" reads the reference row and at most a page of child rows, however large the reference is.
+      if ((await withheld()).has(id)) return withheldFail()
       const ref = part === "full" ? null : await db.getReferenceRecord(env.DB, id)
       const r = part === "full" ? await db.getReference(env.DB, id) : null
       if (part === "full" && r) {
@@ -534,6 +547,7 @@ Signed file URLs expire after 24 hours.`,
     async ({ page_id, image: imageArg, section, include_section_urls, scheme, include_styles, include_html, html_find, html_offset = 0 }) => {
       const p = await db.getPageInCapture(env.DB, page_id)
       if (!p) return fail(`No page with id "${page_id}". ${GONE_HINT} Otherwise use get_reference(id, part "pages") to list page ids.`)
+      if (p.signedIn && (await withheld()).has(p.referenceId)) return withheldFail()
       const data: Record<string, unknown> = {
         ...(await describePage(p, !!include_section_urls)),
         captureRun: p.captureRun,
@@ -639,6 +653,7 @@ Signed file URLs expire after 24 hours.`,
     async ({ page_id, section = "summary", selector_contains, text_contains, limit = 40, offset = 0 }) => {
       const p = await db.getPage(env.DB, page_id)
       if (!p) return fail(`No page with id "${page_id}". ${GONE_HINT} Otherwise use get_reference(id, part "pages") to list page ids.`)
+      if (p.signedIn && (await withheld()).has(p.referenceId)) return withheldFail()
       if (!p.stylesKey) return ok({ pageId: page_id, unavailable: "styles were not captured for this page" })
       const provenance = "Computed styles sampled from the desktop render at capture time."
       const filters = { sel: selector_contains?.toLowerCase(), txt: text_contains?.toLowerCase() }
@@ -766,6 +781,7 @@ Scroll timing is synthetic playback; hover offsets are measured. Treat easing an
     async ({ animation_id, representation = "contact_sheet", frame, motion_offset = 0 }) => {
       const a = await db.getAnimation(env.DB, animation_id)
       if (!a) return fail(`No animation with id "${animation_id}". ${GONE_HINT} Otherwise use get_reference(id, part "animations") or search_animations to list ids.`)
+      if ((await withheld()).has(a.referenceId)) return withheldFail()
       const page = a.pageId ? await db.getPage(env.DB, a.pageId) : null
       const m = a.meta
       const data: Record<string, unknown> = {
@@ -929,6 +945,7 @@ Scroll timing is synthetic playback; hover offsets are measured. Treat easing an
       annotations: READ,
     },
     async (sel) => {
+      if ((await withheld()).has(sel.reference_id)) return withheldFail()
       const r = await db.getReference(env.DB, sel.reference_id)
       if (!r) return fail(`No reference with id "${sel.reference_id}". It may have been deleted; tell the user.`)
       return ok({ ...resolveSelection(sel as CopiedSelection, r), appUrl: `${origin}/r/${r.reference.id}` })
@@ -961,6 +978,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     async ({ reference_id, page_id, group, limit: limitArg, cursor }) => {
       const ref = await db.getReferenceRecord(env.DB, reference_id)
       if (!ref) return fail(`No reference with id "${reference_id}". Call search_references to find ids.`)
+      if ((await withheld()).has(ref.id)) return withheldFail()
       const page = page_id ? await db.getPageMotion(env.DB, page_id) : null
       if (page_id && (!page || page.referenceId !== reference_id)) return fail(`No page "${page_id}" in this reference. Use get_reference(id, part "pages") to list them.`)
       const scope = page ? { pageId: page.id, path: page.path } : { scope: "whole reference" }
@@ -1083,17 +1101,19 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       if (args.query && searchTerms(args.query).length) {
         const res = await searchPages(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor }, env)
         ctx.waitUntil(searchUpkeep(env.DB, env.FILES, { env }))
+        const hidden = await withheld()
         return ok({
           terms: res.terms,
           ...(Object.keys(res.corrected).length ? { corrected: res.corrected } : {}),
-          items: await Promise.all(res.items.map((h) => summarize({ ...h.page, reference: h.reference }, { match: h.match, reasons: h.reasons, notes: h.notes, section: h.section, excerpt: h.excerpt }))),
+          items: await Promise.all(res.items.filter((h) => !hidden.has(h.reference.id)).map((h) => summarize({ ...h.page, reference: h.reference }, { match: h.match, reasons: h.reasons, notes: h.notes, section: h.section, excerpt: h.excerpt }))),
           nextCursor: res.nextCursor,
           ...(res.items.length ? {} : { hint: "Nothing matched any of these words. Try other words for what the page says or is for." }),
         })
       }
       const res = await db.listPages(env.DB, await withSearch(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor }, env))
+      const hidden = await withheld()
       return ok({
-        items: await Promise.all(res.items.map((p) => summarize(p))),
+        items: await Promise.all(res.items.filter((p) => !hidden.has(p.referenceId)).map((p) => summarize(p))),
         nextCursor: res.nextCursor,
         ...(res.items.length ? {} : { hint: args.collection_id ? "This collection has no pages yet." : "No matches. Try a shorter query." }),
       })
@@ -1117,8 +1137,9 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     async (args) => {
       const words = args.query ? db.animationWords(args.query) : []
       const res = await db.listAnimations(env.DB, { ...(words.length ? { words } : { q: args.query?.trim() || undefined }), collectionId: args.collection_id, limit: args.limit ?? 20, cursor: args.cursor })
+      const hidden = await withheld()
       return ok({
-        items: await Promise.all(res.items.map(async (a) => ({ ...(await describeAnimation(a)), reference: a.reference }))),
+        items: await Promise.all(res.items.filter((a) => !hidden.has(a.referenceId)).map(async (a) => ({ ...(await describeAnimation(a)), reference: a.reference }))),
         nextCursor: res.nextCursor,
       })
     },
@@ -1213,6 +1234,8 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       try {
         if (!args.allow_duplicate) {
           const existing = await db.findReferenceByUrl(env.DB, args.url)
+          if (existing && (await withheld()).has(existing.id))
+            return ok({ id: existing.id, url: existing.url, domain: existing.domain, alreadySaved: true, signedIn: true, withheld: SIGNED_IN_WITHHELD })
           if (existing)
             return ok({
               ...(await summarizeRef(existing)),

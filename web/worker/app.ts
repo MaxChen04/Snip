@@ -220,7 +220,7 @@ api.get("/passkeys", (c) => listDevices(c))
 api.delete("/passkeys/:id", (c) => removeDevice(c))
 
 api.get("/cloud-status", async (c) => {
-  const [owner, passkeys, counts] = await Promise.all([db.firstOwner(c.env.DB), db.hasPasskeys(c.env.DB), db.libraryCounts(c.env.DB)])
+  const [owner, passkeys, counts, signedInPages] = await Promise.all([db.firstOwner(c.env.DB), db.hasPasskeys(c.env.DB), db.libraryCounts(c.env.DB), db.signedInPageCount(c.env.DB)])
   const methods: ("passkey" | "github")[] = []
   if (passkeys) methods.push("passkey")
   if (githubEnabled(c.env)) methods.push("github")
@@ -230,6 +230,8 @@ api.get("/cloud-status", async (c) => {
     ownerId: owner?.id ?? null,
     methods,
     counts,
+    // Pages captured while signed in, which the enable-cloud sheet names before the library is copied.
+    signedInPages,
   })
 })
 
@@ -289,7 +291,11 @@ api.post("/references", async (c) => {
 })
 
 api.patch("/references/:id", async (c) => {
-  const body = await c.req.json<{ notes?: unknown }>().catch(() => ({}) as { notes?: unknown })
+  const body = await c.req.json<{ notes?: unknown; shareSignedIn?: unknown }>().catch(() => ({}) as { notes?: unknown; shareSignedIn?: unknown })
+  if ("shareSignedIn" in body && !("notes" in body)) {
+    if (typeof body.shareSignedIn !== "boolean") return c.json({ error: "shareSignedIn must be true or false" }, 400)
+    return (await db.setShareSignedIn(c.env.DB, c.req.param("id"), body.shareSignedIn)) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404)
+  }
   if (!("notes" in body)) return c.json({ error: "notes is required" }, 400)
   if (typeof body.notes === "string" && body.notes.length > db.MAX_NOTES) return c.json({ error: `Notes are limited to ${db.MAX_NOTES} characters` }, 400)
   return (await db.setNotes(c.env.DB, c.req.param("id"), body.notes)) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404)

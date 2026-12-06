@@ -75,6 +75,8 @@ export interface LocalLibrary {
   empty: boolean | null
   refs: number | null
   pages?: number | null
+  /** Pages captured while signed in. Null or absent from a Worker or app before signed-in marks. */
+  signedInPages?: number | null
   hasOwner?: boolean
 }
 
