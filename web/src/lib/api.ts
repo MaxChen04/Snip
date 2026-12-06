@@ -210,6 +210,7 @@ export const api = {
     return result
   },
   setNotes: (id: string, notes: string) => request<{ ok: true }>(`/api/references/${id}`, { method: "PATCH", body: JSON.stringify({ notes }) }),
+  setShareSignedIn: (id: string, shareSignedIn: boolean) => request<{ ok: true }>(`/api/references/${id}`, { method: "PATCH", body: JSON.stringify({ shareSignedIn }) }),
   agent: () => request<AgentPresence>("/api/agent"),
   storage: () => request<StorageUsage>("/api/storage"),
   /** A page's assets in page order, or one section's (its index in page.sections). */

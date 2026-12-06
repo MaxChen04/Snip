@@ -26,7 +26,7 @@ const ASSETS = [
 ]
 
 /** A website with one page whose assets the Worker answers with, and a saved image list Save to Images adds to. */
-async function site(o: { status?: PageAsset["role"] | "collected" | "limit" | "signed-in" | null; items?: PageAsset[] } = {}) {
+async function site(o: { status?: PageAsset["role"] | "collected" | "limit" | null; items?: PageAsset[] } = {}) {
   const r = reference({ id: "ref1", pageCount: 1 })
   const page = savedPage({ id: "page1", title: "Home", sections, assetsStatus: o.status === undefined ? "collected" : (o.status as never), assetCount: (o.items ?? ASSETS).length })
   const lib: Library = oneSite(r, [page])
@@ -182,10 +182,9 @@ test("a page captured before Snip kept assets says so, and Capture again re-capt
   await until("re-capture asked for", () => t.count("POST", "/api/references/ref1/recapture") === 1)
 })
 
-test("the other states say why in plain words: storage full, a signed-in capture, and nothing found", async () => {
+test("the other states say why in plain words: storage full and nothing found", async () => {
   const cases: [Parameters<typeof site>[0], string, string | null][] = [
     [{ status: "limit", items: [] }, "Asset storage was full when this page was captured.", "Change limit"],
-    [{ status: "signed-in", items: [] }, "Assets aren't kept for pages captured with your sign-in.", null],
     [{ status: "collected", items: [] }, "No images, icons or videos were found on this page.", null],
   ]
   for (const [o, text, action] of cases) {
@@ -210,13 +209,13 @@ test("a website's Assets tab lists each file once with the pages using it, and s
     const all = [{ ...ASSETS[0]!, pages: 3 }, { ...ASSETS[2]!, pages: 1 }, { ...ASSETS[3]!, pages: 1 }]
     const roles = req.query.get("role")?.split(",")
     const items = roles ? all.filter((a) => roles.includes(a.role)) : all
-    return { json: { items, total: items.length, nextOffset: null, statuses: { collected: 2, none: 3, "signed-in": 1 }, roles: { logo: 1, image: 1, video: 1 } } }
+    return { json: { items, total: items.length, nextOffset: null, statuses: { collected: 2, none: 3, limit: 1 }, roles: { logo: 1, image: 1, video: 1 } } }
   })
   await t.goto("/?filter=websites&open=website:ref1")
   await openAssets(t)
   await tiles(t).first().waitFor()
   await t.page.getByText("3 pages were captured before Snip kept assets. Capture again to get them.").waitFor()
-  await t.page.getByText("1 page was captured with your sign-in, so its assets weren't kept.").waitFor()
+  await t.page.getByText("1 page was captured while asset storage was full.").waitFor()
   assert.match((await t.page.locator('[data-asset="logo"]').getAttribute("aria-label"))!, /Used on 3 pages/)
   assert.deepEqual(await t.page.getByRole("radiogroup", { name: "Show" }).getByRole("radio").allInnerTexts(), ["All", "Logos", "Images", "Motion"])
   await t.page.getByRole("radio", { name: "Motion" }).click()

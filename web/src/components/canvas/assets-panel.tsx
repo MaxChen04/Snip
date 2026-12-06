@@ -265,7 +265,6 @@ function statusNotices(
   if (scope.kind === "page") {
     const where = scope.section === undefined ? "page" : "section"
     if (status === null) return <Empty title="Assets weren't kept for pages captured before Snip collected them.">{again}</Empty>
-    if (status === "signed-in") return <Empty title="Assets aren't kept for pages captured with your sign-in." />
     if (status === "limit") {
       return hasItems ? <Notice text="Asset storage was full when this page was captured, so some assets weren't kept.">{limit}</Notice> : <Empty title="Asset storage was full when this page was captured.">{limit}</Empty>
     }
@@ -276,7 +275,6 @@ function statusNotices(
   const lines: React.ReactNode[] = []
   if (n("none")) lines.push(<Line key="none" text={`${were(n("none"))} captured before Snip kept assets. Capture again to get them.`}>{again}</Line>)
   if (n("limit")) lines.push(<Line key="limit" text={`${were(n("limit"))} captured while asset storage was full.`}>{limit}</Line>)
-  if (n("signed-in")) lines.push(<Line key="signed-in" text={`${were(n("signed-in"))} captured with your sign-in, so ${n("signed-in") === 1 ? "its" : "their"} assets weren't kept.`} />)
   if (!hasItems && !lines.length) {
     return <Empty title={scope.pages?.length === 0 ? "No pages captured yet." : "No images, icons or videos were found on this site."} />
   }

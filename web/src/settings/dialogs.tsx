@@ -13,6 +13,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { CheckIcon, CopyIcon, Clock, GlobeIcon, HardDrive, LaptopIcon, ShieldCheckIcon, Trash2Icon, TriangleAlertIcon } from "@/components/icons"
 import { references } from "./bits"
+import { signedInPagesLine } from "./format"
 import type { OwnerLink } from "./types"
 
 export function EnableDialog({
@@ -20,12 +21,15 @@ export function EnableDialog({
   onOpenChange,
   empty,
   refs,
+  signedInPages = null,
   onConfirm,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   empty: boolean
   refs: number | null
+  /** Pages captured while signed in: named in one line before the copy, when there are any. */
+  signedInPages?: number | null
   onConfirm: () => void
 }) {
   const copies = !empty
@@ -46,7 +50,7 @@ export function EnableDialog({
             title={copies ? `${references(refs)} ${refs === 1 ? "is" : "are"} copied to Cloudflare` : "There’s nothing to copy"}
             body={
               copies
-                ? "Your screenshots and database are copied to your account. Cloudflare, not Snip, stores them."
+                ? `Your screenshots and database are copied to your account. Cloudflare, not Snip, stores them.${signedInPages ? ` ${signedInPagesLine(signedInPages)}` : ""}`
                 : "This library is empty, so setup only creates the cloud copy and switches this app to it."
             }
           />

@@ -112,8 +112,10 @@ per capture at `refs/<id>/<attempt>/assets/<sha256>.<ext>`, with an optional
   changes it in the account menu. Each claim hands the agent the remaining budget
   (`assetBudget`). Once that runs out, pages keep no new assets and say so
   (`pages.assets_status = 'limit'`). Nothing already stored is deleted to make room.
-- **Signed-in captures.** A capture made with the saved sign-in keeps no assets.
-  The Worker drops any the agent sends and marks the page `signed-in`.
+- **Signed-in captures.** A page captured with the saved sign-in keeps its assets
+  like the rest of the page. They follow the page's `signed_in` mark: the app
+  shows them, and agents (MCP) and exports leave them out unless the owner allows
+  that website (`refs.share_signed_in`).
 - **Lifecycle.** The files live under the capture's prefix, so deleting or
   recapturing a website removes them with its other files, and `page_assets` rows
   cascade with their pages. A move to cloud copies both, as plain D1 rows and

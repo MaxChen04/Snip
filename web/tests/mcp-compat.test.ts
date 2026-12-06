@@ -18,6 +18,8 @@ const env = {
       return {
         // The unbound read is the sign-out epoch check; no owners row means epoch 0.
         async first() { return null },
+        // The other unbound read lists websites withheld from agents (captured signed in); there are none.
+        async all() { return { results: [] } },
         bind(...args: string[]) {
           return {
             async first() {

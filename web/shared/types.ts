@@ -116,6 +116,8 @@ export interface Reference {
   notes: string | null
   /** The name the site declares for itself (og:site_name), when the capture found one. */
   siteName?: string | null
+  /** The owner lets agents (MCP) and the .zip export read this website's pages captured while signed in. Default false. */
+  shareSignedIn?: boolean
   options: CaptureOptions | null
   createdAt: string
   updatedAt: string
@@ -170,6 +172,8 @@ export interface Page {
   redirects?: Hop[]
   /** What the capture landed on instead of the page asked for. Null when it is that page, and for older captures. */
   landing?: PageLanding | null
+  /** Captured with the capture agent's saved sign-in (STORAGE_STATE), so it can show the owner's account. */
+  signedIn?: boolean
   /** Collections this page was saved to on its own (not through its website). */
   collectionIds: string[]
   /** Whether this page's images, icons and videos were kept (see AssetsStatus). Null for pages captured before Snip kept them. */
@@ -297,6 +301,8 @@ export interface Animation {
   /** Still keyframe overview (JPEG). Null for captures made before contact sheets existed. */
   sheetKey: string | null
   meta: AnimationMeta | null
+  /** Recorded on a page captured with the capture agent's saved sign-in. */
+  signedIn?: boolean
   createdAt: string
 }
 
@@ -529,10 +535,10 @@ export type AssetRole = (typeof ASSET_ROLES)[number]
 export const ASSET_SOURCES = ["img", "css", "svg", "video", "embed", "meta", "network"] as const
 export type AssetSource = (typeof ASSET_SOURCES)[number]
 /**
- * Whether a page's assets were kept: "collected" (all the capture found within the caps), "limit" (the library's asset storage was
- * full), "signed-in" (captured with a saved sign-in, so withheld).
+ * Whether a page's assets were kept: "collected" (all the capture found within the caps) or "limit" (the library's asset storage was
+ * full). A page captured with the saved sign-in keeps its assets, withheld from agents and exports with the page (pages.signed_in).
  */
-export const ASSETS_STATUSES = ["collected", "limit", "signed-in"] as const
+export const ASSETS_STATUSES = ["collected", "limit"] as const
 export type AssetsStatus = (typeof ASSETS_STATUSES)[number]
 /** At most this many bytes per asset file, per page, and assets per page (also enforced by the Worker). */
 export const ASSET_LIMITS = { fileBytes: 4 * 1024 * 1024, pageBytes: 8 * 1024 * 1024, thumbBytes: 256 * 1024, perPage: 400 } as const
