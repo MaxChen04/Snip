@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono"
-import { PAGE_LANDINGS, PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
+import { ASSET_LIMITS, ASSETS_STATUSES, PAGE_LANDINGS, PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
 import { acceptsGzip, getFile } from "./files"
 import {
   type AppEnv,
@@ -20,6 +20,7 @@ import { search, withSearch } from "./search"
 import { searchUpkeep } from "./search-index"
 import { validStylesSummary } from "../shared/style-parts"
 import { canvas } from "./canvas"
+import { assetFile, assetStorage, assetsApi, checkAssetBody, dropUnlisted, readCapped, usableAssets } from "./assets"
 import { libraryPositions } from "./library-positions"
 import { signInPath } from "../shared/safe-next"
 import { CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, parseProtocol, refusalMessage } from "../shared/capture-protocol"
@@ -168,7 +169,10 @@ app.get("/files/*", async (c) => {
   if (passthrough) headers.set("content-encoding", "gzip")
   headers.set("cache-control", "private, max-age=86400, immutable")
   headers.set("x-content-type-options", "nosniff")
-  if (key.endsWith(".html") || key.endsWith(".svg")) {
+  if (/^refs\/[^/]+\/[^/]+\/assets\//.test(key)) {
+    // Any file a page used, opened on its own: no scripts, no popups, and nothing fetched from anywhere, so an SVG can't track who opened it.
+    headers.set("content-security-policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'")
+  } else if (key.endsWith(".html") || key.endsWith(".svg")) {
     // Captured third-party HTML, or a site's SVG icon opened on its own: no scripts, opaque origin, no access to our cookies.
     headers.set("content-security-policy", "sandbox allow-popups; script-src 'none'; object-src 'none'; base-uri *")
   }
@@ -404,6 +408,8 @@ api.delete("/collections/:id", async (c) => {
 
 // Images, sections, counts and board canvases.
 api.route("/", canvas)
+// A page's and a website's assets, and the asset storage limit.
+api.route("/", assetsApi)
 
 app.route("/api", api)
 
@@ -439,7 +445,15 @@ agent.post("/jobs/claim", async (c) => {
   // An idle agent asks every few seconds: the time to index in the background, never during a capture.
   if (!job) upkeep(c)
   // Advertise on every claim, including resumed jobs: the destination may have been upgraded since the last one.
-  return job ? c.json({ ...job, recordingFormats: ["gif", "webm"], features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts"] }) : c.body(null, 204)
+  if (!job) return c.body(null, 204)
+  // The asset budget is what the library's limit leaves: at or below 0 the agent keeps none and says so on each page.
+  const storage = await assetStorage(c.env.DB)
+  return c.json({
+    ...job,
+    recordingFormats: ["gif", "webm"],
+    features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets"],
+    assetBudget: storage.limitBytes - storage.usedBytes,
+  })
 })
 
 agent.post("/heartbeat", async (c) => {
@@ -481,10 +495,32 @@ agent.put("/files/*", async (c) => {
   if (!attempt || parts[2] !== attempt) return c.json({ error: "job is gone" }, 410)
   const upload = await db.beginUpload(c.env.DB, parts[1]!, lease, key)
   if (!upload) return c.json({ error: "job is gone" }, 410)
-  const contentType = c.req.header("content-type") ?? "application/octet-stream"
+  let contentType = c.req.header("content-type") ?? "application/octet-stream"
+  let body: ReadableStream | ArrayBuffer | null = c.req.raw.body
+  // An asset file is untrusted bytes from a website: its type comes from its name, never the agent's header, and it is checked before it is kept.
+  if (parts[3] === "assets") {
+    const file = assetFile(key, `refs/${parts[1]}/${parts[2]}/`)
+    if (!file) {
+      await db.finishUpload(c.env.DB, upload)
+      return c.json({ error: "bad key" }, 400)
+    }
+    // A file over its cap is refused as soon as it shows it, never buffered whole.
+    const bytes = await readCapped(c.req.raw, file.kind === "thumb" ? ASSET_LIMITS.thumbBytes : ASSET_LIMITS.fileBytes)
+    if (!bytes) {
+      await db.finishUpload(c.env.DB, upload)
+      return c.json({ error: "asset too large" }, 413)
+    }
+    const refused = await checkAssetBody(file, bytes)
+    if (refused) {
+      await db.finishUpload(c.env.DB, upload)
+      return c.json({ error: refused }, refused === "asset too large" ? 413 : 400)
+    }
+    contentType = file.mime
+    body = bytes
+  }
   // The pin outlives a failed postcheck or stale-key deletion, where the object may exist. A failed write stored nothing, so its pin goes.
   try {
-    await c.env.FILES.put(key, c.req.raw.body, { httpMetadata: { contentType } })
+    await c.env.FILES.put(key, body, { httpMetadata: { contentType } })
   } catch (error) {
     await db.finishUpload(c.env.DB, upload)
     throw error
@@ -535,9 +571,25 @@ agent.post("/jobs/:id/pages", async (c) => {
   if (page.landing !== undefined && !(PAGE_LANDINGS as readonly unknown[]).includes(page.landing)) return c.json({ error: "bad landing" }, 400)
   const keys = [page.desktopKey, page.desktopThumbKey, page.mobileKey, page.mobileThumbKey, page.snapshotKey, page.stylesKey, ...(page.sections ?? []).flatMap((s) => [s.key, s.thumbKey, s.live?.key]), alt?.desktopKey, alt?.desktopThumbKey, ...(alt?.sectionKeys ?? []), ...page.animations.flatMap((a) => [a.gifKey, a.sheetKey])]
   if (keys.some((key) => key && !key.startsWith(prefix))) return c.json({ error: "bad file key" }, 400)
+  const usable = page.assets === undefined ? undefined : usableAssets(page.assets, prefix)
+  if (usable === null) return c.json({ error: "bad assets" }, 400)
+  if (usable && usable.length < page.assets!.length) console.warn(`page assets: kept ${usable.length} of ${page.assets!.length}`)
+  if (usable) page.assets = usable
+  if (page.assetsStatus !== undefined && !(ASSETS_STATUSES as readonly unknown[]).includes(page.assetsStatus)) return c.json({ error: "bad assets" }, 400)
+  // A full library keeps no assets, however the agent counted its budget: two captures can each have been given what was left. Once
+  // one page of a capture has kept none for that reason the rest keep none too, even if room is made meanwhile: the agent uploads each
+  // file once per capture, and the files that page sent are removed below. (Pages of a website only ever belong to its current capture.)
+  // A page captured with the saved sign-in keeps its assets like the rest of it; they are withheld wherever the page is (pages.signed_in).
+  const full = page.assets?.length
+    ? (await assetStorage(c.env.DB)).full || !!(await c.env.DB.prepare(`SELECT 1 FROM pages WHERE reference_id = ? AND assets_status = 'limit' LIMIT 1`).bind(id).first())
+    : false
+  const assets = full ? { list: [], status: "limit" as const }
+    : page.assetsStatus ? { list: page.assets ?? [], status: page.assetsStatus } : undefined
   // A summary that doesn't check out is dropped, not refused: the page still has its full styles file.
   const stylesSummary = page.stylesKey && validStylesSummary(page.stylesSummary, prefix) ? page.stylesSummary : null
-  const pageId = await db.addPage(c.env.DB, id, lease, { ...page, stylesSummary })
+  const pageId = await db.addPage(c.env.DB, id, lease, { ...page, stylesSummary }, assets)
+  // Files the agent uploaded for assets that were not kept would sit unlisted and uncounted until the website goes: remove those no page uses.
+  if (pageId && assets && !assets.list.length && page.assets?.length) c.executionCtx.waitUntil(dropUnlisted(c.env.DB, c.env.FILES, page.assets))
   return pageId ? c.json({ id: pageId }) : c.json({ error: "job is gone" }, 410)
 })
 
