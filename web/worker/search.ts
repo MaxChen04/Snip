@@ -365,12 +365,14 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     return fix ?? w
   })
   const route = routeQuery(parsed.words, parsed.terms, named)
+  // Of those, the ones that filter: not a look word or a generic one that only happens to be in a site's name ("The Gradient").
+  const filters = [...named].filter((i) => ![parsed.words[i]!, parsed.terms[i]!].some((w) => DESIGN_WORD_SET.has(w) || GENERIC.has(w)))
   const [siteHits, tagHits, textHits, summaryHits, lookHits] = await Promise.all([
     siteList(db, sites, scope),
     tagList(db, tags, scope),
     textList(db, textWords, parsed.open, scope),
     summaryList(db, parsed.words, scope, env),
-    route.visual > 0 ? lookList(db, lookText(parsed.words, named), scope, env) : [],
+    route.visual > 0 ? lookList(db, lookText(parsed.words, new Set(filters)), scope, env) : [],
   ])
   const seeing = lookHits.length > 0
   const weight = routeWeights(route, seeing)
@@ -394,8 +396,6 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
   const similar = near(summaryHits)
   // CLIP's text-to-image similarities sit in a band about 0.02 wide on any library, so only their order means anything:
   // the first few in that order look the part.
-  // ...unless the word is a look itself or a generic one and only happens to be in a site's name ("The Gradient").
-  const filters = [...named].filter((i) => ![parsed.words[i]!, parsed.terms[i]!].some((w) => DESIGN_WORD_SET.has(w) || GENERIC.has(w)))
   const looksLike = new Map(lookHits.slice(0, LOOK_TOP).map((h, i) => [h.id, i]))
   const candidates = [...fused.keys()]
   if (!candidates.length) return { ...empty, corrected, textWords, sites: found, route }
@@ -446,7 +446,7 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     // match: it stays out of `covered`, so match.matched and the feeds' filters still mean the words were found.
     const lift = new Map<number, number>()
     const best = (i: number) => Math.max(worth.get(i) ?? 0, lift.get(i) ?? 0)
-    // A word that names a site or page type is the user's own filter: a look only re-orders the pages that pass it.
+    // A word that filters by site or page type: a look only re-orders the pages that pass it.
     if (looksLike.has(row.id) && filters.every((i) => covered.has(i))) {
       // In a mostly visual query the other words describe the look too ("lots of whitespace"), so the screenshot
       // answers them better than a page that happens to say "lots". Graded by place, so the closest look leads.
