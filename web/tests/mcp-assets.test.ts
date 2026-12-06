@@ -24,7 +24,10 @@ async function setup() {
   const database = (await mf.getD1Database("DB")) as unknown as D1Database
   const files = (await mf.getR2Bucket("FILES")) as unknown as R2Bucket
   await applyMigrations(database)
-  const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
+  // Background work (the search index's upkeep) is kept, so a test can wait for it instead of racing it.
+  const pending: Promise<unknown>[] = []
+  const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p) }, passThroughOnException() {} } as unknown as ExecutionContext
+  const settle = async () => { while (pending.length) await Promise.allSettled(pending.splice(0)) }
   const env = { DB: database, FILES: files, SESSION_SECRET: "test-secret", CAPTURE_TOKEN: "test-token" } as unknown as Env
   const agentHeaders = (lease: string) => ({ authorization: "Bearer test-token", "x-snip-capture-protocol": "4", "x-snip-capture-lease": lease })
   const agent = async (path: string, lease: string, body: BodyInit, type: string) => {
@@ -38,7 +41,7 @@ async function setup() {
       headers: { host: "localhost", "content-type": "application/json", accept: "application/json, text/event-stream" },
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     })
-    const response = await mcpApiHandler.fetch(request, env, { waitUntil() {}, props: { ownerId: "max" } } as unknown as ExecutionContext)
+    const response = await mcpApiHandler.fetch(request, env, { waitUntil(p: Promise<unknown>) { pending.push(p) }, props: { ownerId: "max" } } as unknown as ExecutionContext)
     const body = await response.text()
     const line = body.split("\n").find((l) => l.startsWith("data: "))
     const parsed = JSON.parse(line ? line.slice(6) : body)
@@ -84,7 +87,7 @@ async function setup() {
     page(3),
   ]) ids.push(((await (await agent(`jobs/${job.id}/pages`, job.lease, JSON.stringify(p), "application/json")).json()) as { id: string }).id)
   await db.completeJob(database, ref.id, job.lease, { title: "Orbitly", description: null, favicon: null, coverKey: null, tokens: null })
-  return { mf, database, rpc, result, call, refId: ref.id, ids, page, asset }
+  return { mf, database, rpc, result, call, settle, refId: ref.id, ids, page, asset }
 }
 
 test("without the new arguments get_page, search_pages and get_reference answer as before", async () => {
@@ -203,7 +206,7 @@ test("get_page asset shows one asset inline as a raster, never as SVG markup, an
 })
 
 test("search_pages asset_role keeps pages with an asset of that role and adds assetCount", async () => {
-  const { mf, call, refId, ids } = await setup()
+  const { mf, call, settle, refId, ids } = await setup()
   try {
     const roles = async (role: string, extra: Record<string, unknown> = {}) =>
       ((await call("search_pages", { asset_role: role, ...extra })).items as { id: string; assetCount: number }[]).map((p) => [p.id, p.assetCount])
@@ -211,11 +214,13 @@ test("search_pages asset_role keeps pages with an asset of that role and adds as
     assert.deepEqual((await roles("image")).sort(), [[ids[0], 4], [ids[1], 1]].sort())
     assert.deepEqual(await roles("animation"), [])
     assert.deepEqual(await roles("video", { reference_id: refId }), [[ids[0], 4]])
-    // The ranked path filters the same way: both pages mention pricing, only the first has a logo. (Which pages a ranked
-    // search lists depends on the search index's upkeep, so this checks that every hit qualifies rather than the exact list.)
+    // The ranked path filters the same way: both pages mention pricing, only the first has a logo. Ranked search reads the
+    // index its upkeep builds in the background, so that work is finished first; which of the two pages it ranks in is its
+    // own business, so every hit is checked to qualify rather than the exact list.
+    await settle()
     assert.deepEqual(await roles("logo", { query: "pricing" }), [[ids[0], 4]])
     const images = await roles("image", { query: "pricing" })
-    assert.ok(images.length > 0 && images.every(([id]) => id === ids[0] || id === ids[1]))
+    assert.ok(images.length > 0 && images.every(([id]) => id === ids[0] || id === ids[1]), JSON.stringify(images))
     assert.deepEqual(await roles("video", { query: "pricing" }), [[ids[0], 4]])
     assert.deepEqual(await roles("animation", { query: "pricing" }), [])
   } finally {
