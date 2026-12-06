@@ -295,25 +295,28 @@ async function spellFixes(db: D1Database, fixes: Map<string, string>, excludeWit
   const out = new Map<string, { term: string; word: string }>()
   if (!fixes.size) return out
   const typed = [...fixes.keys()]
+  const roots = typed.map((w) => fixes.get(w)!.replace(/i$/, ""))
+  // A short window of each page's text from where the stem first appears is enough to read the word it belongs to.
   const res = await db.batch(
-    typed.map((w) =>
+    typed.map((w, i) =>
       db
         .prepare(
-          `SELECT coalesce(t.title, '') || ' ' || coalesce(x.headings, '') || ' ' || coalesce(x.sections, '') || ' ' || coalesce(x.body, '') AS text
+          `SELECT substr(text, max(instr(text, ?) - 1, 1), 48) AS text FROM (
+            SELECT lower(coalesce(t.title, '') || ' ' || coalesce(x.headings, '') || ' ' || coalesce(x.sections, '') || ' ' || coalesce(x.body, '') || ' ' || replace(t.path, '-', ' ') || ' ' || coalesce(t.tags, '')) AS text
             FROM search_fts JOIN search_docs d ON d.doc = search_fts.rowid JOIN pages t ON t.id = d.page_id LEFT JOIN page_text x ON x.page_id = t.id
-            WHERE search_fts MATCH ?${excludeWithheld ? ` AND t.reference_id NOT IN (${WITHHELD_REFS})` : ""} LIMIT 3`,
+            WHERE search_fts MATCH ?${excludeWithheld ? ` AND t.reference_id NOT IN (${WITHHELD_REFS})` : ""} LIMIT 3)`,
         )
-        .bind(quote(fixes.get(w)!)),
+        .bind(roots[i], quote(fixes.get(w)!)),
     ),
   )
   typed.forEach((w, i) => {
     const rows = (res[i]?.results ?? []) as { text: string }[]
     if (!rows.length) return
     const term = fixes.get(w)!
-    const root = term.replace(/i$/, "")
+    const root = roots[i]!
     let word = term
     let best = Infinity
-    for (const v of new Set(rows.flatMap((r) => r.text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []))) {
+    for (const v of new Set(rows.flatMap((r) => r.text.match(/[\p{L}\p{N}]+/gu) ?? []))) {
       if (!v.startsWith(root)) continue
       const d = editDistance(w, v)
       if (d < best || (d === best && v.length < word.length)) [word, best] = [v, d]

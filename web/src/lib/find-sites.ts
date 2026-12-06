@@ -39,7 +39,8 @@ export async function findSites(intent: Intent, query: string, signal?: AbortSig
   const named = r.site ? sites.find((s) => bareHost(s.domain) === bareHost(r.site!.reference.domain))! : undefined
   const site = named && r.site ? { reference: named, exact: r.site.exact } : null
   const fix = (w: string) => r.corrected[w.toLowerCase()]
-  const corrected = Object.keys(r.corrected).length ? q.replace(/[\p{L}\p{N}]+/gu, (w) => fix(w) ?? w) : null
+  const read = q.replace(/[\p{L}\p{N}]+/gu, (w) => fix(w) ?? w)
+  const corrected = read !== q ? read : null
   const instead = corrected ? q.replace(/"?([\p{L}\p{N}]+)"?/gu, (m, w: string) => (fix(w) ? `"${w}"` : m)) : undefined
   const match: SiteMatch = { site, sites, pages: r.pages, corrected, instead }
   if (intent.kind !== "link" || !intent.path || !named || !site?.exact) return match
