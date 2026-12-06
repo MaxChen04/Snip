@@ -37,46 +37,4 @@ export function readQuery(text: string): Intent {
   return { kind: "words", text: trimmed }
 }
 
-type Site = { domain: string; title: string | null }
-
-/** How close a saved site is to the query: 0 is the same site, higher is further, null is no match. */
-export function siteScore(intent: Intent, site: Site): number | null {
-  const domain = bareHost(site.domain).toLowerCase()
-  const name = domain.split(".")[0]!
-  if (intent.kind === "link") {
-    const host = intent.host.toLowerCase()
-    if (domain === host) return 0
-    if (host.endsWith(`.${domain}`) || domain.endsWith(`.${host}`)) return 1
-    return host.split(".")[0] === name ? 2 : null
-  }
-  if (intent.kind !== "words") return null
-  const words = intent.text.toLowerCase()
-  if (name === words || domain === words) return 0
-  if (name.startsWith(words)) return 1
-  if (domain.includes(words)) return 2
-  return site.title?.toLowerCase().includes(words) ? 3 : null
-}
-
-/** Saved sites closest first, one per domain (the one still capturing wins, then the first given). */
-export function rankSites<T extends Site & { status: string }>(intent: Intent, sites: T[], limit = 5): T[] {
-  const best = new Map<string, { site: T; score: number; at: number }>()
-  sites.forEach((site, at) => {
-    const score = siteScore(intent, site)
-    if (score === null) return
-    const key = bareHost(site.domain)
-    const had = best.get(key)
-    if (!had || (isRunning(site) && !isRunning(had.site))) best.set(key, { site, score, at: had?.at ?? at })
-  })
-  return [...best.values()].sort((a, b) => a.score - b.score || a.at - b.at).slice(0, limit).map((x) => x.site)
-}
-
 export const isRunning = (site: { status: string }) => site.status === "queued" || site.status === "capturing" || site.status === "paused"
-
-/** The word the saved-site lookup asks the server for: a link's site name, or the words. */
-export function lookupTerm(intent: Intent): string | null {
-  if (intent.kind === "link") {
-    const labels = intent.host.split(".").slice(0, -1).filter((l) => !/^(co|com|org|net|ac|gov|edu)$/.test(l))
-    return labels.at(-1) ?? intent.host
-  }
-  return intent.kind === "words" ? intent.text : null
-}

@@ -222,3 +222,20 @@ test("a pasted link or a very long word is still a search", async () => {
     await mf.dispose()
   }
 })
+
+test("a domain's ending is not a search word, so an unsaved domain matches nothing", async () => {
+  const { mf, database } = await migratedDatabase()
+  try {
+    await capture(database, SITES)
+    const unsaved = await search(database, "figma.test")
+    assert.equal(unsaved.site, null)
+    assert.deepEqual(unsaved.terms, ["figma"])
+    assert.deepEqual(where(unsaved.pages), [])
+    const saved = await search(database, "stripe.test")
+    assert.equal(saved.site?.exact, true)
+    assert.ok(where(saved.pages).every((p) => p.startsWith("stripe.test/")))
+    assert.deepEqual((await search(database, "bakery test")).terms, ["bakery", "test"], "an ending typed as its own word still counts")
+  } finally {
+    await mf.dispose()
+  }
+})

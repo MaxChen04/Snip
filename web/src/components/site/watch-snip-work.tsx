@@ -1,5 +1,5 @@
 // Ported from the Wonder prototype "Watch Snip work coded demo". Sample data and sprite atlases live in public/site.
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { motion, AnimatePresence, LayoutGroup, MotionConfig } from "motion/react"
 
 // Layout effects measure real DOM boxes; during prerendering there is none, so
@@ -21,7 +21,7 @@ const camEase = [0.22, 1, 0.36, 1] as const
 const FULL = { at: 0, x: 0, y: 0, w: APP_W }
 
 const chapters = [
-  { id: "capture", dur: 16.5, num: "01", title: "Paste once. Watch pages land.", desc: "Pick Landing page or Whole site. A crawl reads the sitemap, then follows the site’s own links, pricing first.", ids: { row: "mim.lot", num: "mim.pea", title: "mim.zep", desc: "mim.mad" }, names: { row: "Capture Chapter", num: "Capture Chapter Number", title: "Capture Chapter Title" } },
+  { id: "capture", dur: 16.5, num: "01", title: "Paste once. Watch pages land.", desc: "Type a site in search, then pick its landing page or a crawl. A crawl reads the sitemap, then follows the site’s own links, pricing first.", ids: { row: "mim.lot", num: "mim.pea", title: "mim.zep", desc: "mim.mad" }, names: { row: "Capture Chapter", num: "Capture Chapter Number", title: "Capture Chapter Title" } },
   { id: "lens", dur: 11.6, num: "02", title: "Skim it all with the lens.", desc: "Zoom out and glide over your saves. The one under your pointer grows and its neighbours make room. Click a site to frame it.", ids: { row: undefined, num: undefined, title: undefined, desc: undefined }, names: { row: "Lens Chapter", num: "Lens Chapter Number", title: "Lens Chapter Title" } },
   { id: "board", dur: 10, num: "03", title: "Make a board of the good bits.", desc: "Put one project’s saves on a board and press G to group them.", ids: { row: "mim.san", num: "mim.ura", title: "mim.gba", desc: undefined }, names: { row: "Board Chapter", num: "Board Chapter Number", title: "Board Chapter Title" } },
   { id: "styles", dur: 11, num: "04", title: "Read the styles it really uses.", desc: "Colors, fonts, sizes, spacing, radii, shadows and transitions, ranked by how often the page uses them. Click one to copy it.", ids: { row: "mim.you", num: "mim.cvs", title: "mim.was", desc: undefined }, names: { row: "Styles Chapter", num: "Styles Chapter Number", title: "Styles Chapter Title" } },
@@ -29,20 +29,20 @@ const chapters = [
 ]
 
 const cams: Record<string, { at: number; x: number; y: number; w: number }[]> = {
-  capture: [FULL, { at: 1.2, x: 0, y: 400, w: 640 }, { at: 5.5, x: 270, y: 110, w: 1010 }, { ...FULL, at: 12.9 }],
+  capture: [FULL, { at: 1.2, x: 320, y: 0, w: 640 }, { at: 5.5, x: 270, y: 110, w: 1010 }, { ...FULL, at: 12.9 }],
   lens: [FULL],
   board: [FULL, { at: 1.0, x: 640, y: 400, w: 640 }, { at: 4.0, x: 0, y: 0, w: 1120 }, { ...FULL, at: 8.9 }],
   styles: [FULL, { at: 2.45, x: 600, y: 250, w: 680 }, { at: 5.0, x: 400, y: 250, w: 880 }, { ...FULL, at: 8.7 }],
   agent: [FULL],
 }
 const moves: Record<string, { at: number; x?: number; y?: number; to?: string; fx?: number; fy?: number }[]> = {
-  capture: [{ at: 0, x: 760, y: 470 }, { at: 0.45, to: "plus" }, { at: 1.55, to: "input", fx: 0.35 }, { at: 3.35, to: "whole", fy: 0.4 }, { at: 4.15, to: "max-10" }, { at: 4.85, to: "snip" }, { at: 5.9, x: 700, y: 640 }, { at: 13.1, x: 820, y: 520 }],
+  capture: [{ at: 0, x: 760, y: 470 }, { at: 0.45, to: "search", fx: 0.3 }, { at: 2.35, to: "notfound", fx: 0.3 }, { at: 3.35, to: "max-10" }, { at: 4.25, to: "crawl", fx: 0.3 }, { at: 5.9, x: 700, y: 640 }, { at: 13.1, x: 820, y: 520 }],
   lens: [{ at: 0, x: 600, y: 380 }],
   board: [{ at: 0, x: 700, y: 420 }, { at: 0.35, to: "boards" }, { at: 1.75, to: "newboard", fx: 0.3 }, { at: 3.5, to: "create" }, { at: 5.2, to: "tile-b0" }, { at: 6.1, to: "tile-b3" }, { at: 8.5, x: 790, y: 560 }],
   styles: [{ at: 0, x: 640, y: 420 }, { at: 0.25, to: "tile-l0" }, { at: 1.3, to: "section-0", fx: 0.7 }, { at: 2.0, to: "tab-Tokens" }, { at: 3.2, to: "sw-#f7f8f8" }, { at: 3.9, to: "sw-#8a8f98" }, { at: 4.5, to: "sw-#62666d" }, { at: 6.0, x: 1010, y: 640 }],
   agent: [{ at: 0, x: 900, y: 560 }],
 }
-const taps: Record<string, number[]> = { capture: [1.15, 2.05, 3.95, 4.55, 5.35], lens: [5.2], board: [0.95, 2.3, 3.95, 5.7, 6.6], styles: [0.8, 2.5, 5.0], agent: [] }
+const taps: Record<string, number[]> = { capture: [1.0, 2.95, 3.95, 4.9], lens: [5.2], board: [0.95, 2.3, 3.95, 5.7, 6.6], styles: [0.8, 2.5, 5.0], agent: [] }
 function Icon({ d, w = 2 }: { d: (string | Record<string, string>)[][]; w?: number }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={w} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="block size-full">
@@ -226,7 +226,6 @@ function Cli({ t, on, up, peekY }: { t: number; on: boolean; up: boolean; peekY:
 
 const PATHS = ["/", "/customers", "/pricing", "/about", "/enterprise", "/now", "/contact", "/docs", "/intake", "/plan"]
 const PAGE_IMG = ["l-home", "l-customers", "l-pricing", "l-about", "l-enterprise", "l-now", "l-contact", "l-docs", "l-intake", "l-plan"]
-const SAVED = [16, 28, 37, 61, 70, 80, 91, 94, 98, 110, 123]
 const CRAWL = 6.0
 const STEP = 0.6
 
@@ -308,19 +307,77 @@ function Account() {
   )
 }
 
-function HomeBar() {
+function HomeBar({ text = "", caret, children }: { text?: string; caret?: boolean; children?: ReactNode }) {
   return (
     <div className="pointer-events-none absolute inset-x-0 top-0 z-50 grid grid-cols-[minmax(0,1fr)_384px_minmax(0,1fr)] items-center gap-3 px-6 py-3 *:pointer-events-auto">
       <div />
-      <div className="flex h-10 w-full items-center gap-2 rounded-full px-3 [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md">
-        <span className="size-3.5 shrink-0 [color:var(--ink-9)]">
-          <Icon d={IC.search} />
-        </span>
-        <span className="flex-1 [color:var(--ink-10)]">Search saves</span>
-        <span className="grid h-5 min-w-5 place-items-center rounded-[4px] px-1 text-[12px] [background-color:var(--ink-3)] [color:var(--ink-10)]">/</span>
+      <div className="relative h-10">
+        {children && (
+          <motion.div initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} className="absolute inset-x-0 top-0 rounded-[20px] pt-10 [background-color:var(--card)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
+            {children}
+          </motion.div>
+        )}
+        <div data-cursor="search" data-open={!!children} className="relative flex h-10 w-full items-center gap-2 rounded-full px-3 [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md data-[open=true]:bg-transparent data-[open=true]:shadow-none">
+          <span className="size-3.5 shrink-0 [color:var(--ink-9)]">
+            <Icon d={IC.search} />
+          </span>
+          <span className="flex min-w-0 flex-1 items-center">
+            {text && <span className="[color:var(--ink-12)]">{text}</span>}
+            {caret && <motion.span animate={{ opacity: [1, 1, 0, 0] }} transition={{ duration: 1, repeat: Infinity, times: [0, 0.5, 0.5, 1] }} className="ml-px h-4 w-px [background-color:var(--ink-12)]" />}
+            {!text && <span className="[color:var(--ink-10)]">Search saves or paste a link</span>}
+          </span>
+        </div>
       </div>
       <div className="flex justify-self-end">
         <Account />
+      </div>
+    </div>
+  )
+}
+
+const row = "flex min-h-10 items-center gap-2.5 rounded-[14px] px-2.5 py-1.5 text-[13px] [color:var(--ink-12)]"
+
+/** The results under search for an address that isn't saved: the add row, then what to capture. */
+function SearchAdd({ actions, ten }: { actions: boolean; ten: boolean }) {
+  if (!actions)
+    return (
+      <div className="flex flex-col gap-0.5 p-1.5 pt-1">
+        <p className="px-2.5 pt-1.5 pb-0.5 text-[12px] [color:var(--ink-10)]">Do you want to add this new website?</p>
+        <div data-cursor="notfound" className={row + " self-start rounded-[18px] pr-3.5 [background-color:var(--ink-3)]"}>
+          <span className="size-4 shrink-0 [color:var(--ink-11)]">
+            <Icon d={IC.plus} />
+          </span>
+          Website not found. Click to scrape a new website here.
+        </div>
+      </div>
+    )
+  return (
+    <div className="flex flex-col gap-0.5 p-1.5 pt-1">
+      <div className="flex h-9 items-center gap-2.5 px-2.5 text-[13px]">
+        <Fav site="linear" />
+        <span className="[color:var(--ink-12)]">linear.app</span>
+        <span className="ml-auto text-[12px] [color:var(--ink-10)]">New website</span>
+      </div>
+      {[["file", "Scrape the landing page", "linear.app", false], ["globe", "Crawl the site", "Follows its links and saves up to " + (ten ? 10 : 25) + " pages", true]].map(([icon, label, detail, crawl]) => (
+        <div key={label as string} data-cursor={crawl ? "crawl" : undefined} data-on={!!crawl} className={row + " data-[on=true]:[background-color:var(--ink-3)]"}>
+          <span className="size-4 shrink-0 [color:var(--ink-11)]">
+            <Icon d={IC[icon as string]} />
+          </span>
+          <span className="flex flex-col">
+            <span>{label}</span>
+            <span className="text-[12px] [color:var(--ink-10)]">{detail}</span>
+          </span>
+        </div>
+      ))}
+      <div className="flex items-center gap-2 px-2.5 pt-1 pb-0.5 text-[12px] [color:var(--ink-10)]">
+        Crawl up to
+        <div className="flex h-7 items-center rounded-full p-0.5 [background-color:var(--ink-3)]">
+          {["10", "25", "50", "100"].map((n) => (
+            <span key={n} data-cursor={"max-" + n} data-on={n === (ten ? "10" : "25")} className="grid h-6 min-w-8 place-items-center rounded-full px-2 tabular-nums [color:var(--ink-11)] data-[on=true]:[background-color:var(--control)] data-[on=true]:[color:var(--ink-12)] data-[on=true]:shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)]">
+              {n}
+            </span>
+          ))}
+        </div>
       </div>
     </div>
   )
@@ -368,32 +425,16 @@ function ScopeBar() {
   )
 }
 
-function Dock({ mode, plusOpen, boardsOpen }: { mode: string; plusOpen?: boolean; boardsOpen?: boolean }) {
-  const filters = mode === "scope" ? [["grid", "All", "107"], ["file", "Pages", "10"], ["sections", "Sections", "97"], ["play", "Animations", "57"], ["palette", "Tokens", ""]] : [["grid", "All", ""], ["globe", "Websites", ""], ["file", "Pages", ""], ["sections", "Sections", ""], ["play", "Animations", ""], ["image", "Images", ""]]
+function Dock({ mode, boardsOpen }: { mode: string; boardsOpen?: boolean }) {
+  const filters = mode === "scope" ? [["grid", "All"], ["file", "Pages"], ["sections", "Sections"], ["play", "Animations"], ["palette", "Tokens"]] : [["grid", "All"], ["globe", "Websites"], ["file", "Pages"], ["sections", "Sections"], ["play", "Animations"], ["image", "Images"]]
   const on = mode === "scope" ? "Pages" : "All"
   return (
     <div className="flex h-12 shrink-0 items-center gap-0.5 rounded-full p-1 [background-color:var(--control)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
-      {mode !== "board" && (
-        <>
-          <div data-cursor="plus" data-open={!!plusOpen} className="grid size-10 shrink-0 place-items-center rounded-full [background-color:var(--ink-3)] [color:var(--ink-12)] transition-colors duration-150 hover:[background-color:var(--ink-4)] data-[open=true]:[background-color:var(--ink-4)]">
-            <motion.span animate={{ rotate: plusOpen ? 45 : 0 }} transition={{ duration: 0.2 }} className="block size-[18px]">
-              <Icon d={IC.plus} />
-            </motion.span>
-          </div>
-          <span className="mx-1 h-5 w-px shrink-0 [background-color:var(--ink-5)]" />
-        </>
-      )}
-      {filters.map(([icon, label, count]) => (
-        <div key={label} data-on={label === on} className="flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 whitespace-nowrap [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] hover:[color:var(--ink-12)] data-[on=true]:[background-color:var(--ink-12)] data-[on=true]:[color:var(--ink-1)]">
+      {filters.map(([icon, label]) => (
+        <div key={label} aria-label={label} data-on={label === on} className="grid size-10 shrink-0 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] hover:[color:var(--ink-12)] data-[on=true]:[background-color:var(--ink-12)] data-[on=true]:[color:var(--ink-1)]">
           <span className="size-[18px] shrink-0">
             <Icon d={IC[icon]} />
           </span>
-          {label}
-          {count && (
-            <span data-on={label === on} className="tabular-nums [color:var(--ink-9)] data-[on=true]:[color:inherit] data-[on=true]:opacity-60">
-              {count}
-            </span>
-          )}
         </div>
       ))}
       <span className="mx-1 h-5 w-px shrink-0 [background-color:var(--ink-5)]" />
@@ -406,55 +447,52 @@ function Dock({ mode, plusOpen, boardsOpen }: { mode: string; plusOpen?: boolean
   )
 }
 
-function BottomBar({ mode, saved, plusOpen, boardsOpen, zoom }: { mode: string; saved?: number; plusOpen?: boolean; boardsOpen?: boolean; zoom?: string }) {
+const corner = "flex h-10 shrink-0 items-center gap-0.5 rounded-full p-1 [background-color:var(--control)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]"
+const cornerButton = "grid size-8 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)]"
+
+/** Tools bottom-left, the icon dock in the middle, zoom bottom-right, as the app draws them. */
+function BottomBar({ mode, boardsOpen, zoom }: { mode: string; boardsOpen?: boolean; zoom?: string }) {
   return (
     <div className="pointer-events-none absolute inset-x-0 bottom-0 z-50 grid grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)] items-end gap-3 px-6 pb-6 *:pointer-events-auto">
       <div className="flex justify-start">
-        {mode === "home" && (
-          <div className="flex h-12 items-center rounded-full px-5 whitespace-nowrap tabular-nums [background-color:var(--control)] [color:var(--ink-11)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">{saved} saved</div>
-        )}
-      </div>
-      <Dock mode={mode} plusOpen={plusOpen} boardsOpen={boardsOpen} />
-      <div className="flex justify-end">
-        <div className="flex h-12 shrink-0 items-center gap-0.5 rounded-full p-1 [background-color:var(--control)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
-          {mode !== "board" && (
-            <>
-              <div className="grid size-10 place-items-center rounded-full [background-color:var(--ink-4)] [color:var(--ink-12)]">
-                <span className="size-[18px]">
-                  <Icon d={IC.cursor} w={1.5} />
-                </span>
-              </div>
-              <div className="grid size-10 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)]">
-                <span className="size-[18px]">
-                  <Icon d={IC.hand} w={1.5} />
-                </span>
-              </div>
-              <span className="mx-1 h-5 w-px shrink-0 [background-color:var(--ink-5)]" />
-            </>
-          )}
-          {mode === "home" && (
-            <>
-              <div className="grid size-10 place-items-center rounded-full [background-color:var(--ink-4)] [color:var(--ink-12)]">
-                <span className="size-[18px]">
+        {mode !== "board" && (
+          <div className={corner}>
+            <div className={cornerButton + " [background-color:var(--ink-4)] [color:var(--ink-12)]"}>
+              <span className="size-4">
+                <Icon d={IC.cursor} w={1.5} />
+              </span>
+            </div>
+            <div className={cornerButton}>
+              <span className="size-4">
+                <Icon d={IC.hand} w={1.5} />
+              </span>
+            </div>
+            {mode === "home" && (
+              <div className={cornerButton + " [background-color:var(--ink-4)] [color:var(--ink-12)]"}>
+                <span className="size-4">
                   <Icon d={IC.lens} w={1.5} />
                 </span>
               </div>
-              <span className="mx-1 h-5 w-px shrink-0 [background-color:var(--ink-5)]" />
-            </>
-          )}
-          <div className="grid size-10 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)]">
-            <span className="size-[18px]">
+            )}
+          </div>
+        )}
+      </div>
+      <Dock mode={mode} boardsOpen={boardsOpen} />
+      <div className="flex justify-end">
+        <div className={corner}>
+          <div className={cornerButton}>
+            <span className="size-4">
               <Icon d={IC.minus} />
             </span>
           </div>
-          <div className="grid h-10 w-12 place-items-center rounded-full tabular-nums transition-colors duration-150 hover:[background-color:var(--ink-3)]">{zoom ?? "100%"}</div>
-          <div className="grid size-10 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)]">
-            <span className="size-[18px]">
+          <div className="grid h-8 w-11 place-items-center rounded-full text-[12px] tabular-nums transition-colors duration-150 hover:[background-color:var(--ink-3)]">{zoom ?? "100%"}</div>
+          <div className={cornerButton}>
+            <span className="size-4">
               <Icon d={IC.plus} />
             </span>
           </div>
-          <div className="grid size-10 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)]">
-            <span className="size-4">
+          <div className={cornerButton}>
+            <span className="size-3.5">
               <Icon d={IC.full} />
             </span>
           </div>
@@ -516,76 +554,6 @@ function HomeCanvas({ landed }: { landed: number }) {
         ))}
       <Fades />
     </div>
-  )
-}
-
-function AddPopover({ text, whole, ten, caret }: { text: string; whole: boolean; ten: boolean; caret: boolean }) {
-  return (
-    <motion.div initial={{ opacity: 0, scale: 0.97 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.97, transition: { duration: 0.12 } }} transition={{ duration: 0.15, ease }} className="absolute bottom-[88px] left-[94px] z-[55] flex w-[456px] origin-bottom flex-col gap-2 rounded-xl p-2 [background-color:var(--card)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
-      <div data-cursor="input" className="flex h-11 items-center gap-2.5 rounded-xl pr-1.5 pl-3.5 [background-color:var(--ink-3)]">
-        <span className="size-4 shrink-0 [color:var(--ink-10)]">
-          <Icon d={IC.link} />
-        </span>
-        <span className="flex min-w-0 flex-1 items-center text-sm">
-          {text ? <span className="[color:var(--ink-12)]">{text}</span> : !caret && <span className="[color:var(--ink-10)]">Paste a link</span>}
-          {caret && <motion.span animate={{ opacity: [1, 1, 0, 0] }} transition={{ duration: 1, repeat: Infinity, times: [0, 0.5, 0.5, 1] }} className="ml-px h-4 w-px [background-color:var(--ink-12)]" />}
-          {caret && !text && <span className="[color:var(--ink-10)]">Paste a link</span>}
-        </span>
-        <div data-cursor="snip" className="flex h-8 shrink-0 items-center gap-1.5 rounded-md px-3 text-[13px] tracking-[-0.01em] [background-color:var(--ink-12)] [color:var(--ink-1)] shadow-[0_0_0_1px_var(--card)] transition-colors duration-150 hover:[background-color:color-mix(in_oklab,var(--ink-12)_90%,var(--ink-1))]">
-          Snip
-          <span className="size-3.5">
-            <Icon d={IC.arrowR} />
-          </span>
-        </div>
-      </div>
-      <div className="grid grid-cols-2 gap-1.5">
-        <div data-on={!whole} className="flex items-start gap-2.5 rounded-xl p-2.5 shadow-[0_0_0_1px_var(--ink-5)] transition-[background-color,box-shadow] duration-150 hover:[background-color:var(--ink-2)] data-[on=true]:[background-color:var(--ink-2)] data-[on=true]:shadow-[0_0_0_1.5px_var(--ink-12)]">
-          <span className="mt-0.5 size-4 shrink-0 [color:var(--ink-11)]">
-            <Icon d={IC.file} />
-          </span>
-          <span className="flex flex-col gap-0.5">
-            <span className="text-[13px] leading-5 [color:var(--ink-12)]">Landing page</span>
-            <span className="text-[12px] leading-4 [color:var(--ink-10)]">Just the page you paste</span>
-          </span>
-        </div>
-        <div data-cursor="whole" data-on={whole} className="flex items-start gap-2.5 rounded-xl p-2.5 shadow-[0_0_0_1px_var(--ink-5)] transition-[background-color,box-shadow] duration-150 hover:[background-color:var(--ink-2)] data-[on=true]:[background-color:var(--ink-2)] data-[on=true]:shadow-[0_0_0_1.5px_var(--ink-12)]">
-          <span className="mt-0.5 size-4 shrink-0 [color:var(--ink-11)]">
-            <Icon d={IC.globe} />
-          </span>
-          <span className="flex flex-col gap-0.5">
-            <span className="text-[13px] leading-5 [color:var(--ink-12)]">Whole site</span>
-            <span className="text-[12px] leading-4 [color:var(--ink-10)]">Follow its links and save every page</span>
-          </span>
-        </div>
-      </div>
-      {whole && (
-        <motion.div initial={{ opacity: 0, height: 0 }} animate={{ opacity: 1, height: 32 }} transition={{ duration: 0.2, ease }} className="flex items-center justify-between overflow-hidden px-1 text-[12px] [color:var(--ink-11)]">
-          Up to
-          <div className="flex h-8 items-center rounded-full p-0.5 [background-color:var(--ink-3)]">
-            {["10", "25", "50", "100"].map((n) => (
-              <span key={n} data-cursor={"max-" + n} data-on={n === (ten ? "10" : "25")} className="grid h-7 min-w-9 place-items-center rounded-full px-2 tabular-nums [color:var(--ink-11)] data-[on=true]:[background-color:var(--control)] data-[on=true]:[color:var(--ink-12)] data-[on=true]:shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)]">
-                {n}
-              </span>
-            ))}
-          </div>
-        </motion.div>
-      )}
-      <div className="my-0.5 h-px [background-color:var(--ink-4)]" />
-      <div className="flex items-center gap-1">
-        <div className="flex h-8 items-center gap-2 rounded-full px-2.5 [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)]">
-          <span className="size-4">
-            <Icon d={IC.image} />
-          </span>
-          Upload images
-        </div>
-        <div className="grid size-8 place-items-center rounded-full [color:var(--ink-10)] transition-colors duration-150 hover:[background-color:var(--ink-3)]">
-          <span className="size-4">
-            <Icon d={IC.more} />
-          </span>
-        </div>
-        <span className="ml-auto pr-1 text-[12px] [color:var(--ink-10)]">PNG, JPG, WebP or GIF</span>
-      </div>
-    </motion.div>
   )
 }
 
@@ -668,16 +636,16 @@ function CrawlCard({ t }: { t: number }) {
 }
 
 function CaptureScene({ t }: { t: number }) {
-  const open = t >= 1.25 && t < 5.45
   const n = t < CRAWL ? 0 : Math.min(10, Math.floor((t - CRAWL) / STEP) + 1)
   const landed = t >= CRAWL + STEP * 10 ? 10 : Math.max(0, n - 1)
   return (
     <div className="absolute inset-0">
       <HomeCanvas landed={landed} />
       <Lights />
-      <HomeBar />
-      <BottomBar mode="home" saved={SAVED[landed]} plusOpen={open} />
-      <AnimatePresence>{open && <AddPopover key="add" text={typed("linear.app", t, 2.2)} whole={t >= 4.0} ten={t >= 4.6} caret={t >= 2.1} />}</AnimatePresence>
+      <HomeBar text={t < 5.45 ? typed("linear.app", t, 1.2) : ""} caret={t >= 1.0 && t < 5.45}>
+        {t >= 2.1 && t < 5.45 && <SearchAdd actions={t >= 3.0} ten={t >= 4.0} />}
+      </HomeBar>
+      <BottomBar mode="home" />
       <AnimatePresence>{t >= 5.5 && t < 14.0 && <CrawlCard key="crawl" t={t} />}</AnimatePresence>
     </div>
   )
@@ -853,7 +821,7 @@ function BoardScene({ t }: { t: number }) {
         ) : (
           <motion.div key="home" exit={{ opacity: 0 }} transition={{ duration: 0.3 }} className="absolute inset-0">
             <HomeCanvas landed={10} />
-            <BottomBar mode="home" saved={123} boardsOpen={t >= 1.05} />
+            <BottomBar mode="home" boardsOpen={t >= 1.05} />
             <AnimatePresence>{t >= 1.05 && <BoardsPopover key="boards" t={t} />}</AnimatePresence>
           </motion.div>
         )}
@@ -1052,7 +1020,7 @@ function StylesScene({ t, copied }: { t: number; copied: string }) {
   return (
     <div className="absolute inset-0">
       <HomeCanvas landed={10} />
-      <BottomBar mode="home" saved={123} />
+      <BottomBar mode="home" />
       <Lights />
       <HomeBar />
       {t >= 0.9 && <Inspector t={t} />}
@@ -1387,7 +1355,7 @@ function LensScene({ t, ptr }: { t: number; ptr: { x: number; y: number } | null
       </div>
       <Lights />
       <HomeBar />
-      <BottomBar mode="home" saved={123} zoom={Math.round(view.z * 100) + "%"} />
+      <BottomBar mode="home" zoom={Math.round(view.z * 100) + "%"} />
     </div>
   )
 }

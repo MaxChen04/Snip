@@ -143,7 +143,11 @@ test("while a site captures, search shows it capturing instead of offering it ag
   const r = reference({ status: "capturing", progress: "Capturing 1/1: /" })
   const t = await withRunning(r)
   await card(t).getByText("Capturing example.com").waitFor()
-  t.on("GET", "/api/references", (req) => (req.query.get("q") === "example" ? { json: { items: [r], nextCursor: null } } : undefined))
+  t.on("GET", "/api/search", (req) =>
+    req.query.get("q") === "example.com"
+      ? { json: { query: "example.com", terms: ["example"], corrected: {}, site: { reference: r, exact: true }, sites: [{ reference: r, match: { matched: ["example"], unmatched: [], in: ["site"] }, reasons: [], bestPage: null }], pages: [] } }
+      : undefined,
+  )
   const field = searchField(t.page)
   await field.fill("example.com")
   const site = t.page.getByRole("option", { name: /example\.com/ })

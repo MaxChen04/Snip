@@ -12,16 +12,33 @@ const stripe = reference({ id: "stripe", url: "https://stripe.com/", domain: "st
 /** Home, with stripe.com saved (one page: /pricing) and the search lookup answering like the Worker. */
 async function home(o: { board?: boolean } = {}) {
   const t = await app.session({ state: { references: { stripe }, boards: { board1: boardOf() } } })
-  t.on("GET", "/api/references", (req) => {
-    const q = req.query.get("q")
-    return { json: { items: !q || stripe.url.includes(q) ? [stripe] : [], nextCursor: null } }
-  })
+  t.on("GET", "/api/references", () => ({ json: { items: [stripe], nextCursor: null } }))
+  t.on("GET", "/api/search", (req) => ({ json: searchLike(req.query.get("q") ?? "") }))
   t.on("GET", "/api/references/stripe", () => ({ json: { reference: stripe, pages: [savedPage({ id: "pricing", referenceId: "stripe", path: "/pricing", title: "Pricing" })], animations: [] } }))
   await t.goto(o.board ? "/b/board1" : "/")
   const field = searchField(t.page)
   await field.waitFor()
   return { t, page: t.page, field }
 }
+const pricing = savedPage({ id: "pricing", referenceId: "stripe", path: "/pricing", title: "Pricing" })
+const hitMatch = { matched: ["stripe"], unmatched: [], in: ["site"] }
+
+/** What GET /api/search answers for stripe.com saved with its pricing page: the named site, exact by name or domain. */
+function searchLike(q: string) {
+  const typed = q.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "")
+  const fixed = typed.replace("strpe", "stripe")
+  const corrected = fixed !== typed ? { strpe: "stripe" } : {}
+  const named = fixed.startsWith("stripe")
+  return {
+    query: q,
+    terms: [fixed],
+    corrected,
+    site: named ? { reference: stripe, exact: fixed === "stripe" || fixed === "stripe.com" } : null,
+    sites: named ? [{ reference: stripe, match: hitMatch, reasons: ["Stripe"], bestPage: { id: "pricing", path: "/pricing" } }] : [],
+    pages: named ? [{ page: pricing, reference: { id: "stripe", title: "Stripe", domain: "stripe.com", favicon: null }, notes: null, match: hitMatch, reasons: ["Stripe", "pricing page"], section: null, excerpt: null }] : [],
+  }
+}
+
 const posted = (t: Awaited<ReturnType<typeof home>>["t"]) => t.list("POST", "/api/references").map((r) => ({ url: r.body.url, mode: r.body.mode, maxPages: r.body.maxPages, collectionIds: r.body.collectionIds, allowDuplicate: r.body.allowDuplicate }))
 
 test("the dock has no + button and the placeholder is plain words", async () => {
@@ -97,13 +114,42 @@ test("a saved path opens that page; an unsaved path on a saved site offers to ad
   assert.equal(posted(t)[0]!.url, "https://stripe.com/careers")
 })
 
-test("plain words search and suggest saved sites, never a capture", async () => {
+test("plain words show saved sites, then pages with why they matched, and never a capture", async () => {
   const { page, field } = await home()
   await field.fill("stripe")
-  await page.getByRole("option", { name: /stripe\.com/ }).waitFor()
+  const options = page.getByRole("option")
+  await until("site then page", async () => (await options.count()) === 2)
+  assert.match((await options.nth(0).textContent()) ?? "", /stripe\.com.*Open$/, "the stripe.com site row")
+  assert.match((await options.nth(1).textContent()) ?? "", /Pricing.*Stripe · pricing page · stripe\.com\/pricing/)
+  assert.equal(await page.getByRole("option", { name: /Website not found/ }).count(), 0)
+  await options.nth(1).click()
+  await until("page open", () => new URL(page.url()).searchParams.get("open") === "page:pricing")
+})
+
+test("a corrected query says what it searched for", async () => {
+  const { page, field } = await home()
+  await field.fill("strpe")
+  await page.getByText("Showing results for stripe").waitFor()
+  await page.getByRole("option", { name: /stripe\.com/ }).first().waitFor()
+})
+
+test("nothing saved matches: words say how to add a site", async () => {
+  const { page, field } = await home()
   await field.fill("hockey")
-  await page.getByText("To save a new site, type its address, like stripe.com.").waitFor()
+  await page.getByText("Nothing saved matches. To save a new site, type its address, like stripe.com.").waitFor()
   assert.equal(await page.getByRole("option").count(), 0)
+})
+
+test("an address that only resembles a saved site lists it first and keeps the add row last, ready for Enter", async () => {
+  const { page, field } = await home()
+  await field.fill("stripe.dev")
+  const add = page.getByRole("option", { name: /Website not found/ })
+  await add.waitFor()
+  const options = page.getByRole("option")
+  assert.match((await options.first().textContent()) ?? "", /stripe\.com.*Open$/, "the stripe.com site row")
+  assert.equal(await options.last().getAttribute("aria-selected"), "true")
+  await field.press("Enter")
+  await page.getByRole("option", { name: /Scrape the landing page/ }).waitFor()
 })
 
 test("on a board, a capture from search lands on the board", async () => {

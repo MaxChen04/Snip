@@ -48,12 +48,18 @@ function fit(w: string) {
   return w
 }
 
+const DOMAIN = /[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/g
+
 function parse(query: string): Parsed {
   const terms: string[] = []
   const words: string[] = []
   const lower = query.toLowerCase()
+  // A domain's ending ("com" in stripe.com) is not a word the user is looking for, unless they also typed it alone.
+  const hosts = lower.match(DOMAIN) ?? []
+  const outside = new Set(lower.replace(DOMAIN, " ").match(/[\p{L}\p{N}]+/gu) ?? [])
+  const endings = new Set(hosts.map((h) => h.split(".").at(-1)!).filter((e) => !outside.has(e) && !/^(js|ts|py|md|css|html|json)$/.test(e)))
   for (const w of (lower.match(/[\p{L}\p{N}]+/gu) ?? []).map(fit)) {
-    if (w.length < 2 || STOP.has(w)) continue
+    if (w.length < 2 || STOP.has(w) || endings.has(w)) continue
     const t = stem(w)
     if (!terms.includes(t)) {
       terms.push(t)
@@ -61,7 +67,7 @@ function parse(query: string): Parsed {
     }
     if (terms.length === MAX_TERMS) break
   }
-  const domains = [...lower.matchAll(/[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}/g)].map((m) => ({
+  const domains = [...lower.matchAll(DOMAIN)].map((m) => ({
     host: m[0].replace(/^www\./, ""),
     terms: (m[0].match(/[a-z0-9]+/g) ?? []).map((w) => terms.indexOf(stem(w))).filter((i) => i >= 0),
   }))
