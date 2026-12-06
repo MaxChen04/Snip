@@ -446,6 +446,45 @@ test("the toggle eases both ways mid-hover, is kept across a reload; reduced mot
   assert.deepEqual(t.consoleErrors, [])
 })
 
+test("L says what it did and the button shows it; typing on after Escape in search goes back to search, not to L", async () => {
+  const t = await overview()
+  const { page } = t
+  const toast = (text: string) => page.getByText(text, { exact: true })
+  const search = page.getByRole("combobox", { name: /^Search your saves/ })
+  await search.click()
+  await page.keyboard.type("alpha")
+  await search.press("Escape")
+  assert.equal(await search.evaluate((el) => el === document.activeElement), false, "Escape leaves search")
+  await page.keyboard.type("lol")
+  assert.equal(await search.inputValue(), "alphalol", "the letters typed after Escape land in search")
+  assert.equal(await search.evaluate((el) => el === document.activeElement), true)
+  assert.equal(await lensButton(page).getAttribute("aria-pressed"), "true", "and never reach the lens's L")
+  assert.equal(await page.evaluate(() => localStorage.getItem("rs.lens")), null)
+
+  await search.press("Escape")
+  const empty = await emptyPoint(page)
+  await page.mouse.click(empty.x, empty.y)
+  await page.keyboard.press("l")
+  await toast("Lens off · L to turn on").waitFor()
+  assert.equal(await lensButton(page).getAttribute("aria-pressed"), "false")
+  await page.keyboard.press("l")
+  await toast("Lens on").waitFor()
+  assert.equal(await toast("Lens off · L to turn on").count(), 0, "the latest toggle replaces the last toast")
+  assert.equal(await lensButton(page).getAttribute("aria-pressed"), "true")
+
+  const hairline = () => lensButton(page).evaluate((el) => getComputedStyle(el).boxShadow.includes("1px inset"))
+  await until("on carries a hairline", hairline)
+  await lensButton(page).click()
+  await until("the button turns off", async () => (await lensButton(page).getAttribute("aria-pressed")) === "false")
+  await page.mouse.move(empty.x, empty.y)
+  await until("off has no hairline", async () => !(await hairline()))
+  await lensButton(page).hover()
+  await sleep(400)
+  assert.equal(await hairline(), false, "nor does a hover over off")
+  assert.equal(await toast("Lens off · L to turn on").count(), 0, "a click shows its state on the button, not in a toast")
+  assert.deepEqual(t.consoleErrors, [])
+})
+
 test("box-select in the far view takes the drawn saves it touches, and the selection survives the toggle", async () => {
   const t = await overview()
   const { page } = t

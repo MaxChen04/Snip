@@ -24,6 +24,26 @@ export type SearchScope = { domain: string; icon: string | null; details?: React
 type Option = { key: string; icon: ReactNode; label: ReactNode; detail?: ReactNode; trail?: ReactNode; pill?: boolean; before?: ReactNode; run: () => void }
 type Create = { url: URL; again: boolean }
 
+/**
+ * The field Escape just left. If the next key is a letter or digit, it goes back to the field and is typed there, so typing
+ * on after Escape never lands on a canvas shortcut (L, F, V, H); any other key, a pointer press or a focus move lets go.
+ * Listening from import puts this ahead of the canvas's own key listeners, which mount later.
+ */
+let resumeTo: HTMLInputElement | null = null
+if (typeof window !== "undefined") {
+  window.addEventListener("keydown", (e) => {
+    const field = resumeTo
+    if (!field || e.key === "Shift" || e.key === "CapsLock") return
+    resumeTo = null
+    if (!/^[\p{L}\p{N}]$/u.test(e.key) || e.metaKey || e.ctrlKey || e.altKey || !field.isConnected || document.activeElement !== document.body) return
+    field.focus()
+    e.stopImmediatePropagation()
+  }, true)
+  const forget = () => { resumeTo = null }
+  window.addEventListener("pointerdown", forget, true)
+  window.addEventListener("focusin", forget, true)
+}
+
 /** The row Enter picks before the arrows move: the add row when the address isn't saved, else the first. */
 const AUTO = -2
 const pill = "flex h-10 items-center rounded-full bg-control/90 shadow-button backdrop-blur-md"
@@ -122,7 +142,10 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     if (e.key === "Escape") {
       e.preventDefault()
       if (create) setCreate(null)
-      else e.currentTarget.blur()
+      else {
+        e.currentTarget.blur()
+        resumeTo = e.currentTarget
+      }
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && options.length) {
       e.preventDefault()
       const step = e.key === "ArrowDown" ? 1 : -1
