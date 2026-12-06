@@ -252,7 +252,7 @@ export async function listReferenceAssets(db: D1Database, referenceId: string, f
   }
 }
 
-/** A website's pages by why they have what they have: "collected", "limit", "signed-in", or "none" for pages captured before assets were kept. */
+/** A website's pages by why they have what they have: "collected", "limit", or "none" for pages captured before assets were kept. */
 export async function referenceAssetStatuses(db: D1Database, referenceId: string): Promise<Record<string, number>> {
   const { results } = await db.prepare(`SELECT assets_status AS s, count(*) AS n FROM pages WHERE reference_id = ? GROUP BY assets_status`).bind(referenceId).all<{ s: string | null; n: number }>()
   return Object.fromEntries(results.map((r) => [r.s ?? "none", r.n]))

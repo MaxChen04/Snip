@@ -53,7 +53,6 @@ const ASSET_USAGE = "Reference only: copyrighted by their sites. For looking at 
 const ASSET_STATUS_NOTE: Record<string, string> = {
   none: "Captured before Snip kept assets: it has none until the website is captured again.",
   limit: "The library's asset storage limit was reached during this capture, so its assets were not kept. The owner can raise the limit in Snip and capture again.",
-  "signed-in": "Captured with a saved sign-in, so no assets were kept.",
 }
 
 const INSTRUCTIONS = `Snip is the user's library of saved websites for design reference: page screenshots cut into sections, scroll and hover animations, design tokens (colors, type, spacing), computed styles and HTML snapshots. Find things with search_pages (pages and sections) or search_references (whole websites), then open one with get_page, get_reference, get_animation or get_motion_profile. Save a new site with add_reference, then wait_for_capture. Boards in the Snip app are called collections here.
