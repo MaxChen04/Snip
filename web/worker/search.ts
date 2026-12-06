@@ -342,10 +342,10 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
   if (!candidates.length) return { ...empty, corrected, textWords, sites: found }
 
   const rows: { id: string; reference_id: string; tags: string | null; ord: number; path: string; created: string }[] = []
-  for (let i = 0; i < candidates.length; i += 500) {
+  for (let i = 0; i < candidates.length; i += 5000) {
     const { results } = await db
       .prepare("SELECT t.id, t.reference_id, t.tags, t.ord, t.path, r.created_at AS created FROM pages t JOIN refs r ON r.id = t.reference_id WHERE t.id IN (SELECT value FROM json_each(?))")
-      .bind(ids(candidates.slice(i, i + 500)))
+      .bind(ids(candidates.slice(i, i + 5000)))
       .all<(typeof rows)[number]>()
     rows.push(...results)
   }
