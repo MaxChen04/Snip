@@ -243,15 +243,6 @@ export function quantize(v: Float32Array) {
   return { scale, bytes: new Uint8Array(q.buffer) }
 }
 
-/** Dot product of a float query with a stored int8 vector (cosine, when both are normalised). */
-export function dot(q: Float32Array, stored: ArrayBuffer | Uint8Array | number[], scale: number) {
-  const b = stored instanceof Uint8Array ? stored : new Uint8Array(stored as ArrayBuffer | number[])
-  const v = new Int8Array(b.buffer, b.byteOffset, b.byteLength)
-  let s = 0
-  for (let i = 0; i < v.length && i < q.length; i++) s += q[i]! * v[i]!
-  return s * scale
-}
-
 /** The line a page is embedded by: its title, description and first eight headings. */
 export function summaryLine(p: { title: string | null; description: string | null; headings: string | null }) {
   const heads = (p.headings ?? "").split("\n").filter(Boolean).slice(0, 8).join(", ")
@@ -295,17 +286,66 @@ export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 20
 /** Takes a page's vectors out so the next pass embeds it again (its title, description or headings changed). */
 export const reembed = (db: D1Database, pageId: string) => db.prepare("DELETE FROM page_vectors WHERE page_id = ?").bind(pageId)
 
+/** A hex string (SQLite's hex(blob)) as bytes: D1 hands back a BLOB as an array of numbers, ten times slower to read. */
+function fromHex(h: string) {
+  const out = new Uint8Array(h.length / 2)
+  for (let i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16)
+  return out
+}
+
+interface VectorSet {
+  signature: string
+  ids: string[]
+  scales: Float32Array
+  vecs: Int8Array
+  dims: number
+}
+const vectorSets = new WeakMap<D1Database, Map<string, VectorSet>>()
+
+/**
+ * Every vector of one kind and model, read once per isolate and kept while their count and scales are unchanged
+ * (a cheap check that any insert, update or delete moves).
+ */
+async function vectorSet(db: D1Database, kind: string, tag: string): Promise<VectorSet> {
+  const sig = await db.prepare("SELECT count(*) AS n, total(scale) AS s, max(dims) AS d FROM page_vectors WHERE kind = ? AND model = ?").bind(kind, tag).first<{ n: number; s: number; d: number | null }>()
+  const signature = `${sig?.n ?? 0}:${sig?.s ?? 0}`
+  const cache = vectorSets.get(db) ?? new Map<string, VectorSet>()
+  vectorSets.set(db, cache)
+  const key = `${kind}|${tag}`
+  const hit = cache.get(key)
+  if (hit?.signature === signature) return hit
+  const { results } = await db.prepare("SELECT page_id AS id, scale, hex(vec) AS hex FROM page_vectors WHERE kind = ? AND model = ?").bind(kind, tag).all<{ id: string; scale: number; hex: string }>()
+  const dims = sig?.d ?? 0
+  const set: VectorSet = { signature, ids: [], scales: new Float32Array(results.length), vecs: new Int8Array(results.length * dims), dims }
+  results.forEach((r, i) => {
+    set.ids.push(r.id)
+    set.scales[i] = r.scale
+    const b = fromHex(r.hex)
+    set.vecs.set(new Int8Array(b.buffer, 0, Math.min(b.length, dims)), i * dims)
+  })
+  cache.set(key, set)
+  return set
+}
+
 /** Pages by cosine similarity of their stored vector of `kind` to `q`, best first, within the scope. */
 export async function nearest(db: D1Database, kind: string, tag: string, q: Float32Array, scope: { where: string[]; args: unknown[] }, limit = 100) {
-  const { results } = await db
-    .prepare(
-      `SELECT v.page_id AS id, v.scale, v.vec FROM page_vectors v JOIN pages t ON t.id = v.page_id JOIN refs r ON r.id = t.reference_id
-       WHERE v.kind = ? AND v.model = ?${scope.where.length ? ` AND ${scope.where.join(" AND ")}` : ""}`,
-    )
-    .bind(kind, tag, ...scope.args)
-    .all<{ id: string; scale: number; vec: ArrayBuffer | number[] }>()
-  return results
-    .map((r) => ({ id: r.id, score: dot(q, r.vec, r.scale) }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
+  const [set, allowed] = await Promise.all([
+    vectorSet(db, kind, tag),
+    scope.where.length
+      ? db
+          .prepare(`SELECT t.id FROM pages t JOIN refs r ON r.id = t.reference_id WHERE ${scope.where.join(" AND ")}`)
+          .bind(...scope.args)
+          .all<{ id: string }>()
+          .then(({ results }) => new Set(results.map((r) => r.id)))
+      : null,
+  ])
+  const out: { id: string; score: number }[] = []
+  const d = set.dims
+  for (let i = 0; i < set.ids.length; i++) {
+    if (allowed && !allowed.has(set.ids[i]!)) continue
+    let s = 0
+    for (let j = 0, o = i * d; j < d && j < q.length; j++) s += q[j]! * set.vecs[o + j]!
+    out.push({ id: set.ids[i]!, score: s * set.scales[i]! })
+  }
+  return out.sort((a, b) => b.score - a.score).slice(0, limit)
 }
