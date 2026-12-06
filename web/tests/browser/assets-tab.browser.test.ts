@@ -189,6 +189,7 @@ test("the other states say why in plain words: storage full and nothing found", 
   ]
   for (const [o, text, action] of cases) {
     const { t } = await site(o)
+    t.on("GET", "/api/assets/storage", () => ({ json: { usedBytes: 5 * 1024 ** 3, limitBytes: 5 * 1024 ** 3, full: true } }))
     await t.goto("/?site=ref1&open=page:page1")
     await openAssets(t)
     await t.page.getByText(text).waitFor()
@@ -197,6 +198,56 @@ test("the other states say why in plain words: storage full and nothing found", 
       await t.page.getByRole("button", { name: action }).click()
       await t.page.getByRole("dialog", { name: "Asset storage" }).waitFor()
     }
+    await t.page.close()
+  }
+})
+
+test("after raising a full limit, the empty Assets panel's next step is Capture again, right there", async () => {
+  const GB = 1024 ** 3
+  const { t } = await site({ status: "limit", items: [] })
+  let storage = { usedBytes: 5 * GB, limitBytes: 5 * GB, full: true }
+  t.on("GET", "/api/assets/storage", () => ({ json: storage }))
+  t.on("PUT", "/api/assets/storage", (req) => {
+    storage = { usedBytes: 5 * GB, limitBytes: req.body.limitBytes, full: req.body.limitBytes <= 5 * GB }
+    return { json: storage }
+  })
+  await t.goto("/?site=ref1&open=page:page1")
+  await openAssets(t)
+  await t.page.getByText("Asset storage was full when this page was captured.").waitFor()
+  await t.page.getByRole("button", { name: "Change limit" }).click()
+  const dialog = t.page.getByRole("dialog", { name: "Asset storage" })
+  await dialog.getByRole("radio", { name: "10 GB" }).click()
+  await dialog.getByRole("button", { name: "Save" }).click()
+  await t.page.getByText("Assets weren't kept when this page was captured. There's room for them now.").waitFor()
+  assert.equal(await t.page.getByRole("button", { name: "Change limit" }).count(), 0, "Change limit is not offered again")
+  await t.page.getByRole("button", { name: "Capture again" }).click()
+  await t.page.getByRole("dialog", { name: "Re-capture example.com?" }).getByRole("button", { name: "Re-capture" }).click()
+  await until("re-capture asked for", () => t.count("POST", "/api/references/ref1/recapture") === 1)
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+test("Keep none reads as assets turned off, not storage full, and its one action turns them on", async () => {
+  const GB = 1024 ** 3
+  for (const scope of ["page", "website"] as const) {
+    const { t } = await site({ status: "limit", items: [] })
+    let storage = { usedBytes: 7 * GB, limitBytes: 0, full: true }
+    t.on("GET", "/api/assets/storage", () => ({ json: storage }))
+    t.on("PUT", "/api/assets/storage", (req) => {
+      storage = { usedBytes: 7 * GB, limitBytes: req.body.limitBytes, full: req.body.limitBytes <= 7 * GB }
+      return { json: storage }
+    })
+    t.on("GET", "/api/references/ref1/assets", () => ({ json: { items: [], total: 0, nextOffset: null, statuses: { limit: 1 }, roles: {} } }))
+    await t.goto(scope === "page" ? "/?site=ref1&open=page:page1" : "/?filter=websites&open=website:ref1")
+    await openAssets(t)
+    await t.page.getByText(scope === "page" ? "Assets are turned off, so this page kept none." : "1 page was captured without assets. Assets are turned off.").waitFor()
+    assert.equal(await t.page.getByText(/storage (was|is) full/).count(), 0, "Keep none never reads as full")
+    assert.equal(await t.page.getByRole("button", { name: "Change limit" }).count(), 0)
+    await t.page.getByRole("button", { name: "Turn on assets" }).click()
+    await until("limit set", () => t.count("PUT", "/api/assets/storage") === 1)
+    assert.deepEqual(t.list("PUT", "/api/assets/storage")[0]!.body, { limitBytes: 10 * GB }, "the first preset with room past what is used")
+    await t.page.getByRole("button", { name: "Capture again" }).waitFor()
+    assert.equal(await t.page.getByRole("button", { name: "Turn on assets" }).count(), 0)
+    assert.deepEqual(t.consoleErrors, [])
     await t.page.close()
   }
 })
@@ -211,6 +262,7 @@ test("a website's Assets tab lists each file once with the pages using it, and s
     const items = roles ? all.filter((a) => roles.includes(a.role)) : all
     return { json: { items, total: items.length, nextOffset: null, statuses: { collected: 2, none: 3, limit: 1 }, roles: { logo: 1, image: 1, video: 1 } } }
   })
+  t.on("GET", "/api/assets/storage", () => ({ json: { usedBytes: 5 * 1024 ** 3, limitBytes: 5 * 1024 ** 3, full: true } }))
   await t.goto("/?filter=websites&open=website:ref1")
   await openAssets(t)
   await tiles(t).first().waitFor()
