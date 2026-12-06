@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs"
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import https from "node:https"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
@@ -56,13 +56,16 @@ async function withFakeGoogle(run: (rules: string) => Promise<void>) {
       // "auto" types the password and submits, as a person would; "close" closes the window; otherwise it waits.
       const script = query.has("auto")
         ? `localStorage.setItem("acct", "1"); window.open("https://tracker.example/stash"); setTimeout(() => { document.querySelector("[name=pw]").value = ${JSON.stringify(PASSWORD)}; document.forms[0].submit() }, 500)`
-        : query.has("close") ? "setTimeout(() => window.close(), 500)" : ""
+        : query.has("close") ? "setTimeout(() => window.close(), 500)"
+        : query.has("policies") ? `window.open("https://policies.google.com/privacy")` : ""
       return html(`<title>Sign in - Google Accounts</title><form method="post" action="/signin"><input name="email" value="someone@example.com"><input type="password" name="pw"><button>Next</button></form><script>${script}</script>`)
     }
     // Another site open in the same browser (a tab the sign-in page opened), holding what a page could have stashed: none of it may be kept.
     if (host === "tracker.example" && path === "/stash") return html(`<title>Elsewhere</title><script>localStorage.setItem("stash", ${JSON.stringify(PASSWORD)})</script>`, { "set-cookie": `stash=${PASSWORD}; ${year}` })
     if (host === "tracker.example" && path === "/landing") return html(`<title>Elsewhere</title><p>${prose}</p>`)
     if (host === "tracker.example") return redirect(query.get("next") ?? "/", [`track=1; ${year}`])
+    // A Google page anyone can open, signed in or not (Privacy, from the sign-in page's footer).
+    if (host === "policies.google.com") return html(`<title>Privacy Policy</title><p>${prose}</p>`)
     if (host === "myaccount.google.com" && path === "/logo.svg") {
       res.writeHead(200, { "content-type": "image/svg+xml" })
       return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80"><rect width="240" height="80" fill="#4285f4"/><path d="M20 20h200v40H20z" fill="#fff"/></svg>`)
@@ -131,6 +134,9 @@ test("the sign-in window notices the sign-in, saves only Google's state, and kee
       // A throwaway profile from before profiles were kept still holds a session: the next sign-in deletes it.
       mkdirSync(join(dir, ".sign-in-killed", "Default"), { recursive: true })
       writeFileSync(join(dir, ".sign-in-killed", "Default", "Cookies"), "old session")
+      // Chrome's lock left by a Chrome that was killed under another host name would stop the window from opening.
+      mkdirSync(profileOf(dir, GOOGLE), { recursive: true })
+      symlinkSync("another-mac-424242", join(profileOf(dir, GOOGLE), "SingletonLock"))
       let opened = false
       const result = await signIn({ provider: fakeGoogle("auto"), chrome, dir, chromeArgs: [...chromeArgs(rules), "--disable-popup-blocking"], pollMs: 200, settleMs: 1500, onOpen: () => (opened = true) })
       assert.equal(result, "saved")
@@ -151,27 +157,32 @@ test("the sign-in window notices the sign-in, saves only Google's state, and kee
       const prefs = JSON.parse(readFileSync(join(profile, "Default", "Preferences"), "utf8"))
       assert.notEqual(prefs.credentials_enable_service, false, "Chrome may offer to save the password there")
       assert.notEqual(prefs.profile?.password_manager_enabled, false)
+      assert.equal(prefs.signin?.allowed, false, "Chrome itself is never signed in to Google there")
+      assert.equal(prefs.session?.restore_on_startup, 5, "old tabs never reopen")
       assert.equal(running(dir), false, "its Chrome has quit")
     })
   })
 })
 
-test("stopping the wait, or closing the window, saves nothing", { timeout: 120_000 }, async () => {
+test("stopping the wait, closing the window or timing out saves nothing, and a first sign-in's profile goes with it", { timeout: 120_000 }, async () => {
   await withFakeGoogle(async (rules) => {
-    await withFolders(async ({ dir, profiles }) => {
+    await withFolders(async ({ dir }) => {
+      const profile = profileOf(dir, GOOGLE)
+      const nothingLeft = () => {
+        assert.equal(existsSync(join(dir, "google.json")), false)
+        assert.equal(existsSync(profile), false, "whatever Chrome saved before the sign-in finished is deleted")
+        assert.equal(running(dir), false)
+      }
       const stop = new AbortController()
       const result = await signIn({ provider: fakeGoogle("wait"), chrome, dir, chromeArgs: chromeArgs(rules), pollMs: 200, signal: stop.signal, onOpen: () => setTimeout(() => stop.abort(), 1000) })
       assert.equal(result, "cancelled")
-      assert.equal(existsSync(join(dir, "google.json")), false)
-      assert.deepEqual(profiles(), [])
-      assert.equal(running(dir), false)
+      nothingLeft()
 
       assert.equal(await signIn({ provider: fakeGoogle("close"), chrome, dir, chromeArgs: chromeArgs(rules), pollMs: 200, timeoutMs: 30_000 }), "cancelled")
-      assert.equal(existsSync(join(dir, "google.json")), false)
-      assert.deepEqual(profiles(), [])
+      nothingLeft()
 
       assert.equal(await signIn({ provider: fakeGoogle("wait"), chrome, dir, chromeArgs: chromeArgs(rules), pollMs: 200, timeoutMs: 3000 }), "timed-out")
-      assert.deepEqual(profiles(), [])
+      nothingLeft()
     })
   })
 })
@@ -180,28 +191,42 @@ test("the quiet refresh saves only after a signed-in page, and a session Google 
   await withFakeGoogle(async (rules) => {
     await withFolders(async ({ dir }) => {
       const args = chromeArgs(rules)
-      assert.equal(await refreshSignIn({ provider: GOOGLE, chrome, dir, chromeArgs: args }), "no-profile", "nothing to refresh before a sign-in")
+      const replay = [`--host-resolver-rules=${rules}`, "--ignore-certificate-errors"]
+      assert.equal(await refreshSignIn({ provider: GOOGLE, dir, chromeArgs: replay }), "no-account", "nothing to refresh before a sign-in")
       endedByGoogle = false
       assert.equal(await signIn({ provider: fakeGoogle("auto"), chrome, dir, chromeArgs: [...args, "--disable-popup-blocking"], pollMs: 200, settleMs: 1000 }), "saved")
       const file = join(dir, "google.json")
+      const profile = profileOf(dir, GOOGLE)
+      const profileFiles = () => readdirSync(join(profile, "Default")).sort().join()
       const first = readAccount(dir, GOOGLE)!
       const rotated = (a: typeof first) => a.state.cookies.find((c) => c.name === "SIDCC")?.value
 
       await new Promise((r) => setTimeout(r, 20))
-      assert.equal(await refreshSignIn({ provider: GOOGLE, chrome, dir, chromeArgs: args, settleMs: 500 }), "saved", "the kept profile is still signed in")
+      const before = profileFiles()
+      assert.equal(await refreshSignIn({ provider: GOOGLE, dir, chromeArgs: replay }), "saved")
       const refreshed = readAccount(dir, GOOGLE)!
       assert.ok(refreshed.savedAt > first.savedAt)
       assert.notEqual(rotated(refreshed), rotated(first), "the renewed cookie is what is saved")
-      assert.equal(running(dir), false)
+      assert.equal(statSync(file).mode & 0o777, 0o600)
+      assert.equal(profileFiles(), before, "the refresh never opens Snip's Chrome profile")
+
+      // Google clearing the cookie on its signed-in page: nothing is saved.
+      const kept = readFileSync(file, "utf8")
+      saveAccount(dir, GOOGLE, { cookies: [sid("revoked")], origins: [] })
+      const revoked = readFileSync(file, "utf8")
+      assert.equal(await refreshSignIn({ provider: GOOGLE, dir, chromeArgs: replay }), "signed-out")
+      assert.equal(readFileSync(file, "utf8"), revoked)
+      writeFileSync(file, kept, { mode: 0o600 })
 
       endedByGoogle = true
       try {
-        const before = readFileSync(file, "utf8")
-        assert.equal(await refreshSignIn({ provider: GOOGLE, chrome, dir, chromeArgs: args, settleMs: 500 }), "signed-out")
-        assert.equal(readFileSync(file, "utf8"), before, "a refresh that lands on the sign-in page leaves the saved copy alone")
-        // The cookie is still in the profile, but Google shows its sign-in page: the window waits for the person.
-        assert.equal(await signIn({ provider: fakeGoogle("wait"), chrome, dir, chromeArgs: args, pollMs: 200, timeoutMs: 4000 }), "timed-out")
-        assert.equal(readFileSync(file, "utf8"), before)
+        assert.equal(await refreshSignIn({ provider: GOOGLE, dir, chromeArgs: replay }), "signed-out")
+        assert.equal(readFileSync(file, "utf8"), kept, "a refresh that lands on the sign-in page leaves the saved copy alone")
+        // Sign in again: the old cookie is still in the profile, and a Google page anyone can open (Privacy) opens beside the
+        // sign-in page. Neither is a sign-in: the window waits for the person.
+        assert.equal(await signIn({ provider: fakeGoogle("policies"), chrome, dir, chromeArgs: [...args, "--disable-popup-blocking"], pollMs: 200, timeoutMs: 4000 }), "timed-out")
+        assert.equal(readFileSync(file, "utf8"), kept)
+        assert.ok(existsSync(profile), "Sign in again keeps the profile, so Chrome can fill the page next time")
       } finally {
         endedByGoogle = false
       }

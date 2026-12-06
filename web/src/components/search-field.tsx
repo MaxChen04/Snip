@@ -25,6 +25,37 @@ export type SearchScope = { domain: string; icon: string | null; details?: React
 type Option = { key: string; icon: ReactNode; label: ReactNode; detail?: ReactNode; trail?: ReactNode; pill?: boolean; before?: ReactNode; run: () => void }
 type Create = { url: URL; again: boolean }
 
+/**
+ * The field Escape just left, and when. A letter or digit typed straight after (as typing runs on) goes back to the field
+ * and is typed there, so it never lands on a canvas shortcut (L, F, V, H); any other key, a pause, a pointer press, a
+ * focus move or the window losing focus lets go. Listening from import puts this ahead of the canvas's own key
+ * listeners, which mount later.
+ */
+const RESUME_MS = 1000
+let resumeTo: { field: HTMLInputElement; at: number } | null = null
+if (typeof window !== "undefined") {
+  const onKey = (e: KeyboardEvent) => {
+    const left = resumeTo
+    if (!left || e.key === "Shift" || e.key === "CapsLock") return
+    resumeTo = null
+    if (performance.now() - left.at > RESUME_MS || !/^[\p{L}\p{N}]$/u.test(e.key) || e.metaKey || e.ctrlKey || e.altKey) return
+    if (!left.field.isConnected || document.activeElement !== document.body) return
+    left.field.focus()
+    e.stopImmediatePropagation()
+  }
+  const forget = () => { resumeTo = null }
+  window.addEventListener("keydown", onKey, true)
+  window.addEventListener("pointerdown", forget, true)
+  window.addEventListener("focusin", forget, true)
+  window.addEventListener("blur", forget)
+  import.meta.hot?.dispose(() => {
+    window.removeEventListener("keydown", onKey, true)
+    window.removeEventListener("pointerdown", forget, true)
+    window.removeEventListener("focusin", forget, true)
+    window.removeEventListener("blur", forget)
+  })
+}
+
 /** The row Enter picks before the arrows move: the add row when the address isn't saved, else the first. */
 const AUTO = -2
 const pill = "flex h-10 items-center rounded-full bg-control/90 shadow-button backdrop-blur-md"
@@ -124,7 +155,10 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     if (e.key === "Escape") {
       e.preventDefault()
       if (create) setCreate(null)
-      else e.currentTarget.blur()
+      else {
+        e.currentTarget.blur()
+        resumeTo = { field: e.currentTarget, at: performance.now() }
+      }
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && options.length) {
       e.preventDefault()
       const step = e.key === "ArrowDown" ? 1 : -1
