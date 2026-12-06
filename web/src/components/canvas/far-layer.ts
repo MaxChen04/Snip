@@ -579,8 +579,10 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
         now.arriving = false
         if (v.zoom > now.floor.zoom * 1.002 || now.disc >= 0 || now.flight) return
         const animate = !matchMedia("(prefers-reduced-motion: reduce)").matches
-        now.flight = animate ? { ...now.floor.centre, zoom: now.floor.zoom, until: performance.now() + 1400 } : null
-        cam.setView({ ...now.floor.centre, zoom: now.floor.zoom }, { animate, spring: CAMERA_SPRING })
+        // At the zoom the camera came to rest at, so a further zoom out (clamped there) asks for nothing new.
+        const zoom = Math.min(now.floor.zoom, v.zoom)
+        now.flight = animate ? { ...now.floor.centre, zoom, until: performance.now() + 1400 } : null
+        cam.setView({ ...now.floor.centre, zoom }, { animate, spring: CAMERA_SPRING })
       }, 200)
     }
     st.atFloor = atFloor
