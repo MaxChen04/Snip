@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono"
-import { PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
+import { ASSETS_STATUSES, PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
 import { acceptsGzip, getFile } from "./files"
 import {
   type AppEnv,
@@ -20,6 +20,7 @@ import { search, withSearch } from "./search"
 import { searchUpkeep } from "./search-index"
 import { validStylesSummary } from "../shared/style-parts"
 import { canvas } from "./canvas"
+import { assetFile, assetStorage, assetsApi, capturedSignedIn, checkAssetBody, validAssets } from "./assets"
 import { libraryPositions } from "./library-positions"
 import { signInPath } from "../shared/safe-next"
 import { CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, parseProtocol, refusalMessage } from "../shared/capture-protocol"
@@ -168,8 +169,8 @@ app.get("/files/*", async (c) => {
   if (passthrough) headers.set("content-encoding", "gzip")
   headers.set("cache-control", "private, max-age=86400, immutable")
   headers.set("x-content-type-options", "nosniff")
-  if (key.endsWith(".html") || key.endsWith(".svg")) {
-    // Captured third-party HTML, or a site's SVG icon opened on its own: no scripts, opaque origin, no access to our cookies.
+  if (key.endsWith(".html") || key.endsWith(".svg") || /^refs\/[^/]+\/[^/]+\/assets\//.test(key)) {
+    // Captured third-party HTML, a site's SVG icon or any file a page used, opened on its own: no scripts, opaque origin, no access to our cookies.
     headers.set("content-security-policy", "sandbox allow-popups; script-src 'none'; object-src 'none'; base-uri *")
   }
   if (key.endsWith(".json") && c.req.query("download")) {
@@ -394,6 +395,8 @@ api.delete("/collections/:id", async (c) => {
 
 // Images, sections, counts and board canvases.
 api.route("/", canvas)
+// A page's and a website's assets, and the asset storage limit.
+api.route("/", assetsApi)
 
 app.route("/api", api)
 
@@ -429,7 +432,15 @@ agent.post("/jobs/claim", async (c) => {
   // An idle agent asks every few seconds: the time to index in the background, never during a capture.
   if (!job) upkeep(c)
   // Advertise on every claim, including resumed jobs: the destination may have been upgraded since the last one.
-  return job ? c.json({ ...job, recordingFormats: ["gif", "webm"], features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts"] }) : c.body(null, 204)
+  if (!job) return c.body(null, 204)
+  // The asset budget is what the library's limit leaves: at or below 0 the agent keeps none and says so on each page.
+  const storage = await assetStorage(c.env.DB)
+  return c.json({
+    ...job,
+    recordingFormats: ["gif", "webm"],
+    features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets"],
+    assetBudget: storage.limitBytes - storage.usedBytes,
+  })
 })
 
 agent.post("/heartbeat", async (c) => {
@@ -471,10 +482,27 @@ agent.put("/files/*", async (c) => {
   if (!attempt || parts[2] !== attempt) return c.json({ error: "job is gone" }, 410)
   const upload = await db.beginUpload(c.env.DB, parts[1]!, lease, key)
   if (!upload) return c.json({ error: "job is gone" }, 410)
-  const contentType = c.req.header("content-type") ?? "application/octet-stream"
+  let contentType = c.req.header("content-type") ?? "application/octet-stream"
+  let body: ReadableStream | ArrayBuffer | null = c.req.raw.body
+  // An asset file is untrusted bytes from a website: its type comes from its name, never the agent's header, and it is checked before it is kept.
+  if (parts[3] === "assets") {
+    const file = assetFile(key, `refs/${parts[1]}/${parts[2]}/`)
+    if (!file) {
+      await db.finishUpload(c.env.DB, upload)
+      return c.json({ error: "bad key" }, 400)
+    }
+    const bytes = await c.req.arrayBuffer()
+    const refused = await checkAssetBody(file, bytes)
+    if (refused) {
+      await db.finishUpload(c.env.DB, upload)
+      return c.json({ error: refused }, refused === "asset too large" ? 413 : 400)
+    }
+    contentType = file.mime
+    body = bytes
+  }
   // The pin outlives a failed postcheck or stale-key deletion, where the object may exist. A failed write stored nothing, so its pin goes.
   try {
-    await c.env.FILES.put(key, c.req.raw.body, { httpMetadata: { contentType } })
+    await c.env.FILES.put(key, body, { httpMetadata: { contentType } })
   } catch (error) {
     await db.finishUpload(c.env.DB, upload)
     throw error
@@ -524,9 +552,14 @@ agent.post("/jobs/:id/pages", async (c) => {
   if (page.warnings !== undefined && !validWarnings(page.warnings)) return c.json({ error: "bad warnings" }, 400)
   const keys = [page.desktopKey, page.desktopThumbKey, page.mobileKey, page.mobileThumbKey, page.snapshotKey, page.stylesKey, ...(page.sections ?? []).flatMap((s) => [s.key, s.thumbKey, s.live?.key]), alt?.desktopKey, alt?.desktopThumbKey, ...(alt?.sectionKeys ?? []), ...page.animations.flatMap((a) => [a.gifKey, a.sheetKey])]
   if (keys.some((key) => key && !key.startsWith(prefix))) return c.json({ error: "bad file key" }, 400)
+  if (page.assets !== undefined && !validAssets(page.assets, prefix)) return c.json({ error: "bad assets" }, 400)
+  if (page.assetsStatus !== undefined && !(ASSETS_STATUSES as readonly unknown[]).includes(page.assetsStatus)) return c.json({ error: "bad assets" }, 400)
+  // A page captured with a saved sign-in keeps no assets, whatever the agent sent: they may be private to that account.
+  const signedIn = page.assets !== undefined || page.assetsStatus !== undefined ? await capturedSignedIn(c.env.DB, id) : false
+  const assets = signedIn ? { list: [], status: "signed-in" as const } : page.assetsStatus ? { list: page.assets ?? [], status: page.assetsStatus } : undefined
   // A summary that doesn't check out is dropped, not refused: the page still has its full styles file.
   const stylesSummary = page.stylesKey && validStylesSummary(page.stylesSummary, prefix) ? page.stylesSummary : null
-  const pageId = await db.addPage(c.env.DB, id, lease, { ...page, stylesSummary })
+  const pageId = await db.addPage(c.env.DB, id, lease, { ...page, stylesSummary }, assets)
   return pageId ? c.json({ id: pageId }) : c.json({ error: "job is gone" }, 410)
 })
 

@@ -92,3 +92,33 @@ the full file as before and then writes the parts file and summary in the
 background. A summary whose parts can't be read falls back to the full file. The
 `.gzm` name doesn't match the gzip naming rule above, so `/files/*` and transfers
 treat it as plain bytes. Older Workers ignore both the column and the file.
+
+## Page assets
+
+From migration `0027`, when the Worker lists `assets` in the job's `features`, the
+capture agent keeps the images, icons, videos and animations each page used. It
+takes the bytes from the browser's own responses while the page loads (nothing is
+fetched again), plus inline SVG and icons drawn by CSS, and stores each file once
+per capture at `refs/<id>/<attempt>/assets/<sha256>.<ext>`, with an optional
+`<sha256>-thumb.webp|png` preview. A video is kept as its URL and a preview only.
+
+- **Caps.** At most 4 MB per file, 8 MB per page and 400 assets per page
+  (`ASSET_LIMITS` in `web/shared/types.ts`, copied in `capture/src/assets.ts`).
+  The Worker refuses a file whose bytes don't hash to its name, an SVG with
+  anything active left in it, and anything over the caps. It types the file by its
+  extension rather than the agent's header, and serves every asset under a sandbox
+  CSP.
+- **Library limit.** `library_settings.asset_limit_bytes`, 5 GB until the owner
+  changes it in the account menu. Each claim hands the agent the remaining budget
+  (`assetBudget`). Once that runs out, pages keep no new assets and say so
+  (`pages.assets_status = 'limit'`). Nothing already stored is deleted to make room.
+- **Signed-in captures.** A capture made with the saved sign-in keeps no assets.
+  The Worker drops any the agent sends and marks the page `signed-in`.
+- **Lifecycle.** The files live under the capture's prefix, so deleting or
+  recapturing a website removes them with its other files, and `page_assets` rows
+  cascade with their pages. A move to cloud copies both, as plain D1 rows and
+  `refs/` objects. An image saved from an asset is a separate copy under
+  `uploads/`, and stays when the website goes.
+- **Older pages.** Pages captured before this have `assets_status` NULL. Their
+  bytes were never kept, so there is nothing to backfill: capturing the page
+  again is the way to get them.

@@ -163,6 +163,10 @@ export interface Page {
   tags?: string[]
   /** Collections this page was saved to on its own (not through its website). */
   collectionIds: string[]
+  /** Whether this page's images, icons and videos were kept (see AssetsStatus). Null for pages captured before Snip kept them. */
+  assetsStatus?: AssetsStatus | null
+  /** How many assets were kept for it. */
+  assetCount?: number
   createdAt: string
 }
 
@@ -403,9 +407,12 @@ export interface Job {
   recordingFormats?: ("gif" | "webm")[]
   /**
    * What the serving Worker stores beyond the basics: page sections, live clips of them, "icon" (it keeps a site icon saved with the capture), "gzip" (it reads text files
-   * uploaded under a gzipKey), "sectionThumbs" (it keeps a section's thumbKey), "text" (page text for search), and "style-parts" (split styles files and summaries). Older Workers omit this. Not persisted.
+   * uploaded under a gzipKey), "sectionThumbs" (it keeps a section's thumbKey), "text" (page text for search), and "style-parts" (split styles files and summaries), "assets" (it keeps a page's images, icons and
+   * videos, see PageAssetUpload). Older Workers omit this. Not persisted.
    */
-  features?: ("sections" | "live" | "schemes" | "icon" | "gzip" | "sectionThumbs" | "text" | "style-parts")[]
+  features?: ("sections" | "live" | "schemes" | "icon" | "gzip" | "sectionThumbs" | "text" | "style-parts" | "assets")[]
+  /** With "assets": bytes the library may still store for assets. At or below 0, the agent stores none and marks its pages "limit". Not persisted. */
+  assetBudget?: number
 }
 
 /** Crawl position, saved with each page and when a capture pauses. */
@@ -466,6 +473,10 @@ export interface PageUpload {
     /** The page's meta description, for search's summary line. */
     description?: string | null
   }
+  /** The page's images, icons, videos and animations, sent to a Worker with "assets". Older agents send none. */
+  assets?: PageAssetUpload[]
+  /** Why assets is what it is; sent with assets. */
+  assetsStatus?: AssetsStatus
   animations: {
     kind: AnimationKind
     label: string | null
@@ -478,6 +489,65 @@ export interface PageUpload {
     sheetKey?: string | null
     meta?: AnimationMeta | null
   }[]
+}
+
+/** What an asset is on its page, from deterministic rules (capture/src/assets.ts). Photo, illustration and screenshot are all "image". */
+export const ASSET_ROLES = ["logo", "icon", "image", "background", "animation", "video"] as const
+export type AssetRole = (typeof ASSET_ROLES)[number]
+/** How the page used it: an <img>, a CSS image, inline SVG, a <video>, an embed (Lottie, Rive), a meta or icon link, or only loaded it. */
+export const ASSET_SOURCES = ["img", "css", "svg", "video", "embed", "meta", "network"] as const
+export type AssetSource = (typeof ASSET_SOURCES)[number]
+/**
+ * Whether a page's assets were kept: "collected" (all the capture found within the caps), "limit" (the library's asset storage was
+ * full), "signed-in" (captured with a saved sign-in, so withheld).
+ */
+export const ASSETS_STATUSES = ["collected", "limit", "signed-in"] as const
+export type AssetsStatus = (typeof ASSETS_STATUSES)[number]
+/** At most this many bytes per asset file, per page, and assets per page (also enforced by the Worker). */
+export const ASSET_LIMITS = { fileBytes: 4 * 1024 * 1024, pageBytes: 8 * 1024 * 1024, thumbBytes: 256 * 1024, perPage: 400 } as const
+/** The library's asset storage limit until the owner changes it. */
+export const DEFAULT_ASSET_LIMIT_BYTES = 5 * 1024 ** 3
+
+/** One asset as the agent sends it with its page. Files are under the capture's prefix, at assets/<sha256>.<ext>. */
+export interface PageAssetUpload {
+  /** SHA-256 (hex) of the stored file. Null for a video, which is kept as its URL and poster only. */
+  sha256: string | null
+  key: string | null
+  /** A small raster preview (WebP or PNG) when the file is large, vector, or not something a browser shows as an image. */
+  thumbKey: string | null
+  mime: string
+  bytes: number
+  thumbBytes: number
+  width: number | null
+  height: number | null
+  role: AssetRole
+  source: AssetSource
+  /** Where the site served it (http or https only). */
+  url: string | null
+  alt: string | null
+  /** Index into the page's sections, or null. */
+  section: number | null
+  /** [x, y, width, height] of its largest visible use, CSS px of the desktop page; null when it was never shown. */
+  rect: [number, number, number, number] | null
+  visible: boolean
+  /** Elements on the page that used it. */
+  uses: number
+}
+
+/** A kept asset, as the app and MCP read it. */
+export interface PageAsset extends Omit<PageAssetUpload, "bytes" | "thumbBytes"> {
+  id: string
+  pageId: string
+  referenceId: string
+  bytes: number
+}
+
+/** The library's asset storage: what assets use, and the owner's limit. */
+export interface AssetStorage {
+  usedBytes: number
+  limitBytes: number
+  /** True once used reaches the limit: new captures keep no assets until it is raised or space is freed. */
+  full: boolean
 }
 
 export interface JobComplete {
@@ -562,7 +632,19 @@ export interface SavedImage {
   palette: string[]
   /** Boards (collections) it is on. */
   collectionIds: string[]
+  /** Where it came from when it was saved from a page's assets; null for an upload. */
+  source?: ImageSource | null
   createdAt: string
+}
+
+/** The page, and the section of it, an image saved from a page's assets came from. */
+export interface ImageSource {
+  assetId: string
+  pageId: string
+  referenceId: string
+  section: number | null
+  /** Where the site served it, when it came over http(s). */
+  url: string | null
 }
 
 /** One section of a captured page, listed on its own for the canvas Sections filter. */

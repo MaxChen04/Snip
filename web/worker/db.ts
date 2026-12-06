@@ -21,6 +21,8 @@ import {
   type PageWarning,
   type AltScheme,
   type PageUpload,
+  type PageAssetUpload,
+  type AssetsStatus,
   type Paged,
   type RefSummary,
   type Reference,
@@ -33,6 +35,7 @@ import { agentAdvice, agentState } from "../shared/agent-state"
 import { HEADING_LIMITS, pageTags, readTags, storeTags } from "./page-tags"
 import { cleanHeadings, SEARCH_META_VERSION } from "./search-index"
 import type { StylesSummary } from "../shared/style-parts"
+import { assetStatements } from "./assets"
 
 // Data access shared by the HTTP API and the MCP server.
 
@@ -110,6 +113,8 @@ export function toPage(r: Row): Page {
     warnings: parse<PageWarning[]>(r.warnings_json) ?? [],
     tags: readTags(r.tags),
     collectionIds: r.collection_ids ? String(r.collection_ids).split(",") : [],
+    assetsStatus: (r.assets_status as Page["assetsStatus"]) ?? null,
+    assetCount: (r.asset_count as number) ?? 0,
     createdAt: r.created_at as string,
   }
 }
@@ -119,7 +124,7 @@ export function toPage(r: Row): Page {
  * them (toPage gives null). Alias the pages table as `t`.
  */
 export const PAGE_LIST_COLUMNS = `t.id, t.reference_id, t.url, t.path, t.title, t.ord, t.desktop_key, t.desktop_thumb_key, t.desktop_width, t.desktop_height,
-  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.sections_json, t.alt_scheme_json, t.created_at, t.warnings_json, t.tags`
+  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.sections_json, t.alt_scheme_json, t.created_at, t.warnings_json, t.tags, t.assets_status, t.asset_count`
 
 /** Selects a page row plus the collections it was saved to individually. Alias the pages table as `t`. */
 export const PAGE_COLLECTIONS = `(SELECT group_concat(pc.collection_id) FROM page_collections pc WHERE pc.reference_id = t.reference_id AND pc.page_path = t.path) AS collection_ids`
@@ -929,7 +934,7 @@ export async function renewLease(db: D1Database, id: string, lease: string) {
   return result.meta.changes > 0
 }
 
-export async function addPage(db: D1Database, referenceId: string, lease: string, p: PageUpload) {
+export async function addPage(db: D1Database, referenceId: string, lease: string, p: PageUpload, assets?: { list: PageAssetUpload[]; status: AssetsStatus }) {
   const pageId = newId()
   const ts = now()
   const stmts = [
@@ -967,6 +972,7 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
     )
   if (siteName)
     stmts.push(db.prepare(`UPDATE refs SET site_name = ? WHERE id = ? AND (site_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
+  if (assets) stmts.push(...assetStatements(db, pageId, referenceId, assets.list, assets.status))
   for (const a of p.animations) {
     stmts.push(
       db
