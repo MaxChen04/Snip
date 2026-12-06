@@ -45,9 +45,9 @@ export interface ServiceModel extends ModelBase {
 
 export type TextModel = StaticModel | ServiceModel
 
-/** Similarity floors from the corpus sweep (see the PR); a new model needs its own. */
-const BGE_FLOOR = 0.5
-const GEMMA_FLOOR = 0.3
+/** Similarity floors just above unrelated pages' p90 on the 296-page corpus (bge 0.572, Gemma 0.629); a new model needs its own sweep. */
+const BGE_FLOOR = 0.57
+const GEMMA_FLOOR = 0.63
 const POTION_8M_REV = "bf8b056651a2c21b8d2565580b8569da283cab23"
 const hf = (repo: string, rev: string, name: string) => `https://huggingface.co/${repo}/resolve/${rev}/${name}`
 
