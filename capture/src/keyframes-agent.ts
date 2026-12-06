@@ -4,7 +4,8 @@ import sharp from "sharp"
 import type { KeyFrames, MotionBox } from "../../web/shared/types"
 import { JobGoneError, type PendingKeyFrames, type SnipApi } from "./api"
 import { analyzeHover, analyzeScroll, KEY_FRAMES_VERSION, type GrayFrames } from "./keyframes"
-import { closeRenderer, renderer } from "./sheet"
+import { within } from "./deadline"
+import { closeRenderer, fenceRenderer, renderer } from "./sheet"
 import { demuxWebm } from "./webm"
 
 // Works out key frames for recordings that lack them, while the agent has no capture to do: new captures within
@@ -14,8 +15,9 @@ import { demuxWebm } from "./webm"
 const DECODER_JS = readFileSync(new URL("./inpage/video-decoder.js", import.meta.url), "utf8")
 const SHEET_MAX_WIDTH = 1456 // a model's native long edge (Claude's standard tier is 1,568 px), with room for borders
 const SCROLL_CELL = 364 // a quarter of the 1440 CSS px viewport: three frames side by side
-/** Longest one recording may take; past it the recording is left for the next session, so a capture never waits longer. */
+/** Longest one recording's analysis may take; past it the recording is left for the next session, so a capture never waits longer. */
 const ITEM_MS = 60_000
+const TEARDOWN_MS = 10_000
 
 export type KeyFrameResult = { keyFrames: KeyFrames; sheet: Buffer | null }
 
@@ -47,10 +49,10 @@ async function decodeWebm(browser: Browser, bytes: Buffer, kind: PendingKeyFrame
   const chunks = demuxed.frames.map((f) => { const c = { offset, size: f.data.length, ms: f.ms, key: f.key }; offset += f.data.length; return c })
   const small = wantGray ? smallSize(kind, demuxed.width, demuxed.height) : null
   const result = await page.evaluate((o) => (window as unknown as { snipDecode: { decode(o: unknown): Promise<{ frames: number; kept: Record<string, string> }> } }).snipDecode.decode(o)
-    .catch((e: unknown) => ({ failure: String((e as Error)?.message ?? e) })), {
+    .catch((e: unknown) => ({ failure: String((e as Error)?.message ?? e), name: String((e as Error)?.name) })), {
     data: Buffer.concat(demuxed.frames.map((f) => f.data)).toString("base64"), chunks, codec, width: demuxed.width, height: demuxed.height, small, keep,
   })
-  if ("failure" in result) throw new UnreadableRecordingError(result.failure)
+  if ("failure" in result) throw result.name === "DataError" || result.name === "EncodingError" ? new UnreadableRecordingError(result.failure) : new Error(result.failure)
   const frames: Uint8Array[] = []
   if (small) {
     const per = small.width * small.height
@@ -184,29 +186,6 @@ export function keyFramesWorker(api: Pick<SnipApi, "keyFramesPending" | "recordi
   const skipped = new Set<string>() // failed to save this session; the Worker would only list them again
   const QUIET_MS = 5 * 60_000
   const UNSUPPORTED_MS = 60 * 60_000
-  /** Key frames to save, or null when no browser would start. Only a recording that can't be read is saved as unavailable. */
-  async function workOut(item: PendingKeyFrames, browser: () => Promise<Browser>, signal: AbortSignal): Promise<KeyFrameResult | null> {
-    const bytes = await api.recording(item.id)
-    const unavailable = (reason: string): KeyFrameResult => ({
-      keyFrames: { version: KEY_FRAMES_VERSION, summary: "", tags: [], frames: [], sheet: null, probe: { width: item.width, height: item.height, frames: 0, durationMs: 0, bytes: bytes?.length ?? 0 }, unavailable: reason },
-      sheet: null,
-    })
-    if (!bytes) return unavailable("The recording file is missing from storage.")
-    signal.throwIfAborted()
-    let open: Browser
-    try {
-      open = await browser()
-    } catch (error) {
-      log(`  key frames paused: the browser didn't start: ${(error as Error).message.split("\n")[0]}`)
-      return null
-    }
-    try {
-      return await keyFramesFor(open, item, bytes, signal)
-    } catch (error) {
-      if (error instanceof UnreadableRecordingError) return unavailable(`Key frames couldn't be worked out: ${error.message.split("\n")[0]}`)
-      throw error
-    }
-  }
   return {
     nudge() { nextCheck = 0 },
     /** True when it did some work, so the caller can look for more without waiting. */
@@ -218,15 +197,38 @@ export function keyFramesWorker(api: Pick<SnipApi, "keyFramesPending" | "recordi
       const item = pending.find((p) => !skipped.has(p.id))
       if (!item) { nextCheck = Date.now() + QUIET_MS; return false }
       if (signal.aborted) return false
-      const limit = new AbortController()
-      const timer = setTimeout(() => limit.abort(new Error(`it took longer than ${Math.round(itemMs / 1000)} s`)), itemMs)
-      const stop = AbortSignal.any([signal, limit.signal])
       const t0 = Date.now()
+      const limit = new AbortController()
+      const stop = AbortSignal.any([signal, limit.signal])
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let release = () => {}
       try {
-        const work = workOut(item, browser, stop)
-        work.catch(() => {}) // given up on at its time limit; closing the renderer below ends what it still holds
-        const result = await Promise.race([work, new Promise<never>((_, reject) => stop.addEventListener("abort", () => reject(stop.reason), { once: true }))])
-        if (!result) { nextCheck = Date.now() + QUIET_MS; return false }
+        const bytes = await api.recording(item.id)
+        const unavailable = (reason: string): KeyFrameResult => ({
+          keyFrames: { version: KEY_FRAMES_VERSION, summary: "", tags: [], frames: [], sheet: null, probe: { width: item.width, height: item.height, frames: 0, durationMs: 0, bytes: bytes?.length ?? 0 }, unavailable: reason },
+          sheet: null,
+        })
+        let result: KeyFrameResult
+        if (!bytes) result = unavailable("The recording file is missing from storage.")
+        else {
+          let open: Browser
+          try {
+            open = await browser()
+          } catch (error) {
+            log(`  key frames paused: the browser didn't start: ${(error as Error).message.split("\n")[0]}`)
+            nextCheck = Date.now() + QUIET_MS
+            return false
+          }
+          signal.throwIfAborted()
+          timer = setTimeout(() => limit.abort(new Error(`it took longer than ${Math.round(itemMs / 1000)} s`)), itemMs)
+          release = fenceRenderer(stop)
+          const work = keyFramesFor(open, item, bytes, stop).catch((error: unknown) => {
+            if (error instanceof UnreadableRecordingError) return unavailable(`Key frames couldn't be worked out: ${error.message.split("\n")[0]}`)
+            throw error
+          })
+          work.catch(() => {})
+          result = await Promise.race([work, new Promise<never>((_, reject) => stop.addEventListener("abort", () => reject(stop.reason), { once: true }))])
+        }
         // False when the recording was deleted or recaptured meanwhile; the Worker no longer lists it then.
         if (!(await api.saveKeyFrames(item.id, { recordingKey: item.recordingKey, ...result }))) skipped.add(item.id)
         else log(`  key frames: ${item.kind} ${item.id} in ${Date.now() - t0} ms${result.keyFrames.unavailable ? ` (${result.keyFrames.unavailable})` : ""}`)
@@ -236,7 +238,8 @@ export function keyFramesWorker(api: Pick<SnipApi, "keyFramesPending" | "recordi
         log(`  key frames not saved for ${item.id}: ${(error as Error).message.split("\n")[0]}`)
       } finally {
         clearTimeout(timer)
-        await closeRenderer()
+        await within(TEARDOWN_MS, closeRenderer())
+        release()
       }
       return true
     },

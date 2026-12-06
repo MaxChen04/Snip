@@ -1116,7 +1116,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     },
     async (args) => {
       const words = args.query ? db.animationWords(args.query) : []
-      const res = await db.listAnimations(env.DB, { ...(words.length ? { words } : { q: args.query }), collectionId: args.collection_id, limit: args.limit ?? 20, cursor: args.cursor })
+      const res = await db.listAnimations(env.DB, { ...(words.length ? { words } : { q: args.query?.trim() || undefined }), collectionId: args.collection_id, limit: args.limit ?? 20, cursor: args.cursor })
       return ok({
         items: await Promise.all(res.items.map(async (a) => ({ ...(await describeAnimation(a)), reference: a.reference }))),
         nextCursor: res.nextCursor,

@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import type { Job } from "../../web/shared/types"
 import { CaptureAuthenticationError, SnipApi } from "../src/api"
 import { keyFramesWorker } from "../src/keyframes-agent"
+import { muxWebm } from "../src/webm"
 import { CaptureRuntime, idlePollDelay, type CaptureStatus } from "../src/runtime"
 
 const job = { id: "job-1" } as Job
@@ -187,18 +188,19 @@ test("a capture queued during idle key-frame work starts once the recording in h
   assert.deepEqual(saved.slice(0, 1), ["k1"])
 })
 
-test("an idle key-frame recording that hangs is given up at its time limit, unsaved, and a queued capture starts", async () => {
+test("an idle key-frame analysis that hangs is given up at its time limit, unsaved, and a queued capture starts", async () => {
   let queued = 0, capturedAt = 0
   const saved: string[] = []
   const logged: string[] = []
+  const webm = muxWebm({ width: 64, height: 48, frames: [0, 33_000].map((timestamp, i) => ({ data: Buffer.from([i]), timestamp, key: i === 0 })), durationMs: 66 })
   const worker = keyFramesWorker({
     keyFramesPending: async () => ["stuck", "next"].filter((id) => !saved.includes(id)).map(pendingRecording),
-    recording: async (id) => { if (id === "stuck") { queued = Date.now(); return new Promise<never>(() => {}) } return null },
+    recording: async (id) => (id === "stuck" ? webm : null),
     saveKeyFrames: async (id) => { saved.push(id); return true },
   }, (m) => logged.push(m))
   const runtime = new CaptureRuntime({
     api: { claim: async () => (queued && !capturedAt ? job : null), heartbeat: async () => {}, fail: async () => {} },
-    launch: async () => browser(),
+    launch: async () => ({ ...browser(), newContext: () => { queued ||= Date.now(); return new Promise<never>(() => {}) } }),
     capture: async () => { capturedAt = Date.now() },
     idle: (open, signal) => worker.run(open as never, signal, 100),
     status: () => {}, pollMs: 5, idleMs: 50, once: false,
@@ -210,5 +212,5 @@ test("an idle key-frame recording that hangs is given up at its time limit, unsa
   await done
   assert.ok(capturedAt - queued < 400, `the capture waited ${capturedAt - queued} ms`)
   assert.ok(!saved.includes("stuck"), "a timeout is not a verdict on the recording")
-  assert.ok(logged.some((m) => /not saved for stuck/.test(m)), logged.join("\n"))
+  assert.ok(logged.some((m) => /not saved for stuck: it took longer than/.test(m)), logged.join("\n"))
 })
