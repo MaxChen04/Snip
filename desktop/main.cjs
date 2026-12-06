@@ -1035,7 +1035,10 @@ async function setup() {
     // The mode is read before anything loads a URL: a restart in cloud mode must not
     // open the local library, and a restart in local mode must not wait on cloud.
     loadCloud()
-    models = await endpointFor(models, layout.dataRoot)
+    const endpoint = await endpointFor(models, layout.dataRoot)
+    // A service started for another library holds that library's endpoint; stop it before the new one starts.
+    if (endpoint !== models && services.models.proc) await stopModels()
+    models = endpoint
     await applyMode()
   } catch (error) { startupError = error.message; showLoading() }
   finally { resolvingNode = false; refresh() }

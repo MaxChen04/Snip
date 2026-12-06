@@ -36,9 +36,9 @@ async function endpointFor(current, dataRoot) {
  * `service` is the desktop Service; `start()` launches it again after it stopped.
  */
 function modelsBridge({ service, endpoint, available, start, fetch = globalThis.fetch, readyTimeoutMs = 15000 }) {
-  const call = async (method, pathname) => {
+  const call = async (method, pathname, timeoutMs = 5000) => {
     const { token } = endpoint()
-    const response = await fetch(`${service.url}${pathname}`, { method, headers: { authorization: `Bearer ${token}`, accept: "application/json" }, signal: AbortSignal.timeout(5000) })
+    const response = await fetch(`${service.url}${pathname}`, { method, headers: { authorization: `Bearer ${token}`, accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) })
     const body = await response.json().catch(() => ({}))
     if (!response.ok) throw new Error(typeof body?.error === "string" ? body.error : `The model service answered ${response.status}.`)
     return body
@@ -75,7 +75,8 @@ function modelsBridge({ service, endpoint, available, start, fetch = globalThis.
         if (!(await waitForReady())) return { error: service.detail || "The model service didn’t start. Check its log." }
       }
       try {
-        return await call("POST", `/models/${id}/${verb}`)
+        // Turning off waits for an inference in flight and deletes ~155 MB, so it gets longer.
+        return await call("POST", `/models/${id}/${verb}`, verb === "disable" ? 30000 : 5000)
       } catch (error) {
         return { error: error.message }
       }

@@ -50,7 +50,12 @@ function useModels() {
     if (!bridge) return
     let live = true
     void bridge.state().then(next => { if (live) setState(next) }).catch(() => {})
-    const stop = bridge.onProgress(next => { if (live) setState(next) })
+    const stop = bridge.onProgress(next => {
+      if (!live) return
+      setState(next)
+      // An action's failure is stale once the service reports the model settled again.
+      if (next.models?.[LOOK]?.state === "off") setFailure(null)
+    })
     return () => {
       live = false
       stop()
@@ -88,7 +93,10 @@ export function SearchModelsPanel() {
     body = (
       <div className="mt-2 flex flex-col gap-1.5">
         <Progress value={phase === "verifying" ? 1 : look!.total ? look!.received / look!.total : null} label="Downloading the search-by-look model" />
-        <span className="tabular-nums" aria-live="polite">{phase === "verifying" ? "Checking the download…" : `Downloading ${progressText(look!)}`}</span>
+        <span>
+          <span aria-live="polite">{phase === "verifying" ? "Checking the download…" : "Downloading"}</span>
+          {phase === "downloading" ? <span className="tabular-nums"> {progressText(look!)}</span> : null}
+        </span>
       </div>
     )
   } else if (error) {
