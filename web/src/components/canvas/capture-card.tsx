@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils"
 import { hasWarning, warningText } from "@/lib/page-warnings"
 import { WAITING } from "../../../shared/capture-errors"
 import { enterSite } from "@/lib/scope"
+import { siteNameOf } from "../../../shared/labels"
 
 // ---------- Captures the card follows (one shows at a time; a dropped link joins them) ----------
 
@@ -78,7 +79,7 @@ export async function captureLink(url: URL, opts: CaptureOpts): Promise<Referenc
     // One id per saved site, so asking again replaces the toast rather than stacking another.
     toast("Already saved", {
       id: `saved-${existing.id}`,
-      description: existing.title ?? existing.domain,
+      description: siteNameOf(existing),
       action: { label: "Open", onClick: () => enterSite(existing.id) },
       cancel: {
         label: "Capture again",

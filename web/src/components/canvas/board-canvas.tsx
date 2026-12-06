@@ -148,7 +148,7 @@ function exportFile(n: Node): { href: string; name: string } | null {
 }
 const boardsOf = (it: CanvasItem) => (it.kind === "website" ? it.reference.collectionIds : it.kind === "page" ? it.page.collectionIds : it.kind === "image" ? it.image.collectionIds : [])
 const haystack = (it: CanvasItem) =>
-  `${tileLabel(it)} ${it.kind === "website" ? it.reference.url : it.kind === "page" ? it.page.url : ""}`.toLowerCase()
+  `${tileLabel(it)} ${it.kind === "website" ? it.reference.url : it.kind === "page" ? `${it.page.title ?? ""} ${it.page.url}` : ""}`.toLowerCase()
 
 /** Put members on a board or take them off (notes are skipped: they belong to one board). */
 async function setMembers(cid: string, nodes: Node[], on: boolean) {
