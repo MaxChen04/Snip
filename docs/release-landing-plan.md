@@ -87,7 +87,7 @@ Before stable publication: capture representative live sites from an environment
 
 Deploy in this order: drain/pause capture → backup/history check → pending migrations → matching Worker → verify connectivity and owner sign-in → resume capture. Source installs use `npm run update`; installed packages explicitly use **Settings → Cloud → Update cloud library**. Failed/cancelled updates stay paused for the current session; relaunch uses the existing protocol guard.
 
-After the pilot passes, confirm Apple signing/notarization configuration, set matching package versions, and tag the approved main commit. The workflow builds a draft stable release. Review and test the actual archive and signed update path before broad publication. Preserve backups and schema on rollback; restoring application code alone does not undo migrations. Keep capture paused until application and Worker versions are compatible.
+After the pilot passes, set matching package versions and tag the approved main commit. The workflow builds a draft stable source release. Review it before broad publication. Preserve backups and schema on rollback; restoring application code alone does not undo migrations. Keep capture paused until application and Worker versions are compatible.
 
 ## Evidence and current limitations
 

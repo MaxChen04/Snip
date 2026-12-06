@@ -58,21 +58,13 @@ workflow's run-number sequence or overwrite existing nightly tags/assets. If a
 run already created a draft before failing publication, dispatch a fresh run;
 the old draft is not offered to clients.
 
-### Without Apple Developer credentials
+### Installing a nightly
 
-When none of the six Apple secrets below are configured, nightlies are ad-hoc
-signed, with native installation disabled. Snip Dev checks for newer nightlies
+Nightlies are ad-hoc signed and installed by hand. Snip Dev checks for newer nightlies
 on launch (after a short delay) and at most every six hours, and offers a download.
 Download and unzip, quit Snip Dev, and replace **Snip Dev.app** in Applications.
 The test library stays outside the app. macOS may require allowing the download
 in **System Settings → Privacy & Security**. Do not replace **Snip.app**.
-
-Once all six secrets are configured, the same nightly workflow signs and notarizes
-builds. A partial configuration fails instead of silently producing an unsigned
-build. Install the first Developer ID signed Snip Dev manually; subsequent signed
-versions can use the native updater. Downloads and restarts require a user action,
-and active captures finish before installation. A real signed A→B update remains
-a required acceptance check before claiming native updates have been proven.
 
 ### Local development
 
@@ -92,16 +84,15 @@ For a self-contained local nightly, supply an official verified Node 24 ARM64
 distribution as described below and run:
 
 ```sh
-SNIP_NIGHTLY_BUILD=1 node desktop/release.mjs --standalone --nightly
+SNIP_NIGHTLY_BUILD=1 node desktop/release.mjs --nightly
 node desktop/scripts/release-smoke.cjs 'desktop/dist/Snip Dev-darwin-arm64/Snip Dev.app'
 ```
 
-Use `--release --nightly` for a Developer ID signed nightly. Stable
-`--standalone` builds remain acceptance fixtures and must not be published.
+`node desktop/release.mjs` with neither flag builds a stable acceptance fixture that must not be published.
 
 ### Versioned manual-install betas
 
-Without Apple credentials, the **Publish manual-install macOS beta** workflow can
+The **Publish manual-install macOS beta** workflow can
 publish an explicitly approved version from `main`. Set the desktop manifest and
 lockfile to `X.Y.Z`, add `docs/releases/X.Y.Z.md`, merge and validate the changes,
 then dispatch the workflow on `main` with that exact version. It runs the test
@@ -109,37 +100,31 @@ suites, builds a fresh bundle, verifies its version and capture/library persiste
 and publishes `beta-vX.Y.Z` as a prerelease, never GitHub's latest stable release.
 The assets are `Snip-Dev-X.Y.Z-darwin-arm64.zip` and its SHA-256 checksum.
 
-This uses `node desktop/release.mjs --standalone --beta`: the actual app version
+This uses `node desktop/release.mjs --beta`: the actual app version
 comes from the manifest, while the app name, bundle ID and test-library isolation
 remain Snip Dev's. It is ad-hoc signed, not Developer ID signed or notarized.
 Install it manually alongside Snip; it uses the existing Snip Dev test library if
-one exists. Update checks and native installation are disabled for this beta so
+one exists. Update checks are disabled for this beta so
 its version cannot mix with the independent `0.0.N` nightly sequence. Future beta
 updates are manual too. Stable source releases and nightly behavior are
 unchanged. Never relabel a nightly archive or publish a stable smoke fixture.
 
-## Signed builds (not used yet)
+## No Apple signing
 
-Stable releases are unsigned source releases. Signing returns once there is an
-Apple Developer ID: a **Developer ID Application** certificate for
-`dev.snip.desktop`, notarization credentials, and the six GitHub Actions secrets
-the nightly workflow already accepts (`MACOS_CERTIFICATE_BASE64`,
-`MACOS_CERTIFICATE_PASSWORD`, `MACOS_SIGN_IDENTITY`, `APPLE_ID`,
-`APPLE_APP_SPECIFIC_PASSWORD`, `APPLE_TEAM_ID`). `node desktop/release.mjs
---release` builds the signed bundle. Before it ships, install signed version A,
-publish signed version B, and prove discovery, download, **Later**, **Restart and
-update** during a long capture, and that B opens A's library and settings.
+Snip does not use Apple Developer ID signing, notarization or native in-app installation. Stable releases are source
+releases: people build Snip.app on their own Mac (`npm run setup`) and update it from source (`npm run update`).
+Nightly and beta Snip Dev downloads are ad-hoc signed and installed by hand.
 
 For a local standalone test, obtain an official Node 24 macOS arm64 distribution from nodejs.org and verify its archive against that version's `SHASUMS256.txt`. Include `bin/node` and the original `LICENSE`; Homebrew binaries with external dynamic libraries are rejected.
 
 ```sh
 npm ci
 npm ci --prefix desktop
-SNIP_NODE_DISTRIBUTION=/absolute/path/to/node-v24.x.y-darwin-arm64 node desktop/release.mjs --standalone
+SNIP_NODE_DISTRIBUTION=/absolute/path/to/node-v24.x.y-darwin-arm64 node desktop/release.mjs
 node desktop/scripts/release-smoke.cjs
 ```
 
-Stable `--standalone` is ad-hoc signed with updates disabled and must not be published. Allow several GiB of free build space for staging and caches.
+This stable fixture is ad-hoc signed, has no update checks and must not be published. Allow several GiB of free build space for staging and caches.
 
 ## Libraries and migrations
 
