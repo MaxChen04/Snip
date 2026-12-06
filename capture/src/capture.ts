@@ -10,6 +10,7 @@ import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddress
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
 import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } from "./sheet"
 import { redirectChain } from "./redirects"
+import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, type Recording } from "./video"
 import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget } from "./assets"
@@ -189,6 +190,16 @@ class InitialPageHttpError extends Error {
   }
 }
 
+/** What a loaded page landed on instead of `url` (see landing.ts), from its address, title and visible text. */
+async function landingFor(page: PwPage, url: string, finalUrl: string): Promise<Landing | null> {
+  const seen = await page.evaluate(() => {
+    const text = document.body?.innerText ?? ""
+    const password = [...document.querySelectorAll('input[type="password"]')].some((el) => (el as HTMLElement).checkVisibility?.() ?? true)
+    return { title: document.title || null, text: text.slice(0, 2000), textLength: text.length, password }
+  })
+  return landingOf({ requestedUrl: url, finalUrl, ...seen })
+}
+
 /**
  * The page this one duplicates, or null. `titles` holds every page captured in this run (a failed or skipped
  * URL is not in it) with its title. Redirecting to a different same-site URL in it always counts. A canonical
@@ -203,6 +214,8 @@ export function duplicateOf(
   root: URL,
   titles: Map<string, string | null>,
 ): string | null {
+  // A URL some earlier page of this run already landed on (two links redirected to the same sign-in page) is that page.
+  if (titles.has(url)) return url
   const redirect = normalize(finalUrl, root)
   if (redirect && redirect !== url && titles.has(redirect)) return redirect
   const target = canonical && normalize(canonical, root)
@@ -1433,6 +1446,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   // A resumed crawl picks up its counts and findings; its pages are already saved.
   const allTokens: DesignTokens[] = resume?.tokens ? [resume.tokens] : []
   let meta: CrawlState["meta"] = resume?.meta ?? null
+  let namedByWall = false // `meta` came from a page that was not the site (a sign-in page...): the first real page names the site
   let coverKey: string | null = null
   let iconTask: Promise<void> | undefined
   let captured = resume?.captured ?? 0
@@ -1557,14 +1571,25 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       }
       // Where the page ended up (and how), as the load settled: later steps scroll and click, and a page can navigate itself again.
       const chain = await redirectChain(response, settledUrl).catch(() => null)
+      // What it landed on, when that isn't the page asked for: a sign-in page, a bot check, another site...
+      const landing = chain ? await landingFor(dPage, url, chain.finalUrl).catch(() => null) : null
       const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; headings?: string[] }>(dPage, META_JS)
       tick()
       const duplicate = duplicateOf(url, dPage.url(), pageMeta.canonical, pageMeta.title, root, titles)
       if (duplicate) {
-        log(`  - ${path} duplicates ${duplicate}, skipped`)
+        log(duplicate === url ? `  - ${path} is where an earlier page landed, skipped` : `  - ${path} duplicates ${duplicate}, skipped`)
         return
       }
-      if (!meta) meta = pageMeta
+      // The website is named from its first real page: a sign-in page, bot check, consent page, error page or another site
+      // names nothing and gives it no icon.
+      const placeholder = landing !== null && landing !== "locale"
+      if (!meta) {
+        meta = placeholder ? { ...pageMeta, title: null, description: null, favicon: null } : pageMeta
+        namedByWall = placeholder
+      } else if (namedByWall && !placeholder) {
+        meta = { ...meta, title: pageMeta.title, description: pageMeta.description, favicon: meta.favicon ?? pageMeta.favicon }
+        namedByWall = false
+      }
       // The icon is saved beside the first page's own work, never ahead of it. Its key replaces the URL in `meta` when it
       // lands: a pause checkpoint carries whichever it has by then, and completion waits for it (its fetch gives up after 10 s).
       // A resumed crawl whose checkpoint already holds the key (not a URL) keeps it; one that only has the URL tries once.
@@ -1818,6 +1843,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         altScheme: await uploadOtherScheme(),
         ...(warnings.length ? { warnings } : {}),
         ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
+        ...(landing ? { landing } : {}),
+        ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: landing && landing !== "locale" ? null : pageMeta.siteName ?? null, description: pageMeta.description ?? null } } : {}),
         ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: pageMeta.siteName ?? null, description: pageMeta.description ?? null } } : {}),
         ...pageAssets,
         animations,
@@ -1831,6 +1858,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       captured++
       unreachable = 0
       titles.set(url, pageMeta.title)
+      const landed = chain ? normalize(chain.finalUrl, root) : null
+      if (landed && landed !== url && !titles.has(landed)) titles.set(landed, pageMeta.title)
       log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${pageAssets.assets ? `, ${pageAssets.assets.length} assets${pageAssets.assetsStatus === "limit" ? " (asset storage full)" : ""}` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
     }
     try {
