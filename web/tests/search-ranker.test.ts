@@ -222,3 +222,30 @@ test("a pasted link or a very long word is still a search", async () => {
     await mf.dispose()
   }
 })
+
+test("a word on hundreds of pages finds every one of them, in the feeds and across search pages", { timeout: 120_000 }, async () => {
+  const { mf, database } = await migratedDatabase()
+  try {
+    const sites: FixtureSite[] = Array.from({ length: 30 }, (_, s) => ({
+      url: `https://shop${s}.test`, title: `Shop ${s}`,
+      pages: Array.from({ length: 21 }, (_, o) => ({ path: o ? `/blog/post-${o}` : "/", title: `Widget ${o}`, body: "Our widget catalogue." })),
+    }))
+    await capture(database, sites)
+    const all = async (q: string) => {
+      let n = 0
+      let cursor: string | null = null
+      do {
+        const r = await searchPages(database, { q, limit: 100, cursor })
+        n += r.items.length
+        cursor = r.nextCursor
+      } while (cursor)
+      return n
+    }
+    for (const [q, n] of [["widget", 630], ["blog", 600]] as const) {
+      assert.equal((await searchMatches(database, q))!.pages.length, n, `feed for ${q}`)
+      assert.equal(await all(q), n, `search_pages for ${q}`)
+    }
+  } finally {
+    await mf.dispose()
+  }
+})
