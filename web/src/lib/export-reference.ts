@@ -12,7 +12,12 @@ const slug = (s: string) =>
 const extension = (key: string) => key.match(/\.[a-z0-9]+$/i)?.[0] ?? ""
 
 /** Archive paths for every stored file of a reference, plus its metadata. Pure, so it can be tested. */
-export function exportPlan(r: Reference, pages: Page[], animations: Animation[]) {
+export function exportPlan(r: Reference, allPages: Page[], allAnimations: Animation[]) {
+  // Pages captured while signed in can show the owner's account: they stay out unless the owner allowed it for this website.
+  const kept = (x: { signedIn?: boolean }) => !x.signedIn || !!r.shareSignedIn
+  const pages = allPages.filter(kept)
+  const animations = allAnimations.filter(kept)
+  const withheld = { pages: allPages.length - pages.length, animations: allAnimations.length - animations.length }
   const files: { path: string; key: string }[] = []
   const pageDir = new Map<string, string>()
   for (const p of pages) {
@@ -32,11 +37,14 @@ export function exportPlan(r: Reference, pages: Page[], animations: Animation[])
   })
   const metadata = {
     exportedAt: new Date().toISOString(),
-    reference: { ...r, previewKeys: undefined, coverKey: undefined, favicon: undefined },
+    reference: { ...r, previewKeys: undefined, coverKey: undefined, favicon: undefined, ...(withheld.pages ? { title: undefined, description: undefined, siteName: undefined, tokens: undefined } : {}) },
+    ...(withheld.pages || withheld.animations
+      ? { withheld: { ...withheld, reason: "Captured while signed in. Allow it in Snip from the website's details to include these pages." } }
+      : {}),
     pages: pages.map((p) => ({ ...pageSummary(p), folder: pageDir.get(p.id), tokens: p.tokens, desktop: { width: p.desktopWidth, height: p.desktopHeight }, mobile: { width: p.mobileWidth, height: p.mobileHeight } })),
     animations: animations.map((a) => ({ id: a.id, pageId: a.pageId, kind: a.kind, label: a.label, selector: a.selector, viewport: a.viewport, width: a.width, height: a.height, meta: a.meta })),
   }
-  return { name: `snip-${slug(r.title || r.domain)}.zip`, files, metadata }
+  return { name: `snip-${slug(withheld.pages ? r.domain : r.title || r.domain)}.zip`, files, metadata, withheld }
 }
 
 /** Downloads a reference's screenshots, HTML snapshots, styles, recordings and tokens as one .zip. */

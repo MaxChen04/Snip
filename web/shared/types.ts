@@ -116,6 +116,8 @@ export interface Reference {
   notes: string | null
   /** The name the site declares for itself (og:site_name), when the capture found one. */
   siteName?: string | null
+  /** The owner lets agents (MCP) and the .zip export read this website's pages captured while signed in. Default false. */
+  shareSignedIn?: boolean
   options: CaptureOptions | null
   createdAt: string
   updatedAt: string
@@ -170,6 +172,8 @@ export interface Page {
   redirects?: Hop[]
   /** What the capture landed on instead of the page asked for. Null when it is that page, and for older captures. */
   landing?: PageLanding | null
+  /** Captured with the capture agent's saved sign-in (STORAGE_STATE), so it can show the owner's account. */
+  signedIn?: boolean
   /** Collections this page was saved to on its own (not through its website). */
   collectionIds: string[]
   createdAt: string
@@ -293,6 +297,8 @@ export interface Animation {
   /** Still keyframe overview (JPEG). Null for captures made before contact sheets existed. */
   sheetKey: string | null
   meta: AnimationMeta | null
+  /** Recorded on a page captured with the capture agent's saved sign-in. */
+  signedIn?: boolean
   createdAt: string
 }
 

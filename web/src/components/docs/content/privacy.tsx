@@ -179,7 +179,7 @@ export const privacy: DocPage = {
             {
               label: "Saved sign-ins",
               title: "Stay on your Mac",
-              text: ["Your ", { code: "STORAGE_STATE" }, " file stays on this Mac. Snip uses it only for the captures that you mark ", { b: "Use my saved sign-in" }, "."],
+              text: ["Your ", { code: "STORAGE_STATE" }, " file stays on this Mac. Snip uses it only for the captures that you mark ", { b: "Use my saved sign-in" }, ". Their pages are marked, and agents and .zip exports skip them unless you allow it in the site's details."],
               paper: "leaf",
             },
             {

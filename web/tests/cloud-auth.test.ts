@@ -618,8 +618,9 @@ test("an adopted library's owner is the id the engine must mint links for", () =
 test("cloud status reports the owner, methods and counts; the capture agent is read from /api/agent", () =>
   withWorker(async ({ database, local }) => {
     const initial = (await (await local("/api/cloud-status", {}, { DEV_LOGIN: "max" })).json()) as Record<string, unknown>
-    assert.deepEqual(Object.keys(initial).sort(), ["counts", "hasOwner", "methods", "ownerId", "version"])
+    assert.deepEqual(Object.keys(initial).sort(), ["counts", "hasOwner", "methods", "ownerId", "signedInPages", "version"])
     assert.equal(initial.hasOwner, false)
+    assert.equal(initial.signedInPages, 0)
     assert.deepEqual(initial.methods, [], "no GitHub credentials and no passkeys")
     assert.deepEqual(initial.counts, { refs: 0, pages: 0, animations: 0, collections: 0, images: 0 })
 

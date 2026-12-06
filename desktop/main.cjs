@@ -414,7 +414,7 @@ async function localLibraryStatus() {
     if (response.ok) {
       const body = await response.json()
       const refs = Number(body?.counts?.refs)
-      value = { reachable: true, empty: Number.isFinite(refs) ? refs === 0 : null, refs: Number.isFinite(refs) ? refs : null, pages: body?.counts?.pages ?? null, hasOwner: body?.hasOwner === true }
+      value = { reachable: true, empty: Number.isFinite(refs) ? refs === 0 : null, refs: Number.isFinite(refs) ? refs : null, pages: body?.counts?.pages ?? null, signedInPages: Number.isFinite(body?.signedInPages) ? body.signedInPages : null, hasOwner: body?.hasOwner === true }
     }
   } catch {}
   if (!value.reachable) {
