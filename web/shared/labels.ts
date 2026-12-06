@@ -52,7 +52,8 @@ export function hostParts(url: string) {
 }
 
 /** Whether a title is a wall, error page or placeholder rather than anything a person would call the site or page. */
-export const isPlaceholderTitle = (title: string | null | undefined) => !title?.trim() || PLACEHOLDER.test(title.trim())
+/** No title, a wall's or error's words, or just an address (a page without a <title> is saved under its URL). */
+export const isPlaceholderTitle = (title: string | null | undefined) => !title?.trim() || PLACEHOLDER.test(title.trim()) || /^[a-z][a-z0-9+.-]*:\/\/\S*$/i.test(title.trim())
 
 /** A candidate name cleaned of greetings, "Home", company suffixes and sign-in words, or null when it can't be a name. */
 function cleanName(raw: string | null | undefined, brand: string, keepDomainEnding = false): string | null {
@@ -141,7 +142,7 @@ export function pageLabel(page: { title?: string | null; path?: string | null },
 }
 
 /** Bumped whenever siteLabel's answer can change for the same inputs, so saved sites are labelled again (worker/site-labels.ts). */
-export const SITE_LABEL_VERSION = 1
+export const SITE_LABEL_VERSION = 2
 
 /** What the app calls a saved website: the label its Worker sent, else the same label worked out here (a Worker older than labels sends none). */
 export const siteNameOf = (r: { name?: string | null; domain: string; url?: string; title?: string | null; siteName?: string | null }) =>

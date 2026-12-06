@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
-import type { PageUpload, Reference } from "../shared/types"
+import type { PageUpload, Reference, SectionItem } from "../shared/types"
 import { app } from "../worker/app"
 import * as db from "../worker/db"
 import { applyMigrations } from "./helpers/d1"
@@ -47,6 +47,8 @@ test("a site on a hosting platform is named for itself, and names keep their amp
   assert.equal(siteLabel({ url: "https://johnsonandco.com", title: "Johnson & Co" , orgName: "Johnson & Co" }).name, "Johnson & Co")
   assert.equal(siteLabel({ url: "https://acme.com", title: "Acme Inc." }).name, "Acme")
   assert.equal(siteLabel({ url: "http://localhost:5173", title: "Vite + React" }).name, "localhost")
+  assert.equal(siteLabel({ url: "https://stripe.com", title: "https://stripe.com" }).name, "stripe.com", "a page saved under its URL for want of a title is named by its address")
+  assert.equal(siteLabel({ url: "https://www.booking.com", title: "Booking.com" }).name, "Booking", "a name that looks like an address is still a name, not a placeholder")
 })
 
 test("wall, error and placeholder titles are recognised", () => {
@@ -89,12 +91,15 @@ test("a website is labelled when its capture finishes, and saved websites are re
     const job = (await db.claimJob(database))!
     const agent = (path: string, body: unknown) => app.request(`https://snip.test/agent/jobs/${ref.id}/${path}`, { method: "POST", body: JSON.stringify(body),
       headers: { authorization: "Bearer test-token", "content-type": "application/json", "x-snip-capture-protocol": "4", "x-snip-capture-lease": job.lease } }, env, ctx)
-    assert.equal((await agent("pages", upload(0, { title: "One platform to connect | Zoom", text: { body: "", orgName: "  Zoom   Communications " } }))).status, 200)
+    assert.equal((await agent("pages", upload(0, { title: "One platform to connect | Zoom", text: { body: "", orgName: "  Zoom   Communications " }, sections: [{ kind: "section", label: "Hero", y: 0, height: 100, key: `refs/${ref.id}/${job.attempt}/hero.jpg` }] }))).status, 200)
     assert.equal((await agent("complete", { title: "One platform to connect | Zoom", description: null, favicon: null, coverKey: null, tokens: null })).status, 200)
     const row = await database.prepare("SELECT org_name, name, name_version FROM refs WHERE id = ?").bind(ref.id).first()
     assert.deepEqual(row, { org_name: "Zoom Communications", name: "Zoom", name_version: SITE_LABEL_VERSION })
     const { reference } = await read<{ reference: Reference }>(`/api/references/${ref.id}`)
     assert.equal(reference.name, "Zoom")
+    // Feeds that carry a page's website say its label too, so a tile never names the site from less than the server knows.
+    const sections = await read<{ items: SectionItem[] }>(`/api/sections`)
+    assert.equal(sections.items[0]!.reference.name, "Zoom")
 
     // Saved websites from before labels: the pass labels them a batch at a time, and running it again changes nothing.
     const titles = ["Just a moment...", "Pricing | Acme", "Netflix - Watch TV Shows Online", null]

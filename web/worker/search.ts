@@ -595,7 +595,7 @@ async function pageDetails(db: D1Database, pageIds: string[], words: string[]) {
   const list = bind(ids(pageIds))
   const { results } = await db
     .prepare(
-      `SELECT ${PAGE_LIST_COLUMNS}, r.title AS ref_title, r.domain AS ref_domain, r.favicon AS ref_favicon, r.notes AS ref_notes, ${PAGE_COLLECTIONS},
+      `SELECT ${PAGE_LIST_COLUMNS}, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon, r.notes AS ref_notes, ${PAGE_COLLECTIONS},
         ${mask || "0"} AS fields, x.body IS NOT NULL AND (${lower.map((p) => `instr(lower(x.body), ${p}) > 0`).join(" OR ") || "0"}) AS in_text,
         CASE WHEN x.body IS NULL THEN NULL ELSE substr(x.body, max(1, coalesce(${lower.map((p) => `nullif(instr(lower(x.body), ${p}), 0)`).join(", ")}, 1) - 80), 240) END AS excerpt,
         (SELECT k FROM (SELECT l.key AS k, ${sectionScore || "0"} AS sc FROM json_each(coalesce(t.sections_json, '[]')) l
