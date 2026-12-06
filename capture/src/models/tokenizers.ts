@@ -370,7 +370,21 @@ export class SentencePieceBpeTokenizer {
     return out
   }
 
+  /**
+   * <bos> text <eos> within `maxLength`. Only the first maxLength - 2 tokens survive, so BPE first runs on a prefix
+   * of about 4 characters per token (keeping a long text from holding the event loop). BPE merges are local, so a
+   * prefix that yields comfortably more tokens than are kept gives the same leading tokens as the whole text; when it
+   * yields too few, the prefix doubles until it does or covers the text.
+   */
   encode(text: string): number[] {
-    return [this.bos, ...this.tokens(text).slice(0, this.maxLength - 2), this.eos]
+    const keep = this.maxLength - 2
+    for (let chars = this.maxLength * 4; ; chars *= 2) {
+      const whole = chars >= text.length
+      const ids = this.tokens(whole ? text : text.slice(0, chars))
+      if (whole || ids.length >= keep + PREFIX_MARGIN) return [this.bos, ...ids.slice(0, keep), this.eos]
+    }
   }
 }
+
+/** Tokens beyond the kept ones that a prefix must yield, so a merge changed by the cut can't reach a kept token. */
+const PREFIX_MARGIN = 32

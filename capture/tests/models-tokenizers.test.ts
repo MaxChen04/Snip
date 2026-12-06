@@ -77,6 +77,21 @@ test("Gemma's byte-fallback BPE matches Python, with special tokens parsed or re
   assert.ok(cases.parse.some(({ ids }) => ids.length === 512))
 })
 
+test("Gemma's prefix cut keeps exactly the tokens a whole-text BPE would keep", () => {
+  const tokenizer = new SentencePieceBpeTokenizer(JSON.parse(readFileSync(new URL("./fixtures/tokenizers/gemma2-text-subset/tokenizer.json", import.meta.url), "utf8")), 512)
+  const long = [
+    "Snip captures design references from websites, with screenshots, styles and motion. ".repeat(80),
+    "dark minimal landing page    ".repeat(200),
+    "a".repeat(9000),
+    "日本語のウェブサイト 🚀✨ ".repeat(300),
+  ]
+  for (const text of long) {
+    const whole = [tokenizer.bos, ...tokenizer.tokens(text).slice(0, 510), tokenizer.eos]
+    assert.deepEqual(tokenizer.encode(text), whole, text.slice(0, 30))
+    assert.equal(whole.length, 512)
+  }
+})
+
 // sha256 of the float32 CHW tensor Pillow (BICUBIC) and numpy produce for the same synthetic image.
 const reference: Array<[number, number, string]> = [
   [320, 200, "99b580e23cd09b1c57a37a31f6e406d089fb1764246f3e104fa551d9c22d1d4d"],
