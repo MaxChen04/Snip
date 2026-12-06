@@ -172,3 +172,14 @@ test("refusals in a row stop indexing without marking those screenshots unreadab
     await t.close()
   }
 })
+
+test("a look word that only happens to be in a site's name doesn't filter the looks", async () => {
+  const t = await setup("ready", [...SITES, { url: "https://minimal.test", title: "Minimal", shot: "light", body: "Pens." }])
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const res = await search(t.database, "dark minimal", { env: t.env })
+    assert.ok(res.pages.find((p) => p.reference.domain === "night.test")!.reasons.some((r) => r.startsWith("looks:")))
+  } finally {
+    await t.close()
+  }
+})
