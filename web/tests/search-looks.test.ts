@@ -47,12 +47,12 @@ const SITES = [
   { url: "https://torn.test", title: "Torn", shot: "broken", body: "Receipts." },
 ]
 
-async function setup(clip = "ready") {
+async function setup(clip = "ready", sites = SITES) {
   const state = { clip }
   const { server, calls } = fakeService(state)
   const url = await listen(server)
   const { mf, database, files } = await migratedDatabase()
-  for (const site of SITES) {
+  for (const site of sites) {
     const ref = await db.createReference(database, { url: site.url, mode: "single", notes: null })
     const job = (await db.claimJob(database))!
     const thumb = `refs/${ref.id}/1/p0/desktop-thumb.jpg`
@@ -87,13 +87,29 @@ test("with search by look on, a design query finds the page that looks it, over 
   }
 })
 
+// More dark screenshots than the look list lifts, so the named site is outside it and has only its name to go on.
+const DUSK = Array.from({ length: 11 }, (_, i) => ({ url: `https://dusk${i}.test`, title: `Dusk ${i}`, shot: "dark", body: "Notes." }))
+
 test("a site the query names keeps its place over pages that only look the part", async () => {
-  const t = await setup()
+  const t = await setup("ready", [...SITES, ...DUSK])
   try {
     await indexLooks(t.database, t.files, t.env)
     const res = await search(t.database, "plain dark minimal", { env: t.env })
     assert.equal(res.pages[0]?.reference.domain, "plain.test")
     assert.ok(res.pages.find((p) => p.reference.domain === "night.test")!.match.matched.every((term) => term !== "plain"))
+    assert.ok(res.pages.every((p) => !p.reasons.some((r) => r.startsWith("looks:"))), "pages of other sites are not lifted by their look")
+  } finally {
+    await t.close()
+  }
+})
+
+test("only the few closest looks say so in their reason", async () => {
+  const t = await setup("ready", [...SITES, ...DUSK])
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const res = await search(t.database, "dark minimal", { env: t.env })
+    const shown = res.pages.filter((p) => p.reasons.some((r) => r.startsWith("looks:")))
+    assert.ok(shown.length > 0 && shown.length <= 3, `${shown.length} pages say they look dark`)
   } finally {
     await t.close()
   }
@@ -136,14 +152,74 @@ test("screenshot indexing skips a screenshot it can't read, stops when its time 
 })
 
 test("design slang is described before the image search, and the description is the reason", async () => {
-  assert.equal(lookText("Poppy designs"), "vibrant, saturated, bold colours designs")
-  assert.equal(lookText("bold red"), "bold red", "words CLIP already reads as looks stay as they are")
+  assert.equal(lookText(["poppy", "designs"]), "vibrant, saturated, bold colours designs")
+  assert.equal(lookText(["bold", "red"]), "bold red", "words CLIP already reads as looks stay as they are")
+  assert.equal(lookText(["poppy", "dark"], new Set([0])), "dark", "a word that names a site is not described")
   const t = await setup()
   try {
     await indexLooks(t.database, t.files, t.env)
     const res = await search(t.database, "moody sites", { env: t.env })
     assert.equal(res.pages[0]?.reference.domain, "night.test")
     assert.ok(res.pages[0]!.reasons.includes("looks: dark, low light, dramatic contrast"), res.pages[0]!.reasons.join(" | "))
+  } finally {
+    await t.close()
+  }
+})
+
+test("screenshot indexing waits while a capture runs", async () => {
+  const t = await setup()
+  try {
+    await db.touchPresence(t.database, "busy", null)
+    assert.deepEqual(await indexLooks(t.database, t.files, t.env), { done: 0, more: false })
+    assert.ok(!t.calls.includes("/encode/image"))
+  } finally {
+    await t.close()
+  }
+})
+
+test("refusals in a row stop indexing without marking those screenshots unreadable", async () => {
+  const torn = Array.from({ length: 3 }, (_, i) => ({ url: `https://torn${i}.test`, title: `Torn ${i}`, shot: "broken", body: "Receipts." }))
+  const t = await setup("ready", [SITES[1]!, ...torn])
+  try {
+    assert.deepEqual(await indexLooks(t.database, t.files, t.env), { done: 0, more: false })
+    const marked = await t.database.prepare("SELECT count(*) AS n FROM search_vectors WHERE model LIKE 'unreadable:%'").first<{ n: number }>()
+    assert.equal(marked?.n, 0)
+  } finally {
+    await t.close()
+  }
+})
+
+test("a look reason names each thing once, and a vague look word still gives a reason", async () => {
+  const t = await setup()
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const reason = async (q: string) => (await search(t.database, q, { env: t.env })).pages.find((p) => p.reference.domain === "night.test")!.reasons.find((r) => r.startsWith("looks:"))
+    assert.equal(await reason("moody dark"), "looks: dark, low light, dramatic contrast")
+    assert.equal(await reason("dark vibe"), "looks: dark")
+    assert.equal(await reason("dark vibes only"), "looks: dark")
+  } finally {
+    await t.close()
+  }
+})
+
+test("a query of only a vague look word still says why each result is there", async () => {
+  const t = await setup()
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const res = await search(t.database, "vibe", { env: t.env })
+    assert.ok(res.pages.length > 0)
+    assert.ok(res.pages.every((p) => p.reasons.length > 0), res.pages.map((p) => `${p.reference.domain} ${p.reasons.join("|")}`).join("; "))
+  } finally {
+    await t.close()
+  }
+})
+
+test("a look word that only happens to be in a site's name doesn't filter the looks", async () => {
+  const t = await setup("ready", [...SITES, { url: "https://minimal.test", title: "Minimal", shot: "light", body: "Pens." }])
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const res = await search(t.database, "dark minimal", { env: t.env })
+    assert.ok(res.pages.find((p) => p.reference.domain === "night.test")!.reasons.some((r) => r.startsWith("looks:")))
   } finally {
     await t.close()
   }

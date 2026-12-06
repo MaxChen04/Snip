@@ -47,11 +47,15 @@ async function status(env: ModelsEnv) {
   return statusCache.models
 }
 
-/** The version of a model when the service has it ready, else null. Cached briefly per isolate. */
-export async function readyVersion(env: ModelsEnv, model: string): Promise<string | null> {
+async function ready(env: ModelsEnv, model: string) {
   if (!env.SNIP_MODELS_URL) return null
   const m = (await status(env))?.[model]
-  return m?.state === "ready" && typeof m.version === "string" ? m.version : null
+  return m?.state === "ready" && typeof m.version === "string" ? { version: m.version, dims: m.dims } : null
+}
+
+/** The version of a model when the service has it ready, else null. Cached briefly per isolate. */
+export async function readyVersion(env: ModelsEnv, model: string): Promise<string | null> {
+  return (await ready(env, model))?.version ?? null
 }
 
 /** Forgets the cached status, so the next call asks the service again (tests, and after a failed call). */
@@ -67,15 +71,16 @@ function vectorOf(v: unknown, dims: number | undefined) {
 
 /** The CLIP text vector for a look query, with the model version it belongs to. */
 export async function lookQueryVector(env: ModelsEnv, text: string) {
-  const version = await readyVersion(env, LOOK_MODEL)
-  if (!version) return null
+  const m = await ready(env, LOOK_MODEL)
+  if (!m) return null
+  const { version, dims } = m
   const res = await call<{ version: string; vectors: unknown[] }>(env, "/encode/text", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: LOOK_MODEL, texts: [LOOK_PROMPT + text] }),
     timeoutMs: 1000,
   })
-  const vector = res.ok && res.body.version === version ? vectorOf(res.body.vectors?.[0], statusCache?.models?.[LOOK_MODEL]?.dims) : null
+  const vector = res.ok && res.body.version === version ? vectorOf(res.body.vectors?.[0], dims) : null
   return vector ? { version, vector } : null
 }
 
@@ -102,19 +107,22 @@ const upsert = (db: D1Database, pageId: string, model: string, dims: number, sca
 
 /** What a page whose screenshot can't be embedded is marked with, so later passes move on to the rest. */
 const unreadable = (version: string) => `unreadable:${version}`
+/** Refusals in a row that say more about the machine than the screenshots: the pass stops without marking them. */
+const REFUSALS = 3
 
 /**
  * Embeds the top-fold screenshot (the desktop thumbnail) of pages that have no look vector from the current model,
  * one page at a time until `until`. Each page is its own write, so the pass stops anywhere and resumes. A screenshot
- * that is missing or that the service refuses (400, 413) is marked unreadable for this model version and skipped;
- * the service being away, busy or not ready stops the pass. It waits while a capture runs, so the two never compete.
+ * that is missing or that the service refuses (400, 413) is marked unreadable for this model version and skipped,
+ * unless REFUSALS come in a row (a broken decoder, files not restored yet): then none of them is marked and the pass
+ * stops, as it does when the service is away, busy or not ready. It waits while a capture runs, so the two never compete.
  */
 export async function indexLooks(db: D1Database, files: R2Bucket | undefined, env: ModelsEnv, { until = Date.now() + 4000, limit = 32 } = {}) {
-  const version = files ? await readyVersion(env, LOOK_MODEL) : null
-  if (!files || !version) return { done: 0, more: false }
+  const m = files ? await ready(env, LOOK_MODEL) : null
+  if (!files || !m) return { done: 0, more: false }
+  const { version, dims } = m
   const agent = await getPresence(db)
   if (agent.activity === "busy" && agent.freshness === "recent") return { done: 0, more: false }
-  const dims = statusCache?.models?.[LOOK_MODEL]?.dims
   const { results } = await db
     .prepare(
       `SELECT p.id, p.desktop_thumb_key AS thumb FROM pages p LEFT JOIN search_vectors v ON v.page_id = p.id AND v.kind = ?
@@ -123,11 +131,25 @@ export async function indexLooks(db: D1Database, files: R2Bucket | undefined, en
     .bind(LOOK, version, unreadable(version), limit)
     .all<{ id: string; thumb: string }>()
   let done = 0
+  let refused: string[] = []
+  const markRefused = async () => {
+    for (const id of refused) await upsert(db, id, unreadable(version), 0, 0, new Uint8Array())
+    refused = []
+  }
+  const refuse = async (id: string) => {
+    refused.push(id)
+    if (refused.length < REFUSALS) return false
+    forgetModelStatus()
+    return true
+  }
   for (const p of results) {
-    if (Date.now() >= until) return { done, more: true }
+    if (Date.now() >= until) {
+      await markRefused()
+      return { done, more: true }
+    }
     const obj = await files.get(p.thumb)
     if (!obj) {
-      await upsert(db, p.id, unreadable(version), 0, 0, new Uint8Array())
+      if (await refuse(p.id)) return { done, more: false }
       continue
     }
     const res = await call<{ version: string; vector: unknown }>(env, `/encode/image?model=${LOOK_MODEL}`, {
@@ -136,18 +158,21 @@ export async function indexLooks(db: D1Database, files: R2Bucket | undefined, en
       timeoutMs: Math.max(1000, Math.min(10_000, until - Date.now())),
     })
     if (!res.ok && (res.status === 400 || res.status === 413)) {
-      await upsert(db, p.id, unreadable(version), 0, 0, new Uint8Array())
+      if (await refuse(p.id)) return { done, more: false }
       continue
     }
     const vector = res.ok && res.body.version === version ? vectorOf(res.body.vector, dims) : null
     // The service went away, is busy, or changed model mid-pass: stop, and let a later pass start over.
     if (!vector) {
       forgetModelStatus()
+      await markRefused()
       return { done, more: false }
     }
+    await markRefused()
     const { scale, bytes } = quantize(vector)
     await upsert(db, p.id, version, vector.length, scale, bytes)
     done++
   }
+  await markRefused()
   return { done, more: results.length === limit }
 }

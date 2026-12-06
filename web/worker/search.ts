@@ -4,6 +4,7 @@ import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
 import { embed, modelTag, nearest, peekTextModel, SUMMARY, summaryLine, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
 import { lookText, looksOf, routeQuery, routeWeights, type Route } from "./search-route"
+import { DESIGN_WORD_SET } from "./design-words"
 import { LOOK, lookQueryVector, rerankScores, type ModelsEnv } from "./models"
 
 // One search for the app and for agents. Independent retrievers each rank pages their own way, with a reason:
@@ -289,6 +290,7 @@ const SIMILAR_TOP = 20
 const SIMILAR_SHARE = 0.5
 /** How many of the look retriever's first pages count as looking like the query. */
 const LOOK_TOP = 10
+const LOOK_SHOWN = 3
 /** Words too generic to say what a page is about in a reason. */
 const GENERIC = new Set(["page", "pages", "site", "sites", "website", "websites", "web"])
 /** Design words that ask for a look without naming one. */
@@ -340,8 +342,8 @@ async function summaryList(db: D1Database, words: string[], scope: Where, env?: 
 }
 
 /** The look retriever: pages whose screenshot is nearest the query as CLIP reads it, when search by look is on. */
-async function lookList(db: D1Database, query: string, scope: Where, env?: SearchEnv): Promise<Ranked[]> {
-  const q = env ? await lookQueryVector(env, lookText(query.slice(0, 300))) : null
+async function lookList(db: D1Database, text: string, scope: Where, env?: SearchEnv): Promise<Ranked[]> {
+  const q = env && text ? await lookQueryVector(env, text) : null
   return q ? nearest(db, LOOK, q.version, q.vector, scope) : []
 }
 
@@ -401,12 +403,14 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     return fix ?? w
   })
   const route = routeQuery(parsed.words, parsed.terms, named)
+  // Of those, the ones that filter: not a look word or a generic one that only happens to be in a site's name ("The Gradient").
+  const filters = [...named].filter((i) => ![parsed.words[i]!, parsed.terms[i]!].some((w) => DESIGN_WORD_SET.has(w) || GENERIC.has(w)))
   const [siteHits, tagHits, textHits, summaryHits, lookHits] = await Promise.all([
     siteList(db, sites, scope),
     tagList(db, tags, scope),
     textList(db, textWords, parsed.open, scope),
     summaryList(db, parsed.words, scope, env),
-    route.visual > 0 ? lookList(db, query, scope, env) : [],
+    route.visual > 0 ? lookList(db, lookText(parsed.words, new Set(filters)), scope, env) : [],
   ])
   const seeing = lookHits.length > 0
   const weight = routeWeights(route, seeing)
@@ -430,7 +434,7 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
   const similar = near(summaryHits)
   // CLIP's text-to-image similarities sit in a band about 0.02 wide on any library, so only their order means anything:
   // the first few in that order look the part.
-  const looksLike = new Set(lookHits.slice(0, LOOK_TOP).map((h) => h.id))
+  const looksLike = new Map(lookHits.slice(0, LOOK_TOP).map((h, i) => [h.id, i]))
   const candidates = [...fused.keys()]
   if (!candidates.length) return { ...empty, corrected, textWords, sites: found, route }
 
@@ -480,16 +484,18 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     // match: it stays out of `covered`, so match.matched and the feeds' filters still mean the words were found.
     const lift = new Map<number, number>()
     const best = (i: number) => Math.max(worth.get(i) ?? 0, lift.get(i) ?? 0)
-    if (looksLike.has(row.id)) {
+    // A word that filters by site or page type: a look only re-orders the pages that pass it.
+    if (looksLike.has(row.id) && filters.every((i) => covered.has(i))) {
       // In a mostly visual query the other words describe the look too ("lots of whitespace"), so the screenshot
       // answers them better than a page that happens to say "lots". Graded by place, so the closest look leads.
-      // A word that names a site or page type is the user's own filter, never something a look can stand in for.
       const q = QUALITY.look * (1 - (0.5 * (placed.get(row.id)?.look ?? 0)) / LOOK_TOP)
       const seen = parsed.terms.map((_, i) => i).filter((i) => !named.has(i) && (route.design.has(i) || route.visual >= 0.5) && best(i) < q)
       seen.forEach((i) => lift.set(i, q))
       const shown = seen.filter((i) => route.design.has(i))
-      const looks = [...new Set(shown.filter((i) => !LOOK_GENERIC.has(parsed.words[i]!)).flatMap((i) => looksOf(parsed.words[i]!).split(", ")))]
-      if (looks.length) reasons.push(`looks: ${looks.join(", ")}`)
+      const described = [...new Set(shown.filter((i) => !LOOK_GENERIC.has(parsed.words[i]!)).flatMap((i) => looksOf(parsed.words[i]!)))]
+      const looks = described.length ? described : shown.map((i) => parsed.words[i]!)
+      // Only the few that lead the look list claim the look; the rest say they are near it.
+      if (shown.length) reasons.push(looksLike.get(row.id)! < LOOK_SHOWN ? `looks: ${looks.join(", ")}` : "similar look")
     }
     if (similar.has(row.id)) {
       const lacking = parsed.terms.map((_, i) => i).filter((i) => best(i) < QUALITY.similar && !route.design.has(i))
