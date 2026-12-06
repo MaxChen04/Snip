@@ -1,9 +1,10 @@
+import { getPresence } from "./db"
 import { quantize } from "./embeddings"
 
 // The desktop app's local model service (capture/src/models): CLIP image-text embeddings for search by look and a
 // cross-encoder for re-ranking, which the Worker can't run itself. It exists only beside a local Worker, when the
 // app passes SNIP_MODELS_URL and SNIP_MODELS_TOKEN; everywhere else these features are simply absent. Every call is
-// short and bounded, and any failure reads as "not available": search never waits on or fails because of it.
+// short and bounded, and any failure reads as "not available": search never waits long on or fails because of it.
 
 export interface ModelsEnv {
   SNIP_MODELS_URL?: string
@@ -16,33 +17,41 @@ export const LOOK = "look"
 /** CLIP reads a query better as a caption of what it should see (SNIP-29 measured the template). */
 export const LOOK_PROMPT = "a screenshot of a website: "
 
-type Status = Record<string, { state: string; version: string }>
-let statusCache: { url: string; at: number; models: Status | null } | null = null
+type Status = Record<string, { state: string; version: string; dims?: number }>
+let statusCache: { key: string; at: number; models: Status | null } | null = null
 const STATUS_TTL = 15_000
 
-async function call<T>(env: ModelsEnv, path: string, init: RequestInit & { timeoutMs: number }): Promise<T | null> {
-  if (!env.SNIP_MODELS_URL || !env.SNIP_MODELS_TOKEN) return null
+type Reply<T> = { ok: true; body: T } | { ok: false; status: number }
+
+async function call<T>(env: ModelsEnv, path: string, init: RequestInit & { timeoutMs: number }): Promise<Reply<T>> {
+  if (!env.SNIP_MODELS_URL || !env.SNIP_MODELS_TOKEN) return { ok: false, status: 0 }
   try {
     const res = await fetch(new URL(path, env.SNIP_MODELS_URL), {
       ...init,
+      redirect: "error",
       headers: { ...init.headers, authorization: `Bearer ${env.SNIP_MODELS_TOKEN}` },
       signal: AbortSignal.timeout(init.timeoutMs),
     })
-    return res.ok ? ((await res.json()) as T) : null
+    return res.ok ? { ok: true, body: (await res.json()) as T } : { ok: false, status: res.status }
   } catch {
-    return null
+    return { ok: false, status: 0 }
   }
+}
+
+async function status(env: ModelsEnv) {
+  const key = `${env.SNIP_MODELS_URL}|${env.SNIP_MODELS_TOKEN}`
+  if (!statusCache || statusCache.key !== key || Date.now() - statusCache.at > STATUS_TTL) {
+    const res = await call<{ models: Status }>(env, "/status", { method: "GET", timeoutMs: 1000 })
+    statusCache = { key, at: Date.now(), models: res.ok ? res.body.models : null }
+  }
+  return statusCache.models
 }
 
 /** The version of a model when the service has it ready, else null. Cached briefly per isolate. */
 export async function readyVersion(env: ModelsEnv, model: string): Promise<string | null> {
   if (!env.SNIP_MODELS_URL) return null
-  if (!statusCache || statusCache.url !== env.SNIP_MODELS_URL || Date.now() - statusCache.at > STATUS_TTL) {
-    const res = await call<{ models: Status }>(env, "/status", { method: "GET", timeoutMs: 1000 })
-    statusCache = { url: env.SNIP_MODELS_URL, at: Date.now(), models: res?.models ?? null }
-  }
-  const m = statusCache.models?.[model]
-  return m?.state === "ready" ? m.version : null
+  const m = (await status(env))?.[model]
+  return m?.state === "ready" && typeof m.version === "string" ? m.version : null
 }
 
 /** Forgets the cached status, so the next call asks the service again (tests, and after a failed call). */
@@ -50,69 +59,95 @@ export const forgetModelStatus = () => {
   statusCache = null
 }
 
+/** A vector the service returned, if it is one: the right length and all finite. */
+function vectorOf(v: unknown, dims: number | undefined) {
+  if (!Array.isArray(v) || !v.length || (dims && v.length !== dims) || !v.every((x) => typeof x === "number" && Number.isFinite(x))) return null
+  return Float32Array.from(v as number[])
+}
+
 /** The CLIP text vector for a look query, with the model version it belongs to. */
 export async function lookQueryVector(env: ModelsEnv, text: string) {
-  if (!(await readyVersion(env, LOOK_MODEL))) return null
-  const res = await call<{ version: string; vectors: number[][] }>(env, "/encode/text", {
+  const version = await readyVersion(env, LOOK_MODEL)
+  if (!version) return null
+  const res = await call<{ version: string; vectors: unknown[] }>(env, "/encode/text", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: LOOK_MODEL, texts: [LOOK_PROMPT + text] }),
-    timeoutMs: 2000,
+    timeoutMs: 1000,
   })
-  return res?.vectors?.[0] ? { version: res.version, vector: Float32Array.from(res.vectors[0]) } : null
+  const vector = res.ok && res.body.version === version ? vectorOf(res.body.vectors?.[0], statusCache?.models?.[LOOK_MODEL]?.dims) : null
+  return vector ? { version, vector } : null
 }
 
 /** Cross-encoder scores for (query, doc) pairs, in order; null when the re-ranker isn't available. */
 export async function rerankScores(env: ModelsEnv, query: string, docs: string[]) {
   if (!docs.length || !(await readyVersion(env, RERANK_MODEL))) return null
-  const res = await call<{ scores: number[] }>(env, "/rerank", {
+  const res = await call<{ scores: unknown[] }>(env, "/rerank", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: RERANK_MODEL, query, docs }),
     timeoutMs: 3000,
   })
-  return res?.scores?.length === docs.length ? res.scores : null
+  return res.ok && vectorOf(res.body.scores, docs.length) ? (res.body.scores as number[]) : null
 }
+
+const upsert = (db: D1Database, pageId: string, model: string, dims: number, scale: number, bytes: Uint8Array) =>
+  db
+    .prepare(
+      `INSERT INTO search_vectors (page_id, kind, model, dims, scale, vec) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)
+       ON CONFLICT (page_id, kind) DO UPDATE SET model = excluded.model, dims = excluded.dims, scale = excluded.scale, vec = excluded.vec`,
+    )
+    .bind(pageId, LOOK, model, dims, scale, bytes, pageId)
+    .run()
+
+/** What a page whose screenshot can't be embedded is marked with, so later passes move on to the rest. */
+const unreadable = (version: string) => `unreadable:${version}`
 
 /**
  * Embeds the top-fold screenshot (the desktop thumbnail) of pages that have no look vector from the current model,
- * one page at a time until `until`. Each page is its own write, so the pass stops anywhere and resumes; a page whose
- * image can't be read or encoded is skipped this pass and tried again later.
+ * one page at a time until `until`. Each page is its own write, so the pass stops anywhere and resumes. A screenshot
+ * that is missing or that the service refuses (400, 413) is marked unreadable for this model version and skipped;
+ * the service being away, busy or not ready stops the pass. It waits while a capture runs, so the two never compete.
  */
 export async function indexLooks(db: D1Database, files: R2Bucket | undefined, env: ModelsEnv, { until = Date.now() + 4000, limit = 32 } = {}) {
   const version = files ? await readyVersion(env, LOOK_MODEL) : null
   if (!files || !version) return { done: 0, more: false }
+  const agent = await getPresence(db)
+  if (agent.activity === "busy" && agent.freshness === "recent") return { done: 0, more: false }
+  const dims = statusCache?.models?.[LOOK_MODEL]?.dims
   const { results } = await db
     .prepare(
       `SELECT p.id, p.desktop_thumb_key AS thumb FROM pages p LEFT JOIN search_vectors v ON v.page_id = p.id AND v.kind = ?
-       WHERE p.desktop_thumb_key IS NOT NULL AND (v.page_id IS NULL OR v.model <> ?) ORDER BY p.created_at DESC, p.id LIMIT ?`,
+       WHERE p.desktop_thumb_key IS NOT NULL AND (v.page_id IS NULL OR v.model NOT IN (?, ?)) ORDER BY p.created_at DESC, p.id LIMIT ?`,
     )
-    .bind(LOOK, version, limit)
+    .bind(LOOK, version, unreadable(version), limit)
     .all<{ id: string; thumb: string }>()
   let done = 0
-  let stopped = false
   for (const p of results) {
-    if (Date.now() >= until) {
-      stopped = true
-      break
-    }
+    if (Date.now() >= until) return { done, more: true }
     const obj = await files.get(p.thumb)
-    if (!obj) continue
-    const res = await call<{ version: string; vector: number[] }>(env, `/encode/image?model=${LOOK_MODEL}`, { method: "POST", body: await obj.arrayBuffer(), timeoutMs: 10_000 })
-    // The service went away or changed model mid-pass: stop, and let a later pass start over.
-    if (!res?.vector || res.version !== version) {
+    if (!obj) {
+      await upsert(db, p.id, unreadable(version), 0, 0, new Uint8Array())
+      continue
+    }
+    const res = await call<{ version: string; vector: unknown }>(env, `/encode/image?model=${LOOK_MODEL}`, {
+      method: "POST",
+      body: await obj.arrayBuffer(),
+      timeoutMs: Math.max(1000, Math.min(10_000, until - Date.now())),
+    })
+    if (!res.ok && (res.status === 400 || res.status === 413)) {
+      await upsert(db, p.id, unreadable(version), 0, 0, new Uint8Array())
+      continue
+    }
+    const vector = res.ok && res.body.version === version ? vectorOf(res.body.vector, dims) : null
+    // The service went away, is busy, or changed model mid-pass: stop, and let a later pass start over.
+    if (!vector) {
       forgetModelStatus()
       return { done, more: false }
     }
-    const { scale, bytes } = quantize(Float32Array.from(res.vector))
-    await db
-      .prepare(
-        `INSERT INTO search_vectors (page_id, kind, model, dims, scale, vec) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)
-         ON CONFLICT (page_id, kind) DO UPDATE SET model = excluded.model, dims = excluded.dims, scale = excluded.scale, vec = excluded.vec`,
-      )
-      .bind(p.id, LOOK, version, res.vector.length, scale, bytes, p.id)
-      .run()
+    const { scale, bytes } = quantize(vector)
+    await upsert(db, p.id, version, vector.length, scale, bytes)
     done++
   }
-  return { done, more: stopped || results.length === limit }
+  return { done, more: results.length === limit }
 }

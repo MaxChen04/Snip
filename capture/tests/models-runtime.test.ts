@@ -40,3 +40,10 @@ test("image decoding happens inside the queue, so a full queue refuses before de
   await blocker
   assert.ok((await waiting) instanceof NotReadyError, "the queued request ran its load inside the job")
 })
+
+test("an image over the decode cap says it is too large", async () => {
+  const sharp = (await import("sharp")).default
+  const { clipPixels } = await import("../src/models/runtime")
+  const huge = await sharp({ create: { width: 6000, height: 4500, channels: 3, background: "#fff" } }).png({ compressionLevel: 1 }).toBuffer()
+  await assert.rejects(clipPixels(huge), /Image is too large \(over 25 megapixels\)/)
+})

@@ -222,7 +222,7 @@ test("partial files from an older version are discarded, not resumed", async t =
   await store.close()
 })
 
-test("a ready model whose files won't load is fetched again", async t => {
+test("a ready model whose files changed on disk and won't load is fetched again, once per launch", async t => {
   const dir = await tempDir(t)
   const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
   t.after(files.close)
@@ -231,11 +231,37 @@ test("a ready model whose files won't load is fetched again", async t => {
   await store.init()
   await until(store, "ready")
   const requests = files.ranges.length
-  assert.equal(store.reportBroken("minilm-rerank", "wouldn't load"), true)
+  const model = path.join(dir, "minilm-rerank/onnx/model_int8.onnx")
+  await fs.writeFile(model, Buffer.alloc(weights.length, 3))
+  assert.equal(store.reportBroken("minilm-rerank", "bad graph"), true)
   assert.equal(store.statusOf("minilm-rerank").state, "error")
   await until(store, "ready")
   assert.deepEqual(unloaded, ["minilm-rerank"])
   assert.equal(files.ranges.length, requests + 2)
+
+  await fs.writeFile(model, Buffer.alloc(weights.length, 4))
+  store.reportBroken("minilm-rerank", "bad graph again")
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.equal(store.statusOf("minilm-rerank").state, "error")
+  assert.equal(files.ranges.length, requests + 2, "no second refetch this launch")
+  await store.close()
+})
+
+test("repeated checksum failures stop the automatic retries until the user retries", async t => {
+  const dir = await tempDir(t)
+  const files = await server({ "/onnx/model_int8.onnx": Buffer.from(weights).fill(1, 0, 10), "/tokenizer.json": tokenizer })
+  t.after(files.close)
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) }, retryDelaysMs: [5] })
+  await store.init()
+  await new Promise(resolve => setTimeout(resolve, 300))
+  const attempts = files.ranges.length
+  assert.equal(store.statusOf("minilm-rerank").state, "error")
+  // Three attempts: the first fetches both files, the next two only the model (the tokenizer part is complete).
+  assert.equal(attempts, 4)
+  await store.enable("minilm-rerank")
+  await until(store, "error")
+  await new Promise(resolve => setTimeout(resolve, 50))
+  assert.ok(files.ranges.length > attempts, "Retry tries again")
   await store.close()
 })
 

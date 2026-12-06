@@ -9,10 +9,12 @@ import { search } from "../worker/search"
 import { searchUpkeep } from "../worker/search-index"
 
 // A stand-in for the desktop model service: a screenshot's bytes say what it shows, and a query reads as dark when it
-// says dark or moody, so the look retriever's place in search can be checked without CLIP.
+// says dark or moody. Like CLIP's, the similarities sit close together (0.32 for a dark page, 0.30 for a light one),
+// so only their order tells pages apart. "broken" is a screenshot the service refuses.
 function fakeService(state: { clip: string }) {
   const calls: string[] = []
-  const unit = (dark: boolean) => (dark ? [1, 0, 0, 0] : [0, 1, 0, 0])
+  const text = (dark: boolean) => (dark ? [1, 0, 0, 0] : [0, 1, 0, 0])
+  const image = (dark: boolean) => (dark ? [0.32, Math.sqrt(1 - 0.32 ** 2), 0, 0] : [0.3, Math.sqrt(1 - 0.3 ** 2), 0, 0])
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
     for await (const c of req) chunks.push(c as Buffer)
@@ -20,13 +22,16 @@ function fakeService(state: { clip: string }) {
     const send = (status: number, value: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value))
     if (req.headers.authorization !== "Bearer test-token-0123456789") return send(401, { error: "no" })
     calls.push(req.url!.split("?")[0]!)
-    if (req.url === "/status") return send(200, { models: { "clip-b32": { state: state.clip, version: "clip-test-1" } } })
+    if (req.url === "/status") return send(200, { models: { "clip-b32": { state: state.clip, version: "clip-test-1", dims: 4 } } })
     if (state.clip !== "ready") return send(503, { error: "not ready", state: state.clip })
     if (req.url === "/encode/text") {
       const { texts } = JSON.parse(body.toString()) as { texts: string[] }
-      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vectors: texts.map((t) => unit(/dark|moody/.test(t))) })
+      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vectors: texts.map((t) => text(/dark|moody/.test(t))) })
     }
-    if (req.url?.startsWith("/encode/image")) return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vector: unit(body.toString() === "dark") })
+    if (req.url?.startsWith("/encode/image")) {
+      if (body.toString() === "broken") return send(400, { error: "Unreadable image" })
+      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vector: image(body.toString() === "dark") })
+    }
     send(404, { error: "unknown" })
   })
   return { server, calls }
@@ -38,6 +43,7 @@ const SITES = [
   { url: "https://bright.test", title: "Bright", shot: "light", body: "A dark horse of a product, minimal setup." },
   { url: "https://night.test", title: "Night", shot: "dark", body: "Calendars for teams." },
   { url: "https://plain.test", title: "Plain", shot: "light", body: "Invoices." },
+  { url: "https://torn.test", title: "Torn", shot: "broken", body: "Receipts." },
 ]
 
 async function setup(clip = "ready") {
@@ -80,10 +86,22 @@ test("with search by look on, a design query finds the page that looks it, over 
   }
 })
 
+test("a site the query names keeps its place over pages that only look the part", async () => {
+  const t = await setup()
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const res = await search(t.database, "plain dark minimal", { env: t.env })
+    assert.equal(res.pages[0]?.reference.domain, "plain.test")
+    assert.ok(res.pages.find((p) => p.reference.domain === "night.test")!.match.matched.every((term) => term !== "plain"))
+  } finally {
+    await t.close()
+  }
+})
+
 test("search by look is absent until it is on, and a topic query never asks for it", async () => {
   const t = await setup("off")
   try {
-    await searchUpkeep(t.database, t.files, { env: t.env })
+    assert.deepEqual(await indexLooks(t.database, t.files, t.env), { done: 0, more: false })
     const off = await search(t.database, "dark minimal", { env: t.env, debug: true })
     assert.equal(off.pages[0]?.reference.domain, "bright.test", "without looks, the page that says dark wins")
     assert.equal(off.pages[0]!.ranks?.look, undefined)
@@ -101,16 +119,16 @@ test("search by look is absent until it is on, and a topic query never asks for 
   }
 })
 
-test("screenshot indexing stops when its time is up and resumes where it left off", async () => {
+test("screenshot indexing skips a screenshot it can't read, stops when its time is up and resumes", async () => {
   const t = await setup()
   try {
     assert.deepEqual(await indexLooks(t.database, t.files, t.env, { until: Date.now() - 1 }), { done: 0, more: true })
     const first = await indexLooks(t.database, t.files, t.env, { limit: 2 })
-    assert.equal(first.done, 2)
+    assert.equal(first.done, 1, "the newest screenshot is refused and skipped, the next is embedded")
     assert.equal(first.more, true)
     const rest = await indexLooks(t.database, t.files, t.env, { limit: 2 })
-    assert.deepEqual(rest, { done: 1, more: false })
-    assert.deepEqual(await indexLooks(t.database, t.files, t.env), { done: 0, more: false })
+    assert.deepEqual(rest, { done: 2, more: true })
+    assert.deepEqual(await indexLooks(t.database, t.files, t.env, { limit: 2 }), { done: 0, more: false }, "the refused one is not retried")
   } finally {
     await t.close()
   }

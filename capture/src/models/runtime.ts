@@ -12,6 +12,8 @@ const CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073]
 const CLIP_STD = [0.26862954, 0.26130258, 0.27577711]
 
 export class BusyError extends Error {}
+/** ONNX Runtime itself would not load: a service problem, never a reason to touch model files. */
+export class RuntimeUnavailableError extends Error {}
 export class InputError extends Error {}
 /** The model stopped being ready (turned off, or its files failed to load) before the request ran. */
 export class NotReadyError extends Error {
@@ -150,7 +152,9 @@ export async function clipPixels(image: Buffer): Promise<Float32Array> {
     if (!["jpeg", "png", "webp"].includes(meta.format ?? "")) throw new InputError("Expected a JPEG, PNG or WebP image")
     decoded = await input.removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true })
   } catch (error) {
-    throw error instanceof InputError ? error : new InputError("Unreadable image")
+    if (error instanceof InputError) throw error
+    if (error instanceof Error && /pixel limit/i.test(error.message)) throw new InputError(`Image is too large (over ${MAX_PIXELS / 1e6} megapixels)`)
+    throw new InputError("Unreadable image")
   }
   const { width: inW, height: inH, channels } = decoded.info
   if (channels !== 3) throw new InputError("Unsupported image colour format")
@@ -207,7 +211,13 @@ export class ModelRuntime {
   }
 
   private async session(file: string): Promise<Session> {
-    this.ort ??= await import("onnxruntime-node")
+    if (!this.ort) {
+      try {
+        this.ort = await import("onnxruntime-node")
+      } catch (error) {
+        throw new RuntimeUnavailableError(`ONNX Runtime couldn’t load (${error instanceof Error ? error.message : String(error)}).`)
+      }
+    }
     return this.ort.InferenceSession.create(file, {
       intraOpNumThreads: this.options.threads ?? 2,
       interOpNumThreads: 1,
@@ -288,8 +298,9 @@ export class ModelRuntime {
         await this.load(id)
       } catch (error) {
         await this.unload(id)
+        if (error instanceof RuntimeUnavailableError) throw error
         this.options.onLoadError?.(id, error)
-        throw new NotReadyError(id, "error", `${id} failed to load and is being fetched again`)
+        throw new NotReadyError(id, "error", `${id} failed to load`)
       }
       try { return await work() } finally { this.touch(id) }
     })

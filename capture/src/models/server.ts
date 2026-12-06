@@ -3,7 +3,7 @@
 import { timingSafeEqual } from "node:crypto"
 import http from "node:http"
 import { isModelId, type ModelId } from "./registry"
-import { BusyError, InputError, NotReadyError, type ModelRuntime } from "./runtime"
+import { BusyError, InputError, NotReadyError, RuntimeUnavailableError, type ModelRuntime } from "./runtime"
 import type { ModelStore } from "./store"
 
 export const LIMITS = {
@@ -125,6 +125,7 @@ export function createModelsServer({ token, store, runtime }: { token: string; s
       if (res.headersSent) return res.destroy()
       if (error instanceof HttpError) return send(res, error.status, { error: error.message, ...error.extra })
       if (error instanceof InputError) return send(res, 400, { error: error.message })
+      if (error instanceof RuntimeUnavailableError) return send(res, 500, { error: error.message })
       if (error instanceof NotReadyError) return send(res, 503, { error: error.message, state: error.state })
       if (error instanceof BusyError) return send(res, 429, { error: error.message })
       console.error(error)
