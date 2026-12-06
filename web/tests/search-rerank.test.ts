@@ -155,6 +155,23 @@ test("a website whose name the query matches keeps its lead through the re-rank"
   }
 })
 
+test("keeping a named site's lead neither repeats nor drops a website", async () => {
+  const sites: Site[] = [...LIBRARY, { url: "https://weekly.test", name: "Blog Weekly", pages: [{ path: "/", title: "Blog Weekly", headings: ["News"] }] }]
+  const off = await setup("off", sites)
+  const on = await setup("ready", sites)
+  try {
+    for (const t of [off, on]) {
+      const domains = (await search(t.database, "blog", { env: t.env })).sites.map((s) => s.reference.domain)
+      assert.equal(new Set(domains).size, domains.length)
+      assert.deepEqual([...domains].sort(), ["a.test", "b.test", "c.test", "weekly.test"])
+      assert.equal(domains[0], "weekly.test")
+    }
+  } finally {
+    await off.close()
+    await on.close()
+  }
+})
+
 test("a word that only resembles a site's name doesn't turn the re-ranker off", async () => {
   const t = await setup("ready", [...LIBRARY, { url: "https://weekly.test", name: "Blog Weekly", pages: [{ path: "/", title: "Blog Weekly", headings: ["News"] }] }])
   try {
