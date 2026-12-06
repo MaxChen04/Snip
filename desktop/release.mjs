@@ -1,23 +1,21 @@
-// --release is signed/notarized; --standalone --beta publishes a manual-install Snip Dev build.
+// Builds an ad-hoc signed Snip.app: --nightly or --beta publishes a manual-install Snip Dev build; neither is a local smoke test.
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { packager } from '@electron/packager'
-import { APP_FILES, REPOSITORY, releaseOptions, releaseCredentials, subprocessEnvironment, requirePublicRepository, repairAndValidateRuntime } from './release-contract.mjs'
+import { APP_FILES, REPOSITORY, releaseOptions, subprocessEnvironment, repairAndValidateRuntime } from './release-contract.mjs'
 import channels from './channels.cjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const root = path.dirname(here)
 const args = process.argv.slice(2)
 const manifest = JSON.parse(fs.readFileSync(path.join(here, 'package.json')))
-const { release, beta, channel, version } = releaseOptions(args, manifest.version, process.env)
+const { beta, channel, version } = releaseOptions(args, manifest.version, process.env)
 const nightly = channel === 'nightly'
 const identity = channels.channelConfig(channel)
 if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Build requires native Apple Silicon macOS.')
-const signing = release ? releaseCredentials(process.env) : null
-if (release) await requirePublicRepository()
 const nodeDistribution = process.env.SNIP_NODE_DISTRIBUTION
 if (!nodeDistribution || !path.isAbsolute(nodeDistribution)) throw new Error('Set SNIP_NODE_DISTRIBUTION to an official Node.js 24 macOS arm64 distribution directory containing bin/node and LICENSE.')
 const node = path.join(nodeDistribution, 'bin/node')
@@ -77,22 +75,21 @@ try {
   // the checkout; it must exist next to main.cjs so it loads with no local Worker.
   copy(path.join(stage, 'web/dist-settings'), path.join(app, 'settings'))
   fs.rmSync(path.join(stage, 'web/dist-settings'), { recursive: true, force: true })
-  fs.writeFileSync(path.join(app, 'release.json'), JSON.stringify({ channel, repository: REPOSITORY, updatesEnabled: release, ...(beta ? { manualOnly: true } : {}) }) + '\n')
+  fs.writeFileSync(path.join(app, 'release.json'), JSON.stringify({ channel, repository: REPOSITORY, ...(beta ? { manualOnly: true } : {}) }) + '\n')
   const icon = path.join(here, 'assets', identity.icon)
   const electronVersion = JSON.parse(fs.readFileSync(path.join(here, 'node_modules/electron/package.json'))).version
   const [result] = await packager({ dir: app, name: identity.name, appVersion: version, buildVersion: version, platform: 'darwin', arch: 'arm64', electronVersion, asar: false, out, overwrite: true, icon, appBundleId: identity.bundleId, appCategoryType: 'public.app-category.developer-tools', extendInfo: { LSMinimumSystemVersion: '14.0' }, extraResource: stage, prune: false,
     download: { checksums: JSON.parse(fs.readFileSync(path.join(here, 'node_modules/electron/checksums.json'))) },
     // Packager's copy resolves symlinks to staging paths. Rewrite them before signing.
     afterCopyExtraResources: [({ buildPath }) => repairAndValidateRuntime(stage, path.join(buildPath, `${identity.name}.app/Contents/Resources/runtime`))],
-    ...(release ? { osxSign: { identity: signing.identity, hardenedRuntime: true }, osxNotarize: signing.notarize } : {}) })
+  })
   const built = path.join(result, `${identity.name}.app`)
-  if (!release) run('codesign', ['--force', '--deep', '--sign', '-', built])
+  run('codesign', ['--force', '--deep', '--sign', '-', built])
   run('codesign', ['--verify', '--deep', '--strict', built])
-  if (release) run('xcrun', ['stapler', 'validate', built])
-  if (release || nightly) {
+  if (nightly) {
     const archive = path.join(out, `${identity.name.replaceAll(' ', '-')}-${version}-darwin-arm64.zip`)
     fs.rmSync(archive, { force: true })
     run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', built, archive])
-    console.log(`${release ? 'Signed and notarized release' : `Ad-hoc signed ${beta ? 'beta' : 'nightly'} (manual installation only)`}: ${archive}`)
+    console.log(`Ad-hoc signed ${beta ? 'beta' : 'nightly'} (manual installation only): ${archive}`)
   } else console.log(`Standalone smoke-test app: ${built} (updates disabled; do not publish)`)
 } finally { fs.rmSync(work, { recursive: true, force: true }) }

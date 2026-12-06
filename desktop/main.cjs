@@ -1,5 +1,5 @@
 // Apple Silicon launcher. The existing Worker remains the data/API authority.
-const { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, shell, ipcMain, autoUpdater, powerMonitor, protocol, session, nativeTheme, safeStorage } = require("electron")
+const { app, BrowserWindow, Menu, Notification, Tray, dialog, nativeImage, shell, ipcMain, powerMonitor, protocol, session, nativeTheme, safeStorage } = require("electron")
 const fs = require("node:fs")
 const path = require("node:path")
 const os = require("node:os")
@@ -826,24 +826,14 @@ async function updateDialog(check = false) {
   if (check) await updates.check()
   if (quitting) return
   const phase = updates.phase
-  if (phase === "available" && !updates.nativeEnabled) {
+  if (phase === "available") {
     const { response } = await dialog.showMessageBox({ type: "info", buttons: ["Download Snip Dev", "Later"], defaultId: 0, cancelId: 1,
       message: `Snip Dev ${updates.release.version} is available`,
       detail: "This nightly uses manual installation. Download and unzip it, quit Snip Dev, then replace Snip Dev.app in Applications. Your test library stays in place. macOS may require you to allow the app in Privacy & Security because it is not signed with an Apple Developer ID." })
     if (response === 0) await shell.openExternal(updates.release.url)
-    return
-  }
-  if (phase === "available") {
-    const { response } = await dialog.showMessageBox({ type: "info", buttons: ["Download update", "Later"], defaultId: 0, cancelId: 1,
-      message: `${identity.name} ${updates.release.version} is available`, detail: "You can keep using Snip while it downloads. Restart when you’re ready; active captures will finish first." })
-    if (response === 0) await updates.download()
-  } else if (phase === "ready") {
-    const { response } = await dialog.showMessageBox({ type: "info", buttons: ["Restart and update", "Later"], defaultId: 0, cancelId: 1,
-      message: "Your Snip update is ready", detail: updates.error || "Snip will finish the current capture, install the update, and reopen. Your saved references and settings stay in place. You can also leave this until your next restart." })
-    if (response === 0) await updates.install()
-  } else if (!["checking", "downloading", "installing"].includes(phase)) {
-    await dialog.showMessageBox({ type: phase === "error" ? "warning" : "info", message: phase === "disabled" ? "This is a local development build" : phase === "error" ? "Couldn’t check for updates" : `${identity.name} is up to date`,
-      detail: phase === "disabled" ? "In-app updates are available in signed release builds of Snip." : updates.error || `You’re running ${identity.name} ${app.getVersion()}.` })
+  } else if (phase !== "checking") {
+    await dialog.showMessageBox({ type: phase === "error" ? "warning" : "info", message: phase === "error" ? "Couldn’t check for updates" : `${identity.name} is up to date`,
+      detail: updates.error || `You’re running ${identity.name} ${app.getVersion()}.` })
   }
 }
 function updateItems() {
@@ -854,8 +844,8 @@ function updateItems() {
   }
   if (!updates) return []
   const phase = updates.phase
-  const label = phase === "available" ? `Download ${identity.name} ${updates.release.version}…` : phase === "downloading" ? "Downloading update…" : phase === "ready" ? "Restart and update Snip…" : phase === "installing" ? "Finishing capture before updating…" : phase === "checking" ? "Checking for updates…" : "Check for updates…"
-  return [{ id: "snip-update", label, enabled: !quitting && !["checking", "downloading", "installing"].includes(phase), click: () => void updateDialog(!["available", "ready", "disabled"].includes(phase)) }]
+  const label = phase === "available" ? `Download ${identity.name} ${updates.release.version}…` : phase === "checking" ? "Checking for updates…" : "Check for updates…"
+  return [{ id: "snip-update", label, enabled: !quitting && phase !== "checking", click: () => void updateDialog(phase !== "available") }]
 }
 async function drainForQuit() {
   quitting = true
@@ -895,14 +885,10 @@ function configureSourceUpdates() {
 function configureUpdates() {
   if (releaseConfig?.manualOnly === true) return // Versioned betas do not participate in the 0.0.N nightly sequence.
   if (!releaseBuild && !nightly && !development && fs.existsSync(path.join(ROOT, ".git"))) return configureSourceUpdates()
-  const config = releaseConfig
-  updates = new Updates({ native: autoUpdater, version: nightly && !releaseBuild ? "0.0.0" : app.getVersion(), channel, directory: path.join(app.getPath("userData"), "updates"),
-    enabled: nightly || (releaseBuild && config?.repository === "MaxChen04/Snip" && config?.updatesEnabled === true),
-    nativeEnabled: releaseBuild && config?.repository === "MaxChen04/Snip" && config?.updatesEnabled === true,
-    drain: drainForQuit,
-    installFailed: () => { quitting = false; finishedQuit = false; void applyMode(); showApp() },
-  })
-  let previous = updates.phase, notifiedVersion
+  // Stable Snip updates from source (npm run update); only Snip Dev nightlies look for newer downloads.
+  if (!nightly) return
+  updates = new Updates({ version: releaseBuild ? app.getVersion() : "0.0.0", directory: path.join(app.getPath("userData"), "updates") })
+  let notifiedVersion
   updates.on("change", () => {
     refresh()
     if (updates.phase === "available" && notifiedVersion !== updates.release.version) {
@@ -910,14 +896,7 @@ function configureUpdates() {
       const note = new Notification({ title: "A Snip update is available", body: `${identity.name} ${updates.release.version} is ready to download from the menu bar.` })
       note.on("click", () => void updateDialog())
       note.show()
-    } else if (updates.phase === "ready" && previous !== "ready") {
-      const note = new Notification({ title: "Snip is ready to update", body: "Restart from the menu bar when you’re ready. Active captures will finish first." })
-      note.on("click", () => void updateDialog())
-      note.show()
-    } else if (updates.phase === "error" && previous === "downloading") {
-      void dialog.showMessageBox({ type: "warning", message: "The update couldn’t be downloaded", detail: updates.error })
     }
-    previous = updates.phase
   })
   powerMonitor.on("resume", () => updates.resume())
   void updates.start()
@@ -982,7 +961,7 @@ app.on("before-quit", event => {
   if (quitting) return
   void (async () => {
     await drainForQuit()
-    app.quit() // Let Squirrel's normal quit hooks apply an already staged update.
+    app.quit()
   })()
 })
 async function setup() {
