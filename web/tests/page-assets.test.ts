@@ -26,7 +26,9 @@ async function setup() {
   const database = (await mf.getD1Database("DB")) as unknown as D1Database
   const files = (await mf.getR2Bucket("FILES")) as unknown as R2Bucket
   await applyMigrations(database)
-  const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
+  const pending: Promise<unknown>[] = []
+  const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p) }, passThroughOnException() {} } as unknown as ExecutionContext
+  const settle = () => Promise.all(pending.splice(0))
   const env = { DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max", CAPTURE_TOKEN: "test-token" } as unknown as Env
   const agentHeaders = (lease: string) => ({ authorization: "Bearer test-token", "x-snip-capture-protocol": "4", "x-snip-capture-lease": lease })
   const claim = async () => {
@@ -43,7 +45,7 @@ async function setup() {
     assert.ok(res.ok, `${path}: ${res.status} ${await res.clone().text()}`)
     return (await res.json()) as T
   }
-  return { mf, database, files, env, ctx, claim, put, addPage, get }
+  return { mf, database, files, env, ctx, claim, put, addPage, get, settle }
 }
 
 const page = (ord: number, extra: Partial<PageUpload> = {}): PageUpload => ({
@@ -280,13 +282,19 @@ test("the Worker refuses SVG that hides active content behind namespaces, charac
       svg('<image href="https://tracker.example/p.gif"/>'),
       svg('<use xlink:href="https://evil.example/s.svg#a"/>'),
       svg("<style>@import url(https://evil.example/a.css);</style>"),
+      svg('<use q:href="https://evil.example/x.svg#a" xmlns:q="http://www.w3.org/1999/xlink"/>'),
+      svg('<a q:href="jav&#9;ascript:alert(1)" xmlns:q="http://www.w3.org/1999/xlink"><rect/></a>'),
+      svg('<a><set attributeName="href" to="https://evil.example/"/></a>'),
+      svg('<a><animate attributeName="xlink:href" values="jav&#x0A;ascript:alert(1)"/></a>'),
+      svg("<style>rect{fill:url(https://tracker.example/p)}</style><rect/>"),
+      svg('<rect style="fill:url( \'https://tracker.example/p\')"/>'),
       '<?xml version="1.0" encoding="UTF-7"?>' + svg("<rect/>"),
     ].map((s) => Buffer.from(s))
     bad.push(Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(svg("<script>alert(1)</script>"), "utf16le")]))
     for (const body of bad) {
       assert.equal((await put(job, `${prefix}assets/${sha(body)}.svg`, body)).status, 400, body.toString())
     }
-    const good = Buffer.from('<?xml version="1.0" encoding="utf-8"?>' + svg('<defs><path id="a" d="M0 0h1v1z"/></defs><use href="#a"/><image href="data:image/png;base64,AAAA"/><text>A&#160;B</text>'))
+    const good = Buffer.from('<?xml version="1.0" encoding="utf-8"?>' + svg('<defs><linearGradient id="g"/><path id="a" d="M0 0h1v1z"/></defs><use href="#a"/><rect style="fill:url(#g)"/><image href="data:image/png;base64,AAAA"/><text>A&#160;B</text>'))
     assert.equal((await put(job, `${prefix}assets/${sha(good)}.svg`, good)).status, 200)
   } finally {
     await mf.dispose()
@@ -294,7 +302,7 @@ test("the Worker refuses SVG that hides active content behind namespaces, charac
 })
 
 test("a page that arrives once the library's asset storage is full keeps none, whatever budget the agent was given", async () => {
-  const { mf, database, claim, put, addPage, get } = await setup()
+  const { mf, database, files, claim, put, addPage, get, settle } = await setup()
   try {
     const ref = await db.createReference(database, { url: "https://example.com", mode: "crawl", maxPages: 5 })
     const job = await claim()
@@ -307,8 +315,11 @@ test("a page that arrives once the library's asset storage is full keeps none, w
     assert.equal((await addPage(job, page(1, { assets: [asset(prefix, SVG, "svg")], assetsStatus: "collected" }))).status, 200)
     const { pages } = await get<{ pages: Page[] }>(`/api/references/${ref.id}`)
     assert.deepEqual(pages.map((p) => [p.assetsStatus, p.assetCount]), [["collected", 1], ["limit", 0]])
-    // Nothing already kept is deleted to make room.
+    // Nothing already kept is deleted to make room; the file only the dropped page sent is removed.
     assert.equal((await get<{ items: PageAsset[] }>(`/api/pages/${pages[0]!.id}/assets`)).items.length, 1)
+    await settle()
+    assert.ok(await files.head(`${prefix}assets/${sha(PNG)}.png`))
+    assert.equal(await files.head(`${prefix}assets/${sha(SVG)}.svg`), null)
   } finally {
     await mf.dispose()
   }
