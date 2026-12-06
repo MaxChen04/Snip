@@ -1,4 +1,4 @@
-// The capture card at the canvas origin (its status line), and adding from search.
+// The running capture's status, pinned under search, and adding from search.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { STOPPED_EMPTY, WAITING } from "../../shared/capture-errors.ts"
@@ -155,6 +155,13 @@ test("a running capture's status and Cancel stay on screen after the canvas pans
 
   await page.evaluate(() => { localStorage.setItem("rs.view", "grid"); window.dispatchEvent(new Event("rs:view")) })
   await page.getByRole("button", { name: "Page 39", exact: true }).waitFor()
+  // At the top of the Grid, the status sits above what it is pinned over: the pages landing and the first saves.
+  await sleep(200)
+  const status = (await card(t).boundingBox())!
+  for (const below of [page.locator("[data-slot=skeleton]").first(), page.getByRole("button", { name: "Page 0", exact: true })]) {
+    const b = (await below.boundingBox())!
+    assert.ok(b.y >= status.y + status.height, "the Grid starts below the pinned status, not under it")
+  }
   await page.getByRole("button", { name: "Page 39", exact: true }).scrollIntoViewIfNeeded()
   await sleep(200)
   assert.equal(await inView(), true, "the status is on screen in a scrolled Grid")

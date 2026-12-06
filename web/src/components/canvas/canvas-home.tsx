@@ -292,7 +292,7 @@ const Field = memo(function Field({
 // Slots around the plaza: skeletons while loading, dashed placeholders when there's nothing to show yet.
 const GHOST_ITEMS = [1.6, 0.8, 1.3, 1, 1.6, 0.75, 1.45, 1.6, 1.1, 0.9, 1.6, 1.25, 1.6, 0.8].map((aspect, i) => ({ key: `ghost${i}`, aspect }))
 const Ghosts = memo(function Ghosts({ loading, plaza }: { loading: boolean; plaza: Plaza }) {
-  // Laid out around the same measured plaza as the field, so they never cover the capture card.
+  // Laid out around the same measured plaza as the field, so they never cover what it holds.
   const ghosts = useMemo(() => layoutHome(GHOST_ITEMS, plaza).tiles, [plaza])
   return ghosts.map((t) =>
     loading ? (
@@ -393,7 +393,7 @@ export function useCanvasRoute(title: string) {
 }
 
 /**
- * Home: an infinite canvas around the capture card, scoped to All saves or to one website (?site=). Every place is a URL
+ * Home: an infinite canvas around the plaza, scoped to All saves or to one website (?site=). Every place is a URL
  * plus the canvas position kept in its history entry, so leaving a site lands exactly where it was entered from.
  */
 export function CanvasHome({ login }: { login: string }) {
@@ -471,9 +471,17 @@ export function CanvasHome({ login }: { login: string }) {
   )
   const tileOpen = picking ? pick : onOpen
 
-  // The plaza hugs what it holds (a running capture, a message, the first-run prompt): its measured height, in 40-px
+  // The plaza hugs what it holds (the pages a capture is landing, a message, the first-run prompt): its measured height, in 40-px
   // steps so small text changes don't relayout the field. Holding nothing, it closes and the tiles meet in the middle.
   const [libraryPlazaH, setLibraryPlazaH] = useState<number | null>(null)
+  // Where the pinned status (a running capture, the agent banner) ends, so the Grid starts below it rather than under it.
+  const [statusBottom, setStatusBottom] = useState(0)
+  const measureStatus = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return
+    const ro = new ResizeObserver(() => setStatusBottom(el.offsetHeight ? el.offsetTop + el.offsetHeight : 0))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
   const [sitePlazaH, setSitePlazaH] = useState(0)
   const measurePlaza = useCallback((el: HTMLDivElement | null) => {
     if (!el) return
@@ -599,7 +607,7 @@ export function CanvasHome({ login }: { login: string }) {
     : undefined
 
   // What a pan must keep on the screen: the tiles (saved and still capturing), and the plaza while it holds something
-  // (the capture card, a welcome, no results, a retry). Nothing while the feed first loads, so a saved view isn't moved
+  // (landing pages, a welcome, no results, a retry). Nothing while the feed first loads, so a saved view isn't moved
   // before its tiles are there.
   const content = useMemo(() => {
     if ((!items && !error) || !showingTiles) return undefined
@@ -925,7 +933,8 @@ export function CanvasHome({ login }: { login: string }) {
           ) : undefined
         }
       />
-      <div className="pointer-events-none absolute inset-x-0 top-16 z-50 flex flex-col items-center gap-2 px-4 max-sm:top-28">
+      {/* Under the top bar (z-40, below its z-50) so search results open over a running capture's status. */}
+      <div ref={measureStatus} className="pointer-events-none absolute inset-x-0 top-16 z-40 flex flex-col items-center gap-2 px-4 max-sm:top-28">
         {!site && <CaptureStatus className="pointer-events-auto" />}
         {reference && reference.status !== "ready" && (
           <div className="pointer-events-auto max-w-full">
@@ -1021,7 +1030,7 @@ export function CanvasHome({ login }: { login: string }) {
           </section>
         </div>
       ) : view === "grid" ? (
-        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-20 pb-28 sm:px-6">
+        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-20 pb-28 sm:px-6" style={statusBottom ? { paddingTop: Math.max(80, statusBottom + 16) } : undefined}>
           {firstRun ? (
             <div className="mt-[12vh] flex flex-col items-center gap-3">
               <FirstRunPrompt />
