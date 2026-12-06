@@ -1,6 +1,6 @@
 // Model files on disk: fetched on demand into <dir>/<id>/, resumable, checked against the registry's sha256
 // before a model counts as ready. <dir>/state.json remembers which models are on, so a download resumes after a
-// restart and a model the user turned off stays off.
+// restart and a model the user turned off stays off. An enabled model that fails retries with backoff.
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { createReadStream, createWriteStream } from "node:fs"
@@ -27,24 +27,34 @@ interface Entry {
   received: number
   enabled: boolean
   readyVersion?: string
+  /** The version whose partial files are on disk, so a version bump can discard them. */
+  downloadingVersion?: string
   error?: string
   controller?: AbortController
   run?: Promise<void>
+  retryTimer?: NodeJS.Timeout
+  failures: number
   op: Promise<unknown>
 }
 
 interface SavedState {
-  models?: Record<string, { enabled?: boolean; ready?: string }>
+  models?: Record<string, { enabled?: boolean; ready?: string; downloading?: string }>
 }
 
 export interface StoreOptions {
   dir: string
   specs?: Partial<Record<ModelId, ModelSpec>>
   fetch?: typeof globalThis.fetch
-  /** Called before a model's files are deleted, so its sessions can be released. */
+  /** Called after a model stops serving and before its files are deleted, so its sessions can be released. */
   onUnload?: (id: ModelId) => Promise<void> | void
   progressIntervalMs?: number
+  /** Waits before each retry of an enabled model that failed; the last one repeats. */
+  retryDelaysMs?: number[]
+  /** A download that receives no bytes for this long is abandoned (and retried). */
+  stallMs?: number
 }
+
+class StallError extends Error {}
 
 async function sizeOf(file: string) {
   try {
@@ -66,13 +76,16 @@ export class ModelStore extends EventEmitter {
   private lastProgress = 0
   private progressTimer: NodeJS.Timeout | null = null
   private saving: Promise<void> = Promise.resolve()
+  private closed = false
+  /** False until init() has read the saved state; the API refuses work until then. */
+  initialized = false
 
   constructor(private readonly options: StoreOptions) {
     super()
     this.fetch = options.fetch ?? globalThis.fetch
     const specs = options.specs ?? MODELS
     for (const spec of Object.values(specs)) {
-      if (spec) this.entries.set(spec.id, { spec, state: "off", received: 0, enabled: spec.enabledByDefault, op: Promise.resolve() })
+      if (spec) this.entries.set(spec.id, { spec, state: "off", received: 0, enabled: spec.enabledByDefault, failures: 0, op: Promise.resolve() })
     }
   }
 
@@ -82,6 +95,10 @@ export class ModelStore extends EventEmitter {
 
   has(id: string): id is ModelId {
     return this.entries.has(id as ModelId)
+  }
+
+  isReady(id: ModelId) {
+    return this.entries.get(id)?.state === "ready"
   }
 
   status(): Record<string, ModelStatus> {
@@ -114,15 +131,19 @@ export class ModelStore extends EventEmitter {
     }
   }
 
+  /** Writes state.json. A failed write rejects this call only; the next one still runs. */
   private save() {
-    const state: SavedState = { models: Object.fromEntries([...this.entries].map(([id, e]) => [id, { enabled: e.enabled, ...(e.readyVersion ? { ready: e.readyVersion } : {}) }])) }
+    const state: SavedState = {
+      models: Object.fromEntries([...this.entries].map(([id, e]) => [id, { enabled: e.enabled, ...(e.readyVersion ? { ready: e.readyVersion } : {}), ...(e.downloadingVersion ? { downloading: e.downloadingVersion } : {}) }])),
+    }
     const file = path.join(this.options.dir, "state.json")
-    this.saving = this.saving.then(async () => {
+    const write = this.saving.catch(() => {}).then(async () => {
       await fs.mkdir(this.options.dir, { recursive: true })
       await fs.writeFile(`${file}.tmp`, JSON.stringify(state) + "\n", { mode: 0o600 })
       await fs.rename(`${file}.tmp`, file)
     })
-    return this.saving
+    this.saving = write
+    return write
   }
 
   private serial<T>(entry: Entry, work: () => Promise<T>): Promise<T> {
@@ -140,37 +161,73 @@ export class ModelStore extends EventEmitter {
 
   /** Reads the saved state, keeps verified models ready, and resumes every enabled model that isn't. */
   async init() {
-    let saved: SavedState = {}
     try {
-      saved = JSON.parse(await fs.readFile(path.join(this.options.dir, "state.json"), "utf8"))
-    } catch {}
-    for (const [id, entry] of this.entries) {
-      const record = saved.models?.[id]
-      if (typeof record?.enabled === "boolean") entry.enabled = record.enabled
-      const current = record?.ready === entry.spec.version
-      if (!entry.enabled || (record?.ready && !current)) await fs.rm(this.dirFor(id), { recursive: true, force: true })
-      if (entry.enabled && current && (await this.complete(entry))) {
-        entry.state = "ready"
-        entry.readyVersion = entry.spec.version
-      } else if (entry.enabled) this.download(entry)
+      let saved: SavedState = {}
+      try {
+        saved = JSON.parse(await fs.readFile(path.join(this.options.dir, "state.json"), "utf8"))
+      } catch {}
+      for (const [id, entry] of this.entries) {
+        const record = saved.models?.[id]
+        if (typeof record?.enabled === "boolean") entry.enabled = record.enabled
+        const current = record?.ready === entry.spec.version
+        const stale = (record?.ready && !current) || (record?.downloading && record.downloading !== entry.spec.version)
+        if (!entry.enabled || stale) await fs.rm(this.dirFor(id), { recursive: true, force: true })
+        if (entry.enabled && current && (await this.complete(entry))) {
+          entry.state = "ready"
+          entry.readyVersion = entry.spec.version
+        } else if (entry.enabled) this.download(entry)
+      }
+      await this.save()
+    } catch (error) {
+      const message = `Couldn’t open the models folder (${error instanceof Error ? error.message : String(error)}).`
+      for (const entry of this.entries.values()) {
+        if (entry.enabled && entry.state !== "downloading") Object.assign(entry, { state: "error", error: message })
+      }
+    } finally {
+      this.initialized = true
+      this.changed()
     }
-    await this.save()
+  }
+
+  private scheduleRetry(entry: Entry) {
+    const delays = this.options.retryDelaysMs ?? [10_000, 30_000, 120_000, 600_000, 1_800_000]
+    if (this.closed || !entry.enabled || !delays.length) return
+    clearTimeout(entry.retryTimer)
+    const delay = delays[Math.min(entry.failures - 1, delays.length - 1)]
+    entry.retryTimer = setTimeout(() => {
+      entry.retryTimer = undefined
+      void this.serial(entry, async () => {
+        if (entry.enabled && entry.state === "error" && !this.closed) this.download(entry)
+      })
+    }, delay)
+    entry.retryTimer.unref()
+  }
+
+  private fail(entry: Entry, message: string) {
+    entry.state = "error"
+    entry.error = message
+    entry.failures++
     this.changed()
+    this.scheduleRetry(entry)
   }
 
   private download(entry: Entry) {
     if (entry.controller) return
+    clearTimeout(entry.retryTimer)
+    entry.retryTimer = undefined
     const controller = new AbortController()
     const { signal } = controller
     entry.controller = controller
     entry.state = "downloading"
     entry.error = undefined
     entry.readyVersion = undefined
+    entry.downloadingVersion = entry.spec.version
     entry.received = 0
     this.changed()
     entry.run = (async () => {
       const dir = this.dirFor(entry.spec.id)
       try {
+        await this.save()
         await fs.mkdir(dir, { recursive: true })
         let done = 0
         for (const file of entry.spec.files) {
@@ -189,20 +246,21 @@ export class ModelStore extends EventEmitter {
           signal.throwIfAborted()
           if (digest !== file.sha256) {
             await fs.rm(`${target}.part`, { force: true })
-            throw new Error(`${file.path} failed its checksum and was deleted. Try again.`)
+            throw new Error(`${file.path} failed its checksum and was deleted.`)
           }
           await fs.rename(`${target}.part`, target)
         }
         signal.throwIfAborted()
-        entry.state = "ready"
         entry.readyVersion = entry.spec.version
+        entry.downloadingVersion = undefined
+        entry.failures = 0
         await this.save()
+        signal.throwIfAborted()
+        entry.state = "ready"
         this.changed()
       } catch (error) {
         if (signal.aborted) return
-        entry.state = "error"
-        entry.error = error instanceof Error ? error.message : String(error)
-        this.changed()
+        this.fail(entry, error instanceof Error ? error.message : String(error))
       } finally {
         if (entry.controller === controller) entry.controller = undefined
       }
@@ -218,43 +276,68 @@ export class ModelStore extends EventEmitter {
     entry.received = done + have
     this.changed()
     if (have === file.bytes) return
-    let response: Response
+    const stallMs = this.options.stallMs ?? 60_000
+    const stall = new AbortController()
+    let timer: NodeJS.Timeout | undefined
+    const arm = () => {
+      clearTimeout(timer)
+      timer = setTimeout(() => stall.abort(new StallError()), stallMs)
+      timer.unref()
+    }
+    const both = AbortSignal.any([signal, stall.signal])
+    const stalled = () => new Error(`The download stalled (no data for ${Math.round(stallMs / 1000)} s).`)
+    arm()
     try {
-      response = await this.fetch(file.url, { signal, redirect: "follow", headers: have ? { range: `bytes=${have}-` } : {} })
-    } catch (error) {
-      signal.throwIfAborted()
-      throw new Error(`Couldn’t reach the download server (${error instanceof Error ? error.message : "network error"}).`)
+      let response: Response
+      try {
+        response = await this.fetch(file.url, { signal: both, redirect: "follow", headers: have ? { range: `bytes=${have}-` } : {} })
+      } catch (error) {
+        signal.throwIfAborted()
+        if (stall.signal.aborted) throw stalled()
+        throw new Error(`Couldn’t reach the download server (${error instanceof Error ? error.message : "network error"}).`)
+      }
+      if (have && response.status === 206 && response.headers.get("content-range")?.startsWith(`bytes ${have}-`)) {
+        // Resume: append to the partial file.
+      } else if (response.status === 200) {
+        have = 0
+      } else {
+        await response.body?.cancel().catch(() => {})
+        throw new Error(`Download failed (HTTP ${response.status}).`)
+      }
+      if (!response.body) throw new Error("Download failed (empty response).")
+      entry.received = done + have
+      let written = have
+      const store = this
+      try {
+        await pipeline(
+          Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
+          async function* (source: AsyncIterable<Buffer>) {
+            for await (const chunk of source) {
+              arm()
+              written += chunk.length
+              if (written > file.bytes) throw new Error(`${file.path} is larger than expected.`)
+              entry.received += chunk.length
+              store.changed(false)
+              yield chunk
+            }
+          },
+          createWriteStream(part, { flags: have ? "a" : "w" }),
+          { signal: both },
+        )
+      } catch (error) {
+        signal.throwIfAborted()
+        if (stall.signal.aborted) throw stalled()
+        throw error
+      }
+      if (written !== file.bytes) throw new Error(`${file.path} ended early.`)
+    } finally {
+      clearTimeout(timer)
     }
-    if (have && response.status === 206 && response.headers.get("content-range")?.startsWith(`bytes ${have}-`)) {
-      // Resume: append to the partial file.
-    } else if (response.status === 200) {
-      have = 0
-    } else {
-      await response.body?.cancel().catch(() => {})
-      throw new Error(`Download failed (HTTP ${response.status}).`)
-    }
-    if (!response.body) throw new Error("Download failed (empty response).")
-    entry.received = done + have
-    let written = have
-    const store = this
-    await pipeline(
-      Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
-      async function* (source: AsyncIterable<Buffer>) {
-        for await (const chunk of source) {
-          written += chunk.length
-          if (written > file.bytes) throw new Error(`${file.path} is larger than expected.`)
-          entry.received += chunk.length
-          store.changed(false)
-          yield chunk
-        }
-      },
-      createWriteStream(part, { flags: have ? "a" : "w" }),
-      { signal },
-    )
-    if (written !== file.bytes) throw new Error(`${file.path} ended early. Try again to resume.`)
   }
 
   private async stopDownload(entry: Entry) {
+    clearTimeout(entry.retryTimer)
+    entry.retryTimer = undefined
     entry.controller?.abort()
     await entry.run?.catch(() => {})
   }
@@ -264,6 +347,7 @@ export class ModelStore extends EventEmitter {
     const entry = this.entries.get(id)!
     return this.serial(entry, async () => {
       entry.enabled = true
+      entry.failures = 0
       await this.save()
       if (entry.state !== "ready" && !entry.controller) this.download(entry)
       return this.statusOf(entry)
@@ -279,24 +363,46 @@ export class ModelStore extends EventEmitter {
     })
   }
 
-  /** Turns a model off: stops any download, frees its sessions and deletes its files. */
+  /** Turns a model off: stops serving it at once, then stops any download, frees its sessions and deletes its files. */
   disable(id: ModelId) {
     const entry = this.entries.get(id)!
     return this.serial(entry, () => this.turnOff(entry))
   }
 
   private async turnOff(entry: Entry) {
+    Object.assign(entry, { enabled: false, state: "off", received: 0, error: undefined, readyVersion: undefined, downloadingVersion: undefined, failures: 0 })
+    this.changed()
     await this.stopDownload(entry)
     await this.options.onUnload?.(entry.spec.id)
     await fs.rm(this.dirFor(entry.spec.id), { recursive: true, force: true })
-    Object.assign(entry, { enabled: false, state: "off", received: 0, error: undefined, readyVersion: undefined })
     await this.save()
-    this.changed()
     return this.statusOf(entry)
+  }
+
+  /**
+   * A ready model whose files would not load: discard them and fetch again. Returns false when the model was no
+   * longer ready (turned off, or already being replaced).
+   */
+  reportBroken(id: ModelId, message: string) {
+    const entry = this.entries.get(id)!
+    if (entry.state !== "ready") return false
+    entry.state = "error"
+    entry.error = message
+    void this.serial(entry, async () => {
+      if (entry.state !== "error" || !entry.enabled) return
+      await this.options.onUnload?.(id)
+      await fs.rm(this.dirFor(id), { recursive: true, force: true })
+      entry.readyVersion = undefined
+      await this.save().catch(() => {})
+      this.download(entry)
+    })
+    this.changed()
+    return true
   }
 
   /** Stops downloads for shutdown, keeping partial files so the next start resumes them. */
   async close() {
+    this.closed = true
     if (this.progressTimer) clearTimeout(this.progressTimer)
     await Promise.all([...this.entries.values()].map(entry => this.stopDownload(entry)))
     await this.saving.catch(() => {})
