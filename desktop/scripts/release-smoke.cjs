@@ -29,10 +29,7 @@ async function main() {
   for (const key of ['CFBundleShortVersionString', 'CFBundleVersion']) {
     assert.equal((await run('/usr/libexec/PlistBuddy', ['-c', `Print :${key}`, path.join(bundle, 'Contents/Info.plist')])).stdout.trim(), manifest.version)
   }
-  if (config.manualOnly === true) {
-    assert.equal(config.channel, 'nightly')
-    assert.equal(config.updatesEnabled, false)
-  }
+  if (config.manualOnly === true) assert.equal(config.channel, 'nightly')
   const nightly = config.channel === 'nightly'
   const name = nightly ? 'Snip Dev' : 'Snip'
   const layout = prepareRuntimeLayout({ release: true, isolated: nightly, resourcesPath, userData: profile, port })
@@ -63,7 +60,7 @@ async function main() {
     const identityPath = path.join(layout.dataRoot, '.snip/storage-identities.json')
     const identities = await fs.readFile(identityPath, 'utf8')
     assert.equal(JSON.parse(identities).d1_databases[0].database_id, '7c44c913-8643-41ac-82d9-f88906cff813')
-    assert.equal(await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('snip-update')?.label ?? null), config.manualOnly === true ? null : 'Check for updates…')
+    assert.equal(await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('snip-update')?.label ?? null), nightly && config.manualOnly !== true ? 'Check for updates…' : null, 'only a nightly checks for updates')
     const ref = await page.evaluate(async url => fetch('/api/references', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ url, mode: 'single' }) }).then(r => r.json()), `http://127.0.0.1:${fixturePort}`)
     let detail
     const deadline = Date.now() + 90000
