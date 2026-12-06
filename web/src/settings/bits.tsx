@@ -19,10 +19,10 @@ export function Panel({ title, badge, description, children, className }: { titl
   )
 }
 
-export function Row({ icon, title, body, action, className }: { icon?: ReactNode; title: ReactNode; body?: ReactNode; action?: ReactNode; className?: string }) {
+export function Row({ icon, title, body, action, className, divider = true }: { icon?: ReactNode; title: ReactNode; body?: ReactNode; action?: ReactNode; className?: string; divider?: boolean }) {
   return (
     <>
-      <Separator className="bg-border/60" />
+      {divider ? <Separator className="bg-border/60" /> : null}
       <div className={cn("flex items-start gap-3 px-5 py-3.5", className)}>
         {icon ? <span className="mt-0.5 text-ink-9">{icon}</span> : null}
         <div className="min-w-0 flex-1">

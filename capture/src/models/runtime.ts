@@ -5,7 +5,7 @@ import path from "node:path"
 import sharp from "sharp"
 import type { InferenceSession as Session, Tensor as TensorType } from "onnxruntime-node"
 import { MODELS, type ModelId } from "./registry"
-import { ClipTokenizer, WordPieceTokenizer } from "./tokenizers"
+import { ClipTokenizer, SentencePieceBpeTokenizer, WordPieceTokenizer } from "./tokenizers"
 
 const CLIP_SIZE = 224
 const CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073]
@@ -180,10 +180,32 @@ function normalize(vector: Float32Array): number[] {
 
 type Ort = typeof import("onnxruntime-node")
 
+/**
+ * A text embedder: bge-small pools the CLS row of last_hidden_state; Gemma's graph returns a pooled
+ * sentence_embedding. `batch` marks a graph whose vectors don't depend on their batch-mates (Gemma's int8 export
+ * quantises weights only: padded batches give the same vectors, cos 1.000000, about 3.7x faster); bge-small
+ * quantises activations per tensor, so it runs one text at a time.
+ */
+interface Embedder {
+  session: Session
+  encode: (text: string) => number[]
+  pool: "cls" | "sentence"
+  batch: boolean
+}
+
+/** Padded tokens per batched run (rows x longest row), which bounds a batch's activation memory. */
+const BATCH_TOKENS = 4096
+
 interface Loaded {
   clip?: { vision: Session; text: Session; tokenizer: ClipTokenizer }
   rerank?: { session: Session; tokenizer: WordPieceTokenizer; typeIds: boolean }
+  embedders: Map<ModelId, Embedder>
 }
+
+/** Text embedders truncate at this many tokens, start and end markers included. */
+export const TEXT_MAX_TOKENS = 512
+/** Gemma's text graph also takes image, video and audio features; text alone passes none, shape (0, 512). */
+const MULTIMODAL_INPUTS = ["image_features", "video_features", "audio_features"]
 
 export interface RuntimeOptions {
   /** Directory of a ready model's files. */
@@ -196,11 +218,13 @@ export interface RuntimeOptions {
   stateOf?: (id: ModelId) => string
   /** A ready model's files failed to load. */
   onLoadError?: (id: ModelId, error: unknown) => void
+  /** Opens an ONNX session; tests pass a fake. */
+  createSession?: (file: string) => Promise<Session>
 }
 
 export class ModelRuntime {
   private ort: Ort | null = null
-  private loaded: Loaded = {}
+  private loaded: Loaded = { embedders: new Map() }
   private loading = new Map<ModelId, Promise<void>>()
   private idle = new Map<ModelId, NodeJS.Timeout>()
   readonly queue: SerialQueue
@@ -218,6 +242,7 @@ export class ModelRuntime {
         throw new RuntimeUnavailableError(`ONNX Runtime couldn’t load (${error instanceof Error ? error.message : String(error)}).`)
       }
     }
+    if (this.options.createSession) return this.options.createSession(file)
     return this.ort.InferenceSession.create(file, {
       intraOpNumThreads: this.options.threads ?? 2,
       interOpNumThreads: 1,
@@ -231,7 +256,7 @@ export class ModelRuntime {
   }
 
   private async load(id: ModelId) {
-    if (id === "clip-b32" ? this.loaded.clip : this.loaded.rerank) return
+    if (this.isLoaded(id)) return
     let pending = this.loading.get(id)
     if (!pending) {
       pending = (async () => {
@@ -245,9 +270,19 @@ export class ModelRuntime {
             throw error
           })
           this.loaded.clip = { vision, text, tokenizer: new ClipTokenizer(tokenizer, 77) }
-        } else {
+        } else if (id === "minilm-rerank") {
           const session = await this.session(path.join(dir, "onnx/model_int8.onnx"))
           this.loaded.rerank = { session, tokenizer: new WordPieceTokenizer(tokenizer, 256), typeIds: session.inputNames.includes("token_type_ids") }
+        } else if (id === "bge-small") {
+          const words = new WordPieceTokenizer(tokenizer, TEXT_MAX_TOKENS)
+          const session = await this.session(path.join(dir, "onnx/model_quantized.onnx"))
+          this.loaded.embedders.set(id, { session, encode: text => words.encode(text).ids, pool: "cls", batch: false })
+        } else {
+          // Marker strings in page text ("<|image|>", "<bos>") stay text: as tokens they would ask the graph for
+          // image features it doesn't have, or restart the sequence.
+          const pieces = new SentencePieceBpeTokenizer(tokenizer, TEXT_MAX_TOKENS, { specialAsText: true })
+          const session = await this.session(path.join(dir, "onnx/model_quantized.onnx"))
+          this.loaded.embedders.set(id, { session, encode: text => pieces.encode(text), pool: "sentence", batch: true })
         }
         this.loadMs.set(id, performance.now() - started)
       })().finally(() => this.loading.delete(id))
@@ -279,6 +314,11 @@ export class ModelRuntime {
       this.loaded.rerank = undefined
       await session.release().catch(() => {})
     }
+    const embedder = this.loaded.embedders.get(id)
+    if (embedder) {
+      this.loaded.embedders.delete(id)
+      await embedder.session.release().catch(() => {})
+    }
   }
 
   /** Unloads a model in turn with requests, never during an inference. */
@@ -287,7 +327,7 @@ export class ModelRuntime {
   }
 
   isLoaded(id: ModelId) {
-    return !!(id === "clip-b32" ? this.loaded.clip : this.loaded.rerank)
+    return !!(id === "clip-b32" ? this.loaded.clip : id === "minilm-rerank" ? this.loaded.rerank : this.loaded.embedders.get(id))
   }
 
   private job<T>(id: ModelId, work: () => Promise<T>) {
@@ -307,10 +347,13 @@ export class ModelRuntime {
   }
 
   /**
-   * L2-normalised CLIP text embeddings, one per text. Each text runs as its own batch of one: the int8 graphs
-   * quantise activations per tensor, so padding a batch shifts every row's embedding.
+   * L2-normalised text embeddings from `model` (CLIP's text tower, bge-small or EmbeddingGemma), one per text, each
+   * text as given. CLIP and bge-small run each text as its own batch of one: their int8 graphs quantise activations
+   * per tensor, so padding a batch would shift every row's embedding and make a vector depend on its batch-mates.
+   * Gemma's graph is batch-invariant and runs in padded batches (see Embedder).
    */
-  encodeTexts(texts: string[]): Promise<number[][]> {
+  encodeTexts(texts: string[], model: ModelId = "clip-b32"): Promise<number[][]> {
+    if (model !== "clip-b32") return this.embed(model, texts)
     return this.job("clip-b32", async () => {
       const { text, tokenizer } = this.loaded.clip!
       const vectors: number[][] = []
@@ -318,6 +361,47 @@ export class ModelRuntime {
         const row = tokenizer.encode(value)
         const out = await text.run({ input_ids: this.tensor("int64", BigInt64Array.from(row, BigInt), [1, row.length]) })
         vectors.push(normalize(out.text_embeds.data as Float32Array))
+      }
+      return vectors
+    })
+  }
+
+  private embed(model: ModelId, texts: string[]): Promise<number[][]> {
+    return this.job(model, async () => {
+      const embedder = this.loaded.embedders.get(model)
+      if (!embedder) throw new Error(`${model} is not a text embedder`)
+      const { session, encode, pool, batch } = embedder
+      const rows = texts.map((text, index) => ({ index, ids: encode(text) }))
+      // Shortest first, so each batch pads little; a batch closes once rows x longest row would pass the budget.
+      const groups: Array<typeof rows> = []
+      for (const row of batch ? [...rows].sort((a, b) => a.ids.length - b.ids.length) : rows) {
+        const group = groups.at(-1)
+        if (batch && group && (group.length + 1) * row.ids.length <= BATCH_TOKENS) group.push(row)
+        else groups.push([row])
+      }
+      const vectors: number[][] = new Array(texts.length)
+      for (const group of groups) {
+        const width = Math.max(...group.map(row => row.ids.length))
+        const dims = [group.length, width]
+        const ids = new BigInt64Array(group.length * width), mask = new BigInt64Array(group.length * width)
+        group.forEach((row, r) => row.ids.forEach((id, j) => {
+          ids[r * width + j] = BigInt(id)
+          mask[r * width + j] = 1n
+        }))
+        const feeds: Record<string, TensorType> = { input_ids: this.tensor("int64", ids, dims), attention_mask: this.tensor("int64", mask, dims) }
+        if (session.inputNames.includes("token_type_ids")) feeds.token_type_ids = this.tensor("int64", new BigInt64Array(ids.length), dims)
+        for (const name of MULTIMODAL_INPUTS) if (session.inputNames.includes(name)) feeds[name] = this.tensor("float32", new Float32Array(0), [0, 512])
+        const out = await session.run(feeds)
+        group.forEach((row, r) => {
+          if (pool === "sentence") {
+            const size = out.sentence_embedding.dims[1]
+            vectors[row.index] = normalize((out.sentence_embedding.data as Float32Array).subarray(r * size, (r + 1) * size))
+          } else {
+            const hidden = out.last_hidden_state
+            const [, seq, size] = hidden.dims
+            vectors[row.index] = normalize((hidden.data as Float32Array).subarray(r * seq * size, r * seq * size + size))
+          }
+        })
       }
       return vectors
     })

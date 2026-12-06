@@ -3,12 +3,30 @@ import { motion, useReducedMotion } from "motion/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
-import { ImageIcon } from "@/components/icons"
-import { Panel, Row } from "./bits"
+import { ImageIcon, SearchIcon, type Icon } from "@/components/icons"
+import { Row } from "./bits"
 import { formatBytes } from "./format"
 import type { ModelStatus, ModelsState } from "./types"
 
-const LOOK = "clip-b32"
+/** The opt-in models, in the order Settings lists them. bge-small and the re-ranker are on by default and not listed. */
+const CHOICES: Array<{ id: string; icon: Icon; title: string; off: (size: string) => string; on: (size: string) => string; size: string }> = [
+  {
+    id: "clip-b32",
+    icon: ImageIcon,
+    title: "Search by look",
+    off: size => `Find pages by colour, style and layout. Downloads ${size} once.`,
+    on: size => `On · ${size} on this Mac`,
+    size: "155 MB",
+  },
+  {
+    id: "gemma2-text",
+    icon: SearchIcon,
+    title: "More accurate theme search",
+    off: size => `Matches what a page is about more closely. Downloads ${size} once and uses about 1.2–1.5 GB of memory.`,
+    on: size => `On · ${size} on this Mac · uses about 1.2–1.5 GB of memory`,
+    size: "346 MB",
+  },
+]
 
 function Switch({ checked, disabled, label, onChange }: { checked: boolean; disabled?: boolean; label: string; onChange: (next: boolean) => void }) {
   const reduced = useReducedMotion()
@@ -41,11 +59,13 @@ function progressText(status: ModelStatus) {
   return `${received >= 10 ? Math.floor(received) : Math.floor(received * 10) / 10} of ${total}`
 }
 
+type Verb = "enable" | "cancel" | "disable"
+
 function useModels() {
   const bridge = typeof window === "undefined" ? undefined : window.snipModels
   const [state, setState] = useState<ModelsState | null>(null)
-  const [pending, setPending] = useState(false)
-  const [failure, setFailure] = useState<string | null>(null)
+  const [pending, setPending] = useState<string | null>(null)
+  const [failures, setFailures] = useState<Record<string, string>>({})
   useEffect(() => {
     if (!bridge) return
     let live = true
@@ -53,49 +73,54 @@ function useModels() {
     const stop = bridge.onProgress(next => {
       if (!live) return
       setState(next)
-      // An action's failure is stale once the service reports the model settled again.
-      if (next.models?.[LOOK]?.state === "off") setFailure(null)
+      // An action's failure is stale once the service reports that model off again.
+      setFailures(current => Object.fromEntries(Object.entries(current).filter(([id]) => next.models?.[id]?.state !== "off")))
     })
     return () => {
       live = false
       stop()
     }
   }, [bridge])
-  const act = async (verb: "enable" | "cancel" | "disable") => {
+  const act = async (id: string, verb: Verb) => {
     if (!bridge) return
-    setPending(true)
-    setFailure(null)
+    setPending(id)
+    setFailures(({ [id]: _, ...rest }) => rest)
     try {
-      const reply = await bridge[verb](LOOK)
-      if (reply?.error) setFailure(reply.error)
+      const reply = await bridge[verb](id)
+      if (reply?.error) setFailures(current => ({ ...current, [id]: reply.error! }))
       setState(await bridge.state())
     } catch {
-      setFailure("Snip couldn’t reach the search models.")
+      setFailures(current => ({ ...current, [id]: "Snip couldn’t reach the search models." }))
     } finally {
-      setPending(false)
+      setPending(null)
     }
   }
-  return { bridge, state, pending, failure, act }
+  return { bridge, state, pending, failures, act }
 }
 
-/** "Search by look": the CLIP model, fetched once on request. Hidden where the model service can't run. */
-export function SearchModelsPanel() {
-  const { bridge, state, pending, failure, act } = useModels()
-  if (!bridge || !state?.available) return null
-  const look = state.models?.[LOOK]
-  const phase = look?.state ?? "off"
-  const on = phase !== "off"
-  const size = formatBytes(look?.total) ?? "155 MB"
-  const error = failure ?? (phase === "error" ? look?.error ?? "The download stopped." : !state.running && !state.starting ? state.error : null)
+function ModelRow({ choice, state, status, failure, busy, act, divider }: {
+  choice: (typeof CHOICES)[number]
+  state: ModelsState
+  status: ModelStatus | undefined
+  failure: string | undefined
+  busy: boolean
+  act: (verb: Verb) => void
+  divider: boolean
+}) {
+  const phase = status?.state ?? "off"
+  const fetching = phase === "downloading" || phase === "verifying"
+  const size = formatBytes(status?.total) ?? choice.size
+  const error = failure ?? (phase === "error" ? status?.error ?? "The download stopped." : !state.running && !state.starting ? state.error : null)
+  const Glyph = choice.icon
 
   let body
-  if (phase === "downloading" || phase === "verifying") {
+  if (fetching) {
     body = (
       <div className="mt-2 flex flex-col gap-1.5">
-        <Progress value={phase === "verifying" ? 1 : look!.total ? look!.received / look!.total : null} label="Downloading the search-by-look model" />
+        <Progress value={phase === "verifying" ? 1 : status!.total ? status!.received / status!.total : null} label={`Downloading ${choice.title}`} />
         <span>
           <span aria-live="polite">{phase === "verifying" ? "Checking the download…" : "Downloading"}</span>
-          {phase === "downloading" ? <span className="tabular-nums"> {progressText(look!)}</span> : null}
+          {phase === "downloading" ? <span className="tabular-nums"> {progressText(status!)}</span> : null}
         </span>
       </div>
     )
@@ -106,38 +131,55 @@ export function SearchModelsPanel() {
       </span>
     )
   } else {
-    body = <span aria-live="polite">{phase === "ready" ? `On · ${size} on this Mac` : !state.running ? "Starting…" : `Downloads ${size} once.`}</span>
+    body = <span aria-live="polite">{phase === "ready" ? choice.on(size) : !state.running ? "Starting…" : choice.off(size)}</span>
   }
 
   const action = (
     <>
-      {phase === "downloading" || phase === "verifying" ? (
-        <Button variant="outline" size="sm" disabled={pending} onClick={() => void act("cancel")}>
+      {fetching ? (
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => act("cancel")}>
           Cancel
         </Button>
       ) : phase === "error" ? (
-        <Button variant="outline" size="sm" disabled={pending} onClick={() => void act("enable")}>
+        <Button variant="outline" size="sm" disabled={busy} onClick={() => act("enable")}>
           Retry
         </Button>
       ) : null}
       <Switch
-        checked={on}
-        disabled={pending || (!state.running && !!state.starting)}
-        label="Search by look"
-        onChange={next => void act(next ? "enable" : phase === "downloading" || phase === "verifying" ? "cancel" : "disable")}
+        checked={phase !== "off"}
+        disabled={busy || (!state.running && !!state.starting)}
+        label={choice.title}
+        onChange={next => act(next ? "enable" : fetching ? "cancel" : "disable")}
       />
     </>
   )
+  return <Row divider={divider} icon={<Glyph className="size-4" />} title={choice.title} body={body} action={action} />
+}
 
+/** The optional search models, each fetched once on request. Hidden where the model service can't run. */
+export function SearchModelsPanel() {
+  const { bridge, state, pending, failures, act } = useModels()
+  if (!bridge || !state?.available) return null
   return (
     <>
       <div className="pt-3">
         <h2 className="text-xl tracking-[-0.02em]">Search</h2>
         <p className="mt-1.5 text-sm leading-[1.55] text-muted-foreground">Search models run on this Mac. Nothing you search for leaves it.</p>
       </div>
-      <Panel title="Search by look">
-        <Row icon={<ImageIcon className="size-4" />} title="Find pages by colour, style and layout" body={body} action={action} />
-      </Panel>
+      <section className="overflow-hidden rounded-xl bg-card text-sm shadow-card">
+        {CHOICES.map((choice, i) => (
+          <ModelRow
+            key={choice.id}
+            choice={choice}
+            state={state}
+            status={state.models?.[choice.id]}
+            failure={failures[choice.id]}
+            busy={pending === choice.id}
+            act={verb => void act(choice.id, verb)}
+            divider={i > 0}
+          />
+        ))}
+      </section>
     </>
   )
 }
