@@ -569,9 +569,13 @@ agent.post("/jobs/:id/pages", async (c) => {
   if (page.assets !== undefined && !validAssets(page.assets, prefix)) return c.json({ error: "bad assets" }, 400)
   if (page.assetsStatus !== undefined && !(ASSETS_STATUSES as readonly unknown[]).includes(page.assetsStatus)) return c.json({ error: "bad assets" }, 400)
   // A page captured with a saved sign-in keeps no assets, whatever the agent sent: they may be private to that account. A full library
-  // keeps none either, however the agent counted its budget: two captures can each have been given what was left.
+  // keeps none either, however the agent counted its budget: two captures can each have been given what was left. Once one page of a
+  // capture has kept none for that reason the rest keep none too, even if room is made meanwhile: the agent uploads each file once
+  // per capture, and the files that page sent are removed below. (Pages of a website only ever belong to its current capture.)
   const signedIn = await capturedSignedIn(c.env.DB, id)
-  const full = !signedIn && page.assets?.length ? (await assetStorage(c.env.DB)).full : false
+  const full = !signedIn && page.assets?.length
+    ? (await assetStorage(c.env.DB)).full || !!(await c.env.DB.prepare(`SELECT 1 FROM pages WHERE reference_id = ? AND assets_status = 'limit' LIMIT 1`).bind(id).first())
+    : false
   const assets = signedIn ? { list: [], status: "signed-in" as const }
     : full ? { list: [], status: "limit" as const }
     : page.assetsStatus ? { list: page.assets ?? [], status: page.assetsStatus } : undefined

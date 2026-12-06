@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 import sharp from "sharp"
-import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page as PwPage } from "playwright"
+import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page as PwPage, Response as PwResponse } from "playwright"
 import type { CrawlState, DesignTokens, Job, JobComplete, MotionEntry, PageSection, PageUpload, PageWarning } from "../../web/shared/types"
 import { JobGoneError, SnipUnreachableError, uploadStyleParts, uploadText, type SnipApi } from "./api"
 import { PAGE_STALL_MS, pageDeadline, within } from "./deadline"
@@ -9,6 +9,7 @@ import { imageSize, type Frame } from "./gif"
 import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddressError } from "./network-guard"
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
 import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } from "./sheet"
+import { redirectChain } from "./redirects"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, type Recording } from "./video"
 import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget } from "./assets"
@@ -240,11 +241,12 @@ async function screenshot(page: PwPage, options?: Parameters<PwPage["screenshot"
   return page.screenshot(options)
 }
 
-/** Loads the page and returns the HTTP status of the document it landed on, or null if there was no response. */
-async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick) {
-  let status: number | null = null
+/** Loads the page and returns the HTTP status of the document it landed on (null if there was no response), that response, and
+ * the URL the load settled on before any banner was clicked. */
+async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick): Promise<{ status: number | null; response: PwResponse | null; settledUrl: string }> {
+  let response: PwResponse | null = null
   try {
-    status = (await page.goto(url, { waitUntil: "load", timeout: 45_000 }))?.status() ?? null
+    response = await page.goto(url, { waitUntil: "load", timeout: 45_000 })
   } catch (error) {
     network?.assertAllowed()
     throw error
@@ -252,10 +254,12 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
   network?.assertAllowed()
   tick()
   await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {}) // a page that never goes idle is normal: no tick for giving up on it
+  // Where the load settled, before a banner click can navigate somewhere else.
+  const settledUrl = page.url()
   await dismissBanners(page, tick)
   if (await fontsReady(page)) tick() // fonts that never settled are not a step that finished
   await sleep(600)
-  return status
+  return { status: response?.status() ?? null, response, settledUrl }
 }
 
 /** Close cookie banners and popups in the page and its frames. Banners often animate in late, so try twice. */
@@ -438,6 +442,11 @@ async function uploadSectionThumb(api: SnipApi, key: string, crop: Buffer) {
 
 const ICON_MAX_BYTES = 256 * 1024
 
+// An SVG file opens with <svg>, after an XML declaration, comments and an svg DOCTYPE (with or without an internal subset, as
+// Illustrator writes it). An HTML DOCTYPE is not one: a soft 404 page that holds inline SVG is not an icon. No part can run past
+// its own end ("-->", "]"), so the match is linear in the bytes a site sends, never exponential. Case-sensitive, as XML is.
+const SVG_START = /^[\s\uFEFF]*(?:<\?xml[^>]*>\s*)?(?:(?:<!--(?:(?!-->)[\s\S])*-->|<!DOCTYPE\s+svg\b[^>[]*(?:\[[^\]]*\])?\s*>)\s*)*<svg[\s/>]/
+
 /** What a site's icon is, judged by its bytes (the site's Content-Type is not trusted). Null for anything that is not an image. */
 export function iconType(b: Buffer): { ext: string; type: string } | null {
   const at = (...bytes: number[]) => bytes.every((x, i) => b[i] === x)
@@ -446,7 +455,7 @@ export function iconType(b: Buffer): { ext: string; type: string } | null {
   if (at(0x47, 0x49, 0x46, 0x38)) return { ext: "gif", type: "image/gif" }
   if (at(0xff, 0xd8, 0xff)) return { ext: "jpg", type: "image/jpeg" }
   if (b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP") return { ext: "webp", type: "image/webp" }
-  if (/^[\s\uFEFF]*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)?<svg[\s>]/.test(b.toString("utf8", 0, 2048))) return { ext: "svg", type: "image/svg+xml" }
+  if (SVG_START.test(b.toString("utf8", 0, 4096))) return { ext: "svg", type: "image/svg+xml" }
   return null
 }
 
@@ -1535,7 +1544,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       let failedLoads = 0
       dPage.on("requestfailed", (r) => { if (!r.isNavigationRequest() && r.failure()?.errorText !== "net::ERR_ABORTED" && r.frame() === dPage.mainFrame()) failedLoads++ })
       dPage.on("response", (r) => { if (r.status() >= 400 && !r.request().isNavigationRequest() && r.frame() === dPage.mainFrame()) failedLoads++ })
-      const status = await load(dPage, url, network, tick)
+      const { status, response, settledUrl } = await load(dPage, url, network, tick)
       // An error document is not a successful capture of the requested site. Child links can be skipped, but the
       // starting page fails the whole job instead of silently saving an error page or completing from sitemap links.
       if (status !== null && status >= 400 && (job.mode === "single" || url === start)) throw new InitialPageHttpError(status)
@@ -1546,6 +1555,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         log(`  - ${path} ${skip}, skipped`)
         return
       }
+      // Where the page ended up (and how), as the load settled: later steps scroll and click, and a page can navigate itself again.
+      const chain = await redirectChain(response, settledUrl).catch(() => null)
       const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; headings?: string[] }>(dPage, META_JS)
       tick()
       const duplicate = duplicateOf(url, dPage.url(), pageMeta.canonical, pageMeta.title, root, titles)
@@ -1805,6 +1816,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         sections: await uploadSections(),
         altScheme: await uploadOtherScheme(),
         ...(warnings.length ? { warnings } : {}),
+        ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
         ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: pageMeta.siteName ?? null, description: pageMeta.description ?? null } } : {}),
         ...pageAssets,
         animations,

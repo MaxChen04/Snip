@@ -12,7 +12,7 @@ import {
 } from "../shared/types"
 import type { AppEnv } from "./auth"
 
-// A page's images, icons, videos and animations (migration 0027): what the agent may send, where its files may go, and how
+// A page's images, icons, videos and animations (migration 0028): what the agent may send, where its files may go, and how
 // the app and MCP read them. Files are content-addressed under the capture's own prefix, so they share its lifecycle:
 // deleting or recapturing a website deletes them, and a move to cloud copies them with the rest of refs/.
 
