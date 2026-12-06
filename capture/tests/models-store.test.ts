@@ -161,3 +161,91 @@ test("a new model version replaces the old files", async t => {
   assert.equal(files.ranges.length, requests + 2, "fetches every file again")
   await next.close()
 })
+
+test("a failed state write rejects that call only; the next write still lands", async t => {
+  const dir = await tempDir(t)
+  const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
+  t.after(files.close)
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
+  await store.init()
+  await fs.rm(path.join(dir, "state.json"))
+  await fs.mkdir(path.join(dir, "state.json"))
+  await assert.rejects(store.enable("minilm-rerank"))
+  await fs.rm(path.join(dir, "state.json"), { recursive: true })
+  await store.disable("minilm-rerank")
+  assert.equal(JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8")).models["minilm-rerank"].enabled, false)
+  await store.close()
+})
+
+test("an enabled model that fails retries with backoff until it is ready", async t => {
+  const dir = await tempDir(t)
+  let refusals = 2
+  const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
+  t.after(files.close)
+  const flaky: typeof fetch = async (url, init) => (refusals-- > 0 ? new Response("down", { status: 503 }) : fetch(url, init))
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) }, fetch: flaky, retryDelaysMs: [20, 40] })
+  const states: string[] = []
+  store.on("change", s => { if (states.at(-1) !== s["minilm-rerank"].state) states.push(s["minilm-rerank"].state) })
+  await store.init()
+  await until(store, "ready")
+  assert.equal(states.filter(s => s === "error").length, 2)
+  await store.close()
+})
+
+test("a download that stops sending bytes is abandoned, then resumed by the retry", async t => {
+  const dir = await tempDir(t)
+  const stalled = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer }, { stall: true })
+  const healthy = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
+  t.after(() => { stalled.close(); healthy.close() })
+  let calls = 0
+  const route: typeof fetch = (url, init) => fetch(calls++ === 0 ? String(url).replace(healthy.url, stalled.url) : url, init)
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(healthy.url, { enabledByDefault: true }) }, fetch: route, stallMs: 100, retryDelaysMs: [10] })
+  await store.init()
+  const failed = await until(store, "error")
+  assert.match(failed.error ?? "", /stalled/)
+  await until(store, "ready")
+  assert.equal(healthy.ranges[0], "bytes=1024-", "keeps the bytes it got")
+  await store.close()
+})
+
+test("partial files from an older version are discarded, not resumed", async t => {
+  const dir = await tempDir(t)
+  const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
+  t.after(files.close)
+  await fs.mkdir(path.join(dir, "minilm-rerank/onnx"), { recursive: true })
+  await fs.writeFile(path.join(dir, "minilm-rerank/onnx/model_int8.onnx.part"), Buffer.alloc(1000, 9))
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { enabled: true, downloading: "test-0" } } }))
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
+  await store.init()
+  await until(store, "ready")
+  assert.equal(files.ranges[0], undefined)
+  await store.close()
+})
+
+test("a ready model whose files won't load is fetched again", async t => {
+  const dir = await tempDir(t)
+  const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
+  t.after(files.close)
+  const unloaded: string[] = []
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) }, onUnload: id => { unloaded.push(id) } })
+  await store.init()
+  await until(store, "ready")
+  const requests = files.ranges.length
+  assert.equal(store.reportBroken("minilm-rerank", "wouldn't load"), true)
+  assert.equal(store.statusOf("minilm-rerank").state, "error")
+  await until(store, "ready")
+  assert.deepEqual(unloaded, ["minilm-rerank"])
+  assert.equal(files.ranges.length, requests + 2)
+  await store.close()
+})
+
+test("an unusable models folder leaves enabled models in error instead of crashing", async t => {
+  const dir = await tempDir(t)
+  const blocked = path.join(dir, "file")
+  await fs.writeFile(blocked, "")
+  const store = new ModelStore({ dir: blocked, specs: { "minilm-rerank": spec("http://127.0.0.1:9", { enabledByDefault: true }) }, retryDelaysMs: [] })
+  await store.init()
+  assert.equal(store.initialized, true)
+  await until(store, "error")
+  await store.close()
+})

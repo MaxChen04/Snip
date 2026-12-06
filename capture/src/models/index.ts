@@ -25,8 +25,17 @@ const notify = (message: object) => {
   }
 }
 
-const runtime: ModelRuntime = new ModelRuntime({ dirFor: id => store.dirFor(id), threads: 2, idleMs: 10 * 60_000 })
-const store: ModelStore = new ModelStore({ dir, onUnload: id => runtime.queue.run(() => runtime.unload(id)).catch(() => runtime.unload(id)) })
+const runtime: ModelRuntime = new ModelRuntime({
+  dirFor: id => store.dirFor(id),
+  threads: 2,
+  idleMs: 10 * 60_000,
+  stateOf: id => store.statusOf(id).state,
+  onLoadError: (id, error) => {
+    console.error(`${id} failed to load: ${error instanceof Error ? error.message : String(error)}`)
+    store.reportBroken(id, "The model files wouldn’t load, so Snip is fetching them again.")
+  },
+})
+const store: ModelStore = new ModelStore({ dir, onUnload: id => runtime.release(id) })
 store.on("change", status => notify({ type: "snip:models-status", models: status }))
 const server = createModelsServer({ token, store, runtime })
 
@@ -48,7 +57,7 @@ process.on("message", (message: { type?: string } | null) => { if (message?.type
 server.listen(port, "127.0.0.1", async () => {
   const address = server.address()
   const url = `http://127.0.0.1:${typeof address === "object" && address ? address.port : port}`
-  await store.init()
+  await store.init().catch(error => console.error(`Models store failed to start: ${error instanceof Error ? error.message : String(error)}`))
   console.log(`Models service on ${url}`)
   notify({ type: "snip:models-ready", url })
 })

@@ -13,7 +13,7 @@ const { SourceUpdates } = require("./source-updates.cjs")
 const { prepareRuntimeLayout, selectExistingLibrary } = require("./runtime-layout.cjs")
 const windowOrigin = require("./window-origin.cjs")
 const { cloudPaths, readCloud, modeServices, runsModels, modePlan, selectCaptureEnvFile, serviceEnv, keepLocalCaptureEnv } = require("./cloud-state.cjs")
-const { modelsEndpoint, modelsBridge } = require("./models.cjs")
+const { endpointFor, modelsBridge } = require("./models.cjs")
 const { engineAvailable, runEngine, setupFlags, retryArgs } = require("./cloud-engine.cjs")
 const { sessionCookie, externalUrl } = require("./cloud-session.cjs")
 const { snapshotFlags } = require("./cloud-confirm.cjs")
@@ -1035,7 +1035,7 @@ async function setup() {
     // The mode is read before anything loads a URL: a restart in cloud mode must not
     // open the local library, and a restart in local mode must not wait on cloud.
     loadCloud()
-    models ??= await modelsEndpoint({ dataRoot: layout.dataRoot })
+    models = await endpointFor(models, layout.dataRoot)
     await applyMode()
   } catch (error) { startupError = error.message; showLoading() }
   finally { resolvingNode = false; refresh() }

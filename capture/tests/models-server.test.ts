@@ -93,3 +93,44 @@ test("disable over the API turns a model off and deletes its files", async t => 
   await assert.rejects(fs.access(path.join(dir, "minilm-rerank")))
   assert.equal((await call("/rerank", { method: "POST", body: JSON.stringify({ model: "minilm-rerank", query: "q", docs: ["d"] }) })).status, 503)
 })
+
+test("work waits for the store to start; status answers at once", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-api-"))
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec("minilm-rerank") } })
+  const server = createModelsServer({ token, store, runtime: { encodeTexts: async () => [], encodeImage: async () => [], rerank: async () => [] } })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(async () => { server.close(); await fs.rm(dir, { recursive: true, force: true }) })
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  const headers = { authorization: `Bearer ${token}` }
+  assert.equal((await fetch(`${base}/status`, { headers })).status, 200)
+  const early = await fetch(`${base}/models/minilm-rerank/enable`, { method: "POST", headers })
+  assert.equal(early.status, 503)
+  assert.equal((await early.json()).state, "starting")
+})
+
+test("a model turned off while a request waited answers 503, and store failures say what failed", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-api-"))
+  await fs.mkdir(path.join(dir, "minilm-rerank"))
+  await fs.writeFile(path.join(dir, "minilm-rerank/model.onnx"), file)
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { enabled: true, ready: "minilm-rerank-test" } } }))
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec("minilm-rerank") } })
+  await store.init()
+  const { NotReadyError } = await import("../src/models/runtime")
+  const runtime = { encodeTexts: async () => [], encodeImage: async () => [], rerank: async (): Promise<number[]> => { throw new NotReadyError("minilm-rerank", "off") } }
+  const server = createModelsServer({ token, store, runtime })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(async () => { server.close(); await store.close(); await fs.rm(dir, { recursive: true, force: true }) })
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  const headers = { authorization: `Bearer ${token}`, "content-type": "application/json" }
+  const raced = await fetch(`${base}/rerank`, { method: "POST", headers, body: JSON.stringify({ model: "minilm-rerank", query: "q", docs: ["d"] }) })
+  assert.equal(raced.status, 503)
+  assert.deepEqual(await raced.json(), { error: "minilm-rerank is not ready", state: "off" })
+
+  await fs.rm(path.join(dir, "state.json"))
+  await fs.mkdir(path.join(dir, "state.json"))
+  const failed = await fetch(`${base}/models/minilm-rerank/disable`, { method: "POST", headers })
+  assert.equal(failed.status, 500)
+  assert.match((await failed.json()).error, /^Couldn’t disable minilm-rerank: /)
+})

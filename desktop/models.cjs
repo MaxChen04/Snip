@@ -26,6 +26,11 @@ async function modelsEndpoint({ dataRoot, port, token = crypto.randomBytes(32).t
   return { port: chosen, url: `http://127.0.0.1:${chosen}`, token, dir: path.join(dataRoot, "models") }
 }
 
+/** The endpoint to use for `dataRoot`: the current one while it serves that library, else a fresh one. */
+async function endpointFor(current, dataRoot) {
+  return current?.dir === path.join(dataRoot, "models") ? current : modelsEndpoint({ dataRoot })
+}
+
 /**
  * What Settings' bridge calls. `available()` says whether this library runs the service at all (local mode);
  * `service` is the desktop Service; `start()` launches it again after it stopped.
@@ -78,4 +83,4 @@ function modelsBridge({ service, endpoint, available, start, fetch = globalThis.
   }
 }
 
-module.exports = { freePort, modelsEndpoint, modelsBridge }
+module.exports = { freePort, modelsEndpoint, endpointFor, modelsBridge }

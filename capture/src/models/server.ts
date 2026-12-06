@@ -3,7 +3,7 @@
 import { timingSafeEqual } from "node:crypto"
 import http from "node:http"
 import { isModelId, type ModelId } from "./registry"
-import { BusyError, InputError, type ModelRuntime } from "./runtime"
+import { BusyError, InputError, NotReadyError, type ModelRuntime } from "./runtime"
 import type { ModelStore } from "./store"
 
 export const LIMITS = {
@@ -81,11 +81,17 @@ export function createModelsServer({ token, store, runtime }: { token: string; s
     const url = new URL(req.url ?? "/", "http://127.0.0.1")
     if (!authorized(req, token)) throw new HttpError(401, "Unauthorized")
     if (req.method === "GET" && url.pathname === "/status") return send(res, 200, { models: store.status() })
+    if (!store.initialized) throw new HttpError(503, "The model service is starting", { state: "starting" })
     const action = url.pathname.match(/^\/models\/([a-z0-9-]+)\/(enable|cancel|disable)$/)
     if (req.method === "POST" && action) {
       const [, id, verb] = action
       if (!isModelId(id) || !store.has(id)) throw new HttpError(404, "Unknown model")
-      const status = await (verb === "enable" ? store.enable(id) : verb === "cancel" ? store.cancel(id) : store.disable(id))
+      let status
+      try {
+        status = await (verb === "enable" ? store.enable(id) : verb === "cancel" ? store.cancel(id) : store.disable(id))
+      } catch (error) {
+        throw new HttpError(500, `Couldn’t ${verb} ${id}: ${error instanceof Error ? error.message : String(error)}`)
+      }
       return send(res, 200, { model: id, ...status })
     }
     if (req.method === "POST" && url.pathname === "/encode/text") {
@@ -119,6 +125,7 @@ export function createModelsServer({ token, store, runtime }: { token: string; s
       if (res.headersSent) return res.destroy()
       if (error instanceof HttpError) return send(res, error.status, { error: error.message, ...error.extra })
       if (error instanceof InputError) return send(res, 400, { error: error.message })
+      if (error instanceof NotReadyError) return send(res, 503, { error: error.message, state: error.state })
       if (error instanceof BusyError) return send(res, 429, { error: error.message })
       console.error(error)
       send(res, 500, { error: "Model inference failed" })

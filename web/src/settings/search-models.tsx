@@ -88,17 +88,17 @@ export function SearchModelsPanel() {
     body = (
       <div className="mt-2 flex flex-col gap-1.5">
         <Progress value={phase === "verifying" ? 1 : look!.total ? look!.received / look!.total : null} label="Downloading the search-by-look model" />
-        <span className="tabular-nums">{phase === "verifying" ? "Checking the download…" : `Downloading ${progressText(look!)}`}</span>
+        <span className="tabular-nums" aria-live="polite">{phase === "verifying" ? "Checking the download…" : `Downloading ${progressText(look!)}`}</span>
       </div>
     )
   } else if (error) {
-    body = <span className="text-(--red-11)">{error}</span>
-  } else if (phase === "ready") {
-    body = `On · ${size} on this Mac`
-  } else if (!state.running) {
-    body = "Starting…"
+    body = (
+      <span role="alert" className="text-(--red-11)">
+        {error}
+      </span>
+    )
   } else {
-    body = `Downloads ${size} once.`
+    body = <span aria-live="polite">{phase === "ready" ? `On · ${size} on this Mac` : !state.running ? "Starting…" : `Downloads ${size} once.`}</span>
   }
 
   const action = (
