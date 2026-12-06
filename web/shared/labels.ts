@@ -144,6 +144,42 @@ export function pageLabel(page: { title?: string | null; path?: string | null },
 /** Bumped whenever siteLabel's answer can change for the same inputs, so saved sites are labelled again (worker/site-labels.ts). */
 export const SITE_LABEL_VERSION = 2
 
-/** What the app calls a saved website: the label its Worker sent, else the same label worked out here (a Worker older than labels sends none). */
-export const siteNameOf = (r: { name?: string | null; domain: string; url?: string; title?: string | null; siteName?: string | null }) =>
-  r.name || (r.domain ? siteLabel({ url: r.url || `https://${r.domain}/`, title: r.title, siteName: r.siteName }).name : "")
+/** What a host is for, said by its first subdomain, so app.notion.com reads as Notion's app rather than a second Notion. */
+const SURFACES: [RegExp, string][] = [
+  [/^(app|apps|dashboard|console|portal|my|admin|account|accounts|web)$/, "App"],
+  [/^(docs?|developers?|documentation|reference)$/, "Docs"],
+  [/^(help|support|kb)$/, "Help"],
+  [/^blog$/, "Blog"],
+  [/^status$/, "Status"],
+  [/^(careers|jobs)$/, "Careers"],
+  [/^(community|forum|forums)$/, "Community"],
+  [/^(shop|store)$/, "Store"],
+  [/^learn$/, "Learn"],
+]
+
+const surfaceEntry = (domain: string) => {
+  const first = hostParts(domain).subdomains[0]
+  return (first && SURFACES.find(([re]) => re.test(first))) || null
+}
+
+/** The part of a site a saved host is ("App", "Docs"...), or null for the site's main host (example.com, www.example.com). */
+export const surfaceOf = (domain: string): string | null => surfaceEntry(domain)?.[1] ?? null
+
+/**
+ * What the app calls a saved website: its label, with the part of the site it is when that is not its main host and the label
+ * doesn't say so already ("Notion · App", but "Stripe Docs"), or its domain until it has a label.
+ */
+export function siteNameOf(r: { name?: string | null; domain: string; url?: string; title?: string | null; siteName?: string | null }) {
+  if (!r.domain) return r.name || ""
+  const host = r.domain.replace(/^www\./, "")
+  // A Worker older than labels sends none: the same label is worked out here.
+  const name = r.name || siteLabel({ url: r.url || `https://${r.domain}/`, title: r.title, siteName: r.siteName }).name
+  const entry = surfaceEntry(r.domain)
+  if (!entry || flat(name) === flat(host)) return name
+  // A word of the label that already names the part ("Stripe Docs", "Stripe Dashboard", "LEGO Shop"), never a word that merely
+  // contains it ("WhatsApp", "Appian").
+  const [re, surface] = entry
+  const words = name.toLowerCase().normalize("NFKD").split(/[^\p{L}\p{N}]+/u).filter(Boolean)
+  if (words.some((w) => re.test(w) || w === surface.toLowerCase())) return name
+  return `${name} · ${surface}`
+}
