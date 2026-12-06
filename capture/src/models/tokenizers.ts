@@ -1,9 +1,9 @@
-// Plain TypeScript ports of the two Hugging Face `tokenizers` pipelines Snip needs, read from each model's
-// tokenizer.json: CLIP's byte-level BPE and BERT's WordPiece. tests/models-tokenizers.test.ts pins their ids
-// against the Python `tokenizers` package.
+// Plain TypeScript ports of the Hugging Face `tokenizers` pipelines Snip needs, read from each model's
+// tokenizer.json: CLIP's byte-level BPE, BERT's WordPiece (MiniLM, bge-small) and Gemma's SentencePiece-style
+// byte-fallback BPE. tests/models-tokenizers.test.ts pins their ids against the Python `tokenizers` package.
 
 interface TokenizerJson {
-  model: { type: string; vocab: Record<string, number>; merges?: Array<string | [string, string]>; unk_token?: string; continuing_subword_prefix?: string; end_of_word_suffix?: string; max_input_chars_per_word?: number }
+  model: { type: string; vocab: Record<string, number>; merges?: Array<string | [string, string]>; unk_token?: string; continuing_subword_prefix?: string | null; end_of_word_suffix?: string | null; max_input_chars_per_word?: number; byte_fallback?: boolean; fuse_unk?: boolean }
   added_tokens?: Array<{ id: number; content: string; special?: boolean }>
 }
 
@@ -190,6 +190,12 @@ export class WordPieceTokenizer {
     return this.words(this.normalize(text)).flatMap(word => this.wordPiece(word))
   }
 
+  /** [CLS] text [SEP], the text truncated to fit `maxLength`. */
+  encode(text: string): Encoding {
+    const ids = [this.cls, ...this.tokens(text).slice(0, this.maxLength - 2), this.sep]
+    return { ids, typeIds: ids.map(() => 0) }
+  }
+
   /**
    * [CLS] a [SEP] b [SEP] within `maxLength`, truncated "longest first" as `tokenizers` does: the shorter side
    * keeps its length up to half the budget and the longer side takes the rest.
@@ -206,5 +212,165 @@ export class WordPieceTokenizer {
     const ids = [this.cls, ...first.slice(0, n1), this.sep, ...second.slice(0, n2), this.sep]
     const typeIds = ids.map((_, i) => (i < n1 + 2 ? 0 : 1))
     return { ids, typeIds }
+  }
+}
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+const ID_SPACE = 2 ** 18
+
+/** A binary min-heap of pending merges, ordered by merge rank and then position, as `tokenizers` orders them. */
+class MergeHeap {
+  private items: Array<[rank: number, pos: number, id: number]> = []
+  get size() {
+    return this.items.length
+  }
+  private less(a: [number, number, number], b: [number, number, number]) {
+    return a[0] < b[0] || (a[0] === b[0] && a[1] < b[1])
+  }
+  push(item: [number, number, number]) {
+    const h = this.items
+    h.push(item)
+    let i = h.length - 1
+    while (i > 0) {
+      const parent = (i - 1) >> 1
+      if (!this.less(h[i], h[parent])) break
+      ;[h[i], h[parent]] = [h[parent], h[i]]
+      i = parent
+    }
+  }
+  pop() {
+    const h = this.items
+    const top = h[0]
+    const last = h.pop()!
+    if (h.length) {
+      h[0] = last
+      let i = 0
+      for (;;) {
+        const l = i * 2 + 1, r = l + 1
+        let m = i
+        if (l < h.length && this.less(h[l], h[m])) m = l
+        if (r < h.length && this.less(h[r], h[m])) m = r
+        if (m === i) break
+        ;[h[i], h[m]] = [h[m], h[i]]
+        i = m
+      }
+    }
+    return top
+  }
+}
+
+/**
+ * Gemma's tokenizer: special tokens matched in the raw text (unless `specialAsText`, which reads them as plain text
+ * like Python's `encode_special_tokens = True`), spaces replaced by "▁", no pre-split (its split on
+ * " " finds none after that replacement), BPE merged by rank with byte fallback for characters outside the
+ * vocabulary, then <bos> text <eos> truncated to `maxLength`.
+ */
+export class SentencePieceBpeTokenizer {
+  readonly bos: number
+  readonly eos: number
+  private readonly unk: number
+  private readonly vocab: Record<string, number>
+  // Pair key a * 2^18 + b -> rank * 2^18 + merged id: Gemma's ids fit in 18 bits.
+  private readonly merges = new Map<number, number>()
+  private readonly special: RegExp | null
+  private readonly specialIds = new Map<string, number>()
+  private readonly byteFallback: boolean
+  private readonly fuseUnk: boolean
+  private readonly specialAsText: boolean
+
+  constructor(json: TokenizerJson, readonly maxLength = 512, { specialAsText = false } = {}) {
+    if (json.model.type !== "BPE") throw new Error("Expected a BPE tokenizer.json")
+    this.vocab = json.model.vocab
+    this.specialAsText = specialAsText
+    let largest = 0
+    for (const id of Object.values(this.vocab)) if (id > largest) largest = id
+    for (const token of json.added_tokens ?? []) if (token.id > largest) largest = token.id
+    if (largest >= ID_SPACE) throw new Error("Vocabulary too large for this tokenizer")
+    for (const [rank, merge] of (json.model.merges ?? []).entries()) {
+      const [a, b] = typeof merge === "string" ? merge.split(" ") : merge
+      const left = vocabId(this.vocab, a), right = vocabId(this.vocab, b), merged = vocabId(this.vocab, a + b)
+      if (left === undefined || right === undefined || merged === undefined) continue
+      const key = left * ID_SPACE + right
+      if (!this.merges.has(key)) this.merges.set(key, rank * ID_SPACE + merged)
+    }
+    for (const token of json.added_tokens ?? []) this.specialIds.set(token.content, token.id)
+    const contents = [...this.specialIds.keys()].sort((a, b) => b.length - a.length)
+    this.special = contents.length ? new RegExp(contents.map(escapeRegExp).join("|"), "g") : null
+    const id = (token: string) => {
+      const value = this.specialIds.get(token) ?? vocabId(this.vocab, token)
+      if (value === undefined) throw new Error(`tokenizer.json lacks ${token}`)
+      return value
+    }
+    this.bos = id("<bos>")
+    this.eos = id("<eos>")
+    this.unk = id(json.model.unk_token ?? "<unk>")
+    this.byteFallback = json.model.byte_fallback ?? false
+    this.fuseUnk = json.model.fuse_unk ?? false
+  }
+
+  private bpe(word: string): number[] {
+    const ids: number[] = []
+    for (const char of word) {
+      const known = vocabId(this.vocab, char)
+      if (known !== undefined) {
+        ids.push(known)
+        continue
+      }
+      const bytes = this.byteFallback ? Array.from(new TextEncoder().encode(char), b => vocabId(this.vocab, `<0x${b.toString(16).toUpperCase().padStart(2, "0")}>`)) : [undefined]
+      if (bytes.every(b => b !== undefined)) ids.push(...(bytes as number[]))
+      else if (!(this.fuseUnk && ids.at(-1) === this.unk)) ids.push(this.unk)
+    }
+    const n = ids.length
+    if (!n) return []
+    const prev = Int32Array.from({ length: n }, (_, i) => i - 1)
+    const next = Int32Array.from({ length: n }, (_, i) => (i + 1 < n ? i + 1 : -1))
+    const alive = new Uint8Array(n).fill(1)
+    const heap = new MergeHeap()
+    const pairAt = (pos: number) => {
+      const right = next[pos]
+      if (right < 0) return
+      const merge = this.merges.get(ids[pos] * ID_SPACE + ids[right])
+      if (merge !== undefined) heap.push([Math.floor(merge / ID_SPACE), pos, merge % ID_SPACE])
+    }
+    for (let i = 0; i < n - 1; i++) pairAt(i)
+    while (heap.size) {
+      const [, pos, merged] = heap.pop()
+      if (!alive[pos] || next[pos] < 0) continue
+      const right = next[pos]
+      // Skip entries made stale by an earlier merge at this position or its right neighbour.
+      const current = this.merges.get(ids[pos] * ID_SPACE + ids[right])
+      if (current === undefined || current % ID_SPACE !== merged) continue
+      ids[pos] = merged
+      alive[right] = 0
+      next[pos] = next[right]
+      if (next[right] >= 0) prev[next[right]] = pos
+      if (prev[pos] >= 0) pairAt(prev[pos])
+      pairAt(pos)
+    }
+    const out: number[] = []
+    for (let i = 0; i >= 0; i = next[i]) out.push(ids[i])
+    return out
+  }
+
+  /** Token ids without <bos> and <eos>. */
+  tokens(text: string): number[] {
+    const out: number[] = []
+    const plain = (segment: string) => {
+      if (segment) out.push(...this.bpe(segment.replace(/ /g, "\u2581")))
+    }
+    let last = 0
+    if (this.special && !this.specialAsText) {
+      for (const match of text.matchAll(this.special)) {
+        plain(text.slice(last, match.index))
+        out.push(this.specialIds.get(match[0])!)
+        last = match.index! + match[0].length
+      }
+    }
+    plain(text.slice(last))
+    return out
+  }
+
+  encode(text: string): number[] {
+    return [this.bos, ...this.tokens(text).slice(0, this.maxLength - 2), this.eos]
   }
 }
