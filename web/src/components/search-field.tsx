@@ -9,7 +9,7 @@ import { SiteIcon } from "@/components/site-icon"
 import { Spinner } from "@/components/ui/spinner"
 import { api, type Reference } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
-import { findSites, type SiteMatch } from "@/lib/find-sites"
+import { findSites, NO_MATCH, type SiteMatch } from "@/lib/find-sites"
 import { IMAGE_TYPES, uploadImages } from "@/lib/images"
 import { enterSite } from "@/lib/scope"
 import { isRunning, readQuery, type Intent } from "@/lib/search-intent"
@@ -47,6 +47,8 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const [maxPages, setMaxPages] = useState(25)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  /** The query Enter was pressed on before its lookup answered; the preferred row runs once it does. */
+  const [pending, setPending] = useState<string | null>(null)
   const [uploading, setUploading] = useState<{ done: number; total: number } | null>(null)
   const intent = useMemo(() => readQuery(query), [query])
   const board = currentBoard()
@@ -56,13 +58,14 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   useEffect(() => {
     setCreate(null)
     setError(null)
+    setPending(null)
     setActive(intent.kind === "link" || intent.kind === "links" ? AUTO : -1)
   }, [query, intent.kind])
 
   useEffect(() => {
     if (intent.kind !== "link" && (intent.kind !== "words" || scope)) return
     const ctl = new AbortController()
-    const t = setTimeout(() => findSites(intent, query, ctl.signal).then((match) => !ctl.signal.aborted && setFound({ query, match }), () => {}), 120)
+    const t = setTimeout(() => findSites(intent, query, ctl.signal).catch(() => NO_MATCH).then((match) => !ctl.signal.aborted && setFound({ query, match })), 120)
     return () => {
       clearTimeout(t)
       ctl.abort()
@@ -128,8 +131,17 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     } else if (e.key === "Enter" && at >= 0) {
       e.preventDefault()
       options[at]!.run()
+    } else if (e.key === "Enter" && intent.kind === "link" && !match && !create) {
+      e.preventDefault()
+      setPending(query)
     }
   }
+
+  useEffect(() => {
+    if (pending === null || !match) return
+    setPending(null)
+    if (pending === query && at >= 0) options[at]!.run()
+  }, [pending, match])
 
   return (
     <div className={cn("snip-toolbar-search relative h-10 w-full min-w-0", scope && "pointer-coarse:h-11")}>
@@ -356,7 +368,9 @@ function resultOptions(o: {
     return { caption: null, options: [{ key: "links", icon: <PlusIcon />, label: `Save ${intent.urls.length} links`, detail: intent.urls.map(shortUrl).join(", "), trail: <ArrowRight className="size-3.5" />, run: () => o.addLinks(intent.urls) }] }
 
   if (intent.kind === "link") {
-    if (!match) return { caption: null, options: [] }
+    if (!match) return { caption: "Checking your library…", options: [] }
+    if (match.failed)
+      return { caption: "Couldn't check your library, so this site may already be saved.", options: [{ key: "new", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, run: () => o.openCreate({ url: intent.url, again: false }) }], preferred: -1 }
     const same = match.site?.exact ? match.site.reference : undefined
     const options: Option[] = []
     if (same) {
@@ -375,16 +389,19 @@ function resultOptions(o: {
       pill: true,
       before: "Do you want to add this new website?",
       icon: <PlusIcon />,
-      label: "Website not found. Click to scrape a new website here.",
+      label: "Website not found. Click to scrape it here.",
       run: () => o.openCreate({ url: intent.url, again: false }),
     })
     return { caption: correctedLine(match), options, preferred: options.length - 1 }
   }
 
+  if (intent.kind === "refused") return { caption: intent.error, options: [] }
+
   if (scope) return { caption: intent.kind === "empty" ? `Searches page titles, paths and section names in ${scope.domain}. Remove the chip to search everything.` : null, options: [] }
 
   if (intent.kind === "words") {
     if (!match) return { caption: null, options: [] }
+    if (match.failed) return { caption: "Couldn't search your library. Try again in a moment.", options: [] }
     const options = libraryOptions(match, leave)
     return { caption: options.length ? correctedLine(match) : "Nothing saved matches. To save a new site, type its address, like stripe.com.", options }
   }

@@ -50,10 +50,12 @@ test("search captures localhost with a port, as the Worker does", async () => {
 
 test("what the shared rule refuses is only ever a search: no capture is offered and nothing is sent", async () => {
   const { t, field } = await home()
-  for (const [input] of REFUSED) {
+  for (const [input, part] of REFUSED) {
     await field.fill(input)
-    await t.page.waitForTimeout(250)
-    assert.equal(await t.page.getByRole("option", { name: /Website not found|Scrape/ }).count(), 0, input)
+    // Written as an address, the pill says why it can't be captured; stray words stay a search.
+    if (input === part) await t.page.getByText(says(part), { exact: true }).waitFor()
+    else await t.page.waitForTimeout(250)
+    assert.equal(await t.page.getByRole("option", { name: /Website not found|Scrape|Add / }).count(), 0, input)
     await field.press("Enter")
   }
   assert.equal(t.count("POST", "/api/references"), 0)

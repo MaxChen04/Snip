@@ -347,7 +347,7 @@ function SearchAdd({ actions, ten }: { actions: boolean; ten: boolean }) {
           <span className="size-4 shrink-0 [color:var(--ink-11)]">
             <Icon d={IC.plus} />
           </span>
-          Website not found. Click to scrape a new website here.
+          Website not found. Click to scrape it here.
         </div>
       </div>
     )

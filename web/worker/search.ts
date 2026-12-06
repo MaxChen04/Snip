@@ -1,4 +1,5 @@
 import type { Reference } from "../shared/types"
+import { checkSiteUrl, FILE_ENDING } from "../shared/site-url"
 import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row, type Where } from "./db"
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
@@ -57,7 +58,17 @@ function parse(query: string): Parsed {
   // A domain's ending ("com" in stripe.com) is not a word the user is looking for, unless they also typed it alone.
   const hosts = lower.match(DOMAIN) ?? []
   const outside = new Set(lower.replace(DOMAIN, " ").match(/[\p{L}\p{N}]+/gu) ?? [])
-  const endings = new Set(hosts.map((h) => h.split(".").at(-1)!).filter((e) => !outside.has(e) && !/^(js|ts|py|md|css|html|json)$/.test(e)))
+  const endings = new Set<string>()
+  for (const h of hosts) {
+    const labels = h.split(".")
+    const tld = labels.at(-1)!
+    if (FILE_ENDING.test(tld)) continue
+    endings.add(tld)
+    // bbc.co.uk: the "co" before a country ending is part of the ending too.
+    const second = labels.at(-2)
+    if (tld.length === 2 && labels.length > 2 && second && /^(co|com|org|net|ac|gov|edu)$/.test(second)) endings.add(second)
+  }
+  for (const e of endings) if (outside.has(e)) endings.delete(e)
   for (const w of (lower.match(/[\p{L}\p{N}]+/gu) ?? []).map(fit)) {
     if (w.length < 2 || STOP.has(w) || endings.has(w)) continue
     const t = stem(w)
@@ -517,7 +528,14 @@ export async function searchReferences(db: D1Database, f: ListFilter & { q: stri
  */
 export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilter, "collectionId" | "referenceId"> = {}): Promise<{ pages: string[]; refs: string[] } | null> {
   const r = await rank(db, q, childWhere("pages", f), undefined, { bySite: !f.referenceId })
-  if (!r.parsed.terms.length) return null
+  if (!r.parsed.terms.length) {
+    // A query that is only a domain (x.com) means that saved site and its pages.
+    const saved = await sitesByHost(db, r.parsed.domains.map((d) => d.host))
+    if (!saved.length) return null
+    const refs = saved.map((s) => s.id)
+    const { results } = await db.prepare(`SELECT id FROM pages WHERE reference_id IN (SELECT value FROM json_each(?)) ORDER BY ord LIMIT 500`).bind(JSON.stringify(refs)).all<{ id: string }>()
+    return { refs, pages: results.map((p) => p.id) }
+  }
   const best = (sizes: number[]) => Math.max(0, ...sizes)
   const pageTop = best(r.pages.map((p) => p.covered.size))
   const siteTop = best([...r.sites.values()].map((s) => s.terms.size))
@@ -538,15 +556,38 @@ export async function withSearch<F extends ListFilter>(db: D1Database, f: F): Pr
  * The search the app's search field calls: the closest saved site, the best websites and the best pages for a query,
  * from the same ranking agents get. GET /api/search?q=...&limit=...
  */
+/** Saved sites whose domain is one of these hosts (with or without www.), oldest first. */
+async function sitesByHost(db: D1Database, hosts: string[]): Promise<Reference[]> {
+  if (!hosts.length) return []
+  const all = [...new Set(hosts.flatMap((h) => [h, `www.${h}`]))]
+  const { results } = await db.prepare(`${REF_SUMMARY_SELECT} WHERE r.domain IN (SELECT value FROM json_each(?)) ORDER BY r.created_at`).bind(JSON.stringify(all)).all<Row>()
+  return results.map(toReference)
+}
+
+const running = (r: Reference) => r.status === "queued" || r.status === "capturing" || r.status === "paused"
+const bare = (domain: string) => domain.replace(/^www\./, "")
+
 export async function search(db: D1Database, q: string, { limit = 20, sites: siteLimit = 5 } = {}): Promise<SearchAll> {
-  const [refs, pages] = await Promise.all([searchReferences(db, { q, limit: siteLimit }), searchPages(db, { q, limit })])
   const parsed = parse(q)
+  // An address the parser has no domain for (localhost:3000, 127.0.0.1, münchen.de) still names its host.
+  const link = checkSiteUrl(q)
+  const hosts = [...("url" in link ? [bare(link.url.hostname)] : []), ...parsed.domains.map((d) => d.host)]
+  const [refs, pages, saved] = await Promise.all([searchReferences(db, { q, limit: siteLimit }), searchPages(db, { q, limit }), sitesByHost(db, hosts)])
   let site: SearchAll["site"] = null
-  const top = refs.items[0]
-  if (top && top.match.in.includes("site")) {
+  // A domain the query spells out is that saved site whatever the ranking, preferring a copy still capturing.
+  const host = hosts.find((h) => saved.some((r) => bare(r.domain) === h))
+  const named = host ? saved.filter((r) => bare(r.domain) === host).sort((a, b) => Number(running(b)) - Number(running(a)))[0] : undefined
+  if (named) {
+    site = { reference: named, exact: true }
+    const at = refs.items.findIndex((h) => h.reference.id === named.id)
+    const hit = at >= 0 ? refs.items.splice(at, 1)[0]! : { reference: named, match: { matched: [], unmatched: [], in: ["site" as const] }, reasons: [bare(named.domain)], bestPage: null }
+    refs.items.unshift(hit)
+    refs.items.splice(siteLimit)
+  } else if (refs.items[0]?.match.in.includes("site")) {
+    const top = refs.items[0]
     const names = siteNames({ domain: top.reference.domain, title: top.reference.title, siteName: top.reference.siteName }).map((n) => n.toLowerCase())
     const typed = q.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "")
-    site = { reference: top.reference, exact: names.includes(typed) || parsed.domains.some((d) => d.host === top.reference.domain.replace(/^www\./, "")) }
+    site = { reference: top.reference, exact: names.includes(typed) }
   }
   return { query: q, terms: refs.terms, corrected: { ...refs.corrected, ...pages.corrected }, site, sites: refs.items, pages: pages.items }
 }

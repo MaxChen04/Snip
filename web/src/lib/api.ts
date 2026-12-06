@@ -90,6 +90,8 @@ export interface Filters {
   collection?: string
   /** One website's material: its pages, sections and recordings (images belong to none). */
   reference?: string
+  /** Pages only: the page at this path. */
+  path?: string
   sort?: Sort
   status?: Reference["status"]
 }
@@ -113,7 +115,7 @@ export const api = {
   signOutAll: () => request<{ ok: true; epoch: number }>("/api/sign-out-all", { method: "POST", body: "{}" }),
   references: (f: Filters, cursor?: string | null, limit = 24) =>
     request<Paged<Reference>>(`/api/references?${qs({ ...f, cursor, limit })}`),
-  pages: (f: Filters, cursor?: string | null, limit = 30) => request<Paged<PageWithRef>>(`/api/pages?${qs({ ...f, cursor, limit })}`),
+  pages: (f: Filters, cursor?: string | null, limit = 30, init?: RequestInit) => request<Paged<PageWithRef>>(`/api/pages?${qs({ ...f, cursor, limit })}`, init),
   animations: (f: Filters, cursor?: string | null, limit = 30) =>
     request<Paged<AnimationWithRef>>(`/api/animations?${qs({ ...f, cursor, limit })}`),
   /** Sections of captured pages, newest page first, each page's sections top to bottom. */

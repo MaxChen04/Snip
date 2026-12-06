@@ -5,8 +5,13 @@ import { readQuery } from "../src/lib/search-intent.ts"
 
 test("addresses are links, words and file names stay words", () => {
   for (const text of ["stripe.com", "https://stripe.com/pricing", "www.linear.app", "localhost:3000", "192.168.1.4"]) assert.equal(readQuery(text).kind, "link", text)
-  for (const text of ["hockey", "hockey/", "pricing page", "node.js", "e.g.", "file:///etc/passwd", "exa mple.com"]) assert.equal(readQuery(text).kind, "words", text)
+  for (const text of ["hockey", "hockey/", "pricing page", "node.js", "e.g.", "exa mple.com", "note:pricing"]) assert.equal(readQuery(text).kind, "words", text)
   assert.equal(readQuery("  ").kind, "empty")
+  for (const text of ["file:///etc/passwd", "ftp://example.com/file", "javascript:alert(1)", "https://user:pw@example.com", `https://example.com/${"a".repeat(3000)}`]) {
+    const q = readQuery(text)
+    assert.equal(q.kind, "refused", text)
+    assert.ok(q.kind === "refused" && q.error.length > 0, text)
+  }
   const several = readQuery("one.example.com two.example.com, one.example.com")
   assert.equal(several.kind, "links")
   assert.equal(several.kind === "links" && several.urls.length, 2)

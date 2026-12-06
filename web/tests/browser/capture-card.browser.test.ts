@@ -4,6 +4,7 @@ import { after, before, test } from "node:test"
 import { STOPPED_EMPTY, WAITING } from "../../shared/capture-errors.ts"
 import type { Reference } from "../../shared/types.ts"
 import { parseProgress } from "../../src/lib/capture-progress.ts"
+import { realLibrary } from "./real-library.ts"
 import { openAddDialog, openCreateFromSearch, boardOf, reference, searchField, startApp, until, websiteItem, type App } from "./harness.ts"
 
 let app: App
@@ -140,23 +141,23 @@ test("Cancel stays inside narrow capture cards in light and dark themes", async 
 })
 
 test("while a site captures, search shows it capturing instead of offering it again, and still adds other sites", async () => {
-  const r = reference({ status: "capturing", progress: "Capturing 1/1: /" })
-  const t = await withRunning(r)
-  await card(t).getByText("Capturing example.com").waitFor()
-  t.on("GET", "/api/search", (req) =>
-    req.query.get("q") === "example.com"
-      ? { json: { query: "example.com", terms: ["example"], corrected: {}, site: { reference: r, exact: true }, sites: [{ reference: r, match: { matched: ["example"], unmatched: [], in: ["site"] }, reasons: [], bestPage: null }], pages: [] } }
-      : undefined,
-  )
-  const field = searchField(t.page)
-  await field.fill("example.com")
-  const site = t.page.getByRole("option", { name: /example\.com/ })
-  await site.filter({ hasText: "Capturing" }).waitFor()
-  assert.equal(await t.page.getByRole("option", { name: /again/ }).count(), 0)
-  await openCreateFromSearch(t.page, "another.example.org")
-  for (const name of [/Scrape the landing page/, /Crawl the site/]) await t.page.getByRole("option", { name }).waitFor()
-  await field.fill("")
-  await t.page.getByRole("option", { name: /Upload images/ }).waitFor()
+  const lib = await realLibrary([{ url: "https://example.com/", title: "Example Domain", status: "capturing" }])
+  try {
+    const t = await withRunning(reference({ status: "capturing", progress: "Capturing 1/1: /" }))
+    await card(t).getByText("Capturing example.com").waitFor()
+    lib.serve(t)
+    const field = searchField(t.page)
+    await field.fill("example.com")
+    const site = t.page.getByRole("option", { name: /example\.com/ })
+    await site.filter({ hasText: "Capturing" }).waitFor()
+    assert.equal(await t.page.getByRole("option", { name: /again/ }).count(), 0)
+    await openCreateFromSearch(t.page, "another.example.org")
+    for (const name of [/Scrape the landing page/, /Crawl the site/]) await t.page.getByRole("option", { name }).waitFor()
+    await field.fill("")
+    await t.page.getByRole("option", { name: /Upload images/ }).waitFor()
+  } finally {
+    await lib.dispose()
+  }
 })
 
 test("a queued capture reads the Worker's progress text on the card and the reference page, agent online or not", async () => {
