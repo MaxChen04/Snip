@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import type { PageAsset, SavedImage } from "../../shared/types.ts"
-import { image, reference, savedPage, startApp, until, type App } from "./harness.ts"
+import { gate, image, reference, savedPage, startApp, until, type App } from "./harness.ts"
 import { mockLibrary, oneSite, type Library } from "./site-library.ts"
 
 let app: App
@@ -250,6 +250,31 @@ test("Keep none reads as assets turned off, not storage full, and its one action
     assert.deepEqual(t.consoleErrors, [])
     await t.page.close()
   }
+})
+
+test("while the limit loads, the panel offers no step it might take back, and Turn on keeps a limit raised elsewhere", async () => {
+  const GB = 1024 ** 3
+  const { t } = await site({ status: "limit", items: [] })
+  const hold = gate()
+  let storage = { usedBytes: 1 * GB, limitBytes: 0, full: true }
+  let reads = 0
+  t.on("GET", "/api/assets/storage", async () => {
+    if (reads++ === 0) await hold.opened
+    return { json: storage }
+  })
+  await t.goto("/?site=ref1&open=page:page1")
+  await openAssets(t)
+  await t.page.getByText("Assets weren't kept when this page was captured.", { exact: true }).waitFor()
+  assert.equal(await t.page.getByRole("button", { name: /Change limit|Turn on assets|Capture again/ }).count(), 0, "no step before the limit is known")
+  assert.equal(await t.page.getByText(/storage (was|is) full/).count(), 0)
+  hold.open()
+  await t.page.getByRole("button", { name: "Turn on assets" }).waitFor()
+  // Raised in another window meanwhile: Turn on reads it and keeps it.
+  storage = { usedBytes: 1 * GB, limitBytes: 25 * GB, full: false }
+  await t.page.getByRole("button", { name: "Turn on assets" }).click()
+  await t.page.getByRole("button", { name: "Capture again" }).waitFor()
+  assert.equal(t.count("PUT", "/api/assets/storage"), 0, "a limit raised elsewhere is never replaced")
+  assert.deepEqual(t.consoleErrors, [])
 })
 
 test("a website's Assets tab lists each file once with the pages using it, and sums up pages without assets", async () => {

@@ -95,25 +95,34 @@ export function AssetsPanel({
   const data = useAssets(scope, filter)
   // Assets left out by the limit: what to do next depends on the limit now, so it is asked for once one is seen.
   const limited = data.status === "limit" || (data.statuses.limit ?? 0) > 0
-  const [storage, setStorage] = useState<AssetStorage | null>(null)
+  // null while it loads; "failed" reads as full, the one state that never needs it.
+  const [storage, setStorage] = useState<AssetStorage | "failed" | null>(null)
+  const [turningOn, setTurningOn] = useState(false)
   useEffect(() => {
     if (!limited) return
     let live = true
-    api.assetStorage().then((s) => live && setStorage(s), () => {})
+    api.assetStorage().then((s) => live && setStorage(s), () => live && setStorage("failed"))
     return () => {
       live = false
     }
   }, [limited])
   const turnOn = async () => {
+    if (turningOn) return
+    setTurningOn(true)
     try {
-      const next = await api.setAssetLimit(limitWithRoom(storage?.usedBytes ?? 0))
+      // Read the limit again first: one raised elsewhere since is kept, never replaced by the preset.
+      const now = await api.assetStorage()
+      const next = now.limitBytes > 0 ? now : await api.setAssetLimit(limitWithRoom(now.usedBytes))
       setStorage(next)
-      notify(`Assets turned on, up to ${formatBytes(next.limitBytes)}`)
+      if (now.limitBytes === 0) notify(`Assets turned on, up to ${formatBytes(next.limitBytes)}`)
     } catch (e) {
       toast.error((e as Error).message)
+    } finally {
+      setTurningOn(false)
     }
   }
-  const actions = { storage, onRecapture, onChangeLimit: () => setLimitOpen(true), onTurnOn: () => void turnOn() }
+  const limit: LimitState = !limited || storage === null ? "loading" : storage === "failed" ? "full" : storage.limitBytes === 0 ? "off" : storage.full ? "full" : "room"
+  const actions = { limit, turningOn, onRecapture, onChangeLimit: () => setLimitOpen(true), onTurnOn: () => void turnOn() }
   const close = () => {
     setOpen(null)
     // Back where the user was in the grid.
@@ -273,28 +282,45 @@ function useAssets(scope: AssetsScope, filter: Filter): Loaded {
 
 // ---------- Status ----------
 
+/** Assets the limit left out: storage still loading, turned off on purpose (Keep none), still full, or room again since. */
+type LimitState = "loading" | "off" | "full" | "room"
+
 /** Why there is nothing, or less than the page had, in plain words with one next step. */
 function statusNotices(
   scope: AssetsScope,
   status: AssetsStatus | null,
   statuses: AssetStatusCounts,
   hasItems: boolean,
-  { storage, onRecapture, onChangeLimit, onTurnOn }: { storage: AssetStorage | null; onRecapture?: () => void; onChangeLimit: () => void; onTurnOn: () => void },
+  { limit, turningOn, onRecapture, onChangeLimit, onTurnOn }: { limit: LimitState; turningOn: boolean; onRecapture?: () => void; onChangeLimit: () => void; onTurnOn: () => void },
 ): React.ReactNode {
   const again = onRecapture && <ActionButton onClick={onRecapture} icon={<RefreshCwIcon />}>Capture again</ActionButton>
-  // Assets the limit left out: turned off on purpose, still full, or room again since. Each has one next step.
-  const off = storage?.limitBytes === 0
-  const full = !!storage?.full && !off
-  const limitAction = off ? <ActionButton onClick={onTurnOn}>Turn on assets</ActionButton> : full || !storage ? <ActionButton onClick={onChangeLimit}>Change limit</ActionButton> : again
+  const limitAction = {
+    loading: null,
+    off: <ActionButton onClick={onTurnOn} disabled={turningOn}>{turningOn ? "Turning on…" : "Turn on assets"}</ActionButton>,
+    full: <ActionButton onClick={onChangeLimit}>Change limit</ActionButton>,
+    room: again,
+  }[limit]
+  // "Room now" only when the step that uses it, Capture again, is on offer.
+  const room = again ? " There's room for them now." : ""
   if (scope.kind === "page") {
     const where = scope.section === undefined ? "page" : "section"
     if (status === null) return <Empty title="Assets weren't kept for pages captured before Snip collected them.">{again}</Empty>
     if (status === "limit") {
       if (hasItems) {
-        const text = off ? "Some assets on this page weren't kept. Assets are turned off." : full || !storage ? "Asset storage was full when this page was captured, so some assets weren't kept." : "Some assets on this page weren't kept. There's room for them now."
+        const text = {
+          loading: "Some assets on this page weren't kept.",
+          off: "Some assets on this page weren't kept. Assets are turned off.",
+          full: "Asset storage was full when this page was captured, so some assets weren't kept.",
+          room: `Some assets on this page weren't kept.${room}`,
+        }[limit]
         return <Notice text={text}>{limitAction}</Notice>
       }
-      const title = off ? "Assets are turned off, so this page kept none." : full || !storage ? "Asset storage was full when this page was captured." : "Assets weren't kept when this page was captured. There's room for them now."
+      const title = {
+        loading: "Assets weren't kept when this page was captured.",
+        off: "Assets are turned off, so this page kept none.",
+        full: "Asset storage was full when this page was captured.",
+        room: `Assets weren't kept when this page was captured.${room}`,
+      }[limit]
       return <Empty title={title}>{limitAction}</Empty>
     }
     return hasItems ? null : <Empty title={`No images, icons or videos were found on this ${where}.`} />
@@ -304,8 +330,14 @@ function statusNotices(
   const lines: React.ReactNode[] = []
   if (n("none")) lines.push(<Line key="none" text={`${were(n("none"))} captured before Snip kept assets. Capture again to get them.`}>{again}</Line>)
   if (n("limit")) {
-    const text = off ? `${were(n("limit"))} captured without assets. Assets are turned off.` : full || !storage ? `${were(n("limit"))} captured while asset storage was full.` : `${were(n("limit"))} captured without assets. There's room for them now.`
-    lines.push(<Line key="limit" text={text}>{limitAction}</Line>)
+    const text = {
+      loading: `${were(n("limit"))} captured without assets.`,
+      off: `${were(n("limit"))} captured without assets. Assets are turned off.`,
+      full: `${were(n("limit"))} captured while asset storage was full.`,
+      room: `${were(n("limit"))} captured without assets.${room}`,
+    }[limit]
+    // One Capture again re-captures the whole website: the line above already offers it.
+    lines.push(<Line key="limit" text={text}>{limit === "room" && n("none") ? null : limitAction}</Line>)
   }
   if (!hasItems && !lines.length) {
     return <Empty title={scope.pages?.length === 0 ? "No pages captured yet." : "No images, icons or videos were found on this site."} />
@@ -313,9 +345,9 @@ function statusNotices(
   return lines.length ? <div className="flex flex-col gap-3 rounded-lg bg-ink-3 p-3 dark:bg-ink-2">{lines}</div> : null
 }
 
-function ActionButton({ onClick, icon, children }: { onClick: () => void; icon?: React.ReactNode; children: React.ReactNode }) {
+function ActionButton({ onClick, icon, disabled, children }: { onClick: () => void; icon?: React.ReactNode; disabled?: boolean; children: React.ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className="tactile press flex h-8 shrink-0 items-center gap-1.5 self-start rounded-full px-3 text-xs whitespace-nowrap pointer-coarse:h-11 [&_svg]:size-3.5 [&_svg]:text-ink-10">
+    <button type="button" onClick={onClick} disabled={disabled} className="tactile press flex h-8 shrink-0 items-center gap-1.5 self-start rounded-full px-3 text-xs whitespace-nowrap disabled:opacity-60 pointer-coarse:h-11 [&_svg]:size-3.5 [&_svg]:text-ink-10">
       {icon}
       {children}
     </button>
