@@ -116,7 +116,7 @@ test("a capture Google signed out of offers Sign in again, which signs in and th
   t.on("GET", "/api/references", (req) => (req.query.get("status") === "queued" ? { json: { items: [{ ...failed, status: "queued" }], nextCursor: null } } : undefined))
   await t.goto("/")
   const card = t.page.locator("[data-capture-status]")
-  await card.getByText("Google signed you out, so Snip stopped instead of saving a sign-in page.").waitFor()
+  await card.getByText("Signed out of Google. Nothing was saved.").waitFor()
   await card.getByRole("button", { name: "Sign in again" }).click()
   await card.getByRole("button", { name: "Signing in…" }).waitFor()
   assert.equal(t.count("POST", "/api/references/g1/recapture"), 0, "nothing is retried before the sign-in is saved")
