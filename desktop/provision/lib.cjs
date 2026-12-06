@@ -122,6 +122,8 @@ function patchDeployConfig(config, { d1Id, kvId, login, url, migrations = '../mi
     ...(next.vars || {}),
     PUBLIC_URL: url,
     ALLOWED_GITHUB_LOGINS: login || PLACEHOLDERS.login,
+    // The summary embedding stays off in the cloud until it is measured against a Worker's CPU and memory limits.
+    SNIP_TEXT_MODEL: 'off',
   };
   return next;
 }

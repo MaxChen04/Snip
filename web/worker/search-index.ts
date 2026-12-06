@@ -1,3 +1,4 @@
+import { fetchTextModel, indexSummaries, reembed, type EmbedEnv } from "./embeddings"
 import { readText } from "./files"
 import { HEADING_LIMITS, htmlMeta, pageTags, storeTags } from "./page-tags"
 
@@ -152,6 +153,7 @@ export async function backfillSearchMeta(db: D1Database, files: R2Bucket | undef
       )
     if (siteName) stmts.push(db.prepare("UPDATE refs SET site_name = ? WHERE id = ? AND site_name IS NULL").bind(siteName, p.reference_id))
     if (indexed) stmts.push(reindex(db, p.id))
+    if (headings?.length && p.headings == null) stmts.push(reembed(db, p.id))
     await db.batch(stmts)
   }
   return { done: results.length, more: results.length === limit }
@@ -172,12 +174,14 @@ export function cleanHeadings(headings: unknown): string | null {
 
 let idleUntil = 0
 let passRunning: Promise<void> | null = null
+let modelRetryAt = 0
 
 /**
- * Background upkeep, safe to call on any request: backfills older pages for a few seconds and indexes what changed.
+ * Background upkeep, safe to call on any request: backfills older pages for a few seconds, indexes what changed, and
+ * embeds pages that lack a summary vector from the current text model (fetching the model once, in the background).
  * At most one pass runs per isolate, and once nothing is left the next check waits a minute.
  */
-export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budgetMs = 4000 } = {}): Promise<void> {
+export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budgetMs = 4000, env }: { budgetMs?: number; env?: EmbedEnv } = {}): Promise<void> {
   if (passRunning) return passRunning
   if (Date.now() < idleUntil) return Promise.resolve()
   passRunning = (async () => {
@@ -190,7 +194,20 @@ export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budg
       more = pass.more
     } while (more && Date.now() < until)
     if (changed) await ensureSearchIndex(db)
-    if (!more) idleUntil = Date.now() + 60_000
+    const embedEnv = { ...env, FILES: files }
+    if (files && env?.SNIP_TEXT_MODEL && Date.now() >= modelRetryAt && Date.now() < until) {
+      // An offline Mac or a failed download only costs the summary retriever; try again in ten minutes.
+      await fetchTextModel(embedEnv).catch((error) => {
+        modelRetryAt = Date.now() + 600_000
+        console.error("text model unavailable", error)
+      })
+    }
+    let vectors = { more: false }
+    while (Date.now() < until) {
+      vectors = await indexSummaries(db, embedEnv)
+      if (!vectors.more) break
+    }
+    if (!more && !vectors.more) idleUntil = Date.now() + 60_000
   })()
     .catch((error) => console.error("search upkeep failed", error))
     .finally(() => {

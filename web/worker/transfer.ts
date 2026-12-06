@@ -114,9 +114,11 @@ function manifestStream(bucket: R2Bucket, tables: Record<string, number>, exclud
           return
         }
         const page = await bucket.list({ cursor, limit: 1000 })
-        const types = await contentTypes(page.objects)
+        // Model weights (worker/embeddings.ts) are fetched again wherever the library lands, so they don't travel.
+        const objects = page.objects.filter((object) => !object.key.startsWith("models/"))
+        const types = await contentTypes(objects)
         let chunk = ""
-        page.objects.forEach((object, i) => {
+        objects.forEach((object, i) => {
           totalBytes += object.size
           stats.keys++
           chunk += `${first ? "" : ","}${JSON.stringify({ key: object.key, size: object.size, contentType: types[i] })}`

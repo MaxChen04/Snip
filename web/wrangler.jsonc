@@ -42,7 +42,9 @@
     // A GitHub session ends as soon as its login is taken off this list.
     "ALLOWED_GITHUB_LOGINS": "your-github-login",
     // Public origin of the deployed Worker, used as the MCP OAuth resource id.
-    "PUBLIC_URL": "https://snip.YOUR-SUBDOMAIN.workers.dev"
+    "PUBLIC_URL": "https://snip.YOUR-SUBDOMAIN.workers.dev",
+    // Text embedding model for search (worker/embeddings.ts), fetched once into FILES; "off" turns it off.
+    "SNIP_TEXT_MODEL": "potion-base-8M"
   }
   // Secrets (wrangler secret put / .dev.vars):
   //   GITHUB_CLIENT_ID, GITHUB_CLIENT_SECRET: optional; GitHub routes mount only when both exist.

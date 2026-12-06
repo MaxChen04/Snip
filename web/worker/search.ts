@@ -2,15 +2,18 @@ import type { Reference } from "../shared/types"
 import { checkSiteUrl, FILE_ENDING } from "../shared/site-url"
 import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row, type Where } from "./db"
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
+import { embed, modelTag, nearest, peekTextModel, SUMMARY, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
+import { routeQuery, routeWeights, type Route } from "./search-route"
 
 // One search for the app and for agents. Independent retrievers each rank pages their own way, with a reason:
 //   site   the website's names (og:site_name, domain, title) matched exactly, by prefix or within a typo or two, and its notes
 //   tags   the page's type (pricing, careers, blog...) named by a query word
 //   text   the full-text index over title, path, headings, section labels and page text, with misspelled words corrected
+//   summary  a text embedding of each page's title, description and headings (embeddings.ts), for what a page is about
 // Fusion ranks a page first by how many query terms some retriever covered for it, so "AI blogs" combines the blog tag
-// with "AI" in a site's name or a page's text, then by reciprocal rank fusion of where each retriever placed it.
-// Another retriever (embeddings, visual descriptors) plugs in as one more ranked list with a weight.
+// with "AI" in a site's name or a page's text, then by weighted reciprocal rank fusion of where each retriever placed
+// it. The router (search-route.ts) sets the weights: design words move weight from reading retrievers to seeing ones.
 
 export { FIELDS, type MatchField, type PageHit, type ReferenceHit, type SearchAll, type SearchMatch } from "../shared/search-types"
 import { FIELDS, type MatchField, type PageHit, type ReferenceHit, type SearchAll, type SearchMatch } from "../shared/search-types"
@@ -123,6 +126,9 @@ interface Retriever {
   weight: number
   list: Ranked[]
 }
+
+/** What the search functions need besides the database: the files bucket (model weights) and model choices. */
+export type SearchEnv = EmbedEnv
 
 interface SiteMatch {
   score: number
@@ -292,8 +298,15 @@ const limitSql = (top: boolean, n: number) => (top ? ` LIMIT ${n}` : "")
 
 const RRF_K = 10
 const WEIGHTS = { site: 1.5, tags: 0.8, text: 1 }
-// What covering a term is worth, by how: a name, the user's note or a page type is a deliberate label; text is incidental.
-const QUALITY = { name: 1, notes: 1, tag: 1, text: 0.9, about: 0.6 }
+// What covering a term is worth, by how: a name, the user's note or a page type is a deliberate label; text is incidental,
+// and a page that is merely about the query (an embedding neighbour) or mentions a design word in its text is weaker still.
+const QUALITY = { name: 1, notes: 1, tag: 1, text: 0.9, about: 0.6, similar: 0.5, designText: 0.45 }
+/** How many of an embedding retriever's nearest pages count as covering the query's terms. */
+const SIMILAR_TOP = 20
+/** ...and whose similarity is at least this share of the nearest page's. */
+const SIMILAR_SHARE = 0.5
+/** Words too generic to say what a page is about in a reason. */
+const GENERIC = new Set(["page", "pages", "site", "sites", "website", "websites", "web"])
 
 interface Scored {
   id: string
@@ -301,6 +314,8 @@ interface Scored {
   score: number
   covered: Set<number>
   reasons: string[]
+  /** Where each retriever placed the page (0 = first), for debugging. */
+  ranks: Record<string, number>
 }
 
 interface Ranking {
@@ -311,6 +326,7 @@ interface Ranking {
   textWords: string[]
   sites: Map<string, SiteMatch>
   pages: Scored[]
+  route: Route
 }
 
 /** Dense ranks: equal scores share a rank, so every page of a named site counts the same to the site retriever. */
@@ -330,9 +346,16 @@ function ranks(list: Ranked[]) {
 }
 
 /** Every page some retriever found, best first. */
-async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, top = false } = {}): Promise<Ranking> {
+/** The summary retriever: pages whose summary line is nearest the query, when the text model is loaded. */
+async function summaryList(db: D1Database, words: string[], scope: Where, env?: SearchEnv): Promise<Ranked[]> {
+  const l = env ? peekTextModel(env) : null
+  const q = l && embed(l, words.join(" "), "query")
+  return q ? nearest(db, SUMMARY, modelTag(l.model), q, scope, { floor: l.model.minSimilarity }) : []
+}
+
+async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, top = false, env }: { bySite?: boolean; top?: boolean; env?: SearchEnv } = {}): Promise<Ranking> {
   const parsed = parse(query)
-  const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [] }
+  const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [], route: { visual: 0, design: new Set() } }
   if (!parsed.terms.length) return empty
   await ensureSearchIndex(db)
   const [found, fixes] = await Promise.all([matchSites(db, parsed, refScope), correctWords(db, parsed.words)])
@@ -347,16 +370,34 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     if (fix && fix !== w) corrected[w] = fix
     return fix ?? w
   })
-  const [siteHits, tagHits, textHits] = await Promise.all([siteList(db, sites, scope, top), tagList(db, tags, scope, top), textList(db, textWords, parsed.open, scope, top)])
+  const route = routeQuery(parsed.words, parsed.terms, named)
+  const seeing = false
+  const weight = routeWeights(route, seeing)
+  const [siteHits, tagHits, textHits, summaryHits] = await Promise.all([
+    siteList(db, sites, scope, top),
+    tagList(db, tags, scope, top),
+    textList(db, textWords, parsed.open, scope, top),
+    summaryList(db, parsed.words, scope, env),
+  ])
   const retrievers: Retriever[] = [
-    { name: "site", weight: WEIGHTS.site, list: siteHits },
-    { name: "tags", weight: WEIGHTS.tags, list: tagHits },
-    { name: "text", weight: WEIGHTS.text, list: textHits },
+    { name: "site", weight: weight.site, list: siteHits },
+    { name: "tags", weight: weight.tags, list: tagHits },
+    { name: "text", weight: weight.text, list: textHits },
+    { name: "summary", weight: weight.summary, list: summaryHits },
   ]
   const fused = new Map<string, number>()
-  for (const r of retrievers) for (const [id, n] of ranks(r.list)) fused.set(id, (fused.get(id) ?? 0) + r.weight / (RRF_K + n))
+  const placed = new Map<string, Record<string, number>>()
+  for (const r of retrievers)
+    for (const [id, n] of ranks(r.list)) {
+      fused.set(id, (fused.get(id) ?? 0) + r.weight / (RRF_K + n))
+      placed.set(id, { ...placed.get(id), [r.name]: n })
+    }
+  // The nearest pages, as long as they are about as near as the nearest: in a small library the twentieth neighbour
+  // may have little to do with the query.
+  const nearestScore = summaryHits[0]?.score ?? 0
+  const similar = new Set(summaryHits.slice(0, SIMILAR_TOP).filter((h) => h.score >= nearestScore * SIMILAR_SHARE).map((h) => h.id))
   const candidates = [...fused.keys()]
-  if (!candidates.length) return { ...empty, corrected, textWords, sites: found }
+  if (!candidates.length) return { ...empty, corrected, textWords, sites: found, route }
 
   const rows: { id: string; reference_id: string; tags: string | null; ord: number; path: string; created: string }[] = []
   for (let i = 0; i < candidates.length; i += 5000) {
@@ -395,13 +436,25 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
         terms.forEach((i) => credit(i, QUALITY.tag))
         reasons.push(`${tag} page`)
       }
-    const inText = [...(text.get(row.id) ?? [])].filter((i) => (worth.get(i) ?? 0) < QUALITY.text)
-    inText.forEach((i) => credit(i, QUALITY.text))
+    // A design word in a page's text says little about how the page looks.
+    const textWorth = (i: number) => (seeing && route.design.has(i) ? QUALITY.designText : QUALITY.text)
+    const inText = [...(text.get(row.id) ?? [])].filter((i) => (worth.get(i) ?? 0) < textWorth(i))
+    inText.forEach((i) => credit(i, textWorth(i)))
     if (inText.length) reasons.push(`text: ${inText.map((i) => textWords[i]).join(", ")}`)
-    return { id: row.id, referenceId: row.reference_id, score: [...worth.values()].reduce((a, b) => a + b, 0) / n + fused.get(row.id)! + start, covered, reasons, ord: row.ord, created: row.created }
+    // Being about the query lifts a page like a weak match of the words it lacks, but is not a match: it stays out of
+    // `covered`, so match.matched and the feeds' filters still mean the words were found.
+    let about = 0
+    if (similar.has(row.id)) {
+      const lacking = parsed.terms.map((_, i) => i).filter((i) => (worth.get(i) ?? 0) < QUALITY.similar && !route.design.has(i))
+      about = lacking.reduce((sum, i) => sum + QUALITY.similar - (worth.get(i) ?? 0), 0)
+      const named = lacking.map((i) => parsed.words[i]!).filter((w) => !GENERIC.has(w))
+      if (named.length) reasons.push(`about: ${named.join(" ")}`)
+    }
+    const score = ([...worth.values()].reduce((a, b) => a + b, 0) + about) / n + fused.get(row.id)! + start
+    return { id: row.id, referenceId: row.reference_id, score, covered, reasons, ranks: placed.get(row.id) ?? {}, ord: row.ord, created: row.created }
   })
   pages.sort((a, b) => b.score - a.score || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || a.ord - b.ord || (a.id < b.id ? -1 : 1))
-  return { parsed, corrected, textWords, sites: found, pages }
+  return { parsed, corrected, textWords, sites: found, pages, route }
 }
 
 const matchOf = (terms: string[], covered: Set<number>, fields: MatchField[]): SearchMatch => ({
@@ -465,22 +518,23 @@ export interface SearchResult<T> {
   corrected: Record<string, string>
 }
 
-export async function searchPages(db: D1Database, f: ListFilter & { q: string }, { top = false } = {}): Promise<SearchResult<PageHit>> {
+export async function searchPages(db: D1Database, f: ListFilter & { q: string }, env?: SearchEnv, { debug = false, top = false } = {}): Promise<SearchResult<PageHit> & { route: Route }> {
   const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
   const offset = offsetFrom(f.cursor)
-  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }), undefined, { top })
+  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }), undefined, { env, top })
   const slice = r.pages.slice(offset, offset + limit)
   const rows = slice.length ? await pageDetails(db, slice.map((s) => s.id), r.textWords) : new Map<string, Row>()
   const items = slice.flatMap((s) => {
     const row = rows.get(s.id)
-    return row ? [pageHit(row, s, r.parsed.terms, r.sites.get(s.referenceId))] : [] // deleted between the two reads
+    const hit = row && pageHit(row, s, r.parsed.terms, r.sites.get(s.referenceId))
+    return hit ? [debug ? { ...hit, ranks: s.ranks } : hit] : [] // deleted between the two reads
   })
-  return { items, nextCursor: r.pages.length > offset + limit ? cursorAt(offset + limit) : null, terms: r.parsed.terms, corrected: r.corrected }
+  return { items, nextCursor: r.pages.length > offset + limit ? cursorAt(offset + limit) : null, terms: r.parsed.terms, corrected: r.corrected, route: r.route }
 }
 
 /** Websites by their best page, plus websites the query names that have no matching page (or no pages yet). */
-async function rankReferences(db: D1Database, q: string, scope: Where, top: boolean) {
-  const r = await rank(db, q, scope, scope, { top })
+async function rankReferences(db: D1Database, q: string, scope: Where, env: SearchEnv | undefined, top: boolean) {
+  const r = await rank(db, q, scope, scope, { env, top })
   const n = r.parsed.terms.length
   const byRef = new Map<string, { score: number; covered: Set<number>; reasons: string[]; best: Scored | null }>()
   for (const p of r.pages) if (!byRef.has(p.referenceId)) byRef.set(p.referenceId, { score: p.score, covered: p.covered, reasons: p.reasons, best: p })
@@ -495,10 +549,10 @@ async function rankReferences(db: D1Database, q: string, scope: Where, top: bool
   return { r, refs }
 }
 
-export async function searchReferences(db: D1Database, f: ListFilter & { q: string }, { top = false } = {}): Promise<SearchResult<ReferenceHit>> {
+export async function searchReferences(db: D1Database, f: ListFilter & { q: string }, env?: SearchEnv, { top = false } = {}): Promise<SearchResult<ReferenceHit>> {
   const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
   const offset = offsetFrom(f.cursor)
-  const { r, refs } = await rankReferences(db, f.q, referenceWhere({ collectionId: f.collectionId, domain: f.domain, status: f.status }), top)
+  const { r, refs } = await rankReferences(db, f.q, referenceWhere({ collectionId: f.collectionId, domain: f.domain, status: f.status }), env, top)
   const slice = refs.slice(offset, offset + limit)
   if (!slice.length) return { items: [], nextCursor: null, terms: r.parsed.terms, corrected: r.corrected }
   const { results } = await db.prepare(`${REF_SUMMARY_SELECT} WHERE r.id IN (SELECT value FROM json_each(?))`).bind(ids(slice.map(([id]) => id))).all<Row>()
@@ -530,8 +584,8 @@ export async function searchReferences(db: D1Database, f: ListFilter & { q: stri
  * left out of the page ranking, so "stripe" within Stripe matches no page. Null when the query has no searchable words,
  * and the feeds fall back to their plain filter.
  */
-export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilter, "collectionId" | "referenceId"> = {}): Promise<{ pages: string[]; refs: string[] } | null> {
-  const r = await rank(db, q, childWhere("pages", f), undefined, { bySite: !f.referenceId })
+export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilter, "collectionId" | "referenceId"> = {}, env?: SearchEnv): Promise<{ pages: string[]; refs: string[] } | null> {
+  const r = await rank(db, q, childWhere("pages", f), undefined, { bySite: !f.referenceId, env })
   if (!r.parsed.terms.length) {
     // A query that is only a domain (x.com) means that saved site and its pages.
     const saved = await sitesByHost(db, r.parsed.domains.map((d) => d.host))
@@ -550,15 +604,16 @@ export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilte
 }
 
 /** A feed filter with q resolved by search, so the app's websites, pages, sections and counts agree with it. */
-export async function withSearch<F extends ListFilter>(db: D1Database, f: F): Promise<F> {
+export async function withSearch<F extends ListFilter>(db: D1Database, f: F, env?: SearchEnv): Promise<F> {
   if (!f.q?.trim()) return f
-  const match = await searchMatches(db, f.q, { collectionId: f.collectionId, referenceId: f.referenceId })
+  const match = await searchMatches(db, f.q, { collectionId: f.collectionId, referenceId: f.referenceId }, env)
   return match ? { ...f, match } : f
 }
 
 /**
  * The search the app's search field calls: the closest saved site, the best websites and the best pages for a query,
- * from the same ranking agents get. GET /api/search?q=...&limit=...
+ * from the same ranking agents get. GET /api/search?q=...&limit=...; with debug, each page also says where each
+ * retriever placed it, and the response how the query was routed.
  */
 /** Saved sites whose domain is one of these hosts (with or without www.), oldest first. */
 async function sitesByHost(db: D1Database, hosts: string[]): Promise<Reference[]> {
@@ -571,12 +626,12 @@ async function sitesByHost(db: D1Database, hosts: string[]): Promise<Reference[]
 const running = (r: Reference) => r.status === "queued" || r.status === "capturing" || r.status === "paused"
 const bare = (domain: string) => domain.replace(/^www\./, "")
 
-export async function search(db: D1Database, q: string, { limit = 20, sites: siteLimit = 5 } = {}): Promise<SearchAll> {
+export async function search(db: D1Database, q: string, { limit = 20, sites: siteLimit = 5, env, debug = false }: { limit?: number; sites?: number; env?: SearchEnv; debug?: boolean } = {}): Promise<SearchAll> {
   const parsed = parse(q)
   // An address the parser has no domain for (localhost:3000, 127.0.0.1, münchen.de) still names its host.
   const link = checkSiteUrl(q)
   const hosts = [...("url" in link ? [bare(link.url.hostname)] : []), ...parsed.domains.map((d) => d.host)]
-  const [refs, pages, saved] = await Promise.all([searchReferences(db, { q, limit: siteLimit }, { top: true }), searchPages(db, { q, limit }, { top: true }), sitesByHost(db, hosts)])
+  const [refs, pages, saved] = await Promise.all([searchReferences(db, { q, limit: siteLimit }, env, { top: true }), searchPages(db, { q, limit }, env, { debug, top: true }), sitesByHost(db, hosts)])
   let site: SearchAll["site"] = null
   // A domain the query spells out is that saved site whatever the ranking, preferring a copy still capturing.
   const host = hosts.find((h) => saved.some((r) => bare(r.domain) === h))
@@ -593,5 +648,6 @@ export async function search(db: D1Database, q: string, { limit = 20, sites: sit
     const typed = q.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "")
     site = { reference: top.reference, exact: names.includes(typed) }
   }
-  return { query: q, terms: refs.terms, corrected: { ...refs.corrected, ...pages.corrected }, site, sites: refs.items, pages: pages.items }
+  const route = debug ? { route: { visual: pages.route.visual, design: [...pages.route.design].map((i) => parsed.terms[i]!) } } : {}
+  return { query: q, terms: refs.terms, corrected: { ...refs.corrected, ...pages.corrected }, site, sites: refs.items, pages: pages.items, ...route }
 }

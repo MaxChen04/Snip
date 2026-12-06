@@ -958,11 +958,12 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
   stmts.push(
     db.prepare(`UPDATE pages SET tags = ?, search_meta = ? WHERE id = ?`).bind(storeTags(tags), Array.isArray(p.text?.headings) ? SEARCH_META_VERSION : 0, pageId),
   )
-  if (labels || p.text?.body || headings)
+  const description = typeof p.text?.description === "string" ? p.text.description.replace(/\s+/g, " ").trim().slice(0, 500) || null : null
+  if (labels || p.text?.body || headings || description)
     stmts.push(
       db
-        .prepare(`INSERT INTO page_text (page_id, reference_id, sections, body, section_text_json, headings) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)`)
-        .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, headings, pageId),
+        .prepare(`INSERT INTO page_text (page_id, reference_id, sections, body, section_text_json, headings, description) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)`)
+        .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, headings, description, pageId),
     )
   if (siteName)
     stmts.push(db.prepare(`UPDATE refs SET site_name = ? WHERE id = ? AND (site_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
@@ -1265,7 +1266,11 @@ const EPHEMERAL_TABLES = new Set(["owner_nonces", "webauthn_challenges", "d1_mig
 
 export type TableCounts = { tables: Record<string, number>; excluded: string[] }
 
-/** Row counts for every table a move or pull copies, plus the short-lived ones it does not. The search index (search_*) is neither: it is dropped before an export and rebuilt. */
+/**
+ * Row counts for every table a move or pull checks, plus the short-lived ones it does not copy. Derived search tables
+ * (search_*) are not checked: the full-text index is dropped before an export and rebuilt, and search_vectors travels in
+ * the dump but upkeep may still be adding to it on either side.
+ */
 export async function tableCounts(db: D1Database): Promise<TableCounts> {
   const { results } = await db
     .prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' AND name NOT LIKE 'search\\_%' ESCAPE '\\' ORDER BY name`)

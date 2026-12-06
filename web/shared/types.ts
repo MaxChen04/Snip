@@ -463,6 +463,8 @@ export interface PageUpload {
     headings?: string[]
     /** The name the site declares (og:site_name, else application-name). */
     siteName?: string | null
+    /** The page's meta description, for search's summary line. */
+    description?: string | null
   }
   animations: {
     kind: AnimationKind

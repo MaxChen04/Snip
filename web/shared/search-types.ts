@@ -25,6 +25,8 @@ export interface PageHit {
   section: { index: number; label: string } | null
   /** A few lines of the page's text around the first term that matched it. */
   excerpt: string | null
+  /** With debug: where each retriever placed the page (0 = its first). */
+  ranks?: Record<string, number>
 }
 
 export interface ReferenceHit {
@@ -46,4 +48,6 @@ export interface SearchAll {
   site: { reference: Reference; exact: boolean } | null
   sites: ReferenceHit[]
   pages: PageHit[]
+  /** With debug: how much the query was read as being about looks (0-1), and the words that made it so. */
+  route?: { visual: number; design: string[] }
 }

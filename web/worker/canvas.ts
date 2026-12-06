@@ -253,9 +253,9 @@ async function typeCounts(database: D1Database, f: Pick<db.ListFilter, "q" | "co
   return { websites: n(websites), pages: n(pages), sections: pages?.results[0]?.sections ?? 0, animations: n(animations), images: n(images) }
 }
 
-canvas.get("/sections", async (c) => c.json(await listSections(c.env.DB, await withSearch(c.env.DB, feedFilter(c.req.query())))))
+canvas.get("/sections", async (c) => c.json(await listSections(c.env.DB, await withSearch(c.env.DB, feedFilter(c.req.query()), c.env))))
 canvas.get("/counts", async (c) => {
-  const { q, collectionId, referenceId, match } = await withSearch(c.env.DB, feedFilter(c.req.query()))
+  const { q, collectionId, referenceId, match } = await withSearch(c.env.DB, feedFilter(c.req.query()), c.env)
   return c.json(await typeCounts(c.env.DB, { q, collectionId, referenceId, match }))
 })
 
