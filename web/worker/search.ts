@@ -187,13 +187,13 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
 }
 
 /** The site retriever's pages: the named sites', strongest site first, each site's start page before its others. */
-async function siteList(db: D1Database, sites: Map<string, SiteMatch>, scope: Where): Promise<Ranked[]> {
+async function siteList(db: D1Database, sites: Map<string, SiteMatch>, scope: Where, top: boolean): Promise<Ranked[]> {
   const refs = [...sites.keys()]
   if (!refs.length) return []
   const { results } = await db
     .prepare(
       `SELECT t.id, t.reference_id, t.ord, t.path FROM pages t JOIN refs r ON r.id = t.reference_id
-        WHERE t.reference_id IN (SELECT value FROM json_each(?))${scopeSql(scope)} ORDER BY t.ord, t.created_at LIMIT 2000`,
+        WHERE t.reference_id IN (SELECT value FROM json_each(?))${scopeSql(scope)} ORDER BY t.ord, t.created_at${limitSql(top, TOP.site)}`,
     )
     .bind(ids(refs), ...scope.args)
     .all<{ id: string; reference_id: string; ord: number; path: string }>()
@@ -212,14 +212,14 @@ function queryTags(p: Parsed) {
   return out
 }
 
-async function tagList(db: D1Database, tags: Map<PageTag, number[]>, scope: Where): Promise<Ranked[]> {
+async function tagList(db: D1Database, tags: Map<PageTag, number[]>, scope: Where, top: boolean): Promise<Ranked[]> {
   const names = [...tags.keys()]
   if (!names.length) return []
   const hits = names.map(() => "(CASE WHEN t.tags LIKE ? THEN 1 ELSE 0 END)").join(" + ")
   const { results } = await db
     .prepare(
       `SELECT t.id, ${hits} AS n FROM pages t JOIN refs r ON r.id = t.reference_id WHERE (${names.map(() => "t.tags LIKE ?").join(" OR ")})${scopeSql(scope)}
-        ORDER BY n DESC, r.created_at DESC, t.ord LIMIT 500`,
+        ORDER BY n DESC, r.created_at DESC, t.ord${limitSql(top, TOP.tags)}`,
     )
     .bind(...names.map((n) => `% ${n} %`), ...names.map((n) => `% ${n} %`), ...scope.args)
     .all<{ id: string; n: number }>()
@@ -230,14 +230,14 @@ const quote = (w: string) => `"${w}"`
 /** FTS5 query for one word: the corrected spelling, and while it is being typed, anything it starts. */
 const ftsWord = (w: string, prefix: boolean) => (prefix && w.length >= 3 ? `(${quote(w)} OR ${quote(w)}*)` : quote(w))
 
-async function textList(db: D1Database, fts: string[], open: boolean, scope: Where): Promise<Ranked[]> {
+async function textList(db: D1Database, fts: string[], open: boolean, scope: Where, top: boolean): Promise<Ranked[]> {
   if (!fts.length) return []
   const run = async (expr: string) =>
     (
       await db
         .prepare(
           `SELECT d.page_id AS id, bm25(search_fts, 4.0, 3.0, 3.0, 1.0, 2.0) AS s FROM search_fts JOIN search_docs d ON d.doc = search_fts.rowid
-            JOIN pages t ON t.id = d.page_id JOIN refs r ON r.id = t.reference_id WHERE search_fts MATCH ?${scopeSql(scope)} ORDER BY s LIMIT 300`,
+            JOIN pages t ON t.id = d.page_id JOIN refs r ON r.id = t.reference_id WHERE search_fts MATCH ?${scopeSql(scope)} ORDER BY s${limitSql(top, TOP.text)}`,
         )
         .bind(expr, ...scope.args)
         .all<{ id: string; s: number }>()
@@ -266,6 +266,10 @@ async function textCoverage(db: D1Database, fts: string[], open: boolean, pages:
   })
   return cover
 }
+
+/** How far each retriever reads when only the best few results are shown (the search field); lists and pages read everything. */
+const TOP = { site: 2000, tags: 500, text: 300 }
+const limitSql = (top: boolean, n: number) => (top ? ` LIMIT ${n}` : "")
 
 // ---------- Fusion ----------
 
@@ -309,7 +313,7 @@ function ranks(list: Ranked[]) {
 }
 
 /** Every page some retriever found, best first. */
-async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true } = {}): Promise<Ranking> {
+async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, top = false } = {}): Promise<Ranking> {
   const parsed = parse(query)
   const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [] }
   if (!parsed.terms.length) return empty
@@ -326,7 +330,7 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     if (fix && fix !== w) corrected[w] = fix
     return fix ?? w
   })
-  const [siteHits, tagHits, textHits] = await Promise.all([siteList(db, sites, scope), tagList(db, tags, scope), textList(db, textWords, parsed.open, scope)])
+  const [siteHits, tagHits, textHits] = await Promise.all([siteList(db, sites, scope, top), tagList(db, tags, scope, top), textList(db, textWords, parsed.open, scope, top)])
   const retrievers: Retriever[] = [
     { name: "site", weight: WEIGHTS.site, list: siteHits },
     { name: "tags", weight: WEIGHTS.tags, list: tagHits },
@@ -444,10 +448,10 @@ export interface SearchResult<T> {
   corrected: Record<string, string>
 }
 
-export async function searchPages(db: D1Database, f: ListFilter & { q: string }): Promise<SearchResult<PageHit>> {
+export async function searchPages(db: D1Database, f: ListFilter & { q: string }, { top = false } = {}): Promise<SearchResult<PageHit>> {
   const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
   const offset = offsetFrom(f.cursor)
-  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }))
+  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }), undefined, { top })
   const slice = r.pages.slice(offset, offset + limit)
   const rows = slice.length ? await pageDetails(db, slice.map((s) => s.id), r.textWords) : new Map<string, Row>()
   const items = slice.flatMap((s) => {
@@ -458,8 +462,8 @@ export async function searchPages(db: D1Database, f: ListFilter & { q: string })
 }
 
 /** Websites by their best page, plus websites the query names that have no matching page (or no pages yet). */
-async function rankReferences(db: D1Database, q: string, scope: Where) {
-  const r = await rank(db, q, scope, scope)
+async function rankReferences(db: D1Database, q: string, scope: Where, top: boolean) {
+  const r = await rank(db, q, scope, scope, { top })
   const n = r.parsed.terms.length
   const byRef = new Map<string, { score: number; covered: Set<number>; reasons: string[]; best: Scored | null }>()
   for (const p of r.pages) if (!byRef.has(p.referenceId)) byRef.set(p.referenceId, { score: p.score, covered: p.covered, reasons: p.reasons, best: p })
@@ -474,10 +478,10 @@ async function rankReferences(db: D1Database, q: string, scope: Where) {
   return { r, refs }
 }
 
-export async function searchReferences(db: D1Database, f: ListFilter & { q: string }): Promise<SearchResult<ReferenceHit>> {
+export async function searchReferences(db: D1Database, f: ListFilter & { q: string }, { top = false } = {}): Promise<SearchResult<ReferenceHit>> {
   const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
   const offset = offsetFrom(f.cursor)
-  const { r, refs } = await rankReferences(db, f.q, referenceWhere({ collectionId: f.collectionId, domain: f.domain, status: f.status }))
+  const { r, refs } = await rankReferences(db, f.q, referenceWhere({ collectionId: f.collectionId, domain: f.domain, status: f.status }), top)
   const slice = refs.slice(offset, offset + limit)
   if (!slice.length) return { items: [], nextCursor: null, terms: r.parsed.terms, corrected: r.corrected }
   const { results } = await db.prepare(`${REF_SUMMARY_SELECT} WHERE r.id IN (SELECT value FROM json_each(?))`).bind(ids(slice.map(([id]) => id))).all<Row>()
@@ -516,8 +520,8 @@ export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilte
   const pageTop = best(r.pages.map((p) => p.covered.size))
   const siteTop = best([...r.sites.values()].map((s) => s.terms.size))
   return {
-    pages: pageTop ? r.pages.filter((p) => p.covered.size === pageTop).slice(0, 500).map((p) => p.id) : [],
-    refs: siteTop ? [...r.sites].filter(([, s]) => s.terms.size === siteTop).slice(0, 500).map(([id]) => id) : [],
+    pages: pageTop ? r.pages.filter((p) => p.covered.size === pageTop).map((p) => p.id) : [],
+    refs: siteTop ? [...r.sites].filter(([, s]) => s.terms.size === siteTop).map(([id]) => id) : [],
   }
 }
 
@@ -533,7 +537,7 @@ export async function withSearch<F extends ListFilter>(db: D1Database, f: F): Pr
  * from the same ranking agents get. GET /api/search?q=...&limit=...
  */
 export async function search(db: D1Database, q: string, { limit = 20, sites: siteLimit = 5 } = {}): Promise<SearchAll> {
-  const [refs, pages] = await Promise.all([searchReferences(db, { q, limit: siteLimit }), searchPages(db, { q, limit })])
+  const [refs, pages] = await Promise.all([searchReferences(db, { q, limit: siteLimit }, { top: true }), searchPages(db, { q, limit }, { top: true })])
   const parsed = parse(q)
   let site: SearchAll["site"] = null
   const top = refs.items[0]
