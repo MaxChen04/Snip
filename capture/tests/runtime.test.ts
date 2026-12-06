@@ -2,6 +2,8 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { Job } from "../../web/shared/types"
 import { CaptureAuthenticationError, SnipApi } from "../src/api"
+import { keyFramesWorker } from "../src/keyframes-agent"
+import { muxWebm } from "../src/webm"
 import { CaptureRuntime, idlePollDelay, type CaptureStatus } from "../src/runtime"
 
 const job = { id: "job-1" } as Job
@@ -156,4 +158,59 @@ test("idle work runs only when there is no capture, a stop aborts it, and the br
   assert.equal(aborted, true)
   assert.equal(launches, 1, "idle work reuses the capture's browser")
   assert.equal(closed, 1)
+})
+
+const pendingRecording = (id: string) => ({ id, kind: "scroll" as const, recordingKey: `refs/r/1/p0/${id}.webm`, width: 720, height: 450, frames: [], motion: [] })
+
+test("a capture queued during idle key-frame work starts once the recording in hand is done, not after the whole backlog", async () => {
+  const ITEM_MS = 150
+  const fetched: string[] = []
+  let queued = 0, capturedAt = 0, fetchedBeforeCapture = 0
+  const saved: string[] = []
+  const worker = keyFramesWorker({
+    keyFramesPending: async () => ["k1", "k2", "k3", "k4"].filter((id) => !saved.includes(id)).map(pendingRecording),
+    recording: async (id) => { fetched.push(id); if (!queued) queued = Date.now(); await delay(ITEM_MS); return null },
+    saveKeyFrames: async (id) => { saved.push(id); return true },
+  }, () => {})
+  const runtime = new CaptureRuntime({
+    api: { claim: async () => (queued && !capturedAt ? job : null), heartbeat: async () => {}, fail: async () => {} },
+    launch: async () => browser(),
+    capture: async () => { capturedAt = Date.now(); fetchedBeforeCapture = fetched.length },
+    idle: (open, signal) => worker.run(open as never, signal),
+    status: () => {}, pollMs: 5, idleMs: 50, once: false,
+  })
+  const done = runtime.run()
+  await until(() => capturedAt > 0)
+  runtime.stop()
+  await done
+  assert.equal(fetchedBeforeCapture, 1, `recordings worked on before the capture: ${fetched.join(", ")}`)
+  assert.ok(capturedAt - queued < ITEM_MS + 100, `the capture waited ${capturedAt - queued} ms`)
+  assert.deepEqual(saved.slice(0, 1), ["k1"])
+})
+
+test("an idle key-frame analysis that hangs is given up at its time limit, unsaved, and a queued capture starts", async () => {
+  let queued = 0, capturedAt = 0
+  const saved: string[] = []
+  const logged: string[] = []
+  const webm = muxWebm({ width: 64, height: 48, frames: [0, 33_000].map((timestamp, i) => ({ data: Buffer.from([i]), timestamp, key: i === 0 })), durationMs: 66 })
+  const worker = keyFramesWorker({
+    keyFramesPending: async () => ["stuck", "next"].filter((id) => !saved.includes(id)).map(pendingRecording),
+    recording: async (id) => (id === "stuck" ? webm : null),
+    saveKeyFrames: async (id) => { saved.push(id); return true },
+  }, (m) => logged.push(m))
+  const runtime = new CaptureRuntime({
+    api: { claim: async () => (queued && !capturedAt ? job : null), heartbeat: async () => {}, fail: async () => {} },
+    launch: async () => ({ ...browser(), newContext: () => { queued ||= Date.now(); return new Promise<never>(() => {}) } }),
+    capture: async () => { capturedAt = Date.now() },
+    idle: (open, signal) => worker.run(open as never, signal, 100),
+    status: () => {}, pollMs: 5, idleMs: 50, once: false,
+  })
+  const done = runtime.run()
+  await until(() => capturedAt > 0)
+  await until(() => saved.includes("next"))
+  runtime.stop()
+  await done
+  assert.ok(capturedAt - queued < 400, `the capture waited ${capturedAt - queued} ms`)
+  assert.ok(!saved.includes("stuck"), "a timeout is not a verdict on the recording")
+  assert.ok(logged.some((m) => /not saved for stuck: it took longer than/.test(m)), logged.join("\n"))
 })
