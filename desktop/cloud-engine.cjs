@@ -64,7 +64,7 @@ function engineEnv(base, { dataRoot }) {
   // The engine runs wrangler; keep every cache inside the library, never the bundle.
   // BROWSER=none is removed because wrangler login must be able to report its URL,
   // and Snip opens that URL itself from the `human` event.
-  const env = { ...base, MINIFLARE_CACHE_DIR: path.join(dataRoot, ".cache/miniflare"), WRANGLER_CACHE_DIR: path.join(dataRoot, ".cache/wrangler"), SNIP_CLOUD_LAUNCHED_BY: "electron" }
+  const env = { ...base, MINIFLARE_CACHE_DIR: path.join(dataRoot, ".cache/miniflare"), WRANGLER_CACHE_DIR: path.join(dataRoot, ".cache/wrangler") }
   delete env.BROWSER
   return env
 }

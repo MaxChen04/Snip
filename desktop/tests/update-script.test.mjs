@@ -90,9 +90,8 @@ test("reinstalls for dependency changes and rebuilds Snip.app only for desktop c
   assert.equal(planSteps(["desktop/package-lock.json"]).install, false)
   assert.equal(planSteps(["desktop/main.cjs"]).rebuildApp, true)
   assert.equal(planSteps(["desktop/tests/x.test.cjs"]).rebuildApp, false)
-  const always = planSteps([])
-  assert.deepEqual([always.browser, always.migrate, always.buildWeb], [true, true, true])
-  assert.deepEqual(planSteps([], { full: true }), { install: true, browser: true, migrate: true, buildWeb: true, rebuildApp: true })
+  assert.deepEqual(planSteps([]), { install: false, rebuildApp: false })
+  assert.deepEqual(planSteps([], { full: true }), { install: true, rebuildApp: true })
 })
 
 test("the cloud deploy runs only for a cloud install, and never on an unreadable journal", () => {
@@ -118,4 +117,9 @@ test("the standalone local migration is the update's backed-up one, not a second
   const source = fs.readFileSync(new URL("../../scripts/migrate-local.mjs", import.meta.url), "utf8")
   assert.match(source, /import \{ migrate \} from '\.\/update\.mjs'/)
   assert.doesNotMatch(source, /wrangler|spawn/, "it runs no migration of its own")
+})
+
+test("every update installs the browser, applies pending migrations and rebuilds the web app, whatever changed", () => {
+  const source = fs.readFileSync(new URL("../../scripts/update.mjs", import.meta.url), "utf8")
+  assert.match(source, /\n  run\("Installing the capture browser"[^\n]*\n  migrate\(\)\n  npm\("Building the web app"/)
 })

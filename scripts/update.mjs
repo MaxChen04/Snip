@@ -27,15 +27,13 @@ const { newestRelease } = createRequire(import.meta.url)("../desktop/source-upda
 // npm rewrites these on `npm install`; they are safe to reset because the update reinstalls from the committed copy.
 export const LOCKFILES = new Set(["package-lock.json", "desktop/package-lock.json"])
 
-// Which steps a set of changed paths requires. `full` forces every step.
+// The optional steps a set of changed paths requires; `full` forces them. Every update
+// also installs the capture browser, applies pending migrations and rebuilds web/dist.
 export function planSteps(changed, { full = false } = {}) {
   const any = test => full || changed.some(test)
   const deps = file => /(^|\/)package(-lock)?\.json$/.test(file) && !file.startsWith("desktop/")
   return {
     install: any(deps),
-    browser: true, // Cheap no-op when the browser is present, and repairs a missed install.
-    migrate: true, // Applies only pending migrations, after a backup.
-    buildWeb: true, // Snip.app serves web/dist, so it must match the source.
     rebuildApp: any(file => file.startsWith("desktop/") && !file.startsWith("desktop/tests/")),
   }
 }
@@ -212,13 +210,13 @@ async function main(argv) {
   if (!fs.existsSync(path.join(ROOT, "node_modules"))) steps.install = true
 
   if (steps.install) npm("Installing dependencies (npm ci)", ["ci", "--no-audit", "--no-fund"])
-  if (steps.browser) run("Installing the capture browser", process.execPath, [path.join(ROOT, "node_modules/playwright/cli.js"), "install", "chromium"], { cwd: path.join(ROOT, "capture") })
-  if (steps.migrate) migrate()
-  if (steps.buildWeb) npm("Building the web app", ["run", "build", "-w", "web"])
+  run("Installing the capture browser", process.execPath, [path.join(ROOT, "node_modules/playwright/cli.js"), "install", "chromium"], { cwd: path.join(ROOT, "capture") })
+  migrate()
+  npm("Building the web app", ["run", "build", "-w", "web"])
   // Cloud mode: the hosted Worker runs the same bundle, so it must be migrated
   // and redeployed before the new capture protocol starts. Migrations are
   // additive, so an old Worker with the new schema is safe; the reverse is not.
-  if (steps.buildWeb && cloudMode()) {
+  if (cloudMode()) {
     run("Deploying the cloud Worker", process.execPath, [path.join(ROOT, "desktop/provision/cli.cjs"), "deploy", "--root", ROOT, "--data-root", ROOT, "--json"], { cwd: ROOT })
   }
   const app = mac && installedApp()
