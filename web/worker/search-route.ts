@@ -20,8 +20,13 @@ export function routeQuery(words: string[], terms: string[], named: Set<number> 
   return { visual: words.length ? design.size / words.length : 0, design }
 }
 
-/** Retriever weights for a route: a fully visual query halves the reading retrievers and doubles the seeing ones. */
-export function routeWeights({ visual: v }: Route) {
+/**
+ * Retriever weights for a route: a fully visual query halves the reading retrievers and doubles the seeing ones.
+ * Without a seeing retriever (no image index) the reading ones keep their weight: they are all there is, and a
+ * section labelled "bento grid" is still the best answer to "bento grid".
+ */
+export function routeWeights({ visual }: Route, seeing: boolean) {
+  const v = seeing ? visual : 0
   const read = 1 - 0.5 * v
   return { site: 1.5 * read, tags: 0.8 * read, text: read, summary: 1, look: 1 + v }
 }

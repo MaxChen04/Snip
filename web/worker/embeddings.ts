@@ -45,15 +45,13 @@ export const TEXT_MODELS: Record<string, TextModel> = {
     },
   },
 }
-export const DEFAULT_TEXT_MODEL = "potion-base-8M"
-
 export interface EmbedEnv {
   FILES?: R2Bucket
-  /** Overrides DEFAULT_TEXT_MODEL by id. */
+  /** The text model by id, set in wrangler.jsonc vars; unset or unknown ("off") means no summary retriever. */
   SNIP_TEXT_MODEL?: string
 }
 
-export const textModel = (env: EmbedEnv): TextModel => TEXT_MODELS[env.SNIP_TEXT_MODEL ?? ""] ?? TEXT_MODELS[DEFAULT_TEXT_MODEL]!
+export const textModel = (env: EmbedEnv): TextModel | null => TEXT_MODELS[env.SNIP_TEXT_MODEL ?? ""] ?? null
 /** What a vector row records as its source; rows with another tag are stale. */
 export const modelTag = (m: { id: string; version: number }) => `${m.id}@${m.version}`
 const fileKey = (m: TextModel, f: ModelFile) => `models/${m.id}/${f.sha256.slice(0, 16)}/${f.name}`
@@ -182,7 +180,7 @@ async function readFile(files: R2Bucket, m: TextModel, f: ModelFile) {
  */
 export async function fetchTextModel(env: EmbedEnv, fetcher: typeof fetch = fetch) {
   const m = textModel(env)
-  if (!env.FILES) return false
+  if (!m || !env.FILES) return false
   for (const f of Object.values(m.files)) {
     if (await env.FILES.head(fileKey(m, f))) continue
     const res = await fetcher(f.url)
@@ -200,7 +198,7 @@ const loaded = new WeakMap<R2Bucket, Map<string, Promise<Loaded | null>>>()
 export function loadTextModel(env: EmbedEnv): Promise<Loaded | null> {
   const m = textModel(env)
   const files = env.FILES
-  if (!files) return Promise.resolve(null)
+  if (!m || !files) return Promise.resolve(null)
   const key = modelTag(m)
   const cache = loaded.get(files) ?? new Map<string, Promise<Loaded | null>>()
   loaded.set(files, cache)

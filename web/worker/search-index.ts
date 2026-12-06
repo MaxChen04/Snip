@@ -194,7 +194,7 @@ export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budg
     } while (more && Date.now() < until)
     if (changed) await ensureSearchIndex(db)
     const embedEnv = { ...env, FILES: files }
-    if (files && Date.now() >= modelRetryAt && Date.now() < until) {
+    if (files && env?.SNIP_TEXT_MODEL && Date.now() >= modelRetryAt && Date.now() < until) {
       // An offline Mac or a failed download only costs the summary retriever; try again in ten minutes.
       await fetchTextModel(embedEnv).catch((error) => {
         modelRetryAt = Date.now() + 600_000

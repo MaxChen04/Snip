@@ -12,6 +12,7 @@ interface __BaseEnv_Env {
 	CAPTURE_TOKEN: string;
 	DEV_LOGIN: string;
 	PUBLIC_URL: string;
+	SNIP_TEXT_MODEL: string;
 }
 declare namespace Cloudflare {
 	interface GlobalProps {

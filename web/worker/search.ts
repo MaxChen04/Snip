@@ -348,7 +348,8 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     return fix ?? w
   })
   const route = routeQuery(parsed.words, parsed.terms, named)
-  const weight = routeWeights(route)
+  const seeing = false
+  const weight = routeWeights(route, seeing)
   const [siteHits, tagHits, textHits, summaryHits] = await Promise.all([
     siteList(db, sites, scope),
     tagList(db, tags, scope),
@@ -410,7 +411,7 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
         reasons.push(`${tag} page`)
       }
     // A design word in a page's text says little about how the page looks.
-    const textWorth = (i: number) => (route.design.has(i) ? QUALITY.designText : QUALITY.text)
+    const textWorth = (i: number) => (seeing && route.design.has(i) ? QUALITY.designText : QUALITY.text)
     const inText = [...(text.get(row.id) ?? [])].filter((i) => (worth.get(i) ?? 0) < textWorth(i))
     inText.forEach((i) => credit(i, textWorth(i)))
     if (inText.length) reasons.push(`text: ${inText.map((i) => textWords[i]).join(", ")}`)
