@@ -19,10 +19,12 @@ const upload = (ord: number, extra: Record<string, unknown> = {}) => ({
   snapshotKey: null, stylesKey: null, tokens: null, animations: [], ...extra,
 }) as PageUpload
 
-test("a recorded URL keeps no query, fragment or credentials, in the Worker and in the agent's copy alike", () => {
+test("a recorded URL keeps no query, fragment, credentials or path parameters, in the Worker and in the agent's copy alike", () => {
   const cases: [string, string | null][] = [
     ["https://example.com/login?next=%2Fapp&token=secret#x", "https://example.com/login"],
     ["https://user:pass@example.com/a", "https://example.com/a"],
+    ["https://shop.example/login;jsessionid=ABC123DEF?x=1", "https://shop.example/login"],
+    ["https://shop.example/a;v=1/b;sid=2", "https://shop.example/a/b"],
     ["http://example.com", "http://example.com/"],
     ["javascript:alert(1)", null],
     ["data:text/html,hi", null],
@@ -43,6 +45,13 @@ test("redirects an agent reports are cleaned, never refused", () => {
     cleanRedirects("https://a.test/login?state=1", [{ url: "https://a.test/app?x=1", status: 302 }, { url: "javascript:x", status: 302 }, { url: "https://a.test/b", status: 9 }, { url: "https://a.test/c", status: null }, null, "x"]),
     { finalUrl: "https://a.test/login", redirects: [{ url: "https://a.test/app", status: 302 }, { url: "https://a.test/c", status: null }] },
   )
+  // A redirect that only changed the query (or other parts Snip drops) is no redirect once they are dropped.
+  assert.deepEqual(cleanRedirects("https://a.test/x?lang=en", [{ url: "https://a.test/x", status: 302 }]), { finalUrl: "https://a.test/x", redirects: [] })
+  assert.deepEqual(
+    cleanRedirects("https://a.test/login", [{ url: "https://a.test/a?x", status: 302 }, { url: "https://a.test/a?y", status: 302 }, { url: "https://a.test/b", status: 301 }]),
+    { finalUrl: "https://a.test/login", redirects: [{ url: "https://a.test/a", status: 302 }, { url: "https://a.test/b", status: 301 }] },
+  )
+  assert.deepEqual(agentCopy.realHops([{ url: "https://a.test/a", status: 302 }, { url: "https://a.test/a", status: 302 }], "https://a.test/a"), [], "the agent's copy agrees")
   const long = Array.from({ length: 30 }, (_, i) => ({ url: `https://a.test/${i}`, status: 302 }))
   assert.equal(cleanRedirects("https://a.test/", long).redirects.length, 20)
 })

@@ -16,10 +16,17 @@ export function recordedUrl(href: unknown): string | null {
     u.password = ""
     u.search = ""
     u.hash = ""
+    // Path parameters too: servers put session ids there (";jsessionid=..." on a first response).
+    u.pathname = u.pathname.replace(/;[^/]*/g, "")
     return u.href.length <= MAX_URL ? u.href : null
   } catch {
     return null
   }
+}
+
+/** Hops without the ones that only changed the query or other dropped parts: a hop equal to where it led is no hop. */
+export function realHops(hops: Hop[], finalUrl: string): Hop[] {
+  return hops.filter((hop, i) => hop.url !== (hops[i + 1]?.url ?? finalUrl))
 }
 
 /**
@@ -37,5 +44,5 @@ export function cleanRedirects(finalUrl: unknown, redirects: unknown): { finalUr
       const status = (hop as Hop).status
       if (url && (status === null || (Number.isInteger(status) && status >= 100 && status <= 599))) hops.push({ url, status })
     }
-  return { finalUrl: final, redirects: hops }
+  return { finalUrl: final, redirects: realHops(hops, final) }
 }

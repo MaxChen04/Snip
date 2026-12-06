@@ -23,10 +23,17 @@ export function recordedUrl(href: string): string | null {
     u.password = ""
     u.search = ""
     u.hash = ""
+    // Path parameters too: servers put session ids there (";jsessionid=..." on a first response).
+    u.pathname = u.pathname.replace(/;[^/]*/g, "")
     return u.href.length <= MAX_URL ? u.href : null
   } catch {
     return null
   }
+}
+
+/** Hops without the ones that only changed the query or other dropped parts: a hop equal to where it led is no hop. */
+export function realHops(hops: Hop[], finalUrl: string): Hop[] {
+  return hops.filter((hop, i) => hop.url !== (hops[i + 1]?.url ?? finalUrl))
 }
 
 /**
@@ -49,5 +56,5 @@ export async function redirectChain(response: PwResponse | null, settledUrl: str
   hops.push(...back.reverse())
   const documentUrl = response ? recordedUrl(response.url()) : null
   if (documentUrl && documentUrl !== finalUrl) hops.push({ url: documentUrl, status: null })
-  return { finalUrl, redirects: hops.slice(0, MAX_HOPS) }
+  return { finalUrl, redirects: realHops(hops, finalUrl).slice(0, MAX_HOPS) }
 }
