@@ -4,7 +4,8 @@ import sharp from "sharp"
 import type { KeyFrames, MotionBox } from "../../web/shared/types"
 import { JobGoneError, type PendingKeyFrames, type SnipApi } from "./api"
 import { analyzeHover, analyzeScroll, KEY_FRAMES_VERSION, type GrayFrames } from "./keyframes"
-import { closeRenderer, renderer } from "./sheet"
+import { within } from "./deadline"
+import { closeRenderer, fenceRenderer, renderer } from "./sheet"
 import { demuxWebm } from "./webm"
 
 // Works out key frames for recordings that lack them, while the agent has no capture to do: new captures within
@@ -14,9 +15,14 @@ import { demuxWebm } from "./webm"
 const DECODER_JS = readFileSync(new URL("./inpage/video-decoder.js", import.meta.url), "utf8")
 const SHEET_MAX_WIDTH = 1456 // a model's native long edge (Claude's standard tier is 1,568 px), with room for borders
 const SCROLL_CELL = 364 // a quarter of the 1440 CSS px viewport: three frames side by side
-const BATCH = 4
+/** Longest a recording's download, or its analysis, may take; past it the recording is left for the next session. */
+const ITEM_MS = 60_000
+const TEARDOWN_MS = 10_000
 
 export type KeyFrameResult = { keyFrames: KeyFrames; sheet: Buffer | null }
+
+/** The recording itself can't be read, so working it out again would fail the same way. */
+export class UnreadableRecordingError extends Error {}
 
 interface Decoded { gray: GrayFrames; recWidth: number; recHeight: number; frames: number; durationMs: number; images: Map<number, Buffer> }
 
@@ -29,17 +35,24 @@ const smallSize = (kind: PendingKeyFrames["kind"], width: number, height: number
 }
 
 async function decodeWebm(browser: Browser, bytes: Buffer, kind: PendingKeyFrames["kind"], keep: number[], wantGray: boolean): Promise<Decoded> {
-  const demuxed = demuxWebm(bytes)
+  let demuxed: ReturnType<typeof demuxWebm>
+  try {
+    demuxed = demuxWebm(bytes)
+  } catch (error) {
+    throw new UnreadableRecordingError((error as Error).message)
+  }
   const codec = codecOf(demuxed.codec)
-  if (!codec || !demuxed.frames.length || !demuxed.width) throw new Error(`can't read this recording (${demuxed.codec || "no video track"})`)
+  if (!codec || !demuxed.frames.length || !demuxed.width) throw new UnreadableRecordingError(`can't read this recording (${demuxed.codec || "no video track"})`)
   const page = await renderer(browser)
   if (!(await page.evaluate(() => "snipDecode" in window))) await page.evaluate(`(${DECODER_JS})()`)
   let offset = 0
   const chunks = demuxed.frames.map((f) => { const c = { offset, size: f.data.length, ms: f.ms, key: f.key }; offset += f.data.length; return c })
   const small = wantGray ? smallSize(kind, demuxed.width, demuxed.height) : null
-  const result = await page.evaluate((o) => (window as unknown as { snipDecode: { decode(o: unknown): Promise<{ frames: number; kept: Record<string, string> }> } }).snipDecode.decode(o), {
+  const result = await page.evaluate((o) => (window as unknown as { snipDecode: { decode(o: unknown): Promise<{ frames: number; kept: Record<string, string> }> } }).snipDecode.decode(o)
+    .catch((e: unknown) => ({ failure: String((e as Error)?.message ?? e), name: String((e as Error)?.name) })), {
     data: Buffer.concat(demuxed.frames.map((f) => f.data)).toString("base64"), chunks, codec, width: demuxed.width, height: demuxed.height, small, keep,
   })
+  if ("failure" in result) throw result.name === "DataError" || result.name === "EncodingError" ? new UnreadableRecordingError(result.failure) : new Error(result.failure)
   const frames: Uint8Array[] = []
   if (small) {
     const per = small.width * small.height
@@ -62,12 +75,13 @@ async function decodeWebm(browser: Browser, bytes: Buffer, kind: PendingKeyFrame
 
 /** Older captures are GIFs: sharp reads every frame and its delay. */
 async function decodeGif(bytes: Buffer, kind: PendingKeyFrames["kind"], keep: number[]): Promise<Decoded> {
-  const meta = await sharp(bytes, { animated: true }).metadata()
+  const read = <T>(p: Promise<T>) => p.catch((error: Error) => { throw new UnreadableRecordingError(error.message) })
+  const meta = await read(sharp(bytes, { animated: true }).metadata())
   const pages = meta.pages ?? 1
   const width = meta.width!
   const height = meta.pageHeight ?? meta.height!
   const small = smallSize(kind, width, height)
-  const raw = await sharp(bytes, { animated: true }).removeAlpha().raw().toBuffer()
+  const raw = await read(sharp(bytes, { animated: true }).removeAlpha().raw().toBuffer())
   const frames: Uint8Array[] = []
   const ms: number[] = []
   let t = 0
@@ -127,12 +141,15 @@ export async function keyFrameSheet(browser: Browser, kind: PendingKeyFrames["ki
 }
 
 /** Key frames for one recording: decode, analyse, then decode again keeping just the chosen frames for the sheet. */
-export async function keyFramesFor(browser: Browser, item: PendingKeyFrames, bytes: Buffer): Promise<KeyFrameResult> {
+export async function keyFramesFor(browser: Browser, item: PendingKeyFrames, bytes: Buffer, signal?: AbortSignal): Promise<KeyFrameResult> {
   const gif = bytes.subarray(0, 3).toString("latin1") === "GIF"
-  const decode = (keep: number[], gray: boolean) => (gif ? decodeGif(bytes, item.kind, keep) : decodeWebm(browser, bytes, item.kind, keep, gray))
+  const decode = (keep: number[], gray: boolean) => {
+    signal?.throwIfAborted()
+    return gif ? decodeGif(bytes, item.kind, keep) : decodeWebm(browser, bytes, item.kind, keep, gray)
+  }
   const first = await decode([], true)
   const { gray } = first
-  if (gray.frames.length < 2) throw new Error("the recording has fewer than two frames")
+  if (gray.frames.length < 2) throw new UnreadableRecordingError("the recording has fewer than two frames")
   const recPerPx = first.recWidth / gray.width
   const cssPerRec = (item.frames[0]?.width ?? first.recWidth) / first.recWidth
   const options = { cssPerPx: cssPerRec * recPerPx, recPerPx, stills: item.frames, motion: item.motion.length ? item.motion : null }
@@ -144,6 +161,7 @@ export async function keyFramesFor(browser: Browser, item: PendingKeyFrames, byt
     const where = f.scrollY != null ? ` y=${f.scrollY}` : ""
     return image ? [{ image, label: `#${f.index} ${f.ms}ms${where} · ${f.role}`, boxes: f.boxes }] : []
   })
+  signal?.throwIfAborted()
   const sheet = tiles.length ? await keyFrameSheet(browser, item.kind, tiles, first.recWidth, first.recHeight) : null
   return {
     keyFrames: {
@@ -157,8 +175,9 @@ export async function keyFramesFor(browser: Browser, item: PendingKeyFrames, byt
 }
 
 /**
- * The idle-time worker. `run` does at most one short batch and returns; the agent calls it whenever it finds no capture
- * to do. It checks for work again soon after a capture (`nudge`), otherwise every few minutes.
+ * The idle-time worker. `run` works out at most one recording and returns, so the agent looks for a capture between
+ * recordings; the agent calls it whenever it finds no capture to do. It checks for work again soon after a capture
+ * (`nudge`), otherwise every few minutes.
  */
 export type KeyFramesWorker = ReturnType<typeof keyFramesWorker>
 
@@ -170,46 +189,62 @@ export function keyFramesWorker(api: Pick<SnipApi, "keyFramesPending" | "recordi
   return {
     nudge() { nextCheck = 0 },
     /** True when it did some work, so the caller can look for more without waiting. */
-    async run(browser: () => Promise<Browser>, signal: AbortSignal, budgetMs = 30_000): Promise<boolean> {
+    async run(browser: () => Promise<Browser>, signal: AbortSignal, itemMs = ITEM_MS): Promise<boolean> {
       if (process.env.SNIP_KEY_FRAMES === "0" || Date.now() < nextCheck) return false
-      const started = Date.now()
-      const pending = await api.keyFramesPending(KEY_FRAMES_VERSION, BATCH + skipped.size).catch(() => undefined)
+      const pending = await api.keyFramesPending(KEY_FRAMES_VERSION, 1 + skipped.size).catch(() => undefined)
       if (pending === undefined) { nextCheck = Date.now() + QUIET_MS; return false }
       if (pending === null) { nextCheck = Date.now() + UNSUPPORTED_MS; return false }
-      const todo = pending.filter((p) => !skipped.has(p.id)).slice(0, BATCH)
-      if (!todo.length) { nextCheck = Date.now() + QUIET_MS; return false }
-      let worked = false
-      for (const item of todo) {
-        if (signal.aborted || Date.now() - started > budgetMs) break
-        worked = true
+      const item = pending.find((p) => !skipped.has(p.id))
+      if (!item) { nextCheck = Date.now() + QUIET_MS; return false }
+      if (signal.aborted) return false
+      const t0 = Date.now()
+      const limited = async <T>(work: (stop: AbortSignal) => Promise<T>) => {
+        const limit = new AbortController()
+        const timer = setTimeout(() => limit.abort(new Error(`it took longer than ${Math.round(itemMs / 1000)} s`)), itemMs)
+        const stop = AbortSignal.any([signal, limit.signal])
+        const release = fenceRenderer(stop)
         try {
-          const bytes = await api.recording(item.id)
-          const t0 = Date.now()
-          let result: KeyFrameResult
-          const unavailable = (reason: string): KeyFrameResult => ({
-            keyFrames: { version: KEY_FRAMES_VERSION, summary: "", tags: [], frames: [], sheet: null, probe: { width: item.width, height: item.height, frames: 0, durationMs: 0, bytes: bytes?.length ?? 0 }, unavailable: reason },
-            sheet: null,
-          })
-          if (!bytes) result = unavailable("The recording file is missing from storage.")
-          else {
-            try {
-              result = await keyFramesFor(await browser(), item, bytes)
-            } catch (error) {
-              if (signal.aborted) break
-              result = unavailable(`Key frames couldn't be worked out: ${(error as Error).message.split("\n")[0]}`)
-            }
-          }
-          // False when the recording was deleted or recaptured meanwhile; the Worker no longer lists it then.
-          if (!(await api.saveKeyFrames(item.id, { recordingKey: item.recordingKey, ...result }))) { skipped.add(item.id); continue }
-          log(`  key frames: ${item.kind} ${item.id} in ${Date.now() - t0} ms${result.keyFrames.unavailable ? ` (${result.keyFrames.unavailable})` : ""}`)
-        } catch (error) {
-          if (error instanceof JobGoneError) continue
-          skipped.add(item.id)
-          log(`  key frames not saved for ${item.id}: ${(error as Error).message.split("\n")[0]}`)
+          const running = work(stop)
+          running.catch(() => {})
+          return await Promise.race([running, new Promise<never>((_, reject) => stop.addEventListener("abort", () => reject(stop.reason), { once: true }))])
+        } finally {
+          clearTimeout(timer)
+          await within(TEARDOWN_MS, closeRenderer())
+          release()
         }
       }
-      if (worked) await closeRenderer()
-      return worked
+      try {
+        const bytes = await limited(() => api.recording(item.id))
+        const unavailable = (reason: string): KeyFrameResult => ({
+          keyFrames: { version: KEY_FRAMES_VERSION, summary: "", tags: [], frames: [], sheet: null, probe: { width: item.width, height: item.height, frames: 0, durationMs: 0, bytes: bytes?.length ?? 0 }, unavailable: reason },
+          sheet: null,
+        })
+        let result: KeyFrameResult
+        if (!bytes) result = unavailable("The recording file is missing from storage.")
+        else {
+          let open: Browser
+          try {
+            open = await browser()
+          } catch (error) {
+            log(`  key frames paused: the browser didn't start: ${(error as Error).message.split("\n")[0]}`)
+            nextCheck = Date.now() + QUIET_MS
+            return false
+          }
+          signal.throwIfAborted()
+          result = await limited((stop) => keyFramesFor(open, item, bytes, stop).catch((error: unknown) => {
+            if (error instanceof UnreadableRecordingError) return unavailable(`Key frames couldn't be worked out: ${error.message.split("\n")[0]}`)
+            throw error
+          }))
+        }
+        // False when the recording was deleted or recaptured meanwhile; the Worker no longer lists it then.
+        if (!(await api.saveKeyFrames(item.id, { recordingKey: item.recordingKey, ...result }))) skipped.add(item.id)
+        else log(`  key frames: ${item.kind} ${item.id} in ${Date.now() - t0} ms${result.keyFrames.unavailable ? ` (${result.keyFrames.unavailable})` : ""}`)
+      } catch (error) {
+        if (signal.aborted || error instanceof JobGoneError) return true
+        skipped.add(item.id)
+        log(`  key frames not saved for ${item.id}: ${(error as Error).message.split("\n")[0]}`)
+      }
+      return true
     },
   }
 }

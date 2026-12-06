@@ -144,3 +144,105 @@ test("the capture agent fetches pending recordings and stores key frames, which 
     await mf.dispose()
   }
 })
+
+async function localWorker() {
+  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', d1Databases: ["DB"], r2Buckets: ["FILES"] }))
+  const database = (await mf.getD1Database("DB")) as unknown as D1Database
+  const files = (await mf.getR2Bucket("FILES")) as unknown as R2Bucket
+  const dir = new URL("../migrations/", import.meta.url)
+  for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
+    const sql = await readFile(new URL(migration, dir), "utf8")
+    const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
+    await database.batch(statements.map((statement) => database.prepare(statement)))
+  }
+  const pending: Promise<unknown>[] = []
+  const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p) }, passThroughOnException() {}, props: { ownerId: "max" } } as unknown as ExecutionContext
+  const env = { DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max", CAPTURE_TOKEN: "test-token" } as unknown as Env
+  const agent = (path: string, init: RequestInit = {}) => app.request(`http://localhost/agent${path}`, {
+    ...init, headers: { authorization: "Bearer test-token", "x-snip-capture-protocol": "4", "content-type": "application/json", ...(init.headers ?? {}) },
+  }, env, ctx)
+  const rpc = async (name: string, args: unknown) => {
+    const request = new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { host: "localhost", "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    })
+    const body = await (await mcpApiHandler.fetch(request, env, ctx)).text()
+    return JSON.parse(body.split("\n").find((line) => line.startsWith("data: "))!.slice(6)).result
+  }
+  const dispose = async () => { await Promise.allSettled(pending); await mf.dispose() }
+  return { database, files, agent, rpc, dispose }
+}
+
+async function labelledRecordings(w: Awaited<ReturnType<typeof localWorker>>, labels: string[]) {
+  const ref = await db.createReference(w.database, { url: "https://example.com", mode: "single" })
+  const job = await (await w.agent("/jobs/claim", { method: "POST" })).json() as Job
+  const p = `refs/${ref.id}/${job.attempt}/p0`
+  await db.addPage(w.database, ref.id, job.lease, {
+    url: "https://example.com/", path: "/", title: "Home", ord: 0,
+    desktopKey: `${p}/desktop.jpg`, desktopThumbKey: `${p}/desktop-thumb.jpg`, desktopWidth: 1440, desktopHeight: 900,
+    mobileKey: null, mobileThumbKey: null, mobileWidth: null, mobileHeight: null, snapshotKey: null, stylesKey: null, tokens: null,
+    animations: labels.map((label, i) => ({ kind: "scroll" as const, label, selector: null, viewport: "desktop" as const, gifKey: `${p}/scroll-${i}.webm`, width: 720, height: 450, sheetKey: null, meta: meta("scroll", []) })),
+  })
+  await db.completeJob(w.database, ref.id, job.lease, { title: "Example", description: null, favicon: null, coverKey: null, tokens: null })
+  const animations = (await db.getReference(w.database, ref.id))!.animations
+  return { p, byLabel: (label: string) => animations.find((a) => a.label === label)! }
+}
+
+test("animation search matches the words typed as well as their motion tag, and filler alone falls back to the plain text filter", async () => {
+  const w = await localWorker()
+  try {
+    const { byLabel } = await labelledRecordings(w, ["Parallax hero", "Video background", "Spin wheel", "Zoom gallery", "Animation demo"])
+    const ids = async (query: string) => ((await w.rpc("search_animations", { query })).structuredContent.items as { id: string }[]).map((i) => i.id)
+    assert.deepEqual(await ids("parallax"), [byLabel("Parallax hero").id], "parallax also means pinned, but the label says parallax")
+    assert.deepEqual(await ids("video"), [byLabel("Video background").id])
+    assert.deepEqual(await ids("canvas"), [])
+    assert.deepEqual(await ids("spin"), [byLabel("Spin wheel").id])
+    assert.deepEqual(await ids("zoom"), [byLabel("Zoom gallery").id])
+    assert.deepEqual(await ids("animation"), [byLabel("Animation demo").id], "only filler: the label, title and link filter")
+    assert.deepEqual(await ids("the motion effects"), [], "filler that no label contains finds nothing, not everything")
+  } finally {
+    await w.dispose()
+  }
+})
+
+test("animation search treats words that name Object members as plain words", async () => {
+  const w = await localWorker()
+  try {
+    const { byLabel } = await labelledRecordings(w, ["Constructor kit", "Plain"])
+    for (const query of ["constructor", "constructor scroll"]) {
+      const result = await w.rpc("search_animations", { query })
+      assert.notEqual(result.isError, true, `${query}: ${JSON.stringify(result.content)}`)
+      const ids = (result.structuredContent.items as { id: string }[]).map((i) => i.id)
+      assert.deepEqual(ids, [byLabel("Constructor kit").id], query)
+    }
+  } finally {
+    await w.dispose()
+  }
+})
+
+test("key frames from an older analysis never replace newer ones, and leave their sheet in place", async () => {
+  const w = await localWorker()
+  try {
+    const { p, byLabel } = await labelledRecordings(w, ["Home"])
+    const a = byLabel("Home")
+    const newer = { ...keyFrames(), version: 2, summary: "newer" }
+    const older = { ...keyFrames(), version: 1, summary: "older" }
+    const sheet = (n: number) => Buffer.from([0xff, 0xd8, 0xff, 0xe0, n]).toString("base64")
+    const save = (body: unknown) => w.agent(`/animations/${a.id}/key-frames`, { method: "POST", body: JSON.stringify(body) })
+    assert.equal((await save({ recordingKey: a.gifKey, keyFrames: newer, sheet: sheet(2) })).status, 200)
+    const late = await save({ recordingKey: a.gifKey, keyFrames: older, sheet: sheet(1) })
+    assert.equal(late.status, 409)
+    const stored = (await db.getAnimation(w.database, a.id))!.meta!.keyFrames!
+    assert.equal(stored.version, 2)
+    assert.equal(stored.summary, "newer")
+    const object = await w.files.get(`${p}/scroll-0-keys.jpg`)
+    assert.ok(object, "the newer sheet is still stored")
+    assert.deepEqual([...new Uint8Array(await object.arrayBuffer())], [0xff, 0xd8, 0xff, 0xe0, 2])
+    assert.equal(await db.setKeyFrames(w.database, a.id, a.gifKey, older), false, "the database refuses a lower version too")
+    assert.equal((await db.getAnimation(w.database, a.id))!.meta!.keyFrames!.version, 2)
+    assert.equal(await db.setKeyFrames(w.database, a.id, a.gifKey, { ...newer, summary: "again" }), true, "the same version may be written again")
+  } finally {
+    await w.dispose()
+  }
+})

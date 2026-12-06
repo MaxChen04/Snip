@@ -116,6 +116,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const crawlAt = create ? options.findIndex((o) => o.key === "crawl") : -1
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === "Escape") {
       e.preventDefault()
       if (create) setCreate(null)

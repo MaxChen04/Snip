@@ -254,3 +254,14 @@ test("an Enter pressed while checking is dropped once the query changes", async 
   await sleep(300)
   assert.equal(await page.getByRole("option", { name: /Scrape the landing page/ }).count(), 0)
 })
+
+test("keys that pick an input-method candidate don't run a search result", async () => {
+  const { page, field } = await home()
+  await field.fill("stripe")
+  await page.getByRole("option", { name: /stripe\.com/ }).first().waitFor()
+  for (const key of ["ArrowDown", "Enter"])
+    await field.evaluate((el, key) => el.dispatchEvent(new KeyboardEvent("keydown", { key, keyCode: 229, isComposing: true, bubbles: true, cancelable: true })), key)
+  await sleep(150)
+  assert.equal(new URL(page.url()).searchParams.get("site"), null, "Enter while composing commits the text, it doesn't open a site")
+  assert.equal(await page.getByRole("option", { selected: true }).count(), 0, "arrows while composing move the candidate, not the results")
+})
