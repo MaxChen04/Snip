@@ -8,7 +8,8 @@ import { reloadCanvas } from "@/components/canvas/types"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, NotFoundError } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { diagnoseCaptureError, STOPPED_EMPTY } from "../../shared/capture-errors"
+import { diagnoseCaptureError, NO_GOOGLE_ACCOUNT, SIGN_IN_AGAIN, STOPPED_EMPTY } from "../../shared/capture-errors"
+import { addGoogleAccount, useAccounts } from "@/lib/accounts"
 
 export { diagnoseCaptureError }
 
@@ -55,8 +56,40 @@ export function useRecaptureProgress(signedIn: boolean) {
  */
 export function RetryCaptureButton({ id, error, onRetried, className }: { id: string; error: string | null; onRetried: () => void; className?: string }) {
   const [busy, setBusy] = useState(false)
+  const accounts = useAccounts()
   const diagnosis = diagnoseCaptureError(error)
   const stopped = error === STOPPED_EMPTY
+  // Signed out of Google, or no account yet: in the Mac app the button signs in first, then retries by itself.
+  const signIn = accounts.available && (error === SIGN_IN_AGAIN || error === NO_GOOGLE_ACCOUNT)
+  if (signIn)
+    return (
+      <button
+        type="button"
+        disabled={busy || accounts.signingIn}
+        title={accounts.signingIn ? "Sign in in the Chrome window that opened. Snip continues by itself." : diagnosis?.summary}
+        onClick={async (e) => {
+          e.preventDefault()
+          e.stopPropagation()
+          setBusy(true)
+          try {
+            const { saved, problem } = await addGoogleAccount()
+            if (problem) notify(problem)
+            if (!saved) return
+            await api.recapture(id)
+            notify("Signed in. Capturing again")
+            onRetried()
+          } catch (err) {
+            notify(`Couldn't retry: ${(err as Error).message}`)
+          } finally {
+            setBusy(false)
+          }
+        }}
+        className={cn("tactile press inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2.5 text-2xs font-medium text-foreground disabled:opacity-60", className)}
+      >
+        {busy || accounts.signingIn ? <Spinner aria-hidden className="size-3" /> : null}
+        {busy || accounts.signingIn ? "Signing in…" : error === SIGN_IN_AGAIN ? "Sign in again" : "Add Google account"}
+      </button>
+    )
   return (
     <button
       type="button"

@@ -32,6 +32,7 @@ import { dirName, formatBytes, hostOf, shortDate, snapshotLabel, snapshotPhrase 
 import { copyText, pullPrompt, setupPrompt } from "./prompts"
 import { errorAction } from "./retry"
 import { SearchModelsPanel } from "./search-models"
+import { AccountsPanel } from "./accounts-panel"
 import { commandFor, stepTitle, stepsFor } from "./steps"
 import type { CloudRecord } from "./types"
 import { useCloud, type LiveStep } from "./use-cloud"
@@ -225,6 +226,8 @@ export function SettingsApp() {
                 <SearchModelsPanel />
               </>
             )}
+            {/* Captures run on this Mac in local and cloud mode alike, so its saved sign-in shows in both. */}
+            {mode === "unreadable" ? null : <AccountsPanel />}
           </>
         )}
       </main>

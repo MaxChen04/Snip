@@ -14,6 +14,18 @@ contextBridge.exposeInMainWorld("snipDesktop", {
   checkQueue: () => ipcRenderer.send("snip:retry-capture"),
 })
 
+// The saved Google sign-in: the gallery offers it when adding a Google page and after "Sign in again". Removing is Settings'.
+contextBridge.exposeInMainWorld("snipAccounts", {
+  list: () => ipcRenderer.invoke("snip:accounts-list", {}),
+  add: provider => ipcRenderer.invoke("snip:accounts-add", { provider }),
+  cancel: () => ipcRenderer.invoke("snip:accounts-cancel", {}),
+  onProgress: callback => {
+    const handler = (_event, payload) => callback(payload)
+    ipcRenderer.on("snip:accounts-progress", handler)
+    return () => ipcRenderer.removeListener("snip:accounts-progress", handler)
+  },
+})
+
 // Read-only: the main window shows the default search models' first download. Turning models on or off stays in Settings.
 contextBridge.exposeInMainWorld("snipModels", {
   state: () => ipcRenderer.invoke("snip:models-state", {}),

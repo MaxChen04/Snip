@@ -11,6 +11,7 @@ import { CRAWL_LIMITS, extractUrls, typedUrls } from "@/lib/site-url"
 import { cn } from "@/lib/utils"
 import { enterSite } from "@/lib/scope"
 import { siteNameOf } from "../../shared/labels"
+import { covers, useAccounts } from "@/lib/accounts"
 
 const MODES: { value: CaptureMode; title: string; description: string; icon: typeof FileIcon }[] = [
   { value: "single", title: "Single page", description: "Just this URL", icon: FileIcon },
@@ -56,7 +57,9 @@ export function AddReferenceDialog({
   const [showOptions, setShowOptions] = useState(false)
   const [colorScheme, setColorScheme] = useState<"light" | "dark">("light")
   const [desktopWidth, setDesktopWidth] = useState<number>(1440)
-  const [signedIn, setSignedIn] = useState(false)
+  // On by default: once a Google account is added, Google pages are captured with it unless this is unticked.
+  const [useAccount, setUseAccount] = useState(true)
+  const accounts = useAccounts()
   const [duplicate, setDuplicate] = useState<Reference | null>(null)
   // What the Worker said when it refused the address that was sent.
   const [refused, setRefused] = useState<string | null>(null)
@@ -77,14 +80,17 @@ export function AddReferenceDialog({
     return () => void (gone.current = true)
   }, [])
 
-  const options: CaptureOptions = { colorScheme, desktopWidth, signedIn }
+  // Only the Mac app's own gallery can use the account, and only on the pages it signs in to.
+  const signsIn = (u: URL) => accounts.available && covers(accounts.google, u)
+  const offerAccount = links.some(signsIn)
+  const optionsFor = (u: URL): CaptureOptions => ({ colorScheme, desktopWidth, signedIn: useAccount && signsIn(u) })
   const body = (u: URL, allowDuplicate = false) => ({
     url: u.href,
     mode,
     maxPages: mode === "crawl" ? maxPages : 1,
     collectionIds: selected,
     notes: notes.trim() || undefined,
-    options,
+    options: optionsFor(u),
     allowDuplicate,
   })
 
@@ -307,6 +313,16 @@ export function AddReferenceDialog({
               className="well min-h-14 w-full resize-none rounded-lg px-3 py-2.5 text-sm outline-none placeholder:text-ink-10 pointer-coarse:text-base"
             />
 
+            {offerAccount && (
+              <label className="flex cursor-pointer items-start gap-2.5 px-1">
+                <input type="checkbox" checked={useAccount} onChange={(e) => setUseAccount(e.target.checked)} className="mt-0.5 size-3.5 accent-(--ink-12)" />
+                <span className="grid">
+                  <span className="text-xs">Use my Google account</span>
+                  <span className="text-2xs text-ink-10">Captures the page as you see it signed in. Agents and exports skip it until you allow it.</span>
+                </span>
+              </label>
+            )}
+
             {/* Capture options */}
             <div className="flex flex-col gap-2.5">
               <button
@@ -317,9 +333,9 @@ export function AddReferenceDialog({
               >
                 <ChevronRightIcon className={cn("size-3.5 transition-transform", showOptions && "rotate-90")} />
                 Capture options
-                {!showOptions && (colorScheme === "dark" || desktopWidth !== 1440 || signedIn) && (
+                {!showOptions && (colorScheme === "dark" || desktopWidth !== 1440) && (
                   <span className="font-normal text-ink-10">
-                    · {[colorScheme === "dark" && "Dark", desktopWidth !== 1440 && `${desktopWidth}px`, signedIn && "Signed in"].filter(Boolean).join(", ")}
+                    · {[colorScheme === "dark" && "Dark", desktopWidth !== 1440 && `${desktopWidth}px`].filter(Boolean).join(", ")}
                   </span>
                 )}
               </button>
@@ -345,13 +361,6 @@ export function AddReferenceDialog({
                       ))}
                     </div>
                   </div>
-                  <label className="flex cursor-pointer items-start gap-2.5">
-                    <input type="checkbox" checked={signedIn} onChange={(e) => setSignedIn(e.target.checked)} className="mt-0.5 size-3.5 accent-(--ink-12)" />
-                    <span className="grid">
-                      <span className="text-xs">Use my saved sign-in</span>
-                      <span className="text-2xs text-ink-10">For Google pages. Add your Google account in Snip.app’s Settings first.</span>
-                    </span>
-                  </label>
                 </div>
               )}
             </div>
