@@ -478,7 +478,7 @@ function Body({
             ) : (
               <>
                 <ImageIcon className="size-4 text-ink-10" />
-                <span className="truncate text-xs text-ink-11">Uploaded image</span>
+                <span className="truncate text-xs text-ink-11">{item.kind === "image" && item.image.source ? "Saved from a page" : "Uploaded image"}</span>
               </>
             )}
           </div>

@@ -35,7 +35,8 @@ const pictureKey = (a: PageAsset) => a.thumbKey ?? (a.key && (RASTER.includes(a.
 const canSave = (a: PageAsset) => !!a.thumbKey || (!!a.key && RASTER.includes(a.mime))
 const canCopy = (a: PageAsset) => !!a.key && (isSvg(a) || RASTER.includes(a.mime))
 
-const sizeText = (a: PageAsset) => [a.width && a.height ? `${a.width} × ${a.height}` : null, a.bytes ? formatBytes(a.bytes) : null].filter(Boolean).join(" · ")
+const bytesText = (n: number) => (n < 1024 ? `${n} B` : formatBytes(n))
+const sizeText = (a: PageAsset) => [a.width && a.height ? `${a.width} × ${a.height}` : null, a.bytes ? bytesText(a.bytes) : null].filter(Boolean).join(" · ")
 const fileName = (a: PageAsset) => {
   try {
     return a.url ? decodeURIComponent(new URL(a.url).pathname.split("/").pop() ?? "") : ""
@@ -136,7 +137,7 @@ export function AssetsPanel({
                 role="radio"
                 aria-checked={filter === f.value}
                 onClick={() => setFilter(f.value)}
-                className={cn("press h-7 shrink-0 rounded-full px-2.5 text-xs font-medium whitespace-nowrap text-ink-11 hover:text-foreground", filter === f.value && "tactile-chosen text-foreground")}
+                className={cn("press h-7 shrink-0 rounded-full px-1.5 text-xs font-medium whitespace-nowrap text-ink-11 hover:text-foreground", filter === f.value && "tactile-chosen text-foreground")}
               >
                 {f.label}
               </button>
@@ -262,21 +263,31 @@ function statusNotices(
   const n = (k: AssetsStatus | "none") => statuses[k] ?? 0
   const were = (c: number) => `${plural(c, "page")} ${c === 1 ? "was" : "were"}`
   const lines: React.ReactNode[] = []
-  if (n("none")) lines.push(<Notice key="none" text={`${were(n("none"))} captured before Snip kept assets. Capture again to get them.`}>{again}</Notice>)
-  if (n("limit")) lines.push(<Notice key="limit" text={`${were(n("limit"))} captured while asset storage was full.`}>{limit}</Notice>)
-  if (n("signed-in")) lines.push(<Notice key="signed-in" text={`${were(n("signed-in"))} captured with your sign-in, so ${n("signed-in") === 1 ? "its" : "their"} assets weren't kept.`} />)
+  if (n("none")) lines.push(<Line key="none" text={`${were(n("none"))} captured before Snip kept assets. Capture again to get them.`}>{again}</Line>)
+  if (n("limit")) lines.push(<Line key="limit" text={`${were(n("limit"))} captured while asset storage was full.`}>{limit}</Line>)
+  if (n("signed-in")) lines.push(<Line key="signed-in" text={`${were(n("signed-in"))} captured with your sign-in, so ${n("signed-in") === 1 ? "its" : "their"} assets weren't kept.`} />)
   if (!hasItems && !lines.length) {
     return <Empty title={scope.pages?.length === 0 ? "No pages captured yet." : "No images, icons or videos were found on this site."} />
   }
-  return lines.length ? <div className="flex flex-col gap-2">{lines}</div> : null
+  return lines.length ? <div className="flex flex-col gap-3 rounded-lg bg-ink-3 p-3 dark:bg-ink-2">{lines}</div> : null
 }
 
 function ActionButton({ onClick, icon, children }: { onClick: () => void; icon?: React.ReactNode; children: React.ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className="tactile press flex h-8 shrink-0 items-center gap-1.5 self-start rounded-full px-3 text-xs [&_svg]:size-3.5 [&_svg]:text-ink-10">
+    <button type="button" onClick={onClick} className="tactile press flex h-8 shrink-0 items-center gap-1.5 self-start rounded-full px-3 text-xs whitespace-nowrap pointer-coarse:h-11 [&_svg]:size-3.5 [&_svg]:text-ink-10">
       {icon}
       {children}
     </button>
+  )
+}
+
+/** One reason in a website's summary, with its next step beside it. */
+function Line({ text, children }: { text: string; children?: React.ReactNode }) {
+  return (
+    <div className="flex items-center gap-3 text-xs text-pretty text-ink-11">
+      <p className="min-w-0 flex-1">{text}</p>
+      {children}
+    </div>
   )
 }
 
@@ -347,11 +358,13 @@ function Tile({ asset: a, onOpen }: { asset: PageAsset | SiteAsset; onOpen: () =
       title={[a.alt, facts].filter(Boolean).join("\n")}
       className="group press relative block aspect-square w-full overflow-hidden rounded-md bg-ink-3 focus-visible:outline-offset-2 dark:bg-ink-2"
     >
-      <Picture asset={a} className="size-full object-contain p-2" />
+      <span className="grid size-full place-items-center p-2">
+        <Picture asset={a} />
+      </span>
       {/* Role, size and alt on hover and keyboard focus; the detail repeats them for touch. */}
       <span className="pointer-events-none absolute inset-x-0 bottom-0 grid bg-linear-to-t from-black/70 to-transparent px-1.5 pt-4 pb-1 text-left text-white opacity-0 transition-opacity duration-150 ease-out group-hover:opacity-100 group-focus-visible:opacity-100">
         <span className="truncate text-2xs">{ROLE_LABEL[a.role]}{a.width && a.height ? ` · ${a.width}×${a.height}` : ""}</span>
-        <span className="truncate text-2xs text-white/80">{[a.bytes ? formatBytes(a.bytes) : null, used, a.alt].filter(Boolean).join(" · ")}</span>
+        <span className="truncate text-2xs text-white/80">{[a.bytes ? bytesText(a.bytes) : null, used, a.alt].filter(Boolean).join(" · ")}</span>
       </span>
       {isSaved && (
         <span title="Saved to Images" className="absolute top-1 right-1 grid size-5 place-items-center rounded-full bg-(--green-3) text-(--green-11) shadow-badge">
@@ -362,6 +375,7 @@ function Tile({ asset: a, onOpen }: { asset: PageAsset | SiteAsset; onOpen: () =
   )
 }
 
+/** Contained in its box, and a small icon at most twice its own size rather than blown up to fill a tile. */
 function Picture({ asset: a, className }: { asset: PageAsset; className?: string }) {
   const key = pictureKey(a)
   const [failed, setFailed] = useState(false)
@@ -373,7 +387,17 @@ function Picture({ asset: a, className }: { asset: PageAsset; className?: string
       </span>
     )
   }
-  return <img src={fileUrl(key)} alt="" loading="lazy" draggable={false} onError={() => setFailed(true)} className={className} />
+  return (
+    <img
+      src={fileUrl(key)}
+      alt=""
+      loading="lazy"
+      draggable={false}
+      onError={() => setFailed(true)}
+      className={cn("max-h-full max-w-full object-contain", className)}
+      style={{ width: a.width ? `min(100%, ${Math.max(a.width * 2, 32)}px)` : "100%" }}
+    />
+  )
 }
 
 // ---------- Detail ----------
@@ -460,12 +484,41 @@ function AssetDetail({
       <button ref={back} type="button" onClick={onBack} className="press -ml-1 flex h-7 items-center gap-1 self-start rounded-full pr-2 pl-1 text-xs text-ink-11 hover:text-ink-12">
         <ArrowLeft className="size-4" /> All assets
       </button>
-      <div className="grid aspect-[4/3] place-items-center overflow-hidden rounded-lg bg-ink-3 dark:bg-ink-2">
-        <Picture asset={a} className="max-h-full max-w-full object-contain p-4" />
+      <div className="grid h-44 place-items-center overflow-hidden rounded-lg bg-ink-3 p-4 dark:bg-ink-2">
+        <Picture asset={a} className="max-h-36" />
       </div>
       <div className="grid gap-1">
         <h3 className="line-clamp-2 text-base text-ink-12">{nameOf(a)}</h3>
         <p className="text-xs text-ink-10 tabular-nums">{[ROLE_LABEL[a.role], sizeText(a), used].filter(Boolean).join(" · ")}</p>
+      </div>
+      <div className="flex items-center gap-2">
+        {imageId ? (
+          <Link href={`/?filter=images&open=${encodeURIComponent(`image:${imageId}`)}`} title="Open it in Images" className={cn(pressable, "tactile min-w-0 flex-1 px-3 whitespace-nowrap")}>
+            <CheckIcon className="size-4 text-(--green-11)" /> Saved to Images
+          </Link>
+        ) : (
+          <button
+            type="button"
+            onClick={() => void save()}
+            disabled={saving || !canSave(a)}
+            title={canSave(a) ? undefined : "This asset has no picture to save"}
+            className={cn(pressable, "min-w-0 flex-1 bg-primary px-3 whitespace-nowrap text-primary-foreground shadow-primary hover:bg-(--primary-hover) disabled:opacity-60")}
+          >
+            <ImageIcon className="size-4" />
+            {saving ? "Saving…" : "Save to Images"}
+          </button>
+        )}
+        {canCopy(a) && (
+          <button type="button" onClick={copy} aria-label={isSvg(a) ? "Copy SVG code" : "Copy image"} title={isSvg(a) ? "Copy SVG code" : "Copy image"} className={cn(pressable, "tactile w-9 shrink-0 pointer-coarse:w-11")}>
+            {copied ? <CheckIcon className="size-4 text-ink-11" /> : <CopyIcon className="size-4 text-ink-11" />}
+          </button>
+        )}
+        {a.url && (
+          <a href={a.url} target="_blank" rel="noreferrer" title="Opens in a new tab" className={cn(pressable, "tactile shrink-0 px-3")}>
+            Open source
+            <ArrowUpRightIcon className="size-3.5 text-ink-10" />
+          </a>
+        )}
       </div>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">
         <dt className="text-ink-10">Found in</dt>
@@ -487,36 +540,6 @@ function AssetDetail({
           </>
         )}
       </dl>
-      <div className="flex items-center gap-2">
-        {imageId ? (
-          <Link href={`/?filter=images&open=${encodeURIComponent(`image:${imageId}`)}`} className={cn(pressable, "tactile flex-1 px-3")}>
-            <CheckIcon className="size-4 text-(--green-11)" /> Saved to Images
-          </Link>
-        ) : (
-          <button
-            type="button"
-            onClick={() => void save()}
-            disabled={saving || !canSave(a)}
-            title={canSave(a) ? undefined : "This asset has no picture to save"}
-            className={cn(pressable, "flex-1 bg-primary px-3 text-primary-foreground shadow-primary hover:bg-(--primary-hover) disabled:opacity-60")}
-          >
-            <ImageIcon className="size-4" />
-            {saving ? "Saving…" : "Save to Images"}
-          </button>
-        )}
-        {canCopy(a) && (
-          <button type="button" onClick={copy} aria-label={isSvg(a) ? "Copy SVG code" : "Copy image"} title={isSvg(a) ? "Copy SVG code" : "Copy image"} className={cn(pressable, "tactile px-3")}>
-            {copied ? <CheckIcon className="size-4 text-ink-11" /> : <CopyIcon className="size-4 text-ink-11" />}
-            Copy
-          </button>
-        )}
-        {a.url && (
-          <a href={a.url} target="_blank" rel="noreferrer" title="Opens in a new tab" className={cn(pressable, "tactile px-3")}>
-            Open source
-            <ArrowUpRightIcon className="size-3.5 text-ink-10" />
-          </a>
-        )}
-      </div>
     </div>
   )
 }
