@@ -2,19 +2,20 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
-import { fileURLToPath } from "node:url"
 import sharp from "sharp"
 import { MODELS, type ModelId } from "../src/models/registry"
+import { modelFile } from "./model-files"
 import { clipPixels } from "../src/models/runtime"
 import { ClipTokenizer, WordPieceTokenizer } from "../src/models/tokenizers"
 
 // Ids from the Python `tokenizers` package (truncation 77 for CLIP, 256 for MiniLM pairs) on the pinned
-// tokenizer.json files, which are committed as fixtures (they are not weights) and checked against registry.ts.
+// tokenizer.json files, which the tests fetch from their pinned URLs (see model-files.ts) rather than commit.
 const expected = JSON.parse(readFileSync(new URL("./fixtures/model-tokenizer-ids.json", import.meta.url), "utf8")) as {
   clip: Array<{ text: string; ids: number[] }>
   minilm: Array<{ query: string; doc: string; ids: number[]; typeIds: number[] }>
 }
-const tokenizerFile = (id: ModelId) => fileURLToPath(new URL(`./fixtures/tokenizers/${id}/tokenizer.json`, import.meta.url))
+const tokenizers = { "clip-b32": await modelFile("clip-b32"), "minilm-rerank": await modelFile("minilm-rerank") } as Partial<Record<ModelId, string>>
+const tokenizerFile = (id: ModelId) => tokenizers[id]!
 
 test("the tokenizer fixtures are the files the registry pins", () => {
   for (const id of ["clip-b32", "minilm-rerank"] as const) {
