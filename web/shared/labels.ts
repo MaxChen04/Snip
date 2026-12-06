@@ -143,5 +143,6 @@ export function pageLabel(page: { title?: string | null; path?: string | null },
 /** Bumped whenever siteLabel's answer can change for the same inputs, so saved sites are labelled again (worker/site-labels.ts). */
 export const SITE_LABEL_VERSION = 1
 
-/** What the app calls a saved website: its label, or its domain until it has one. */
-export const siteNameOf = (r: { name?: string | null; domain: string }) => r.name || r.domain.replace(/^www\./, "")
+/** What the app calls a saved website: the label its Worker sent, else the same label worked out here (a Worker older than labels sends none). */
+export const siteNameOf = (r: { name?: string | null; domain: string; url?: string; title?: string | null; siteName?: string | null }) =>
+  r.name || (r.url ? siteLabel({ url: r.url, title: r.title, siteName: r.siteName }).name : r.domain.replace(/^www\./, ""))
