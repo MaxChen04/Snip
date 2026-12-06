@@ -23,7 +23,7 @@ test("adding the Google account is one click; the row says what is happening, th
     await page.getByRole("button", { name: "Add Google account" }).click()
     await page.getByText("Sign in in the Chrome window that opened. Snip continues by itself.").waitFor()
     assert.equal(await page.getByRole("button", { name: "Add Google account" }).count(), 0, "no second Add while the window is open")
-    await page.getByText(/^Added .+\. Google pages you capture use it\.$/).waitFor({ timeout: 10_000 })
+    await page.getByText(/^Google pages you capture use it\. Last renewed .+\.$/).waitFor({ timeout: 10_000 })
     // Google can sign it out before any date passes, so signing in again is always one click away.
     await page.getByRole("button", { name: "Sign in again" }).waitFor()
     await page.getByRole("button", { name: "Remove" }).click()

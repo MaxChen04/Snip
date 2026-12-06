@@ -8,7 +8,7 @@ const path = require("node:path")
 const { EventEmitter } = require("node:events")
 const { spawn } = require("node:child_process")
 const { createRequire } = require("node:module")
-const { accountsDir, listAccounts, accountsBridge, needsRefresh, sweepProfiles } = require("../accounts.cjs")
+const { accountsDir, listAccounts, accountsBridge, sweepProfiles } = require("../accounts.cjs")
 const { serviceEnv } = require("../cloud-state.cjs")
 
 const ROOT = path.resolve(__dirname, "../..")
@@ -134,7 +134,7 @@ test("Remove deletes that account's saved copy and Chrome profile, and nothing e
   assert.ok(fs.existsSync(path.join(path.dirname(dir), "google.json")))
   assert.deepEqual(await bridge.remove("google"), { removed: true })
   assert.deepEqual(fs.readdirSync(dir), [], "the file and the whole profile are gone")
-  assert.deepEqual(await bridge.remove("google"), { removed: false })
+  assert.deepEqual(await bridge.remove("google"), { removed: true }, "nothing is left, so it is removed")
   assert.deepEqual(bridge.list(), { accounts: [], adding: null })
   assert.deepEqual(notes, ["removed", "removed"])
   // A profile with no saved copy (a sign-in that never finished) is removed too.
@@ -194,14 +194,46 @@ test("the quiet refresh never shows a waiting state or a problem, tells the wind
   assert.deepEqual(notes, ["refreshed", "opening", "saved"])
 })
 
-test("a saved copy is refreshed once it is 6 hours old, and nothing is refreshed without one", t => {
+test("a saved copy is refreshed once it is 6 hours old, at most every 6 hours, and not again after Google ended the session", async t => {
   const dir = folder(t)
   const six = 6 * 60 * 60 * 1000
-  assert.equal(needsRefresh(dir, "google", six), false)
+  const children = []
+  const bridge = accountsBridge({ dir, spawn: () => { const c = fakeChild(); children.push(c); return c } })
+  assert.equal(await bridge.refreshIfDue("google", six), null, "nothing to refresh without a saved copy")
   write(dir, "google.json", google())
   const saved = Date.parse("2026-12-06T00:00:00.000Z")
-  assert.equal(needsRefresh(dir, "google", six, saved + six - 1), false)
-  assert.equal(needsRefresh(dir, "google", six, saved + six), true)
+  assert.equal(await bridge.refreshIfDue("google", six, saved + six - 1), null)
+  const first = bridge.refreshIfDue("google", six, saved + six)
+  children[0].emit("message", { type: "snip:sign-in", status: "failed", error: "Chrome stopped answering." })
+  await first
+  assert.equal(await bridge.refreshIfDue("google", six, saved + six + 30 * 60_000), null, "a failed attempt waits 6 hours, not 30 minutes")
+  const second = bridge.refreshIfDue("google", six, saved + 2 * six)
+  children[1].emit("message", { type: "snip:sign-in", status: "signed-out" })
+  assert.deepEqual(await second, { status: "signed-out" })
+  assert.equal(await bridge.refreshIfDue("google", six, saved + 10 * six), null, "after Google ended the session, nothing until a new sign-in")
+  write(dir, "google.json", { ...google(), savedAt: new Date(saved + 10 * six).toISOString() })
+  assert.equal(await bridge.refreshIfDue("google", six, saved + 10 * six + 1), null, "a new sign-in is fresh")
+  const third = bridge.refreshIfDue("google", six, saved + 11 * six)
+  assert.equal(children.length, 3, "a new sign-in starts the schedule again")
+  children[2].emit("message", { type: "snip:sign-in", status: "saved" })
+  assert.deepEqual(await third, { status: "saved" })
+})
+
+test("Remove reports what it could not delete, and still tells the windows", async t => {
+  const dir = folder(t)
+  write(dir, "google.json", google())
+  fs.mkdirSync(path.join(dir, "google-profile", "Default"), { recursive: true })
+  const notes = []
+  const bridge = accountsBridge({ dir, spawn: fakeChild, notify: p => notes.push(p.status) })
+  const rm = fs.promises.rm
+  fs.promises.rm = async (target, options) => (target.endsWith("google-profile") ? undefined : rm(target, options))
+  try {
+    assert.deepEqual(await bridge.remove("google"), { removed: false, error: "Snip couldn’t delete everything. Try again." })
+  } finally {
+    fs.promises.rm = rm
+  }
+  assert.deepEqual(notes, ["removed"])
+  assert.deepEqual(await bridge.remove("google"), { removed: true })
 })
 
 test("the real sign-in child answers over IPC the way the bridge reads it", async t => {
@@ -225,7 +257,7 @@ test("the gallery can list and add but not remove; the account folder is the app
   const main = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8")
   assert.match(main, /ipcMain\.handle\("snip:accounts-list", guard\(local\(/, "nothing is offered in cloud mode")
   assert.match(main, /ipcMain\.handle\("snip:accounts-add", guard\(local\(/)
-  assert.match(main, /if \(!node \|\| mode\(\) === "cloud"\) return\n  if \(needsRefresh\(ACCOUNTS_DIR, "google", ACCOUNT_REFRESH_MS\)\) void accounts\.refresh\("google"\)/, "the quiet refresh runs in local mode only")
+  assert.match(main, /if \(!node \|\| mode\(\) === "cloud"\) return\n  void accounts\.refreshIfDue\("google", ACCOUNT_REFRESH_MS\)/, "the quiet refresh runs in local mode only")
   assert.match(main, /ACCOUNT_REFRESH_MS = 6 \* 60 \* 60 \* 1000/)
   assert.match(main, /ipcMain\.handle\("snip:accounts-remove", guard\(\(\{ provider \}\) => accounts\.remove\(provider\), trustedSettingsSender\)\)/)
   assert.match(main, /const ACCOUNTS_DIR = accountsDir\(app\.getPath\("userData"\)\)/)

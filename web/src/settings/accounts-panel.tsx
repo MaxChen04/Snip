@@ -16,7 +16,7 @@ export function AccountsPanel() {
       ? "Sign in once in Chrome, and Snip captures Google pages as you see them. Snip never sees your password."
       : google.expired
         ? "Google signed you out. Sign in again to keep capturing Google pages signed in."
-        : `Added ${shortDate(google.savedAt) ?? "earlier"}. Google pages you capture use it.`
+        : `Google pages you capture use it. Last renewed ${shortDate(google.savedAt) ?? "earlier"}.`
   const remove = async () => {
     if (await removeGoogleAccount()) toast.success("Google account removed", { description: "Snip deleted its Chrome profile and saved sign-in, with any password Chrome saved there." })
     else toast.error("Snip couldn’t remove the Google account. Try again.")

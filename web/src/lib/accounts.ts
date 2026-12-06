@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react"
 
 /** `domains`: the sites it signs in to, with their subdomains, as the capture agent saved it (capture/src/accounts.ts). */
 export type AccountSummary = { provider: string; name: string; domains: string[]; savedAt: string; expired: boolean }
-export type SignInStatus = "opening" | "waiting" | "saved" | "cancelled" | "timed-out" | "signed-out" | "no-profile" | "failed" | "no-chrome" | "removed" | "refreshed"
+export type SignInStatus = "opening" | "waiting" | "saved" | "cancelled" | "timed-out" | "signed-out" | "no-account" | "failed" | "no-chrome" | "removed" | "refreshed"
 type Progress = { provider: string; status: SignInStatus; error?: string }
 
 export interface AccountsBridge {
@@ -108,11 +108,11 @@ export async function addGoogleAccount(): Promise<{ saved: boolean; problem: str
 
 export const cancelSignIn = () => void bridge()?.cancel().catch(() => {})
 
-/** Whether the saved sign-in is gone afterwards. */
+/** Whether the saved sign-in and Snip's Chrome profile are both gone afterwards. */
 export async function removeGoogleAccount(): Promise<boolean> {
   const reply = await bridge()?.remove?.("google").catch(() => null)
   await refresh()
-  return !!reply?.removed || !state.google
+  return !!reply?.removed
 }
 
 /** Whether the account signs in to this page: one of its sites or their subdomains, the only cookies it keeps. */

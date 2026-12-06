@@ -20,7 +20,7 @@ const { snapshotFlags } = require("./cloud-confirm.cjs")
 const { ownerLinkFrom, LINK_NOTE, LINK_TTL_MS } = require("./cloud-link.cjs")
 const { resolveSettingsAsset, contentType, settingsCsp, settingsUrl, SETTINGS_ORIGIN } = require("./settings-assets.cjs")
 const { mainWindowChrome, installWindowChrome } = require("./window-chrome.cjs")
-const { accountsDir, accountsBridge, needsRefresh, sweepProfiles } = require("./accounts.cjs")
+const { accountsDir, accountsBridge, sweepProfiles } = require("./accounts.cjs")
 
 // Settings is a static bundle served from the app, so it works while the local Worker is stopped or in cloud
 // mode. Standard+secure makes ES modules, CSS and navigator.clipboard behave as they do over HTTP.
@@ -829,11 +829,11 @@ function registerAccountsIpc() {
 }
 registerAccountsIpc()
 // The quiet refresh: while the app runs, in local mode only (the only mode whose captures use the account), a saved copy
-// older than 6 hours is renewed from Snip's Chrome profile, headless, for a few seconds.
+// 6 hours old is replayed on a signed-in Google page by the capture browser and saved back if it is still signed in.
 const ACCOUNT_REFRESH_MS = 6 * 60 * 60 * 1000
 function refreshAccounts() {
   if (!node || mode() === "cloud") return
-  if (needsRefresh(ACCOUNTS_DIR, "google", ACCOUNT_REFRESH_MS)) void accounts.refresh("google")
+  void accounts.refreshIfDue("google", ACCOUNT_REFRESH_MS)
 }
 
 async function stopWeb() {

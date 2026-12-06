@@ -6,7 +6,7 @@ const path = require("node:path")
 
 const PROVIDER_ID = /^[a-z][a-z0-9-]{0,30}$/
 const DOMAIN = /^[a-z0-9-]+(\.[a-z0-9-]+)+$/
-const STATUSES = new Set(["no-chrome", "waiting", "saved", "cancelled", "timed-out", "signed-out", "no-profile", "failed"])
+const STATUSES = new Set(["no-chrome", "waiting", "saved", "cancelled", "timed-out", "signed-out", "no-account", "failed"])
 
 function accountsDir(userData) {
   return path.join(userData, "accounts")
@@ -138,29 +138,54 @@ function accountsBridge({ dir, spawn, notify = () => {} }) {
     if (typeof provider !== "string" || !PROVIDER_ID.test(provider) || running) return Promise.resolve(null)
     return run(provider, "refresh")
   }
+  // Per provider: the last refresh this run, and whether it found the session ended (then nothing more until a new sign-in).
+  const attempts = new Map()
+  /** The quiet refresh once the saved copy, and the last attempt, are `everyMs` old. */
+  const refreshIfDue = (provider, everyMs, now = Date.now()) => {
+    const account = listAccounts(dir, now).find(a => a.provider === provider)
+    const saved = account ? Date.parse(account.savedAt) : NaN
+    const last = attempts.get(provider)
+    if (!Number.isFinite(saved) || now - saved < everyMs || running) return Promise.resolve(null)
+    if (last && (last.savedAt === account.savedAt ? last.signedOut || now - last.at < everyMs : now - last.at < everyMs)) return Promise.resolve(null)
+    const attempt = { at: now, savedAt: account.savedAt, signedOut: false }
+    attempts.set(provider, attempt)
+    return refresh(provider).then(outcome => {
+      if (outcome?.status === "signed-out") attempt.signedOut = true
+      return outcome
+    })
+  }
   const cancel = () => {
     if (!running || running.mode === "refresh") return { cancelled: false }
     stop()
     return { cancelled: true }
   }
-  /** Deletes the saved copy and Snip's Chrome profile for the provider, with anything Chrome saved in it, after its Chrome has closed. */
+  /**
+   * Deletes the saved copy and Snip's Chrome profile for the provider, with anything Chrome saved in it, after its Chrome has
+   * closed. `removed` only when nothing of it is left: Chrome's helpers can still write as it exits, so the delete is rechecked.
+   */
   const remove = async provider => {
     if (typeof provider !== "string" || !PROVIDER_ID.test(provider)) return { removed: false }
-    while (running) await stop()
-    let removed = false
-    try { fs.unlinkSync(path.join(dir, `${provider}.json`)); removed = true } catch {}
+    const file = path.join(dir, `${provider}.json`)
     const profile = path.join(dir, `${provider}-profile`)
-    if (fs.existsSync(profile)) {
-      fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
-      removed = true
-    }
+    let left = true
+    try {
+      while (running) await stop()
+      for (let i = 0; i < 10; i++) {
+        await fs.promises.rm(file, { force: true })
+        await fs.promises.rm(profile, { recursive: true, force: true }).catch(() => {})
+        left = fs.existsSync(file) || fs.existsSync(profile)
+        if (!left) break
+        await new Promise(resolve => setTimeout(resolve, 300))
+      }
+    } catch {}
     notify({ provider, status: "removed" })
-    return { removed }
+    return left ? { removed: false, error: "Snip couldn’t delete everything. Try again." } : { removed: true }
   }
   return {
     list: () => ({ accounts: listAccounts(dir), adding: running && running.mode !== "refresh" ? running.provider : null }),
     add,
     refresh,
+    refreshIfDue,
     cancel,
     remove,
     /** Quitting: stops the window or a refresh, whichever runs. */
@@ -169,11 +194,4 @@ function accountsBridge({ dir, spawn, notify = () => {} }) {
   }
 }
 
-/** Whether the saved copy is old enough for the quiet refresh. */
-function needsRefresh(dir, provider, everyMs, now = Date.now()) {
-  const account = listAccounts(dir, now).find(a => a.provider === provider)
-  const saved = account ? Date.parse(account.savedAt) : NaN
-  return Number.isFinite(saved) && now - saved >= everyMs
-}
-
-module.exports = { accountsDir, listAccounts, accountsBridge, needsRefresh, sweepProfiles }
+module.exports = { accountsDir, listAccounts, accountsBridge, sweepProfiles }
