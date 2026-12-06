@@ -28,7 +28,8 @@ test("adding the Google account is one click; the row says what is happening, th
     await page.getByRole("button", { name: "Sign in again" }).waitFor()
     await page.getByRole("button", { name: "Remove" }).click()
     await page.getByRole("button", { name: "Add Google account" }).waitFor()
-    await page.getByText("Google account removed from Snip").waitFor()
+    await page.getByText("Google account removed").waitFor()
+    await page.getByText("Snip deleted its Chrome profile and saved sign-in, with any password Chrome saved there.").waitFor()
     assert.deepEqual(pageErrors, [])
   } finally {
     await close()

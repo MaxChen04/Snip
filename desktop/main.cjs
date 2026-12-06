@@ -20,7 +20,7 @@ const { snapshotFlags } = require("./cloud-confirm.cjs")
 const { ownerLinkFrom, LINK_NOTE, LINK_TTL_MS } = require("./cloud-link.cjs")
 const { resolveSettingsAsset, contentType, settingsCsp, settingsUrl, SETTINGS_ORIGIN } = require("./settings-assets.cjs")
 const { mainWindowChrome, installWindowChrome } = require("./window-chrome.cjs")
-const { accountsDir, accountsBridge, sweepProfiles } = require("./accounts.cjs")
+const { accountsDir, accountsBridge, needsRefresh, sweepProfiles } = require("./accounts.cjs")
 
 // Settings is a static bundle served from the app, so it works while the local Worker is stopped or in cloud
 // mode. Standard+secure makes ES modules, CSS and navigator.clipboard behave as they do over HTTP.
@@ -788,10 +788,10 @@ services.models.on("change", () => void modelsCalls.state().then(sendModelsProgr
 
 // Per app, beside its other settings, never in the library: a library can sit in a synced folder, and the cloud move copies it.
 const ACCOUNTS_DIR = accountsDir(app.getPath("userData"))
-function spawnSignIn(provider) {
+function spawnSignIn(provider, mode) {
   if (!node) throw new Error("Snip is still starting. Try again in a moment.")
   const cwd = path.join(ROOT, "capture")
-  const child = require("node:child_process").spawn(node.executable, ["--import", fromRepo.resolve("tsx"), path.join(cwd, "src/sign-in-main.ts"), provider, ACCOUNTS_DIR], { cwd, env: node.env, stdio: ["ignore", "ignore", "pipe", "ipc"] })
+  const child = require("node:child_process").spawn(node.executable, ["--import", fromRepo.resolve("tsx"), path.join(cwd, "src/sign-in-main.ts"), provider, ACCOUNTS_DIR, ...(mode ? [mode] : [])], { cwd, env: node.env, stdio: ["ignore", "ignore", "pipe", "ipc"] })
   // Snip's own messages only (Chrome didn't start...): the child never prints a cookie or a page.
   const log = makeLog("sign-in")
   child.stderr.on("data", chunk => log.write(chunk))
@@ -828,6 +828,13 @@ function registerAccountsIpc() {
   ipcMain.handle("snip:accounts-remove", guard(({ provider }) => accounts.remove(provider), trustedSettingsSender))
 }
 registerAccountsIpc()
+// The quiet refresh: while the app runs, in local mode only (the only mode whose captures use the account), a saved copy
+// older than 6 hours is renewed from Snip's Chrome profile, headless, for a few seconds.
+const ACCOUNT_REFRESH_MS = 6 * 60 * 60 * 1000
+function refreshAccounts() {
+  if (!node || mode() === "cloud") return
+  if (needsRefresh(ACCOUNTS_DIR, "google", ACCOUNT_REFRESH_MS)) void accounts.refresh("google")
+}
 
 async function stopWeb() {
   if (shutdown || quitting) return
@@ -1002,7 +1009,7 @@ app.on("activate", () => { if (app.isReady()) showApp() })
 app.on("window-all-closed", () => {})
 app.on("will-quit", () => { updates?.dispose(); sourceUpdates?.dispose() })
 app.on("before-quit", event => {
-  accounts.cancel()
+  accounts.stopAll()
   if (finishedQuit) return
   event.preventDefault()
   if (quitting) return
@@ -1090,6 +1097,8 @@ app.whenReady().then(async () => {
     fs.mkdirSync(ACCOUNTS_DIR, { recursive: true, mode: 0o700 })
     require("node:child_process").execFile("/usr/bin/tmutil", ["addexclusion", ACCOUNTS_DIR], () => {})
   } catch {}
+  setTimeout(refreshAccounts, 60_000)
+  setInterval(refreshAccounts, 30 * 60_000)
   serveSettings()
   if (nightly && !releaseBuild) app.dock.setIcon(path.join(ROOT, "desktop/assets/Snip-dev.png"))
   const icon = nativeImage.createFromPath(path.join(ROOT, "web/public/favicon-32.png")).resize({ width: 18, height: 18 })

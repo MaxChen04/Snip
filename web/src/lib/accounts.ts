@@ -4,7 +4,7 @@ import { useSyncExternalStore } from "react"
 
 /** `domains`: the sites it signs in to, with their subdomains, as the capture agent saved it (capture/src/accounts.ts). */
 export type AccountSummary = { provider: string; name: string; domains: string[]; savedAt: string; expired: boolean }
-export type SignInStatus = "opening" | "waiting" | "saved" | "cancelled" | "timed-out" | "failed" | "no-chrome" | "removed"
+export type SignInStatus = "opening" | "waiting" | "saved" | "cancelled" | "timed-out" | "signed-out" | "no-profile" | "failed" | "no-chrome" | "removed" | "refreshed"
 type Progress = { provider: string; status: SignInStatus; error?: string }
 
 export interface AccountsBridge {
@@ -69,6 +69,8 @@ function start() {
   b.onProgress((p) => {
     if (p.provider !== "google") return
     if (p.status === "opening" || p.status === "waiting") return set({ signingIn: true, problem: null })
+    // The quiet refresh saved a newer copy: only the date changes.
+    if (p.status === "refreshed") return void refresh()
     set({ signingIn: false, problem: problemOf(p.status, p.error) })
     void refresh()
   })

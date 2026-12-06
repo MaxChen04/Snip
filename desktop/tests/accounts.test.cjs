@@ -8,7 +8,7 @@ const path = require("node:path")
 const { EventEmitter } = require("node:events")
 const { spawn } = require("node:child_process")
 const { createRequire } = require("node:module")
-const { accountsDir, listAccounts, accountsBridge, sweepProfiles } = require("../accounts.cjs")
+const { accountsDir, listAccounts, accountsBridge, needsRefresh, sweepProfiles } = require("../accounts.cjs")
 const { serviceEnv } = require("../cloud-state.cjs")
 
 const ROOT = path.resolve(__dirname, "../..")
@@ -110,30 +110,98 @@ test("the child's messages decide the result; a child that dies says so", async 
   assert.deepEqual(await missing.add("google"), { status: "failed", error: "Snip is still starting. Try again in a moment." })
 })
 
-test("a sign-in profile left by a killed sign-in is deleted when the app starts, and nothing else is", t => {
+test("an old throwaway sign-in profile is deleted when the app starts, and nothing else is, not the kept profile", t => {
   const dir = folder(t)
   write(dir, "google.json", google())
+  fs.mkdirSync(path.join(dir, "google-profile", "Default"), { recursive: true })
   fs.mkdirSync(path.join(dir, ".sign-in-old", "Default"), { recursive: true })
   write(path.join(dir, ".sign-in-old", "Default"), "Cookies", "old session")
   write(dir, ".google-0123.tmp", "{")
   assert.equal(sweepProfiles(dir), 2)
-  assert.deepEqual(fs.readdirSync(dir), ["google.json"])
+  assert.deepEqual(fs.readdirSync(dir).sort(), ["google-profile", "google.json"])
   assert.equal(sweepProfiles(path.join(dir, "missing")), 0)
 })
 
-test("Remove deletes only that account's file", t => {
+test("Remove deletes that account's saved copy and Chrome profile, and nothing else", async t => {
   const dir = folder(t)
   write(dir, "google.json", google())
+  fs.mkdirSync(path.join(dir, "google-profile", "Default"), { recursive: true })
+  write(path.join(dir, "google-profile", "Default"), "Login Data", "what Chrome saved")
   write(path.dirname(dir), "google.json", google())
   const notes = []
   const bridge = accountsBridge({ dir, spawn: fakeChild, notify: p => notes.push(p.status) })
-  assert.deepEqual(bridge.remove("../google"), { removed: false })
+  assert.deepEqual(await bridge.remove("../google"), { removed: false })
   assert.ok(fs.existsSync(path.join(path.dirname(dir), "google.json")))
-  assert.deepEqual(bridge.remove("google"), { removed: true })
-  assert.equal(fs.existsSync(path.join(dir, "google.json")), false)
-  assert.deepEqual(bridge.remove("google"), { removed: false })
+  assert.deepEqual(await bridge.remove("google"), { removed: true })
+  assert.deepEqual(fs.readdirSync(dir), [], "the file and the whole profile are gone")
+  assert.deepEqual(await bridge.remove("google"), { removed: false })
   assert.deepEqual(bridge.list(), { accounts: [], adding: null })
   assert.deepEqual(notes, ["removed", "removed"])
+  // A profile with no saved copy (a sign-in that never finished) is removed too.
+  fs.mkdirSync(path.join(dir, "google-profile"))
+  assert.deepEqual(await bridge.remove("google"), { removed: true })
+})
+
+test("Remove waits for a running sign-in or refresh to close its Chrome before deleting", async t => {
+  const dir = folder(t)
+  write(dir, "google.json", google())
+  fs.mkdirSync(path.join(dir, "google-profile"))
+  let child
+  const bridge = accountsBridge({ dir, spawn: () => (child = fakeChild()) })
+  void bridge.refresh("google")
+  const removing = bridge.remove("google")
+  assert.deepEqual(child.sent, [{ type: "snip:cancel" }])
+  assert.ok(fs.existsSync(path.join(dir, "google-profile")), "nothing is deleted while its Chrome may still be writing")
+  child.emit("message", { type: "snip:sign-in", status: "cancelled" })
+  assert.deepEqual(await removing, { removed: true })
+  assert.deepEqual(fs.readdirSync(dir), [])
+})
+
+test("the quiet refresh never shows a waiting state or a problem, tells the windows only of a newer copy, and yields to Add", async t => {
+  const dir = folder(t)
+  const children = []
+  const notes = []
+  const modes = []
+  const bridge = accountsBridge({ dir, spawn: (provider, mode) => { modes.push(mode); const c = fakeChild(); children.push(c); return c }, notify: p => notes.push(p.status) })
+  const first = bridge.refresh("google")
+  assert.equal(await bridge.refresh("google"), null, "one at a time")
+  children[0].emit("message", { type: "snip:sign-in", status: "saved" })
+  assert.deepEqual(await first, { status: "saved" })
+  assert.deepEqual(notes, ["refreshed"])
+
+  const second = bridge.refresh("google")
+  assert.deepEqual(bridge.list().adding, null, "a refresh is not a sign-in the windows wait on")
+  assert.deepEqual(bridge.cancel(), { cancelled: false }, "Cancel in the windows is for the sign-in window only")
+  children[1].emit("message", { type: "snip:sign-in", status: "failed", error: "Chrome stopped answering." })
+  await second
+  const third = bridge.refresh("google")
+  children[2].emit("message", { type: "snip:sign-in", status: "signed-out" })
+  assert.deepEqual(await third, { status: "signed-out" })
+  assert.deepEqual(notes, ["refreshed"], "a failed or signed-out refresh changes nothing on screen")
+
+  void bridge.refresh("google")
+  const adding = bridge.add("google")
+  await new Promise(r => setImmediate(r))
+  assert.deepEqual(children[3].sent, [{ type: "snip:cancel" }], "Add stops the refresh, which uses the same profile")
+  assert.equal(children.length, 4, "the window waits for the refresh's Chrome to close")
+  children[3].emit("message", { type: "snip:sign-in", status: "cancelled" })
+  await new Promise(r => setImmediate(r))
+  assert.equal(children.length, 5)
+  assert.equal(await bridge.refresh("google"), null, "no refresh while the window is open")
+  children[4].emit("message", { type: "snip:sign-in", status: "saved" })
+  assert.deepEqual(await adding, { status: "saved" })
+  assert.deepEqual(modes, ["refresh", "refresh", "refresh", "refresh", undefined])
+  assert.deepEqual(notes, ["refreshed", "opening", "saved"])
+})
+
+test("a saved copy is refreshed once it is 6 hours old, and nothing is refreshed without one", t => {
+  const dir = folder(t)
+  const six = 6 * 60 * 60 * 1000
+  assert.equal(needsRefresh(dir, "google", six), false)
+  write(dir, "google.json", google())
+  const saved = Date.parse("2026-12-06T00:00:00.000Z")
+  assert.equal(needsRefresh(dir, "google", six, saved + six - 1), false)
+  assert.equal(needsRefresh(dir, "google", six, saved + six), true)
 })
 
 test("the real sign-in child answers over IPC the way the bridge reads it", async t => {
@@ -157,6 +225,8 @@ test("the gallery can list and add but not remove; the account folder is the app
   const main = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8")
   assert.match(main, /ipcMain\.handle\("snip:accounts-list", guard\(local\(/, "nothing is offered in cloud mode")
   assert.match(main, /ipcMain\.handle\("snip:accounts-add", guard\(local\(/)
+  assert.match(main, /if \(!node \|\| mode\(\) === "cloud"\) return\n  if \(needsRefresh\(ACCOUNTS_DIR, "google", ACCOUNT_REFRESH_MS\)\) void accounts\.refresh\("google"\)/, "the quiet refresh runs in local mode only")
+  assert.match(main, /ACCOUNT_REFRESH_MS = 6 \* 60 \* 60 \* 1000/)
   assert.match(main, /ipcMain\.handle\("snip:accounts-remove", guard\(\(\{ provider \}\) => accounts\.remove\(provider\), trustedSettingsSender\)\)/)
   assert.match(main, /const ACCOUNTS_DIR = accountsDir\(app\.getPath\("userData"\)\)/)
   const gallery = fs.readFileSync(path.join(__dirname, "../preload.cjs"), "utf8")

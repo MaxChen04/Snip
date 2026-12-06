@@ -118,7 +118,7 @@ export const use: DocPage = {
             { b: "Settings → Accounts" },
             " and click ",
             { b: "Add Google account" },
-            ". Sign in in the Chrome window that opens; Snip notices, keeps only Google’s sign-in and closes it. After that, Google pages you add are captured signed in. Untick ",
+            ". Sign in in the Chrome window that opens; Chrome may offer to save your password there. Snip notices, keeps a copy of Google’s sign-in and closes the window. After that, Google pages you add are captured signed in. Untick ",
             { b: "Use my Google account" },
             " when adding a page to capture it signed out.",
           ],

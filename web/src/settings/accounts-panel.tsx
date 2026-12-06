@@ -11,21 +11,21 @@ export function AccountsPanel() {
   const { available, google, signingIn, problem } = useAccounts()
   if (!available) return null
   const body = signingIn
-    ? "Sign in in the Chrome window that opened. Snip continues by itself."
+    ? "Sign in in the Chrome window that opened. Snip continues by itself. Saving your password in Chrome is up to you."
     : !google
-      ? "Sign in once, and Snip captures Google pages as you see them. Your password stays with Google."
+      ? "Sign in once in Chrome, and Snip captures Google pages as you see them. Snip never sees your password."
       : google.expired
         ? "Google signed you out. Sign in again to keep capturing Google pages signed in."
         : `Added ${shortDate(google.savedAt) ?? "earlier"}. Google pages you capture use it.`
   const remove = async () => {
-    if (await removeGoogleAccount()) toast.success("Google account removed from Snip")
+    if (await removeGoogleAccount()) toast.success("Google account removed", { description: "Snip deleted its Chrome profile and saved sign-in, with any password Chrome saved there." })
     else toast.error("Snip couldn’t remove the Google account. Try again.")
   }
   return (
     <>
       <div className="pt-3">
         <h2 className="text-xl tracking-[-0.02em]">Accounts</h2>
-        <p className="mt-1.5 text-sm leading-[1.55] text-muted-foreground">Snip keeps only Google’s sign-in, on this Mac. It is never uploaded, exported or shown to agents.</p>
+        <p className="mt-1.5 text-sm leading-[1.55] text-muted-foreground">Snip keeps Google’s sign-in and its own Chrome profile on this Mac. Neither is ever uploaded, exported or shown to agents.</p>
       </div>
       <section className="overflow-hidden rounded-xl bg-card text-sm shadow-card">
         <Row
