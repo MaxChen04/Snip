@@ -11,6 +11,7 @@ import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./moti
 import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } from "./sheet"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, type Recording } from "./video"
+import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget } from "./assets"
 
 // Playwright's page.screenshot waits for document.fonts.ready bounded only by its 30 s timeout, so one unanswered web font fails
 // the page. That wait is off here and done, capped, by screenshot() below. Playwright reads the variable at every screenshot, so
@@ -1434,6 +1435,10 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   const liveSeen = new Map<string, LiveReuse>()
   // Sections and clips are only sent to a Worker that stores them; an older one would accept the files and drop them.
   const features = new Set(job.features ?? [])
+  // Assets go to a Worker that keeps them, never from a capture made with the saved sign-in, and only while the library's limit has room.
+  // Files stored by earlier pages of this run cost nothing again; a resumed run is a new attempt, with a prefix of its own.
+  const assetBudget: AssetBudget = { uploaded: new Set(), remaining: job.assetBudget ?? 0 }
+  const collectAssets = features.has("assets") && !job.options?.signedIn
   if (resume) log(`[${job.id}] resuming after ${captured} page(s)`)
 
   const checkpoint = (): CrawlState => ({
@@ -1525,6 +1530,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     const capture = async () => {
       // ---- Desktop ----
       const dPage = await newPage(desktop)
+      const assetWatch = collectAssets && assetBudget.remaining > 0 ? watchAssets(dPage) : null
       // Files the page itself (not an embed) could not load: with a flat shot they say the page came out blank for lack of them.
       let failedLoads = 0
       dPage.on("requestfailed", (r) => { if (!r.isNavigationRequest() && r.failure()?.errorText !== "net::ERR_ABORTED" && r.frame() === dPage.mainFrame()) failedLoads++ })
@@ -1613,6 +1619,13 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           return undefined
         })
         : undefined
+      // Every element that shows an image, icon or video, at the top like the shot its boxes are matched to. Losing it loses only the assets.
+      const domAssets = assetWatch
+        ? await readDomAssets(dPage, sectionCuts).then((found) => (tick(), found), (e) => {
+          log("  assets skipped:", (e as Error).message.split("\n")[0])
+          return null
+        })
+        : null
       // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
       const liveOn = features.has("live") && (job.mode !== "crawl" || captured < LIVE_CRAWL_PAGES)
       const inView: InView = { shot: desktopShot.buf, patches: [] }
@@ -1640,6 +1653,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         { phase: "scroll", entries: scrollMotion },
         ...hovers.map((h) => ({ phase: "hover" as const, entries: h.motion, label: h.label })),
       ], tech && !Array.isArray(tech) ? tech : null)
+      // Bodies are read from the browser while the page is open; a few seconds at most for the last ones.
+      if (assetWatch) await assetWatch.settle(3000)
+      assetWatch?.stop()
       await dPage.close()
       tick()
       const mobileShots = await mobileTask
@@ -1753,6 +1769,22 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       if ((failedLoads > 0 || empty) && await isFlat(desktopShot.buf)) warnings.push("blank")
       if (desktopShot.truncated) warnings.push("truncated")
       const stylesKey = await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip"))
+      const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
+        if (!features.has("assets")) return {}
+        if (job.options?.signedIn) return { assets: [], assetsStatus: "signed-in" }
+        if (assetBudget.remaining <= 0 && !assetWatch) return { assets: [], assetsStatus: "limit" }
+        if (!assetWatch || !domAssets) return {}
+        try {
+          const built = await buildPageAssets(assetWatch, domAssets, desktopShot)
+          const { assets, status } = await uploadPageAssets(api, `${prefix}/`, built, assetBudget)
+          return { assets, assetsStatus: status }
+        } catch (e) {
+          if (e instanceof JobGoneError) throw e
+          log("  assets not saved:", (e as Error).message.split("\n")[0])
+          return {}
+        }
+      }
+      const pageAssets = await collectPageAssets()
       const upload: PageUpload = {
         url,
         path,
@@ -1774,6 +1806,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         altScheme: await uploadOtherScheme(),
         ...(warnings.length ? { warnings } : {}),
         ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: pageMeta.siteName ?? null, description: pageMeta.description ?? null } } : {}),
+        ...pageAssets,
         animations,
         // Saved with the page, so a crawl whose agent dies is resumed from its last saved page.
         state: { ...checkpoint(), captured: captured + 1, tokens: mergeTokens([...allTokens, styles.tokens]) },
@@ -1785,7 +1818,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       captured++
       unreachable = 0
       titles.set(url, pageMeta.title)
-      log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
+      log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${pageAssets.assets ? `, ${pageAssets.assets.length} assets${pageAssets.assetsStatus === "limit" ? " (asset storage full)" : ""}` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
     }
     try {
       // Raced, not just awaited: a call into a page whose script never lets go of the thread (page.evaluate has no timeout) never returns.

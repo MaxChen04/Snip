@@ -23,3 +23,12 @@ test("the doctor and the provisioning engine send the protocol the Worker expect
     for (const protocol of sent) assert.equal(protocol, String(CAPTURE_PROTOCOL), file)
   }
 })
+
+test("the agent keeps assets within the caps the Worker enforces, and strips SVG to what the Worker accepts", async () => {
+  const { ASSET_LIMITS } = await import("../shared/types")
+  const { UNSAFE_SVG } = await import("../worker/assets")
+  const collector = await import("../../capture/src/assets")
+  assert.deepEqual(collector.ASSET_LIMITS, ASSET_LIMITS)
+  assert.equal(collector.UNSAFE_SVG.source, UNSAFE_SVG.source)
+  assert.equal(collector.UNSAFE_SVG.flags, UNSAFE_SVG.flags)
+})
