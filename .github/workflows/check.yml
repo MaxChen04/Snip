@@ -35,6 +35,7 @@ jobs:
           printf '%s\n' "$files"
           code=false; web=false
           grep -qvE '^(docs/|qa/)|\.md$|^LICENSE$|^NOTICE$|^\.github/(ISSUE_TEMPLATE/|pull_request_template\.md$|dependabot\.yml$)' <<< "$files" && code=true
+          grep -qx 'qa/migration-history.mjs' <<< "$files" && code=true
           grep -qE '^(web/|desktop/provision/|package(-lock)?\.json$|\.github/workflows/check\.yml$)' <<< "$files" && web=true
           echo "code=$code" >> "$GITHUB_OUTPUT"; echo "web=$web" >> "$GITHUB_OUTPUT"
   # core and browser are required checks, so both report on every pull request: a skipped job counts as passed.
@@ -53,6 +54,8 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
+      # Every migration set a release tag shipped still upgrades, and no shipped migration was edited (needs the tags fetch-depth 0 brings).
+      - run: node qa/migration-history.mjs
       - run: npm run typecheck
       - run: npm run build -w web
       - run: npm run build:site -w web
