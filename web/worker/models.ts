@@ -58,9 +58,17 @@ export async function readyVersion(env: ModelsEnv, model: string): Promise<strin
   return (await ready(env, model))?.version ?? null
 }
 
+let searchedAt = 0
+/** Notes that a search is using the model service, so background indexing leaves it alone for a moment. */
+export const noteSearch = () => {
+  searchedAt = Date.now()
+}
+export const lastSearchAt = () => searchedAt
+
 /** Forgets the cached status, so the next call asks the service again (tests, and after a failed call). */
 export const forgetModelStatus = () => {
   statusCache = null
+  rerankDownUntil = 0
 }
 
 /** A vector the service returned, if it is one: the right length and all finite. */
@@ -69,31 +77,49 @@ function vectorOf(v: unknown, dims: number | undefined) {
   return Float32Array.from(v as number[])
 }
 
-/** The CLIP text vector for a look query, with the model version it belongs to. */
-export async function lookQueryVector(env: ModelsEnv, text: string) {
-  const m = await ready(env, LOOK_MODEL)
-  if (!m) return null
+/** The version and width of a model the service has ready, else null. */
+export const serviceModel = (env: ModelsEnv, model: string) => ready(env, model)
+
+/**
+ * Text vectors from one of the service's text encoders (CLIP's text side, bge-small, EmbeddingGemma 2), in order, with
+ * the model version they belong to; null when the model isn't ready, the reply is from another version, or any vector
+ * is malformed.
+ */
+export async function encodeTexts(env: ModelsEnv, model: string, texts: string[], { timeoutMs = 1000 } = {}) {
+  const m = await ready(env, model)
+  if (!m || !texts.length) return null
   const { version, dims } = m
-  const res = await call<{ version: string; vectors: unknown[] }>(env, "/encode/text", {
+  const res = await call<{ version: string; vectors: unknown[] } | null>(env, "/encode/text", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ model: LOOK_MODEL, texts: [LOOK_PROMPT + text] }),
-    timeoutMs: 1000,
+    body: JSON.stringify({ model, texts }),
+    timeoutMs,
   })
-  const vector = res.ok && res.body.version === version ? vectorOf(res.body.vectors?.[0], dims) : null
-  return vector ? { version, vector } : null
+  if (!res.ok || res.body?.version !== version || !Array.isArray(res.body.vectors) || res.body.vectors.length !== texts.length) return null
+  const vectors = res.body.vectors.map((v) => vectorOf(v, dims))
+  return vectors.every((v) => v) ? { version, vectors: vectors as Float32Array[] } : null
+}
+
+/** The CLIP text vector for a look query, with the model version it belongs to. */
+export async function lookQueryVector(env: ModelsEnv, text: string) {
+  const r = await encodeTexts(env, LOOK_MODEL, [LOOK_PROMPT + text])
+  return r ? { version: r.version, vector: r.vectors[0]! } : null
 }
 
 /** Cross-encoder scores for (query, doc) pairs, in order; null when the re-ranker isn't available. */
+let rerankDownUntil = 0
 export async function rerankScores(env: ModelsEnv, query: string, docs: string[]) {
-  if (!docs.length || !(await readyVersion(env, RERANK_MODEL))) return null
-  const res = await call<{ scores: unknown[] }>(env, "/rerank", {
+  if (!docs.length || Date.now() < rerankDownUntil || !(await readyVersion(env, RERANK_MODEL))) return null
+  const res = await call<{ scores: unknown[] } | null>(env, "/rerank", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: RERANK_MODEL, query, docs }),
-    timeoutMs: 3000,
+    timeoutMs: 1500,
   })
-  return res.ok && vectorOf(res.body.scores, docs.length) ? (res.body.scores as number[]) : null
+  const scores = res.ok ? vectorOf(res.body?.scores, docs.length) : null
+  // A slow or failing re-ranker would cost every topic query its timeout: leave it alone for a while.
+  if (!scores) rerankDownUntil = Date.now() + 30_000
+  return scores ? Array.from(scores) : null
 }
 
 const upsert = (db: D1Database, pageId: string, model: string, dims: number, scale: number, bytes: Uint8Array) =>

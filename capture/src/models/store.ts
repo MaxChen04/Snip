@@ -123,7 +123,9 @@ export class ModelStore extends EventEmitter {
     }
   }
 
+  /** Reports the models' status. Silent until init() has read the saved state: before that every model reads "off". */
   private changed(immediate = true) {
+    if (!this.initialized) return
     const now = Date.now()
     const interval = this.options.progressIntervalMs ?? 200
     if (immediate || now - this.lastProgress >= interval) {
