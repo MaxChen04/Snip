@@ -31,8 +31,9 @@ export class SerialQueue {
   private waiting = 0
   constructor(readonly limit = 16) {}
 
-  run<T>(job: () => Promise<T>, { internal = false } = {}): Promise<T> {
-    if (!internal && this.waiting >= this.limit) return Promise.reject(new BusyError("The model service is busy. Try again shortly."))
+  /** `limit` lowers the refusal point for one kind of request (long text batches) below the queue's own. */
+  run<T>(job: () => Promise<T>, { internal = false, limit = this.limit } = {}): Promise<T> {
+    if (!internal && this.waiting >= Math.min(limit, this.limit)) return Promise.reject(new BusyError("The model service is busy. Try again shortly."))
     if (!internal) this.waiting++
     const start = () => {
       if (!internal) this.waiting--
@@ -193,6 +194,9 @@ interface Embedder {
   batch: boolean
 }
 
+/** Text-embedding requests waiting beyond this are refused: one Gemma call of 64 texts can take several seconds. */
+export const TEXT_QUEUE_LIMIT = 4
+
 /** Padded tokens per batched run (rows x longest row), which bounds a batch's activation memory. */
 const BATCH_TOKENS = 4096
 
@@ -330,7 +334,7 @@ export class ModelRuntime {
     return !!(id === "clip-b32" ? this.loaded.clip : id === "minilm-rerank" ? this.loaded.rerank : this.loaded.embedders.get(id))
   }
 
-  private job<T>(id: ModelId, work: () => Promise<T>) {
+  private job<T>(id: ModelId, work: () => Promise<T>, { limit }: { limit?: number } = {}) {
     return this.queue.run(async () => {
       const state = this.options.stateOf?.(id) ?? "ready"
       if (state !== "ready") throw new NotReadyError(id, state)
@@ -343,7 +347,7 @@ export class ModelRuntime {
         throw new NotReadyError(id, "error", `${id} failed to load`)
       }
       try { return await work() } finally { this.touch(id) }
-    })
+    }, { limit })
   }
 
   /**
@@ -404,7 +408,7 @@ export class ModelRuntime {
         })
       }
       return vectors
-    })
+    }, { limit: TEXT_QUEUE_LIMIT })
   }
 
   /** L2-normalised CLIP image embedding of a JPEG, PNG or WebP. */

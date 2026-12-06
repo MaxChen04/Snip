@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { motion, useReducedMotion } from "motion/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -22,8 +22,8 @@ const CHOICES: Array<{ id: string; icon: Icon; title: string; off: (size: string
     id: "gemma2-text",
     icon: SearchIcon,
     title: "More accurate theme search",
-    off: size => `Matches what a page is about more closely. Downloads ${size} once and uses about 1.2–1.5 GB of memory.`,
-    on: size => `On · ${size} on this Mac · uses about 1.2–1.5 GB of memory`,
+    off: size => `Matches what a page is about more closely. Downloads ${size} once and uses up to about 1.5 GB of memory.`,
+    on: size => `On · ${size} on this Mac · uses up to about 1.5 GB of memory`,
     size: "346 MB",
   },
 ]
@@ -64,7 +64,8 @@ type Verb = "enable" | "cancel" | "disable"
 function useModels() {
   const bridge = typeof window === "undefined" ? undefined : window.snipModels
   const [state, setState] = useState<ModelsState | null>(null)
-  const [pending, setPending] = useState<string | null>(null)
+  const [pending, setPending] = useState<ReadonlySet<string>>(new Set())
+  const inFlight = useRef(new Set<string>())
   const [failures, setFailures] = useState<Record<string, string>>({})
   useEffect(() => {
     if (!bridge) return
@@ -82,8 +83,9 @@ function useModels() {
     }
   }, [bridge])
   const act = async (id: string, verb: Verb) => {
-    if (!bridge) return
-    setPending(id)
+    if (!bridge || inFlight.current.has(id)) return
+    inFlight.current.add(id)
+    setPending(current => new Set(current).add(id))
     setFailures(({ [id]: _, ...rest }) => rest)
     try {
       const reply = await bridge[verb](id)
@@ -92,7 +94,12 @@ function useModels() {
     } catch {
       setFailures(current => ({ ...current, [id]: "Snip couldn’t reach the search models." }))
     } finally {
-      setPending(null)
+      inFlight.current.delete(id)
+      setPending(current => {
+        const next = new Set(current)
+        next.delete(id)
+        return next
+      })
     }
   }
   return { bridge, state, pending, failures, act }
@@ -110,7 +117,8 @@ function ModelRow({ choice, state, status, failure, busy, act, divider }: {
   const phase = status?.state ?? "off"
   const fetching = phase === "downloading" || phase === "verifying"
   const size = formatBytes(status?.total) ?? choice.size
-  const error = failure ?? (phase === "error" ? status?.error ?? "The download stopped." : !state.running && !state.starting ? state.error : null)
+  const error = failure ?? (phase === "error" ? status?.error ?? "The download stopped." : null)
+  const stopped = !state.running && !state.starting && !!state.error
   const Glyph = choice.icon
 
   let body
@@ -131,7 +139,7 @@ function ModelRow({ choice, state, status, failure, busy, act, divider }: {
       </span>
     )
   } else {
-    body = <span aria-live="polite">{phase === "ready" ? choice.on(size) : !state.running ? "Starting…" : choice.off(size)}</span>
+    body = <span aria-live="polite">{phase === "ready" ? choice.on(size) : !state.running && !stopped ? "Starting…" : choice.off(size)}</span>
   }
 
   const action = (
@@ -160,11 +168,17 @@ function ModelRow({ choice, state, status, failure, busy, act, divider }: {
 export function SearchModelsPanel() {
   const { bridge, state, pending, failures, act } = useModels()
   if (!bridge || !state?.available) return null
+  const serviceError = !state.running && !state.starting ? state.error : null
   return (
     <>
       <div className="pt-3">
         <h2 className="text-xl tracking-[-0.02em]">Search</h2>
         <p className="mt-1.5 text-sm leading-[1.55] text-muted-foreground">Search models run on this Mac. Nothing you search for leaves it.</p>
+        {serviceError ? (
+          <p role="alert" className="mt-2 text-sm leading-[1.55] text-(--red-11)">
+            {serviceError}
+          </p>
+        ) : null}
       </div>
       <section className="overflow-hidden rounded-xl bg-card text-sm shadow-card">
         {CHOICES.map((choice, i) => (
@@ -174,7 +188,7 @@ export function SearchModelsPanel() {
             state={state}
             status={state.models?.[choice.id]}
             failure={failures[choice.id]}
-            busy={pending === choice.id}
+            busy={pending.has(choice.id)}
             act={verb => void act(choice.id, verb)}
             divider={i > 0}
           />
