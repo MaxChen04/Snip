@@ -757,7 +757,7 @@ registerCloudIpc()
 
 // ---------- Search models ----------
 
-const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, start: () => start("models") })
+const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, start: () => start("models"), web: () => services.web.url })
 function registerModelsIpc() {
   const guard = (handler, trusted = trustedSettingsSender) => async (event, payload = {}) => {
     if (!trusted(event)) return { error: "untrusted" }

@@ -1,22 +1,37 @@
-// Rehearse release migration histories through the installed Wrangler and local D1.
-// No credentials, hosted resources, or real library are used. Run after npm ci:
+// Rehearse release migration histories through the installed Wrangler and local D1: a fresh library, and a
+// library from every distinct migration set a release tag (stable, beta or nightly) shipped, upgraded to the
+// current web/migrations.
+// No credentials, hosted resources, or real library are used. Run after npm ci, with release tags fetched:
 //   node qa/migration-history.mjs
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const source = path.join(root, 'web/migrations');
 const wrangler = path.join(root, 'node_modules/wrangler/bin/wrangler.js');
 const files = fs.readdirSync(source).filter(name => name.endsWith('.sql')).sort();
-const base = files.filter(name => Number.parseInt(name, 10) <= 15);
-const feature58 = '0016_page_text.sql';
-const feature60 = '0017_style_parts.sql';
-const hardening = ['0016_stale_reclaims.sql', '0017_board_item_z.sql', '0018_capture_lease.sql', '0019_page_warnings.sql', '0020_agent_refused.sql'];
-for (const name of [...hardening, feature58, feature60]) assert.ok(files.includes(name), `Missing migration: ${name}`);
+const git = (...args) => execFileSync('git', args, { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
+const read = name => fs.readFileSync(path.join(source, name), 'utf8');
+const shippedAt = tag => git('ls-tree', '--name-only', tag, 'web/migrations/').map(file => path.basename(file)).filter(name => name.endsWith('.sql'));
+const histories = new Map();
+for (const tag of git('tag', '--list', 'v*', 'beta-v*', 'nightly-v*', '--sort=creatordate')) {
+  const shipped = shippedAt(tag);
+  for (const name of shipped) {
+    assert.ok(files.includes(name), `${tag} shipped ${name}, which is no longer in web/migrations`);
+    assert.equal(execFileSync('git', ['show', `${tag}:web/migrations/${name}`], { cwd: root, encoding: 'utf8' }), read(name), `${name} was edited after ${tag} shipped it`);
+  }
+  if (shipped.length && !histories.has(shipped.join())) histories.set(shipped.join(), { label: tag, shipped });
+}
+assert.ok(histories.size, 'No release tags: run git fetch --tags first');
+// Source checkouts between releases could stop before page_text existed, with sections it must backfill.
+const pageText = files.find(name => /CREATE (VIRTUAL )?TABLE page_text\b/.test(read(name)));
+assert.ok(pageText, 'No migration creates page_text');
+const beforePageText = files.filter(name => name < pageText);
+if (!histories.has(beforePageText.join())) histories.set(beforePageText.join(), { label: 'source_before_page_text', shipped: beforePageText });
 const temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'snip-migration-history-'));
 const results = [];
 
@@ -46,39 +61,49 @@ function rehearsal(label, initial) {
     const output = run(['d1', 'execute', 'DB', '--command', sql, '--json']);
     return JSON.parse(output.trim())[0].results;
   }
+  // A saved site and page, with the notes and sections the schema at this point can hold.
   function seed() {
-    query(`INSERT INTO refs (id,url,domain,mode,status,created_at,updated_at,notes) VALUES ('proof-ref','https://example.invalid/','example.invalid','single','ready','2026-11-13','2026-11-13','keep this note');
-      INSERT INTO pages (id,reference_id,url,path,title,created_at,sections_json) VALUES ('proof-page','proof-ref','https://example.invalid/','/','Keep this page','2026-11-13','[{"kind":"hero","label":"Hero proof"}]');`);
+    const has = (table, column) => query(`PRAGMA table_info(${table})`).some(row => row.name === column);
+    const notes = has('refs', 'notes');
+    const sections = has('pages', 'sections_json');
+    // The app writes page_text at capture time; only a library from before that table gets it from a backfill.
+    const backfill = sections && !query("SELECT name FROM sqlite_master WHERE type='table' AND name='page_text'").length;
+    query(`INSERT INTO refs (id,url,domain,mode,status,created_at,updated_at${notes ? ',notes' : ''}) VALUES ('proof-ref','https://example.invalid/','example.invalid','single','ready','2026-11-13','2026-11-13'${notes ? ",'keep this note'" : ''});
+      INSERT INTO pages (id,reference_id,url,path,title,created_at${sections ? ',sections_json' : ''}) VALUES ('proof-page','proof-ref','https://example.invalid/','/','Keep this page','2026-11-13'${sections ? `,'[{"kind":"hero","label":"Hero proof"}]'` : ''});`);
+    return { notes, backfill };
   }
-  if (initial !== null) {
-    copy(base);
-    apply();
-    seed();
+  let seeded;
+  if (initial) {
     copy(initial);
     apply();
+    seeded = seed();
   }
   copy(files);
   apply();
-  if (initial === null) {
-    seed();
+  if (!initial) {
+    seeded = seed();
     query("INSERT INTO page_text (page_id,reference_id,sections) VALUES ('proof-page','proof-ref','hero: Hero proof')");
   }
   const before = query('SELECT id,name,applied_at FROM d1_migrations ORDER BY id');
   assert.deepEqual(before.map(row => row.name).sort(), files, `${label}: full filenames are recorded exactly once`);
   apply();
   assert.deepEqual(query('SELECT id,name,applied_at FROM d1_migrations ORDER BY id'), before, `${label}: repeat apply must not replay anything`);
-  const rows = query("SELECT r.notes,p.title,p.styles_summary_json,t.sections FROM refs r JOIN pages p ON p.reference_id=r.id JOIN page_text t ON t.page_id=p.id WHERE r.id='proof-ref'");
-  assert.deepEqual(rows, [{ notes: 'keep this note', title: 'Keep this page', styles_summary_json: null, sections: 'hero: Hero proof' }]);
+  const [row] = query("SELECT r.notes,p.title,t.sections FROM refs r JOIN pages p ON p.reference_id=r.id LEFT JOIN page_text t ON t.page_id=p.id WHERE r.id='proof-ref'");
+  assert.equal(row?.title, 'Keep this page', `${label}: the saved page survives`);
+  if (seeded.notes) assert.equal(row.notes, 'keep this note', `${label}: notes survive`);
+  if (!initial || seeded.backfill) assert.equal(row.sections, 'hero: Hero proof', `${label}: sections reach page_text`);
   assert.deepEqual(query('PRAGMA foreign_key_check'), []);
   // D1 rejects SQLite's PRAGMA integrity_check; check the supported foreign-key
   // assertion and preserved rows/schema above rather than claiming that check ran.
   const result = { history: label, migrations: before.length, repeatedApply: 'no-op', preservedLibrary: true, foreignKeyViolations: 0 };
-  if (label === 'pr58_and_pr60') {
-    const aliases = [[feature58, '0021_page_text.sql'], [feature60, '0022_style_parts.sql']];
-    for (const [oldName, newName] of aliases) fs.renameSync(path.join(migrations, oldName), path.join(migrations, newName));
+  if (!initial) {
+    // Renaming a shipped migration makes Wrangler replay it on every existing library.
+    const [first] = files;
+    const renamed = first.replace(/\.sql$/, '_renamed.sql');
+    fs.renameSync(path.join(migrations, first), path.join(migrations, renamed));
     const failure = run(['d1', 'migrations', 'apply', 'DB'], true);
     assert.match(failure, /already exists|duplicate column/i);
-    for (const [oldName, newName] of aliases) fs.renameSync(path.join(migrations, newName), path.join(migrations, oldName));
+    fs.renameSync(path.join(migrations, renamed), path.join(migrations, first));
     assert.deepEqual(query('SELECT id,name,applied_at FROM d1_migrations ORDER BY id'), before);
     result.renamingAppliedMigrations = 'fails as expected; recorded filenames preserved';
   }
@@ -88,10 +113,7 @@ function rehearsal(label, initial) {
 
 try {
   rehearsal('fresh', null);
-  rehearsal('hardening_first', hardening);
-  rehearsal('pr58_first', [feature58]);
-  rehearsal('pr60_first', [feature60]);
-  rehearsal('pr58_and_pr60', [feature58, feature60]);
+  for (const { label, shipped } of histories.values()) rehearsal(`from_${label}`, shipped);
   console.log(JSON.stringify({ engine: 'Wrangler local D1 (not hosted D1)', wrangler: JSON.parse(fs.readFileSync(path.join(root, 'node_modules/wrangler/package.json'))).version, results }, null, 2));
 } finally {
   fs.rmSync(temporary, { recursive: true, force: true });
