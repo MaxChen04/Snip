@@ -13,14 +13,14 @@ import { JobGoneError, type SnipApi } from "./api"
 // Copies of web/shared/types.ts ASSET_LIMITS and web/worker/assets.ts UNSAFE_SVG and unsafeSvg: released apps ship capture/src without
 // web/, and web/tests/capture-protocol-copies.test.ts keeps them equal.
 export const ASSET_LIMITS = { fileBytes: 4 * 1024 * 1024, pageBytes: 8 * 1024 * 1024, thumbBytes: 256 * 1024, perPage: 400 } as const
-export const UNSAFE_SVG = /<\s*([\w-]+:)?(script|foreignObject|iframe|embed|object|meta|link|handler)\b|\son[a-z]+\s*=|(java|vb)script\s*:|<!ENTITY|<\?xml-stylesheet|@import|\s(xlink:)?href\s*=\s*(?!["']?\s*(#|data:image\/(png|jpe?g|gif|webp|avif);))/i
+export const UNSAFE_SVG = /<\s*([\w-]+:)?(script|foreignObject|iframe|embed|object|meta|link|handler)\b|\son[a-z]+\s*=|(java|vb)script\s*:|<!ENTITY|<\?xml-stylesheet|@import|\s([\w-]+:)?href\s*=\s*(?!["']?\s*(#|data:image\/(png|jpe?g|gif|webp|avif);))|attributeName\s*=\s*["']?\s*([\w-]+:)?(href|on[a-z]+)\b|url\(\s*["']?\s*(?!#|data:image\/(png|jpe?g|gif|webp|avif);)/i
 
 export function unsafeSvg(text: string) {
   const spelled = text
     .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
     .replace(/&#(\d+);?/g, (_, d: string) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
     .replace(/&(colon|tab|newline);/gi, (_, n: string) => ({ colon: ":", tab: "\t", newline: "\n" })[n.toLowerCase()]!)
-  return UNSAFE_SVG.test(spelled)
+  return UNSAFE_SVG.test(spelled) || UNSAFE_SVG.test(spelled.replace(/[\t\n\r]/g, ""))
 }
 
 const ASSETS_JS = readFileSync(new URL("./inpage/assets.js", import.meta.url), "utf8")
