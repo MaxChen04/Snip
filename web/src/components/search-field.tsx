@@ -373,27 +373,31 @@ function resultOptions(o: {
     if (match.failed)
       return { caption: "Couldn't check your library, so this site may already be saved.", options: [{ key: "new", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, run: () => o.openCreate({ url: intent.url, again: false }) }], preferred: -1 }
     const same = match.site?.exact ? match.site.reference : undefined
+    // An address that isn't saved is a capture: adding it is the first row, above anything that only mentions it.
     const options: Option[] = []
     if (same) {
-      options.push(siteOption(same, leave))
-      if (intent.path) {
-        if (match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: match.page.title ?? undefined, trail: "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
-        else if (match.page === null) options.push({ key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) })
-      } else if (!isRunning(same)) {
-        options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
-      }
+      const site = siteOption(same, leave)
+      if (intent.path && match.page === null) options.push({ key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) }, site)
+      else options.push(site)
+      if (intent.path && match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: match.page.title ?? undefined, trail: "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
+      else if (!intent.path && !isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
+      options.push(...libraryOptions(match, leave, same.id, match.page?.id))
+      return { caption: correctedLine(match), options, preferred: 0 }
     }
-    options.push(...libraryOptions(match, leave, same?.id, match.page?.id))
-    if (same) return { caption: correctedLine(match), options, preferred: 0 }
-    options.push({
-      key: "new",
-      pill: true,
-      before: "Do you want to add this new website?",
-      icon: <PlusIcon />,
-      label: "Website not found. Click to scrape it here.",
-      run: () => o.openCreate({ url: intent.url, again: false }),
-    })
-    return { caption: correctedLine(match), options, preferred: options.length - 1 }
+    const mentions = libraryOptions(match, leave)
+    if (mentions[0]) mentions[0] = { ...mentions[0], before: "Saves that mention it" }
+    options.push(
+      {
+        key: "new",
+        pill: true,
+        before: "Do you want to add this new website?",
+        icon: <PlusIcon />,
+        label: "Website not found. Click to scrape it here.",
+        run: () => o.openCreate({ url: intent.url, again: false }),
+      },
+      ...mentions,
+    )
+    return { caption: correctedLine(match), options, preferred: 0 }
   }
 
   if (intent.kind === "refused") return { caption: intent.error, options: [] }
