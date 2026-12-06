@@ -163,11 +163,27 @@ export interface Page {
   warnings: PageWarning[]
   /** What kind of page it is ("pricing", "careers", "blog"...), read from its URL, title and first heading. Empty when none fits or not derived yet. */
   tags?: string[]
+  /**
+   * Where the capture ended up when it loaded `url`, without query or fragment. Null for pages captured before Snip recorded it.
+   * `url` as recorded (see shared/redirects.ts recordedUrl: no query, fragment, credentials or path parameters) when nothing redirected.
+   */
+  finalUrl?: string | null
+  /** The URLs the load left on its way to `finalUrl`, in order. Empty when it went straight there, and for older captures. */
+  redirects?: Hop[]
   /** Captured with the capture agent's saved sign-in (STORAGE_STATE), so it can show the owner's account. */
   signedIn?: boolean
   /** Collections this page was saved to on its own (not through its website). */
   collectionIds: string[]
   createdAt: string
+}
+
+/**
+ * One URL a page load left on its way to the page it ended on, without query or fragment: by an HTTP redirect (`status` is its
+ * 3xx code), or by script or a meta refresh once the document had loaded (`status` is null).
+ */
+export interface Hop {
+  url: string
+  status: number | null
 }
 
 /** The two things the capture agent flags on a page it saved: "blank" (nothing visible) and "truncated" (cut off before the end). */
@@ -458,6 +474,10 @@ export interface PageUpload {
   altScheme?: AltScheme
   /** Each code at most once. Older agents send none. */
   warnings?: PageWarning[]
+  /** Where the page ended up, without query or fragment. Older agents send none. */
+  finalUrl?: string
+  /** The hops on the way to finalUrl, at most 20. Sent only when there were some. */
+  redirects?: Hop[]
   /**
    * The page's visible text, for search: the whole page, and each section's share of it (same order as sections).
    * Sent when the Worker advertises "text"; older agents send none.
