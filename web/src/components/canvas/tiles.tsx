@@ -80,7 +80,7 @@ export function tileLabel(item: CanvasItem) {
     case "page": {
       const page = pageLabel(item.page, item.page.reference)
       const site = siteNameOf(item.page.reference)
-      return page === site ? page : `${page} · ${site}`
+      return page === site || page === item.page.reference.name ? site : `${page} · ${site}`
     }
     case "section":
       return `${item.section.label} · ${item.section.reference.domain}`
