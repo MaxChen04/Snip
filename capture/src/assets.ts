@@ -10,10 +10,18 @@ import { JobGoneError, type SnipApi } from "./api"
 // SHA-256 under the capture's assets/ folder, and classified by deterministic rules into a role (logo, icon, image, background,
 // animation, video). Nothing here decides photo from illustration: that needs a model.
 
-// Copies of web/shared/types.ts ASSET_LIMITS and web/worker/assets.ts UNSAFE_SVG: released apps ship capture/src without web/,
-// and web/tests/capture-protocol-copies.test.ts keeps them equal.
+// Copies of web/shared/types.ts ASSET_LIMITS and web/worker/assets.ts UNSAFE_SVG and unsafeSvg: released apps ship capture/src without
+// web/, and web/tests/capture-protocol-copies.test.ts keeps them equal.
 export const ASSET_LIMITS = { fileBytes: 4 * 1024 * 1024, pageBytes: 8 * 1024 * 1024, thumbBytes: 256 * 1024, perPage: 400 } as const
-export const UNSAFE_SVG = /<\s*script\b|<\s*foreignObject\b|<\s*(iframe|embed|object|meta|link)\b|\son[a-z]+\s*=|(java|vb)script\s*:|<!ENTITY|<\?xml-stylesheet/i
+export const UNSAFE_SVG = /<\s*([\w-]+:)?(script|foreignObject|iframe|embed|object|meta|link|handler)\b|\son[a-z]+\s*=|(java|vb)script\s*:|<!ENTITY|<\?xml-stylesheet|@import|\s(xlink:)?href\s*=\s*(?!["']?\s*(#|data:image\/(png|jpe?g|gif|webp|avif);))/i
+
+export function unsafeSvg(text: string) {
+  const spelled = text
+    .replace(/&#x([0-9a-f]+);?/gi, (_, h: string) => String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)))
+    .replace(/&#(\d+);?/g, (_, d: string) => String.fromCodePoint(Math.min(Number(d), 0x10ffff)))
+    .replace(/&(colon|tab|newline);/gi, (_, n: string) => ({ colon: ":", tab: "\t", newline: "\n" })[n.toLowerCase()]!)
+  return UNSAFE_SVG.test(spelled)
+}
 
 const ASSETS_JS = readFileSync(new URL("./inpage/assets.js", import.meta.url), "utf8")
 /** Response bodies held in memory for one page at most; past it, later responses are left alone. */
@@ -74,7 +82,7 @@ export function sanitizeSvg(text: string): string | null {
     before = s
     s = s.replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, "").replace(/\s(?:xlink:)?href\s*=\s*("[^"]*"|'[^']*'|[^\s>]+)/gi, (m, v: string) => (/^["']?\s*(#|data:image\/(png|jpe?g|gif|webp|avif);)/i.test(v) ? m : ""))
   }
-  return UNSAFE_SVG.test(s) || !/<svg[\s>]/i.test(s) ? null : s
+  return unsafeSvg(s) || !/<svg[\s>]/i.test(s) ? null : s
 }
 
 const TRACKER = /(^|[/.?&=_-])(pixel|beacon|collect|analytics|doubleclick|adsystem|googleads|adservice|bat\.bing|scorecardresearch|quantserve|adsrvr|criteo|hotjar|demdex|omtrdc|facebook\.com\/tr|px\.ads|snap\.licdn|t\.co\/i|clear\.gif|spacer|trackimp|1x1)([/.?&=_-]|$)/i

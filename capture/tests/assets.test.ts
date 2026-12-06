@@ -42,6 +42,9 @@ test("an SVG keeps its drawing and loses everything active", () => {
   assert.equal(sanitizeSvg("<div>no drawing</div>"), null)
   // Taking out one handler must not leave another stitched together from the pieces.
   assert.ok(!UNSAFE_SVG.test(sanitizeSvg('<svg o onclick="x"nload="y"/>') ?? ""))
+  // What hides behind a namespace prefix or an @import is not taken apart: the drawing is dropped, as the Worker would refuse it.
+  assert.equal(sanitizeSvg('<svg><s:script xmlns:s="http://www.w3.org/2000/svg">x</s:script></svg>'), null)
+  assert.equal(sanitizeSvg("<svg><style>@import url(https://evil.test/a.css);</style></svg>"), null)
 })
 
 test("data URLs decode, base64 or percent-encoded", () => {
