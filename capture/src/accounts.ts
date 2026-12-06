@@ -15,6 +15,8 @@ export interface Provider {
   name: string
   /** Where the sign-in window opens. */
   signInUrl: string
+  /** A page only a signed-in visitor sees; the quiet refresh opens it. */
+  refreshUrl: string
   /** Sites whose cookies and localStorage are kept, with their subdomains. Pages on them are captured signed in. */
   domains: string[]
   /** Cookies that exist only while signed in. */
@@ -25,6 +27,7 @@ export const GOOGLE: Provider = {
   id: "google",
   name: "Google",
   signInUrl: "https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fmyaccount.google.com%2F",
+  refreshUrl: "https://myaccount.google.com/",
   domains: ["google.com"],
   authCookies: ["SID", "__Secure-1PSID"],
 }

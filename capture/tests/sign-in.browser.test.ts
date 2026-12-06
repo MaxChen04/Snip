@@ -10,7 +10,7 @@ import type { Job, JobComplete, PageUpload } from "../../web/shared/types"
 import { GOOGLE, readAccount, saveAccount, type Provider } from "../src/accounts"
 import { captureJob, SignInAgainError } from "../src/capture"
 import { NOT_A_GOOGLE_PAGE } from "../../web/shared/capture-errors"
-import { signIn } from "../src/sign-in"
+import { profileOf, refreshSignIn, signIn } from "../src/sign-in"
 import { closeRenderer } from "../src/sheet"
 
 // The sign-in window against a fake Google: every host goes to a local HTTPS server (a host resolver rule), so the real
@@ -20,6 +20,9 @@ import { closeRenderer } from "../src/sheet"
 const PASSWORD = "not-a-real-password-7731"
 const prose = "Your Google Account settings and privacy controls. ".repeat(60)
 let loggedOut = 0
+// Google ending every session on its side; the cookies stay in the browser until a page clears them.
+let endedByGoogle = false
+let rotations = 0
 
 function certificate(dir: string) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "1", "-subj", "/CN=snip-test"], { stdio: "ignore" })
@@ -77,9 +80,10 @@ async function withFakeGoogle(run: (rules: string) => Promise<void>) {
       if (path === "/out") return redirect("https://tracker.example/landing")
       // Google signing the account out part way through a crawl.
       if (path === "/personal-info" && sid === "crawl-revoke") return html(`<title>Personal info</title><p>${prose}</p>`, { "set-cookie": "SID=; Domain=google.com; Max-Age=0; Path=/; Secure" })
-      if (!sid || sid === "stale") return redirect("https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com/")
+      if (!sid || sid === "stale" || endedByGoogle) return redirect("https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com/")
       // Google taking a sign-in back: the cookie is cleared, the page itself still loads.
-      const clear = sid === "revoked" ? { "set-cookie": "SID=; Domain=google.com; Max-Age=0; Path=/; Secure" } : {}
+      // Like Google, a signed-in visit renews a rotating cookie.
+      const clear = sid === "revoked" ? { "set-cookie": "SID=; Domain=google.com; Max-Age=0; Path=/; Secure" } : { "set-cookie": `SIDCC=r${++rotations}; Domain=google.com; ${year}` }
       return html(`<title>Google Account</title><h1>Welcome back</h1><nav><a href="/personal-info">Personal info</a> <a href="/security">Security</a> <a href="/Logout">Sign out</a></nav><p>${prose}</p><img src="/logo.svg" width="240" height="80" alt="Google"><script>localStorage.setItem("seen", "1")</script>`, clear)
     }
     if (host === "accounts.google.com" && path === "/ServiceLogin") return html(`<title>Sign in - Google Accounts</title><form><input name="email"><input type="password" name="pw"></form>`)
@@ -121,10 +125,10 @@ async function withFolders(run: (f: { dir: string; profiles: () => string[] }) =
   }
 }
 
-test("the sign-in window notices the sign-in, keeps only Google's state, and leaves nothing behind", { timeout: 120_000 }, async () => {
+test("the sign-in window notices the sign-in, saves only Google's state, and keeps Snip's own Chrome profile", { timeout: 120_000 }, async () => {
   await withFakeGoogle(async (rules) => {
     await withFolders(async ({ dir, profiles }) => {
-      // A profile left behind by a sign-in that was killed still holds a session: the next sign-in deletes it.
+      // A throwaway profile from before profiles were kept still holds a session: the next sign-in deletes it.
       mkdirSync(join(dir, ".sign-in-killed", "Default"), { recursive: true })
       writeFileSync(join(dir, ".sign-in-killed", "Default", "Cookies"), "old session")
       let opened = false
@@ -137,17 +141,22 @@ test("the sign-in window notices the sign-in, keeps only Google's state, and lea
       assert.ok(!text.includes(PASSWORD), "what another site held (here, the typed password) is never saved")
       assert.ok(!text.includes("tracker.example") && !text.includes("track") && !text.includes("stash"), "another site's cookies and storage are dropped")
       const saved = readAccount(dir, GOOGLE)!
-      assert.deepEqual(saved.state.cookies.map((c) => `${c.domain}:${c.name}`).sort(), [".google.com:NID", ".google.com:SID", "accounts.google.com:LSID"])
+      assert.deepEqual(saved.state.cookies.map((c) => `${c.domain}:${c.name}`).sort(), [".google.com:NID", ".google.com:SID", ".google.com:SIDCC", "accounts.google.com:LSID"])
       const origins = saved.state.origins.map((o) => o.origin).sort()
       assert.deepEqual(origins, ["https://myaccount.google.com"], "the open Google page's localStorage")
       assert.deepEqual(saved.state.origins[0]!.localStorage, [{ name: "seen", value: "1" }])
-      assert.deepEqual(profiles(), [], "the throwaway profile, and the one left behind, are deleted")
+      assert.deepEqual(profiles(), [], "the old throwaway profile is deleted")
+      const profile = profileOf(dir, GOOGLE)
+      assert.equal(statSync(profile).mode & 0o777, 0o700, "Snip's Chrome profile is kept, owner-only")
+      const prefs = JSON.parse(readFileSync(join(profile, "Default", "Preferences"), "utf8"))
+      assert.notEqual(prefs.credentials_enable_service, false, "Chrome may offer to save the password there")
+      assert.notEqual(prefs.profile?.password_manager_enabled, false)
       assert.equal(running(dir), false, "its Chrome has quit")
     })
   })
 })
 
-test("stopping the wait, or closing the window, saves nothing and deletes the profile", { timeout: 120_000 }, async () => {
+test("stopping the wait, or closing the window, saves nothing", { timeout: 120_000 }, async () => {
   await withFakeGoogle(async (rules) => {
     await withFolders(async ({ dir, profiles }) => {
       const stop = new AbortController()
@@ -163,6 +172,40 @@ test("stopping the wait, or closing the window, saves nothing and deletes the pr
 
       assert.equal(await signIn({ provider: fakeGoogle("wait"), chrome, dir, chromeArgs: chromeArgs(rules), pollMs: 200, timeoutMs: 3000 }), "timed-out")
       assert.deepEqual(profiles(), [])
+    })
+  })
+})
+
+test("the quiet refresh saves only after a signed-in page, and a session Google ended is never saved", { timeout: 180_000 }, async () => {
+  await withFakeGoogle(async (rules) => {
+    await withFolders(async ({ dir }) => {
+      const args = chromeArgs(rules)
+      assert.equal(await refreshSignIn({ provider: GOOGLE, chrome, dir, chromeArgs: args }), "no-profile", "nothing to refresh before a sign-in")
+      endedByGoogle = false
+      assert.equal(await signIn({ provider: fakeGoogle("auto"), chrome, dir, chromeArgs: [...args, "--disable-popup-blocking"], pollMs: 200, settleMs: 1000 }), "saved")
+      const file = join(dir, "google.json")
+      const first = readAccount(dir, GOOGLE)!
+      const rotated = (a: typeof first) => a.state.cookies.find((c) => c.name === "SIDCC")?.value
+
+      await new Promise((r) => setTimeout(r, 20))
+      assert.equal(await refreshSignIn({ provider: GOOGLE, chrome, dir, chromeArgs: args, settleMs: 500 }), "saved", "the kept profile is still signed in")
+      const refreshed = readAccount(dir, GOOGLE)!
+      assert.ok(refreshed.savedAt > first.savedAt)
+      assert.notEqual(rotated(refreshed), rotated(first), "the renewed cookie is what is saved")
+      assert.equal(running(dir), false)
+
+      endedByGoogle = true
+      try {
+        const before = readFileSync(file, "utf8")
+        assert.equal(await refreshSignIn({ provider: GOOGLE, chrome, dir, chromeArgs: args, settleMs: 500 }), "signed-out")
+        assert.equal(readFileSync(file, "utf8"), before, "a refresh that lands on the sign-in page leaves the saved copy alone")
+        // The cookie is still in the profile, but Google shows its sign-in page: the window waits for the person.
+        assert.equal(await signIn({ provider: fakeGoogle("wait"), chrome, dir, chromeArgs: args, pollMs: 200, timeoutMs: 4000 }), "timed-out")
+        assert.equal(readFileSync(file, "utf8"), before)
+      } finally {
+        endedByGoogle = false
+      }
+      assert.equal(running(dir), false)
     })
   })
 })
