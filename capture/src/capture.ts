@@ -94,6 +94,7 @@ const STOPPED_EMPTY = "Stopped before any pages were captured"
 const SIGN_IN_AGAIN = "Your saved Google sign-in has expired or was signed out"
 const NO_GOOGLE_ACCOUNT = "This capture uses your Google account, but no Google account is saved in Snip"
 const NOT_A_GOOGLE_PAGE = "Your Google account signs in to Google pages only, and this isn't one"
+const SIGN_OUT_PATH = /(^|\/)(log-?out|sign-?out|log-?off|sign-?off|logoff|servicelogout)(\/|$)/i
 const FONT_BUDGET = 4_000_000
 // Closing what a page opened (its tabs, the helper page) is waited on this long: a browser that no longer answers must not hold up the next page.
 const TEARDOWN_MS = 10_000
@@ -1635,7 +1636,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       }
 
       if (job.mode === "crawl") {
-        const links = rankLinks(pageMeta.links).flatMap((l) => normalize(l.href, root) ?? [])
+        // A signed-in crawl never follows a sign-out link: visiting it would end the saved sign-in.
+        const links = rankLinks(pageMeta.links).flatMap((l) => normalize(l.href, root) ?? []).filter((href) => !account || !SIGN_OUT_PATH.test(new URL(href).pathname))
         if (!navLinksQueued) {
           queue.splice(0, queue.length, ...promoteLinks(queue, links, visited))
           navLinksQueued = true
