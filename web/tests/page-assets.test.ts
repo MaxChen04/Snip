@@ -313,8 +313,11 @@ test("a page that arrives once the library's asset storage is full keeps none, w
     // The owner lowers the limit below what is kept while the capture runs.
     await get("/api/assets/storage", { method: "PUT", body: JSON.stringify({ limitBytes: 1 }), headers: { "content-type": "application/json", origin: "http://localhost" } })
     assert.equal((await addPage(job, page(1, { assets: [asset(prefix, SVG, "svg")], assetsStatus: "collected" }))).status, 200)
+    // Raising the limit mid-capture doesn't bring collection back for this capture: the file the dropped page sent is gone.
+    await get("/api/assets/storage", { method: "PUT", body: JSON.stringify({ limitBytes: DEFAULT_ASSET_LIMIT_BYTES }), headers: { "content-type": "application/json", origin: "http://localhost" } })
+    assert.equal((await addPage(job, page(2, { assets: [asset(prefix, SVG, "svg")], assetsStatus: "collected" }))).status, 200)
     const { pages } = await get<{ pages: Page[] }>(`/api/references/${ref.id}`)
-    assert.deepEqual(pages.map((p) => [p.assetsStatus, p.assetCount]), [["collected", 1], ["limit", 0]])
+    assert.deepEqual(pages.map((p) => [p.assetsStatus, p.assetCount]), [["collected", 1], ["limit", 0], ["limit", 0]])
     // Nothing already kept is deleted to make room; the file only the dropped page sent is removed.
     assert.equal((await get<{ items: PageAsset[] }>(`/api/pages/${pages[0]!.id}/assets`)).items.length, 1)
     await settle()
