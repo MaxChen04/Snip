@@ -3,13 +3,16 @@ import { motion, useReducedMotion } from "motion/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Progress } from "@/components/ui/progress"
-import { ImageIcon, SearchIcon, type Icon } from "@/components/icons"
+import { AlignLeftIcon, ImageIcon, SearchIcon, type Icon } from "@/components/icons"
 import { Row } from "./bits"
+import { DEFAULT_MODEL_IDS, defaultModels, progressText } from "./default-models"
 import { formatBytes } from "./format"
 import type { ModelStatus, ModelsState } from "./types"
 
-/** The opt-in models, in the order Settings lists them. bge-small and the re-ranker are on by default and not listed. */
-const CHOICES: Array<{ id: string; icon: Icon; title: string; off: (size: string) => string; on: (size: string) => string; size: string }> = [
+type Choice = { id: string; icon: Icon; title: string; off: (size: string) => string; on: (size: string) => string; size: string }
+
+/** The opt-in models, in the order Settings lists them. */
+const [LOOK, ACCURATE]: Choice[] = [
   {
     id: "clip-b32",
     icon: ImageIcon,
@@ -22,11 +25,21 @@ const CHOICES: Array<{ id: string; icon: Icon; title: string; off: (size: string
     id: "gemma2-text",
     icon: SearchIcon,
     title: "More accurate theme search",
-    off: size => `Matches what a page is about more closely. Downloads ${size} once and uses up to about 1.5 GB of memory.`,
+    off: size => `Matches what a page is about more closely, with slightly slower searches. Downloads ${size} once and uses up to about 1.5 GB of memory.`,
     on: size => `On · ${size} on this Mac · uses up to about 1.5 GB of memory`,
     size: "346 MB",
   },
 ]
+
+/** bge-small and the re-ranker, on by default and fetched once on first launch: one switch for both. */
+const DEFAULTS: Choice = {
+  id: "defaults",
+  icon: AlignLeftIcon,
+  title: "Theme search models",
+  off: size => `Off · search uses keywords, page types and page text. Turning on downloads ${size} once.`,
+  on: size => `On · ${size} on this Mac`,
+  size: "58 MB",
+}
 
 function Switch({ checked, disabled, label, onChange }: { checked: boolean; disabled?: boolean; label: string; onChange: (next: boolean) => void }) {
   const reduced = useReducedMotion()
@@ -48,15 +61,6 @@ function Switch({ checked, disabled, label, onChange }: { checked: boolean; disa
       <motion.span layout transition={reduced ? { duration: 0 } : { type: "spring", bounce: 0.2, duration: 0.45 }} className="size-5 rounded-full bg-white shadow-toggle" />
     </button>
   )
-}
-
-/** "42 of 155 MB": the unit once, at the end. */
-function progressText(status: ModelStatus) {
-  const total = formatBytes(status.total) ?? ""
-  const [, unit = ""] = total.split(" ")
-  const scale = unit === "GB" ? 1e9 : unit === "MB" ? 1e6 : unit === "KB" ? 1e3 : 1
-  const received = status.received / scale
-  return `${received >= 10 ? Math.floor(received) : Math.floor(received * 10) / 10} of ${total}`
 }
 
 type Verb = "enable" | "cancel" | "disable"
@@ -106,7 +110,7 @@ function useModels() {
 }
 
 function ModelRow({ choice, state, status, failure, busy, act, divider }: {
-  choice: (typeof CHOICES)[number]
+  choice: Choice
   state: ModelsState
   status: ModelStatus | undefined
   failure: string | undefined
@@ -164,11 +168,32 @@ function ModelRow({ choice, state, status, failure, busy, act, divider }: {
   return <Row divider={divider} icon={<Glyph className="size-4" />} title={choice.title} body={body} action={action} />
 }
 
-/** The optional search models, each fetched once on request. Hidden where the model service can't run. */
+function DefaultModelsRow({ state, pending, failures, act }: Pick<ReturnType<typeof useModels>, "pending" | "failures" | "act"> & { state: ModelsState }) {
+  const models = defaultModels(state)
+  const status: ModelStatus | undefined = models ? { state: models.phase, received: models.received, total: models.total, error: models.error, version: "" } : undefined
+  const failure = DEFAULT_MODEL_IDS.map(id => failures[id]).find(Boolean)
+  // Off, Cancel or a failed switch all turn both off, so neither downloads again on the next launch.
+  const both = (verb: Verb) => void Promise.all(DEFAULT_MODEL_IDS.map(id => act(id, verb === "enable" ? "enable" : "disable")))
+  return <ModelRow choice={DEFAULTS} state={state} status={status} failure={failure} busy={DEFAULT_MODEL_IDS.some(id => pending.has(id))} act={both} divider />
+}
+
+/** The search models: the default pair, which Snip fetches once by itself, and the opt-in ones. Hidden where the model service can't run. */
 export function SearchModelsPanel() {
   const { bridge, state, pending, failures, act } = useModels()
   if (!bridge || !state?.available) return null
   const serviceError = !state.running && !state.starting ? state.error : null
+  const row = (choice: Choice, divider: boolean) => (
+    <ModelRow
+      key={choice.id}
+      choice={choice}
+      state={state}
+      status={state.models?.[choice.id]}
+      failure={failures[choice.id]}
+      busy={pending.has(choice.id)}
+      act={verb => void act(choice.id, verb)}
+      divider={divider}
+    />
+  )
   return (
     <>
       <div className="pt-3">
@@ -181,18 +206,9 @@ export function SearchModelsPanel() {
         ) : null}
       </div>
       <section className="overflow-hidden rounded-xl bg-card text-sm shadow-card">
-        {CHOICES.map((choice, i) => (
-          <ModelRow
-            key={choice.id}
-            choice={choice}
-            state={state}
-            status={state.models?.[choice.id]}
-            failure={failures[choice.id]}
-            busy={pending.has(choice.id)}
-            act={verb => void act(choice.id, verb)}
-            divider={i > 0}
-          />
-        ))}
+        {row(LOOK, false)}
+        <DefaultModelsRow state={state} pending={pending} failures={failures} act={act} />
+        {row(ACCURATE, true)}
       </section>
     </>
   )

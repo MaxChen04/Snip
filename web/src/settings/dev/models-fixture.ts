@@ -1,6 +1,7 @@
 // Dev-only stand-in for the search-model half of preload-settings.cjs:
 //   ?models=off | downloading | verifying | ready | error | starting | stopped | none   (Search by look)
 //   &theme=off | downloading | verifying | ready | error                      (More accurate theme search)
+//   &defaults=ready | off | downloading | verifying | error                  (Theme search models, both default models)
 // "stopped" is a crashed model service. "none" leaves window.snipModels unset, as in a plain browser. Enable runs a fake download to the end.
 import type { ModelState, ModelStatus, ModelsBridge, ModelsState } from "../types"
 
@@ -53,6 +54,10 @@ export function createModelsFixture(): ModelsBridge | undefined {
   }
   apply("clip-b32", scenario, 0.4)
   apply("gemma2-text", params.get("theme"), 0.3)
+  for (const id of ["bge-small", "minilm-rerank"]) {
+    if (params.get("defaults") === "off") set(id, "off", 0)
+    else apply(id, params.get("defaults"), 0.35)
+  }
   if (scenario === "starting") window.setTimeout(() => { running = true; emit() }, 1500)
   return {
     state: async () => snapshot(),
