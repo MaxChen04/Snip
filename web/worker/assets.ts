@@ -296,16 +296,6 @@ export async function dropUnlisted(db: D1Database, files: R2Bucket, assets: Page
   if (drop.length) await files.delete(drop)
 }
 
-/** Whether a capture used the agent's saved sign-in: its pages keep no assets. */
-export async function capturedSignedIn(db: D1Database, referenceId: string) {
-  const r = await db.prepare(`SELECT capture_options FROM refs WHERE id = ?`).bind(referenceId).first<{ capture_options: string | null }>()
-  try {
-    return !!(r?.capture_options && (JSON.parse(r.capture_options) as { signedIn?: unknown }).signedIn)
-  } catch {
-    return false
-  }
-}
-
 /** Mounted on /api, behind the session: a page's and a website's assets, and the asset storage limit. */
 export const assetsApi = new Hono<AppEnv>()
 

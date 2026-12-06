@@ -87,7 +87,7 @@ async function setup() {
     page(3),
   ]) ids.push(((await (await agent(`jobs/${job.id}/pages`, job.lease, JSON.stringify(p), "application/json")).json()) as { id: string }).id)
   await db.completeJob(database, ref.id, job.lease, { title: "Orbitly", description: null, favicon: null, coverKey: null, tokens: null })
-  return { mf, database, rpc, result, call, settle, refId: ref.id, ids, page, asset }
+  return { mf, database, rpc, result, call, settle, agent, agentHeaders, env, ctx, refId: ref.id, ids, page, asset }
 }
 
 test("without the new arguments get_page, search_pages and get_reference answer as before", async () => {
@@ -274,6 +274,37 @@ test("a page with many assets lists only what fits in get_page's byte budget and
     assert.ok(Buffer.byteLength(JSON.stringify(res.assets.items)) <= 16_000)
     const next = await call("get_page", { page_id: pageId, image: "none", include_assets: true, assets_limit: 50, assets_offset: n })
     assert.ok(next.assets.items.length > 0)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a capture made with the saved sign-in keeps its assets out of every tool until the owner shares that website", async () => {
+  const { mf, database, result, call, agent, agentHeaders, env, ctx, page, ids } = await setup()
+  try {
+    const ref = await db.createReference(database, { url: "https://private.test", mode: "single", options: { signedIn: true } })
+    const job = (await (await app.request("https://snip.test/agent/jobs/claim", { method: "POST", headers: agentHeaders("") }, env, ctx)).json()) as Job
+    assert.equal(job.id, ref.id)
+    const prefix = `refs/${ref.id}/${job.attempt}/`
+    await agent(`files/${prefix}assets/${sha(SVG)}.svg`, job.lease, SVG, "application/octet-stream")
+    const logo: PageAssetUpload = { sha256: sha(SVG), key: `${prefix}assets/${sha(SVG)}.svg`, thumbKey: null, mime: "image/svg+xml", bytes: SVG.length, thumbBytes: 0,
+      width: 24, height: 24, role: "logo", source: "svg", url: null, alt: "Private", section: null, rect: null, visible: true, uses: 1 }
+    const pageId = ((await (await agent(`jobs/${job.id}/pages`, job.lease, JSON.stringify(page(0, { assets: [logo], assetsStatus: "collected" })), "application/json")).json()) as { id: string }).id
+    await db.completeJob(database, ref.id, job.lease, { title: "Private", description: null, favicon: null, coverKey: null, tokens: null })
+    const assetId = (await database.prepare("SELECT id FROM page_assets WHERE page_id = ?").bind(pageId).first<{ id: string }>())!.id
+
+    // Refused as withheld, not for a bad argument: the same calls succeed once shared.
+    const withheld = (r: Record<string, any>) => r.isError && /sign/i.test(JSON.stringify(r.content))
+    assert.ok(withheld(await result("get_page", { page_id: pageId, include_assets: true })))
+    assert.ok(withheld(await result("get_page", { page_id: pageId, asset: assetId })))
+    assert.ok(withheld(await result("get_reference", { id: ref.id, part: "assets" })))
+    const logos = ((await call("search_pages", { asset_role: "logo" })).items as { id: string }[]).map((p) => p.id)
+    assert.deepEqual(logos, [ids[0]], "the signed-in page is not found by its assets")
+
+    await db.setShareSignedIn(database, ref.id, true)
+    assert.equal((await call("get_page", { page_id: pageId, include_assets: true, image: "none" })).assets.items[0].id, assetId)
+    assert.equal((await call("get_reference", { id: ref.id, part: "assets" })).items.length, 1)
+    assert.deepEqual(((await call("search_pages", { asset_role: "logo" })).items as { id: string }[]).map((p) => p.id).sort(), [ids[0], pageId].sort())
   } finally {
     await mf.dispose()
   }
