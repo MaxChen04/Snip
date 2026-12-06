@@ -945,11 +945,12 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
   stmts.push(
     db.prepare(`UPDATE pages SET tags = ?, search_meta = ? WHERE id = ?`).bind(storeTags(tags), Array.isArray(p.text?.headings) ? SEARCH_META_VERSION : 0, pageId),
   )
-  if (labels || p.text?.body || headings)
+  const description = typeof p.text?.description === "string" ? p.text.description.replace(/\s+/g, " ").trim().slice(0, 500) || null : null
+  if (labels || p.text?.body || headings || description)
     stmts.push(
       db
-        .prepare(`INSERT INTO page_text (page_id, reference_id, sections, body, section_text_json, headings) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)`)
-        .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, headings, pageId),
+        .prepare(`INSERT INTO page_text (page_id, reference_id, sections, body, section_text_json, headings, description) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)`)
+        .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, headings, description, pageId),
     )
   const siteName = typeof p.text?.siteName === "string" ? p.text.siteName.replace(/\s+/g, " ").trim().slice(0, HEADING_LIMITS.length) : ""
   if (siteName)

@@ -39,6 +39,6 @@ export default {
   async scheduled(_controller, env) {
     await sweepAbandoned(env.DB)
     await cleanupRetiredFiles(env.DB, env.FILES)
-    await searchUpkeep(env.DB, env.FILES, { budgetMs: 20_000 })
+    await searchUpkeep(env.DB, env.FILES, { budgetMs: 20_000, env })
   },
 } satisfies ExportedHandler<Env & OAuthCostGuardBindings>

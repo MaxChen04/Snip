@@ -247,21 +247,21 @@ const listFilter = (q: Record<string, string>): db.ListFilter => ({
 /** Search upkeep after the response, where the runtime gives a context to wait on. */
 const upkeep = (c: Context<AppEnv>) => {
   try {
-    c.executionCtx.waitUntil(searchUpkeep(c.env.DB, c.env.FILES))
+    c.executionCtx.waitUntil(searchUpkeep(c.env.DB, c.env.FILES, { env: c.env }))
   } catch {}
 }
 
 api.get("/references", async (c) => {
   upkeep(c)
-  return c.json(await db.listReferences(c.env.DB, await withSearch(c.env.DB, listFilter(c.req.query()))))
+  return c.json(await db.listReferences(c.env.DB, await withSearch(c.env.DB, listFilter(c.req.query()), c.env)))
 })
-api.get("/pages", async (c) => c.json(await db.listPages(c.env.DB, await withSearch(c.env.DB, listFilter(c.req.query())))))
+api.get("/pages", async (c) => c.json(await db.listPages(c.env.DB, await withSearch(c.env.DB, listFilter(c.req.query()), c.env))))
 /** The search field's one call: the saved site the query names, then ranked websites and pages (search.ts search). */
 api.get("/search", async (c) => {
   const q = c.req.query("q") ?? ""
   const limit = Math.min(Math.max(Number(c.req.query("limit")) || 20, 1), 50)
   upkeep(c)
-  return c.json(await search(c.env.DB, q, { limit }))
+  return c.json(await search(c.env.DB, q, { limit, env: c.env, debug: c.req.query("debug") === "1" }))
 })
 api.get("/animations", async (c) => c.json(await db.listAnimations(c.env.DB, listFilter(c.req.query()))))
 

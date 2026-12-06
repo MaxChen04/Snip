@@ -1,0 +1,27 @@
+import { DESIGN_WORD_SET } from "./design-words"
+
+// The query router: how much a query is about the look of a page. SNIP-29 measured that fusing an image retriever at
+// equal weight with retrievers that have nothing to say about looks dilutes it, so a query's design words shift weight
+// from the reading retrievers (site, tags, full text) to the seeing ones, in proportion to their share of the query.
+
+export interface Route {
+  /** Share of the query's terms that describe looks, 0 to 1. */
+  visual: number
+  /** Indexes of those terms. */
+  design: Set<number>
+}
+
+/** `named` holds terms that already name a site or page type: "Bold" the website is not a style. */
+export function routeQuery(words: string[], terms: string[], named: Set<number> = new Set()): Route {
+  const design = new Set<number>()
+  words.forEach((w, i) => {
+    if (!named.has(i) && (DESIGN_WORD_SET.has(w) || DESIGN_WORD_SET.has(terms[i]!))) design.add(i)
+  })
+  return { visual: words.length ? design.size / words.length : 0, design }
+}
+
+/** Retriever weights for a route: a fully visual query halves the reading retrievers and doubles the seeing ones. */
+export function routeWeights({ visual: v }: Route) {
+  const read = 1 - 0.5 * v
+  return { site: 1.5 * read, tags: 0.8 * read, text: read, summary: 1, look: 1 + v }
+}

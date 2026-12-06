@@ -36,7 +36,8 @@ test("a library with a search index still exports for a move", { timeout: 180_00
     await run(["d1", "migrations", "apply", "DB", "--local"])
     await run(["d1", "execute", "DB", "--local", "--command",
       "INSERT INTO refs (id, url, domain, mode, status, created_at, updated_at) VALUES ('r1', 'https://acme.test/', 'acme.test', 'single', 'ready', '2026-01-01', '2026-01-01');" +
-      "INSERT INTO pages (id, reference_id, url, path, title, ord, created_at) VALUES ('p1', 'r1', 'https://acme.test/pricing', '/pricing', 'Pricing', 0, '2026-01-01');"])
+      "INSERT INTO pages (id, reference_id, url, path, title, ord, created_at) VALUES ('p1', 'r1', 'https://acme.test/pricing', '/pricing', 'Pricing', 0, '2026-01-01');" +
+      "INSERT INTO page_vectors (page_id, kind, model, dims, scale, vec) VALUES ('p1', 'summary', 'm@1', 4, 0.01, X'01020304');"])
     await run(["d1", "execute", "DB", "--local", "--command", SEARCH_INDEX_BUILD.map((s) => `${s};`).join("\n")])
 
     const plain = await wrangler.run(["d1", "export", "DB", "--local", "--no-schema", "--output", path.join(dataRoot, "plain.sql"), "--config", config], { cwd: web })
@@ -47,6 +48,7 @@ test("a library with a search index still exports for a move", { timeout: 180_00
     const dump = await readFile(output, "utf8")
     assert.match(dump, /INSERT INTO "?pages"?.*'p1'/)
     assert.doesNotMatch(dump, /INSERT INTO "search_/)
+    assert.match(dump, /INSERT INTO "?page_vectors"?.*'p1'.*X'01020304'/i, "vectors are a plain table and travel with the library")
   } finally {
     await rm(dataRoot, { recursive: true, force: true })
   }
