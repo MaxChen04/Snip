@@ -37,14 +37,14 @@ export function exportPlan(r: Reference, allPages: Page[], allAnimations: Animat
   })
   const metadata = {
     exportedAt: new Date().toISOString(),
-    reference: { ...r, previewKeys: undefined, coverKey: undefined, favicon: undefined, ...(withheld.pages ? { title: undefined, description: undefined, siteName: undefined, tokens: undefined } : {}) },
+    reference: { ...r, previewKeys: undefined, coverKey: undefined, favicon: undefined, ...(withheld.pages ? { title: undefined, description: undefined, siteName: undefined, name: undefined, tokens: undefined } : {}) },
     ...(withheld.pages || withheld.animations
       ? { withheld: { ...withheld, reason: "Captured while signed in. Allow it in Snip from the website's details to include these pages." } }
       : {}),
     pages: pages.map((p) => ({ ...pageSummary(p), folder: pageDir.get(p.id), tokens: p.tokens, desktop: { width: p.desktopWidth, height: p.desktopHeight }, mobile: { width: p.mobileWidth, height: p.mobileHeight } })),
     animations: animations.map((a) => ({ id: a.id, pageId: a.pageId, kind: a.kind, label: a.label, selector: a.selector, viewport: a.viewport, width: a.width, height: a.height, meta: a.meta })),
   }
-  return { name: `snip-${slug(withheld.pages ? r.domain : r.title || r.domain)}.zip`, files, metadata, withheld }
+  return { name: `snip-${slug(withheld.pages ? r.domain : r.name || r.title || r.domain)}.zip`, files, metadata, withheld }
 }
 
 /** Downloads a reference's screenshots, HTML snapshots, styles, recordings and tokens as one .zip. */

@@ -229,7 +229,7 @@ test("sections flatten every page in order and page without gaps or repeats", as
     assert.deepEqual(first, {
       id: `${pricing.id}:1`, pageId: pricing.id, referenceId: stripe.reference.id, index: 1, kind: "section", label: "Section 1",
       key: pricing.sections[1]!.key, thumbKey: null, width: 1280, height: 101, path: "/pricing", url: "https://stripe.com/pricing",
-      reference: { id: stripe.reference.id, title: "https://stripe.com", domain: "stripe.com", favicon: null }, createdAt: pricing.createdAt,
+      reference: { id: stripe.reference.id, title: "https://stripe.com", name: "stripe.com", domain: "stripe.com", favicon: null }, createdAt: pricing.createdAt,
     })
 
     // A section carries the thumbnail it was stored with; one captured without has none, and the full crop is what it shows.
@@ -338,7 +338,7 @@ test("a board lists every member kind with positions, notes and groups", async (
     assert.deepEqual(ref!.reference!.previewKeys, [stripe.pages[0]!.desktopThumbKey])
     // getPage adds the page's styles summary, which a board item doesn't carry.
     const { stylesSummary: _summary, ...stored } = (await db.getPage(database, linear.pages[1]!.id))!
-    assert.deepEqual(page!.page, { ...stored, reference: { id: linear.reference.id, title: "https://linear.app", domain: "linear.app", favicon: null } })
+    assert.deepEqual(page!.page, { ...stored, reference: { id: linear.reference.id, title: "https://linear.app", name: "linear.app", domain: "linear.app", favicon: null } })
     assert.deepEqual(page!.page!.collectionIds, [moodboard])
     assert.deepEqual(img!.image, image)
     assert.equal(sticky!.text, "Warm, quiet")

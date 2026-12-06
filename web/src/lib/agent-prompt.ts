@@ -1,5 +1,6 @@
 import { copiedAnimation, copiedPage, type CopiedPage, type CopiedSelection, type PageView } from "../../shared/selection"
 import type { Animation, DesignTokens, Page, Reference } from "../../shared/types"
+import { siteNameOf } from "../../shared/labels"
 
 export interface PromptSelection {
   reference: Reference
@@ -57,7 +58,7 @@ function savedNote(notes: string | null | undefined): string[] {
  * Tool names and arguments match web/worker/mcp.ts.
  */
 export function buildAgentPrompt({ reference: r, pages, animations, tokens, mcpUrl, views = {} }: PromptSelection, allPages: Page[] = pages): string {
-  const name = r.title || r.domain
+  const name = siteNameOf(r)
   const pagePath = (id: string | null) => allPages.find((p) => p.id === id)?.path ?? null
   const run = r.captureRun ?? 1
   const copied: CopiedSelection = {

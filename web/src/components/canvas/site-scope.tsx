@@ -34,6 +34,7 @@ import { exportReference } from "@/lib/export-reference"
 import { leaveSite } from "@/lib/scope"
 import { cn } from "@/lib/utils"
 import { WAITING } from "../../../shared/capture-errors"
+import { siteNameOf } from "../../../shared/labels"
 
 export type SiteDetail = { reference: Reference; pages: Page[]; animations: Animation[] }
 
@@ -188,7 +189,7 @@ export function SiteScopeDetails({ site, onChange }: { site: ReturnType<typeof u
       await api.setShareSignedIn(r.id, allow)
       site.update((d) => ({ ...d, reference: { ...d.reference, shareSignedIn: allow } }))
     })
-  const name = r.title || r.domain
+  const name = siteNameOf(r)
   return (
     <>
       <Popover>
