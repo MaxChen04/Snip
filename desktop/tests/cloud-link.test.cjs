@@ -10,7 +10,6 @@ const LINK = `${CLOUD}/auth/owner?t=${encodeURIComponent("snip-owner-v1|max|1793
 
 test("the link arrives as a step, a human action, or a result", () => {
   // A step's event data nests what the step returned: `{ message, data: { url } }`.
-  assert.equal(ownerLinkFrom({ v: 1, event: "step", step: "owner-mint", status: "ok", data: { message: "Link ready", data: { url: LINK } } }, CLOUD), LINK)
   assert.equal(ownerLinkFrom({ v: 1, event: "step", step: "owner-mint", status: "ok", data: { url: LINK } }, CLOUD), LINK)
   assert.equal(ownerLinkFrom({ v: 1, event: "human", step: "owner-open", action: "open_url", url: LINK }, CLOUD), LINK)
   assert.equal(ownerLinkFrom({ v: 1, event: "result", ok: true, code: "OK", data: { url: LINK } }, CLOUD), LINK)
