@@ -237,6 +237,7 @@ const listFilter = (q: Record<string, string>): db.ListFilter => ({
   q: q.q || undefined,
   collectionId: q.collection || undefined,
   referenceId: q.reference || undefined,
+  path: q.path || undefined,
   domain: q.domain || undefined,
   status: q.status || undefined,
   sort: (q.sort as db.SortOrder) || "newest",
@@ -588,7 +589,9 @@ agent.post("/animations/:id/key-frames", async (c) => {
   if (JSON.stringify(keyFrames).length > KEY_FRAMES_JSON_MAX) return c.json({ error: "key frames too large" }, 413)
   if (sheet && (sheet.byteLength > KEY_FRAMES_SHEET_MAX || sheet[0] !== 0xff || sheet[1] !== 0xd8)) return c.json({ error: "bad sheet" }, 400)
   const recordingKey = body.recordingKey
-  if ((await db.getAnimation(c.env.DB, c.req.param("id")))?.gifKey !== recordingKey) return c.json({ error: "recording is gone" }, 404)
+  const current = await db.getAnimation(c.env.DB, c.req.param("id"))
+  if (current?.gifKey !== recordingKey) return c.json({ error: "recording is gone" }, 404)
+  if ((current.meta?.keyFrames?.version ?? 0) > keyFrames.version) return c.json({ error: "newer key frames are stored" }, 409)
   let key: string | null = null
   if (sheet && sheetInfo && num(sheetInfo.width) && num(sheetInfo.height) && num(sheetInfo.columns)) {
     key = keyFramesSheetKey(recordingKey)
@@ -596,6 +599,8 @@ agent.post("/animations/:id/key-frames", async (c) => {
     keyFrames.sheet = { key, width: sheetInfo.width, height: sheetInfo.height, columns: sheetInfo.columns }
   }
   if (await db.setKeyFrames(c.env.DB, c.req.param("id"), recordingKey, keyFrames)) return c.json({ ok: true, sheetKey: key })
+  const after = await db.getAnimation(c.env.DB, c.req.param("id"))
+  if (after?.gifKey === recordingKey && (after.meta?.keyFrames?.version ?? 0) > keyFrames.version) return c.json({ error: "newer key frames are stored" }, 409)
   // Deleted or recaptured meanwhile: its prefix may already be cleaned, so don't leave the sheet behind.
   if (key) await c.env.FILES.delete(key)
   return c.json({ error: "recording is gone" }, 404)
