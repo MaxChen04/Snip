@@ -1,5 +1,5 @@
 // Text embeddings for search: a static (model2vec) model over each page's summary line, the title, description and
-// first headings, stored per page in page_vectors and scanned by cosine at query time. No ONNX: a static model is a
+// first headings, stored per page in search_vectors and scanned by cosine at query time. No ONNX: a static model is a
 // token table, so it runs in the Worker, locally and in the cloud. The weights are fetched once from Hugging Face at a
 // pinned revision, checked against their sha256 and kept in the files bucket under models/. Vectors are derived:
 // each row records the model it came from, so changing the model re-indexes every page in the background.
@@ -160,8 +160,9 @@ function readSafetensors(buf: ArrayBuffer, dims: number) {
   const t = header.embeddings ?? Object.entries(header).find(([k]) => k !== "__metadata__")?.[1]
   if (!t || t.dtype !== "F32" || t.shape[1] !== dims) throw new Error("Unexpected embedding tensor")
   const start = 8 + n + t.data_offsets[0]
-  // Copy, so the table is 4-byte aligned whatever the header length.
-  return new Float32Array(buf.slice(start, 8 + n + t.data_offsets[1]))
+  const length = (t.data_offsets[1] - t.data_offsets[0]) / 4
+  // A view when the data is 4-byte aligned (it is in the pinned file), so the 30 MB table is never held twice.
+  return start % 4 === 0 ? new Float32Array(buf, start, length) : new Float32Array(buf.slice(start, start + length * 4))
 }
 
 async function sha256(buf: ArrayBuffer) {
@@ -211,9 +212,29 @@ export function loadTextModel(env: EmbedEnv): Promise<Loaded | null> {
     })()
     cache.set(key, p)
     // A miss is retried on a later call, once the files may have arrived.
-    p.then((v) => v || cache.delete(key), () => cache.delete(key))
+    p.then(
+      (v) => {
+        if (v) ready.set(files, { ...ready.get(files), [key]: v })
+        else cache.delete(key)
+      },
+      () => cache.delete(key),
+    )
   }
   return p
+}
+
+const ready = new WeakMap<R2Bucket, Record<string, Loaded>>()
+
+/**
+ * The model if this isolate has it loaded, else null, starting the load. Queries use this, so none waits on reading
+ * 30 MB: the first query in a fresh isolate goes without the summary retriever, and background upkeep warms it.
+ */
+export function peekTextModel(env: EmbedEnv): Loaded | null {
+  const m = textModel(env)
+  if (!m || !env.FILES) return null
+  const hit = ready.get(env.FILES)?.[modelTag(m)]
+  if (!hit) loadTextModel(env).catch(() => {})
+  return hit ?? null
 }
 
 /** Mean of the token vectors, normalised when the model says so; null for text with no known tokens. */
@@ -221,9 +242,12 @@ export function embed(l: Loaded, text: string, as: "query" | "document"): Float3
   const { model, wp, table } = l
   const ids = tokenize((as === "query" ? model.queryPrefix : model.documentPrefix) + text, wp, model.maxTokens)
   if (!ids.length) return null
+  const rows = table.length / model.dims
+  const known = ids.filter((id) => id < rows)
+  if (!known.length) return null
   const v = new Float32Array(model.dims)
-  for (const id of ids) for (let j = 0, o = id * model.dims; j < model.dims; j++) v[j]! += table[o + j]!
-  for (let j = 0; j < model.dims; j++) v[j]! /= ids.length
+  for (const id of known) for (let j = 0, o = id * model.dims; j < model.dims; j++) v[j]! += table[o + j]!
+  for (let j = 0; j < model.dims; j++) v[j]! /= known.length
   if (model.normalize) {
     const n = Math.hypot(...v)
     if (n > 0) for (let j = 0; j < model.dims; j++) v[j]! /= n
@@ -250,10 +274,13 @@ export function summaryLine(p: { title: string | null; description: string | nul
 }
 
 export const SUMMARY = "summary"
+const DESCRIPTION = "coalesce(x.description, CASE WHEN p.ord = 0 THEN r.description END)"
 
 /**
  * Embeds pages that have no summary vector from the current model (new captures, and every page after a model
- * change), a batch at a time; each batch is one transaction, so the pass can stop anywhere and resume.
+ * change), a batch at a time; each batch is one transaction, so the pass can stop anywhere and resume. Only finished
+ * captures, whose site description is final; and each write holds only if the page's title, description and headings
+ * are still what was embedded, so a backfill that changes them meanwhile wins and the page is embedded again.
  */
 export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 200 } = {}) {
   const l = await loadTextModel(env)
@@ -261,10 +288,10 @@ export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 20
   const tag = modelTag(l.model)
   const { results } = await db
     .prepare(
-      `SELECT p.id, p.title, coalesce(x.description, CASE WHEN p.ord = 0 THEN r.description END) AS description, x.headings
+      `SELECT p.id, p.title, ${DESCRIPTION} AS description, x.headings
        FROM pages p JOIN refs r ON r.id = p.reference_id LEFT JOIN page_text x ON x.page_id = p.id
-       LEFT JOIN page_vectors v ON v.page_id = p.id AND v.kind = ?
-       WHERE v.page_id IS NULL OR v.model <> ? ORDER BY p.created_at, p.id LIMIT ?`,
+       LEFT JOIN search_vectors v ON v.page_id = p.id AND v.kind = ?
+       WHERE r.status = 'ready' AND (v.page_id IS NULL OR v.model <> ?) ORDER BY p.created_at, p.id LIMIT ?`,
     )
     .bind(SUMMARY, tag, limit)
     .all<{ id: string; title: string | null; description: string | null; headings: string | null }>()
@@ -274,17 +301,19 @@ export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 20
     const { scale, bytes } = quantize(v)
     return db
       .prepare(
-        `INSERT INTO page_vectors (page_id, kind, model, dims, scale, vec) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)
+        `INSERT INTO search_vectors (page_id, kind, model, dims, scale, vec) SELECT ?, ?, ?, ?, ?, ?
+         WHERE EXISTS (SELECT 1 FROM pages p JOIN refs r ON r.id = p.reference_id LEFT JOIN page_text x ON x.page_id = p.id
+           WHERE p.id = ? AND p.title IS ? AND ${DESCRIPTION} IS ? AND x.headings IS ?)
          ON CONFLICT (page_id, kind) DO UPDATE SET model = excluded.model, dims = excluded.dims, scale = excluded.scale, vec = excluded.vec`,
       )
-      .bind(p.id, SUMMARY, tag, l.model.dims, scale, bytes, p.id)
+      .bind(p.id, SUMMARY, tag, l.model.dims, scale, bytes, p.id, p.title, p.description, p.headings)
   })
   await db.batch(stmts)
   return { done: results.length, more: results.length === limit, ready: true }
 }
 
 /** Takes a page's vectors out so the next pass embeds it again (its title, description or headings changed). */
-export const reembed = (db: D1Database, pageId: string) => db.prepare("DELETE FROM page_vectors WHERE page_id = ?").bind(pageId)
+export const reembed = (db: D1Database, pageId: string) => db.prepare("DELETE FROM search_vectors WHERE page_id = ?").bind(pageId)
 
 /** A hex string (SQLite's hex(blob)) as bytes: D1 hands back a BLOB as an array of numbers, ten times slower to read. */
 function fromHex(h: string) {
@@ -301,21 +330,36 @@ interface VectorSet {
   dims: number
 }
 const vectorSets = new WeakMap<D1Database, Map<string, VectorSet>>()
+const loadingSets = new WeakMap<D1Database, Map<string, Promise<VectorSet>>>()
 
 /**
  * Every vector of one kind and model, read once per isolate and kept while their count and scales are unchanged
  * (a cheap check that any insert, update or delete moves).
  */
 async function vectorSet(db: D1Database, kind: string, tag: string): Promise<VectorSet> {
-  const sig = await db.prepare("SELECT count(*) AS n, total(scale) AS s, max(dims) AS d FROM page_vectors WHERE kind = ? AND model = ?").bind(kind, tag).first<{ n: number; s: number; d: number | null }>()
+  const sig = await db.prepare("SELECT count(*) AS n, total(scale) AS s, max(dims) AS d FROM search_vectors WHERE kind = ? AND model = ?").bind(kind, tag).first<{ n: number; s: number; d: number | null }>()
   const signature = `${sig?.n ?? 0}:${sig?.s ?? 0}`
   const cache = vectorSets.get(db) ?? new Map<string, VectorSet>()
   vectorSets.set(db, cache)
   const key = `${kind}|${tag}`
   const hit = cache.get(key)
   if (hit?.signature === signature) return hit
-  const { results } = await db.prepare("SELECT page_id AS id, scale, hex(vec) AS hex FROM page_vectors WHERE kind = ? AND model = ?").bind(kind, tag).all<{ id: string; scale: number; hex: string }>()
-  const dims = sig?.d ?? 0
+  // Concurrent searches in one isolate share one read.
+  const loading = loadingSets.get(db) ?? new Map<string, Promise<VectorSet>>()
+  loadingSets.set(db, loading)
+  const inflight = loading.get(key + signature)
+  if (inflight) return inflight
+  const p = readSet(db, kind, tag, signature, sig?.d ?? 0).then((set) => {
+    cache.set(key, set)
+    return set
+  })
+  loading.set(key + signature, p)
+  p.finally(() => loading.delete(key + signature)).catch(() => {})
+  return p
+}
+
+async function readSet(db: D1Database, kind: string, tag: string, signature: string, dims: number): Promise<VectorSet> {
+  const { results } = await db.prepare("SELECT page_id AS id, scale, hex(vec) AS hex FROM search_vectors WHERE kind = ? AND model = ?").bind(kind, tag).all<{ id: string; scale: number; hex: string }>()
   const set: VectorSet = { signature, ids: [], scales: new Float32Array(results.length), vecs: new Int8Array(results.length * dims), dims }
   results.forEach((r, i) => {
     set.ids.push(r.id)
@@ -323,7 +367,6 @@ async function vectorSet(db: D1Database, kind: string, tag: string): Promise<Vec
     const b = fromHex(r.hex)
     set.vecs.set(new Int8Array(b.buffer, 0, Math.min(b.length, dims)), i * dims)
   })
-  cache.set(key, set)
   return set
 }
 
@@ -345,7 +388,8 @@ export async function nearest(db: D1Database, kind: string, tag: string, q: Floa
     if (allowed && !allowed.has(set.ids[i]!)) continue
     let s = 0
     for (let j = 0, o = i * d; j < d && j < q.length; j++) s += q[j]! * set.vecs[o + j]!
-    out.push({ id: set.ids[i]!, score: s * set.scales[i]! })
+    // A page with nothing in common with the query is not a neighbour of it.
+    if (s > 0) out.push({ id: set.ids[i]!, score: s * set.scales[i]! })
   }
   return out.sort((a, b) => b.score - a.score).slice(0, limit)
 }
