@@ -22,7 +22,7 @@ export const NOT_A_GOOGLE_PAGE = "Your Google account signs in to Google pages o
 const KNOWN: { match: RegExp; diagnosis: CaptureDiagnosis }[] = [
   {
     match: /^Your saved Google sign-in has expired or was signed out$/,
-    diagnosis: { summary: "Google signed you out, so Snip stopped instead of saving a sign-in page.", fix: "Sign in again in Snip's Settings, under Accounts, then retry." },
+    diagnosis: { summary: "Signed out of Google. Nothing was saved.", fix: "Sign in again in Snip's Settings, under Accounts, then retry." },
   },
   {
     match: /^This capture uses your Google account, but no Google account is saved in Snip$/,
