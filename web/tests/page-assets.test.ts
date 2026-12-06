@@ -6,7 +6,7 @@ import type { AssetStorage, Job, Page, PageAsset, PageAssetUpload, PageUpload, S
 import { DEFAULT_ASSET_LIMIT_BYTES } from "../shared/types"
 import { app } from "../worker/app"
 import * as db from "../worker/db"
-import { UNSAFE_SVG } from "../worker/assets"
+import { UNSAFE_SVG, usableAssets } from "../worker/assets"
 import { validKey } from "../worker/transfer"
 import { applyMigrations } from "./helpers/d1"
 import { createRequire } from "node:module"
@@ -131,7 +131,7 @@ test("the agent stores a page's assets under its capture, checked, and the app r
     assert.equal(counts.tables.page_assets, 4)
     assert.equal(counts.tables.library_settings, 1)
 
-    // Bad assets are refused and save no page.
+    // Assets the Worker can't accept are left out one by one; the page is still saved.
     const ref2 = await db.createReference(database, { url: "https://other.example", mode: "single" })
     const job2 = await claim()
     assert.equal(job2.id, ref2.id)
@@ -145,8 +145,9 @@ test("the agent stores a page's assets under its capture, checked, and the app r
       [{ ...asset(p2, PNG, "png"), bytes: 5 * 1024 * 1024 }],
       [{ ...asset(p2, PNG, "png"), key: null }],
       Array.from({ length: 3 }, (_, i) => asset(p2, Buffer.from(`x${i}`), "png", { bytes: 3 * 1024 * 1024 })), // over the page cap
-      "nope",
-    ]) assert.equal((await addPage(job2, page(0, { assets: bad as PageAssetUpload[], assetsStatus: "collected" }))).status, 400, JSON.stringify(bad).slice(0, 80))
+    ]) assert.equal(usableAssets(bad, p2)!.length, bad.length === 3 ? 2 : 0, JSON.stringify(bad).slice(0, 80))
+    assert.equal(usableAssets([...Array.from({ length: 401 }, (_, i) => asset(p2, Buffer.from(`y${i}`), "png"))], p2)!.length, 400)
+    assert.equal((await addPage(job2, page(0, { assets: "nope" as never, assetsStatus: "collected" }))).status, 400, "not a list at all")
     assert.equal((await addPage(job2, page(0, { assets: [], assetsStatus: "full" as never }))).status, 400)
     assert.equal((await addPage(job2, page(0, { assets: [], assetsStatus: "limit" }))).status, 200)
     assert.equal((await database.prepare("SELECT count(*) AS n FROM pages WHERE reference_id = ?").bind(ref2.id).first<{ n: number }>())!.n, 1)
@@ -334,15 +335,18 @@ test("a page that arrives once the library's asset storage is full keeps none, w
   }
 })
 
-test("a page may not list the same file twice", async () => {
-  const { mf, database, claim, put, addPage } = await setup()
+test("a page keeps the assets the Worker accepts and loses only the rest, a second listing of one file included", async () => {
+  const { mf, database, claim, put, addPage, get } = await setup()
   try {
     const ref = await db.createReference(database, { url: "https://example.com", mode: "single" })
     const job = await claim()
     const prefix = `refs/${ref.id}/${job.attempt}/`
     await put(job, `${prefix}assets/${sha(PNG)}.png`, PNG)
     const a = asset(prefix, PNG, "png")
-    assert.equal((await addPage(job, page(0, { assets: [a, { ...a, section: 1 }], assetsStatus: "collected" }))).status, 400)
+    const odd = { ...a, sha256: sha(SVG), key: `${prefix}assets/${sha(SVG)}.svg`, width: 200_000 }
+    assert.equal((await addPage(job, page(0, { assets: [a, { ...a, section: 1 }, odd], assetsStatus: "collected" }))).status, 200)
+    const { pages } = await get<{ pages: Page[] }>(`/api/references/${ref.id}`)
+    assert.deepEqual([pages[0]!.assetsStatus, pages[0]!.assetCount], ["collected", 1])
   } finally {
     await mf.dispose()
   }
