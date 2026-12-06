@@ -1,10 +1,10 @@
 import type { Reference } from "../shared/types"
 import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row, type Where } from "./db"
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
-import { embed, modelTag, nearest, peekTextModel, SUMMARY, type EmbedEnv } from "./embeddings"
+import { embed, modelTag, nearest, peekTextModel, SUMMARY, summaryLine, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
 import { lookText, looksOf, routeQuery, routeWeights, type Route } from "./search-route"
-import { LOOK, lookQueryVector, type ModelsEnv } from "./models"
+import { LOOK, lookQueryVector, rerankScores, type ModelsEnv } from "./models"
 
 // One search for the app and for agents. Independent retrievers each rank pages their own way, with a reason:
 //   site   the website's names (og:site_name, domain, title) matched exactly, by prefix or within a typo or two, and its notes
@@ -345,7 +345,45 @@ async function lookList(db: D1Database, query: string, scope: Where, env?: Searc
   return q ? nearest(db, LOOK, q.version, q.vector, scope) : []
 }
 
-async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, env }: { bySite?: boolean; env?: SearchEnv } = {}): Promise<Ranking> {
+/** How many of the fused results the cross-encoder re-orders. */
+const RERANK_TOP = 20
+const rerankMemo = new Map<string, { at: number; scores: Promise<number[] | null> }>()
+
+/**
+ * Re-orders the first RERANK_TOP pages by a cross-encoder's reading of the query against each page's card (site, title,
+ * description, headings). Order only: no page is dropped and none below the top moves, and there is no score
+ * threshold, because a cross-encoder's raw scores mean different things for different queries. Without the re-ranker
+ * (cloud, or the model not downloaded yet) the fused order stands.
+ */
+async function rerankTop(db: D1Database, query: string, pages: (Scored & { ord: number; created: string })[], env: SearchEnv) {
+  const top = pages.slice(0, RERANK_TOP)
+  if (top.length < 2) return pages
+  const { results } = await db
+    .prepare(
+      `SELECT t.id, t.title, r.domain, r.site_name, coalesce(x.description, CASE WHEN t.ord = 0 THEN r.description END) AS description, x.headings
+       FROM pages t JOIN refs r ON r.id = t.reference_id LEFT JOIN page_text x ON x.page_id = t.id WHERE t.id IN (SELECT value FROM json_each(?))`,
+    )
+    .bind(ids(top.map((p) => p.id)))
+    .all<{ id: string; title: string | null; domain: string; site_name: string | null; description: string | null; headings: string | null }>()
+  const cards = new Map(results.map((r) => [r.id, `${r.site_name ?? r.domain}. ${summaryLine(r)}`.slice(0, 1000)]))
+  const docs = top.map((p) => cards.get(p.id) ?? "")
+  // The app asks for websites and pages of one query at once: they share one call.
+  const key = `${query}\u0000${top.map((p) => p.id).join(",")}`
+  const now = Date.now()
+  for (const [k, v] of rerankMemo) if (now - v.at > 30_000) rerankMemo.delete(k)
+  let memo = rerankMemo.get(key)
+  if (!memo) {
+    memo = { at: now, scores: rerankScores(env, query, docs) }
+    rerankMemo.set(key, memo)
+  }
+  const scores = await memo.scores
+  if (!scores) return pages
+  const order = top.map((p, i) => ({ p, i, s: scores[i]! })).sort((a, b) => b.s - a.s || a.i - b.i)
+  order.forEach(({ p }, i) => (p.ranks = { ...p.ranks, rerank: i }))
+  return [...order.map(({ p }) => p), ...pages.slice(RERANK_TOP)]
+}
+
+async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, env, rerank = false }: { bySite?: boolean; env?: SearchEnv; rerank?: boolean } = {}): Promise<Ranking> {
   const parsed = parse(query)
   const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [], route: { visual: 0, design: new Set() } }
   if (!parsed.terms.length) return empty
@@ -463,7 +501,11 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     return { id: row.id, referenceId: row.reference_id, score, covered, reasons, ranks: placed.get(row.id) ?? {}, ord: row.ord, created: row.created }
   })
   pages.sort((a, b) => b.score - a.score || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || a.ord - b.ord || (a.id < b.id ? -1 : 1))
-  return { parsed, corrected, textWords, sites: found, pages, route }
+  // The re-ranker reads text, so it helps topic queries and hurts looks (SNIP-29: category top-1 +14 points, visual top-1
+  // -18); a query that names a site already says which pages it means.
+  const namesSite = [...sites.values()].some((s) => [...s.terms.values()].includes("name"))
+  const ordered = rerank && env && route.visual === 0 && !namesSite ? await rerankTop(db, query, pages, env) : pages
+  return { parsed, corrected, textWords, sites: found, pages: ordered, route }
 }
 
 const matchOf = (terms: string[], covered: Set<number>, fields: MatchField[]): SearchMatch => ({
@@ -530,7 +572,7 @@ export interface SearchResult<T> {
 export async function searchPages(db: D1Database, f: ListFilter & { q: string }, env?: SearchEnv, { debug = false } = {}): Promise<SearchResult<PageHit> & { route: Route }> {
   const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
   const offset = offsetFrom(f.cursor)
-  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }), undefined, { env })
+  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }), undefined, { env, rerank: true })
   const slice = r.pages.slice(offset, offset + limit)
   const rows = slice.length ? await pageDetails(db, slice.map((s) => s.id), r.textWords) : new Map<string, Row>()
   const items = slice.flatMap((s) => {
@@ -543,7 +585,7 @@ export async function searchPages(db: D1Database, f: ListFilter & { q: string },
 
 /** Websites by their best page, plus websites the query names that have no matching page (or no pages yet). */
 async function rankReferences(db: D1Database, q: string, scope: Where, env?: SearchEnv) {
-  const r = await rank(db, q, scope, scope, { env })
+  const r = await rank(db, q, scope, scope, { env, rerank: true })
   const n = r.parsed.terms.length
   const byRef = new Map<string, { score: number; covered: Set<number>; reasons: string[]; best: Scored | null }>()
   for (const p of r.pages) if (!byRef.has(p.referenceId)) byRef.set(p.referenceId, { score: p.score, covered: p.covered, reasons: p.reasons, best: p })
