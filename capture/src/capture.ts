@@ -1427,7 +1427,6 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   const visited: string[] = resume ? [...resume.visited] : []
   const seen = new Set([...visited, ...queue])
   const titles = new Map<string, string | null>() // every page captured in this run, for duplicateOf; empty after a resume
-  const walls = new Map<string, string>() // sign-in, bot-check and consent pages this run landed on (final URL), and the URL saved as each
   if (job.mode === "crawl" && !resume) {
     const urls = (await sitemapUrls(sidecar, root)).flatMap((u) => normalize(u, root) ?? [])
     for (const { href } of rankLinks(urls.map((href) => ({ href, nav: false })))) {
@@ -1441,6 +1440,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   // A resumed crawl picks up its counts and findings; its pages are already saved.
   const allTokens: DesignTokens[] = resume?.tokens ? [resume.tokens] : []
   let meta: CrawlState["meta"] = resume?.meta ?? null
+  let namedByWall = false // `meta` came from a page that was not the site (a sign-in page...): the first real page names the site
   let coverKey: string | null = null
   let iconTask: Promise<void> | undefined
   let captured = resume?.captured ?? 0
@@ -1566,19 +1566,19 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       tick()
       const duplicate = duplicateOf(url, dPage.url(), pageMeta.canonical, pageMeta.title, root, titles)
       if (duplicate) {
-        log(`  - ${path} duplicates ${duplicate}, skipped`)
+        log(duplicate === url ? `  - ${path} is where an earlier page landed, skipped` : `  - ${path} duplicates ${duplicate}, skipped`)
         return
       }
-      // A second URL that landed on the same sign-in, bot-check or consent page (on any host) is that page again.
-      const wall = landing === "sign-in" || landing === "bot-wall" || landing === "consent-wall" ? chain?.finalUrl ?? null : null
-      if (wall && walls.has(wall)) {
-        log(`  - ${path} landed on the same ${landing} page as ${walls.get(wall)}, skipped`)
-        return
+      // The website is named from its first real page: a sign-in page, bot check, consent page, error page or another site
+      // names nothing and gives it no icon.
+      const placeholder = landing !== null && landing !== "locale"
+      if (!meta) {
+        meta = placeholder ? { ...pageMeta, title: null, description: null, favicon: null } : pageMeta
+        namedByWall = placeholder
+      } else if (namedByWall && !placeholder) {
+        meta = { ...meta, title: pageMeta.title, description: pageMeta.description, favicon: meta.favicon ?? pageMeta.favicon }
+        namedByWall = false
       }
-      // The website is named from its first real page: a sign-in page, bot check, consent page or error page names nothing.
-      const placeholder = landing === "sign-in" || landing === "bot-wall" || landing === "consent-wall" || landing === "error"
-      if (!meta) meta = placeholder ? { ...pageMeta, title: null, description: null } : pageMeta
-      else if (!placeholder && meta.title === null && pageMeta.title) meta = { ...meta, title: pageMeta.title, description: meta.description ?? pageMeta.description }
       // The icon is saved beside the first page's own work, never ahead of it. Its key replaces the URL in `meta` when it
       // lands: a pause checkpoint carries whichever it has by then, and completion waits for it (its fetch gives up after 10 s).
       // A resumed crawl whose checkpoint already holds the key (not a URL) keeps it; one that only has the URL tries once.
@@ -1806,7 +1806,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         ...(warnings.length ? { warnings } : {}),
         ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
         ...(landing ? { landing } : {}),
-        ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: pageMeta.siteName ?? null, description: pageMeta.description ?? null } } : {}),
+        ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: landing && landing !== "locale" ? null : pageMeta.siteName ?? null, description: pageMeta.description ?? null } } : {}),
         animations,
         // Saved with the page, so a crawl whose agent dies is resumed from its last saved page.
         state: { ...checkpoint(), captured: captured + 1, tokens: mergeTokens([...allTokens, styles.tokens]) },
@@ -1818,8 +1818,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       captured++
       unreachable = 0
       titles.set(url, pageMeta.title)
-      if (wall) walls.set(wall, url)
-      const landed = normalize(dPage.url(), root)
+      const landed = chain ? normalize(chain.finalUrl, root) : null
       if (landed && landed !== url && !titles.has(landed)) titles.set(landed, pageMeta.title)
       log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
     }

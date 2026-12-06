@@ -20,10 +20,10 @@ async function withSite(run: (base: string) => Promise<void>) {
     const path = req.url!.split("?")[0]
     const send = (body: string) => { res.writeHead(200, { "content-type": "text/html" }); res.end(`<!doctype html>${body}`) }
     if (path === "/app" || path === "/account") { res.writeHead(302, { location: `/login?next=${path}` }); return res.end() }
-    if (path === "/login") return send(`<title>Sign in | Acme</title><form><input name=email><input type=password name=pw><button>Sign in</button></form>`)
+    if (path === "/login") return send(`<title>Sign in | Acme</title><meta property="og:site_name" content="Okta"><form><input name=email><input type=password name=pw><button>Sign in</button></form>`)
     if (path === "/guarded") return send(`<title>Just a moment...</title><p>Performing security verification</p>`)
     if (path === "/about") return send(`<title>About | Acme</title><h1>About</h1><p>${prose}</p>`)
-    send(`<title>Acme: ship faster</title><h1>Acme</h1><nav><a href="/app">App</a> <a href="/account">Account</a> <a href="/about">About</a></nav><p>${prose}</p>`)
+    send(`<title>Acme: ship faster</title><h1>Acme</h1><nav><a href="/app">App</a> <a href="/account">Account</a> <a href="/about">About</a> <a href="/login">Log in</a></nav><p>${prose}</p>`)
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
@@ -46,7 +46,7 @@ async function capture(browser: import("playwright").Browser, url: string, mode:
     addPage: async (_id: string, page: PageUpload) => { saved.pages.push(page) },
     complete: async (_id: string, complete: JobComplete) => { saved.completed = complete },
   }
-  await captureJob(browser, api as never, { id: "states", url, mode, maxPages: mode === "crawl" ? 6 : 1, attempt, resume: null, options: null, features: [] } as unknown as Job)
+  await captureJob(browser, api as never, { id: "states", url, mode, maxPages: mode === "crawl" ? 6 : 1, attempt, resume: null, options: null, features: ["text"] } as unknown as Job)
   return saved
 }
 
@@ -63,6 +63,9 @@ test("pages that landed on a sign-in page or a bot check are labelled so, saved 
       assert.ok(["/app", "/account"].includes(signIns[0]!.path))
       assert.ok(!crawl.pages.some((p) => p.path === "/login"), "the sign-in page is not saved again under its own address")
       assert.equal(crawl.completed?.title, "Acme: ship faster")
+
+      assert.ok(signIns[0]!.text, "the page's text is still sent")
+      assert.equal(signIns[0]!.text!.siteName, null, "a sign-in page declares no site name for the website (it said Okta)")
 
       const walled = await capture(browser, `${base}/app`, "single")
       assert.equal(walled.pages[0]!.landing, "sign-in")

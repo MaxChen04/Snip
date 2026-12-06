@@ -975,7 +975,7 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
         .prepare(`INSERT INTO page_text (page_id, reference_id, sections, body, section_text_json, headings, description) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)`)
         .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, headings, description, pageId),
     )
-  if (siteName)
+  if (siteName && !p.landing)
     stmts.push(db.prepare(`UPDATE refs SET site_name = ? WHERE id = ? AND (site_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
   for (const a of p.animations) {
     stmts.push(
