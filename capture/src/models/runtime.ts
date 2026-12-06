@@ -13,17 +13,30 @@ const CLIP_STD = [0.26862954, 0.26130258, 0.27577711]
 
 export class BusyError extends Error {}
 export class InputError extends Error {}
+/** The model stopped being ready (turned off, or its files failed to load) before the request ran. */
+export class NotReadyError extends Error {
+  constructor(readonly id: ModelId, readonly state: string, message = `${id} is not ready`) {
+    super(message)
+  }
+}
 
-/** Runs jobs one at a time; refuses work once `limit` jobs are waiting. */
+/**
+ * Runs jobs one at a time; refuses requests once `limit` are waiting. Internal jobs (releasing sessions) always
+ * queue, so a busy queue can neither drop them nor push them outside the one-at-a-time rule.
+ */
 export class SerialQueue {
   private tail: Promise<unknown> = Promise.resolve()
   private waiting = 0
   constructor(readonly limit = 16) {}
 
-  run<T>(job: () => Promise<T>): Promise<T> {
-    if (this.waiting >= this.limit) return Promise.reject(new BusyError("The model service is busy. Try again shortly."))
-    this.waiting++
-    const result = this.tail.then(() => { this.waiting--; return job() }, () => { this.waiting--; return job() })
+  run<T>(job: () => Promise<T>, { internal = false } = {}): Promise<T> {
+    if (!internal && this.waiting >= this.limit) return Promise.reject(new BusyError("The model service is busy. Try again shortly."))
+    if (!internal) this.waiting++
+    const start = () => {
+      if (!internal) this.waiting--
+      return job()
+    }
+    const result = this.tail.then(start, start)
     this.tail = result.catch(() => {})
     return result
   }
@@ -37,6 +50,8 @@ function roundHalfEven(value: number) {
 }
 
 const PRECISION_BITS = 22
+/** 25 MP, 75 MB decoded: a 2x-DPR viewport thumbnail is about 5 MP. */
+const MAX_PIXELS = 25_000_000
 
 function bicubic(x: number) {
   const a = -0.5
@@ -130,7 +145,7 @@ function resizeCrop(rgb: Uint8Array, inW: number, inH: number, width: number, he
 export async function clipPixels(image: Buffer): Promise<Float32Array> {
   let decoded
   try {
-    const input = sharp(image, { limitInputPixels: 64_000_000 })
+    const input = sharp(image, { limitInputPixels: MAX_PIXELS })
     const meta = await input.metadata()
     if (!["jpeg", "png", "webp"].includes(meta.format ?? "")) throw new InputError("Expected a JPEG, PNG or WebP image")
     decoded = await input.removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true })
@@ -173,6 +188,10 @@ export interface RuntimeOptions {
   /** Unload a model after this long without a request; 0 keeps it loaded. */
   idleMs?: number
   queueLimit?: number
+  /** The store's state for a model; a job runs only while it is "ready". */
+  stateOf?: (id: ModelId) => string
+  /** A ready model's files failed to load. */
+  onLoadError?: (id: ModelId, error: unknown) => void
 }
 
 export class ModelRuntime {
@@ -211,7 +230,10 @@ export class ModelRuntime {
         const tokenizer = JSON.parse(await fs.readFile(path.join(dir, "tokenizer.json"), "utf8"))
         if (id === "clip-b32") {
           const vision = await this.session(path.join(dir, "onnx/vision_model_int8.onnx"))
-          const text = await this.session(path.join(dir, "onnx/text_model_int8.onnx"))
+          const text = await this.session(path.join(dir, "onnx/text_model_int8.onnx")).catch(async error => {
+            await vision.release().catch(() => {})
+            throw error
+          })
           this.loaded.clip = { vision, text, tokenizer: new ClipTokenizer(tokenizer, 77) }
         } else {
           const session = await this.session(path.join(dir, "onnx/model_int8.onnx"))
@@ -227,7 +249,7 @@ export class ModelRuntime {
   private touch(id: ModelId) {
     clearTimeout(this.idle.get(id))
     if (!this.options.idleMs) return
-    const timer = setTimeout(() => void this.queue.run(() => this.unload(id)).catch(() => {}), this.options.idleMs)
+    const timer = setTimeout(() => void this.release(id).catch(() => {}), this.options.idleMs)
     timer.unref()
     this.idle.set(id, timer)
   }
@@ -249,13 +271,26 @@ export class ModelRuntime {
     }
   }
 
+  /** Unloads a model in turn with requests, never during an inference. */
+  release(id: ModelId) {
+    return this.queue.run(() => this.unload(id), { internal: true })
+  }
+
   isLoaded(id: ModelId) {
     return !!(id === "clip-b32" ? this.loaded.clip : this.loaded.rerank)
   }
 
   private job<T>(id: ModelId, work: () => Promise<T>) {
     return this.queue.run(async () => {
-      await this.load(id)
+      const state = this.options.stateOf?.(id) ?? "ready"
+      if (state !== "ready") throw new NotReadyError(id, state)
+      try {
+        await this.load(id)
+      } catch (error) {
+        await this.unload(id)
+        this.options.onLoadError?.(id, error)
+        throw new NotReadyError(id, "error", `${id} failed to load and is being fetched again`)
+      }
       try { return await work() } finally { this.touch(id) }
     })
   }
@@ -278,9 +313,10 @@ export class ModelRuntime {
   }
 
   /** L2-normalised CLIP image embedding of a JPEG, PNG or WebP. */
-  async encodeImage(image: Buffer): Promise<number[]> {
-    const pixels = await clipPixels(image)
+  encodeImage(image: Buffer): Promise<number[]> {
+    // Decoding runs inside the job too: one decoded image at a time, and a full queue refuses before decoding.
     return this.job("clip-b32", async () => {
+      const pixels = await clipPixels(image)
       const out = await this.loaded.clip!.vision.run({ pixel_values: this.tensor("float32", pixels, [1, 3, CLIP_SIZE, CLIP_SIZE]) })
       return normalize(out.image_embeds.data as Float32Array)
     })
