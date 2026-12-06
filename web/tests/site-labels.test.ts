@@ -5,7 +5,7 @@ import type { PageUpload, Reference } from "../shared/types"
 import { app } from "../worker/app"
 import * as db from "../worker/db"
 import { applyMigrations } from "./helpers/d1"
-import { isPlaceholderTitle, pageLabel, SITE_LABEL_VERSION, siteLabel, siteNameOf } from "../shared/labels"
+import { isPlaceholderTitle, pageLabel, SITE_LABEL_VERSION, siteLabel, siteNameOf, surfaceOf } from "../shared/labels"
 import { relabelSites } from "../worker/site-labels"
 
 // What Snip calls a website and its pages: deterministic, from what the capture read, never a wall's words or a tagline.
@@ -43,6 +43,23 @@ test("wall, error and placeholder titles are recognised", () => {
   for (const t of ["Just a moment...", "Access Denied", "404 Not Found", "Page not found", "Bot or Not?", "", "  ", null, "Home", "React App", "Loading…", "Error", "Blocked", "Forbidden", "Blocked - Indeed.com"])
     assert.equal(isPlaceholderTitle(t), true, String(t))
   for (const t of ["Stripe", "Homebrew", "Access Control | Okta", "Errors and warnings", "Error handling in Rust", "Blocked domains in Pi-hole", "Forbidden Planet"]) assert.equal(isPlaceholderTitle(t), false, t)
+})
+
+test("a site's app, docs and other hosts read as parts of the same site, not as a second site of the same name", () => {
+  const notion = siteLabel({ url: "https://www.notion.com", title: "Notion: The AI workspace that works for you.", siteName: "Notion" }).name
+  const app = siteLabel({ url: "https://app.notion.com", title: "Home | Notion", siteName: "Notion" }).name
+  assert.equal(notion, "Notion")
+  assert.equal(app, "Notion", "the label chain names the brand on either host")
+  assert.equal(siteNameOf({ name: notion, domain: "www.notion.com" }), "Notion")
+  assert.equal(siteNameOf({ name: app, domain: "app.notion.com" }), "Notion · App")
+  assert.equal(siteNameOf({ name: "Stripe", domain: "dashboard.stripe.com" }), "Stripe · App")
+  assert.equal(siteNameOf({ name: "Stripe Docs", domain: "docs.stripe.com" }), "Stripe Docs", "a label that says it already")
+  assert.equal(siteNameOf({ name: "docs.example.com", domain: "docs.example.com" }), "docs.example.com", "an address label already shows its host")
+  assert.equal(siteNameOf({ name: null, domain: "app.example.com" }), "app.example.com")
+  assert.equal(siteNameOf({ name: "BBC", domain: "www.bbc.co.uk" }), "BBC")
+  assert.equal(siteNameOf({ name: "Wikipedia", domain: "en.wikipedia.org" }), "Wikipedia", "a language host is not a part of the site")
+  assert.deepEqual(["app.linear.app", "help.figma.com", "status.openai.com", "careers.google.com", "shop.lego.com", "linear.app", "www.app.com", "api.github.com"].map(surfaceOf),
+    ["App", "Help", "Status", "Careers", "Store", null, null, "Docs"])
 })
 
 test("a page is labelled by its title without the site's name, else its path", () => {

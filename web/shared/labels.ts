@@ -134,5 +134,33 @@ export function pageLabel(page: { title?: string | null; path?: string | null },
 /** Bumped whenever siteLabel's answer can change for the same inputs, so saved sites are labelled again (worker/site-labels.ts). */
 export const SITE_LABEL_VERSION = 1
 
-/** What the app calls a saved website: its label, or its domain until it has one. */
-export const siteNameOf = (r: { name?: string | null; domain: string }) => r.name || r.domain.replace(/^www\./, "")
+/** What a host is for, said by its first subdomain, so app.notion.com reads as Notion's app rather than a second Notion. */
+const SURFACES: [RegExp, string][] = [
+  [/^(app|apps|dashboard|console|portal|my|admin|account|accounts|web)$/, "App"],
+  [/^(docs?|developers?|dev|api)$/, "Docs"],
+  [/^(help|support|kb)$/, "Help"],
+  [/^blog$/, "Blog"],
+  [/^status$/, "Status"],
+  [/^(careers|jobs)$/, "Careers"],
+  [/^(community|forum|forums)$/, "Community"],
+  [/^(shop|store)$/, "Store"],
+  [/^learn$/, "Learn"],
+]
+
+/** The part of a site a saved host is ("App", "Docs"...), or null for the site's main host (example.com, www.example.com). */
+export function surfaceOf(domain: string): string | null {
+  const first = hostParts(domain).subdomains[0]
+  return (first && SURFACES.find(([re]) => re.test(first))?.[1]) || null
+}
+
+/**
+ * What the app calls a saved website: its label, with the part of the site it is when that is not its main host and the label
+ * doesn't say so already ("Notion · App", but "Stripe Docs"), or its domain until it has a label.
+ */
+export function siteNameOf(r: { name?: string | null; domain: string }) {
+  const host = r.domain.replace(/^www\d?\./, "")
+  if (!r.name) return host
+  const surface = surfaceOf(r.domain)
+  if (!surface || flat(r.name) === flat(host) || flat(r.name).includes(flat(surface))) return r.name
+  return `${r.name} · ${surface}`
+}
