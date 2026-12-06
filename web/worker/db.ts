@@ -938,10 +938,11 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
   // so a page from an older agent, which sends no text, is still found by them.
   const labels = Array.isArray(p.sections) && p.sections.length ? p.sections.map((s) => `${s.kind}: ${s.label}`).join(" | ") : null
   const sectionText = p.text?.sections && p.sections && p.text.sections.length === p.sections.length ? JSON.stringify(p.text.sections) : null
-  // Page types come from the URL, title and first heading. An agent that sends no headings leaves the page to the
-  // backfill, which reads them from the saved HTML (search-index.ts).
+  // Page types come from the URL, title, first heading and site name. An agent that sends no headings leaves the page
+  // to the backfill, which reads them from the saved HTML (search-index.ts).
   const headings = cleanHeadings(p.text?.headings)
-  const tags = pageTags({ url: p.url, path: p.path, title: p.title, headings: headings?.split("\n") ?? [] })
+  const siteName = typeof p.text?.siteName === "string" ? p.text.siteName.replace(/\s+/g, " ").trim().slice(0, HEADING_LIMITS.length) : ""
+  const tags = pageTags({ url: p.url, path: p.path, title: p.title, headings: headings?.split("\n") ?? [], siteName })
   stmts.push(
     db.prepare(`UPDATE pages SET tags = ?, search_meta = ? WHERE id = ?`).bind(storeTags(tags), Array.isArray(p.text?.headings) ? SEARCH_META_VERSION : 0, pageId),
   )
@@ -951,7 +952,6 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
         .prepare(`INSERT INTO page_text (page_id, reference_id, sections, body, section_text_json, headings) SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)`)
         .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, headings, pageId),
     )
-  const siteName = typeof p.text?.siteName === "string" ? p.text.siteName.replace(/\s+/g, " ").trim().slice(0, HEADING_LIMITS.length) : ""
   if (siteName)
     stmts.push(db.prepare(`UPDATE refs SET site_name = ? WHERE id = ? AND (site_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
   for (const a of p.animations) {

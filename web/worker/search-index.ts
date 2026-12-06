@@ -5,7 +5,7 @@ import { HEADING_LIMITS, htmlMeta, pageTags, storeTags } from "./page-tags"
 // `wrangler d1 export` (moves and pulls), which refuses databases with virtual tables. Nothing reads it as a record.
 
 /** Version of the page metadata (tags, headings, site name) a page has had; bump it to re-derive every page. */
-export const SEARCH_META_VERSION = 1
+export const SEARCH_META_VERSION = 2
 
 /** Drops the whole index. desktop/provision/deploy.cjs runs the same statements before an export. */
 export const SEARCH_INDEX_DROP = [
@@ -122,11 +122,11 @@ export async function correctWords(db: D1Database, words: string[]): Promise<Map
 export async function backfillSearchMeta(db: D1Database, files: R2Bucket | undefined, { limit = 25 } = {}) {
   const { results } = await db
     .prepare(
-      `SELECT p.id, p.reference_id, p.url, p.path, p.title, p.snapshot_key, x.page_id AS text_row, x.headings
-       FROM pages p LEFT JOIN page_text x ON x.page_id = p.id WHERE p.search_meta < ? ORDER BY p.created_at, p.id LIMIT ?`,
+      `SELECT p.id, p.reference_id, p.url, p.path, p.title, p.snapshot_key, x.page_id AS text_row, x.headings, r.site_name
+       FROM pages p LEFT JOIN refs r ON r.id = p.reference_id LEFT JOIN page_text x ON x.page_id = p.id WHERE p.search_meta < ? ORDER BY p.created_at, p.id LIMIT ?`,
     )
     .bind(SEARCH_META_VERSION, limit)
-    .all<{ id: string; reference_id: string; url: string; path: string; title: string | null; snapshot_key: string | null; text_row: string | null; headings: string | null }>()
+    .all<{ id: string; reference_id: string; url: string; path: string; title: string | null; snapshot_key: string | null; text_row: string | null; headings: string | null; site_name: string | null }>()
   if (!results.length) return { done: 0, more: false }
   const indexed = await searchIndexExists(db)
   for (const p of results) {
@@ -138,7 +138,7 @@ export async function backfillSearchMeta(db: D1Database, files: R2Bucket | undef
       if (html) ({ headings, siteName } = htmlMeta(html))
     }
     const stmts = [
-      db.prepare("UPDATE pages SET tags = ?, search_meta = ? WHERE id = ?").bind(storeTags(pageTags({ url: p.url, path: p.path, title: p.title, headings: headings ?? [] })), SEARCH_META_VERSION, p.id),
+      db.prepare("UPDATE pages SET tags = ?, search_meta = ? WHERE id = ?").bind(storeTags(pageTags({ url: p.url, path: p.path, title: p.title, headings: headings ?? [], siteName: siteName ?? p.site_name })), SEARCH_META_VERSION, p.id),
     ]
     if (headings?.length && p.headings == null)
       stmts.push(

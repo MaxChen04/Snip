@@ -31,16 +31,25 @@ export const TAG_WORDS: Record<string, PageTag> = Object.fromEntries(
   ).flatMap(([tag, words]) => words.map((w) => [w, tag])),
 )
 
-type Rule = { tag: PageTag; path?: RegExp; host?: RegExp; title?: RegExp }
-// Path rules see the path without a leading locale (en-us/, us/en/). Title rules apply off the homepage only.
+type Rule = { tag: PageTag; path?: RegExp; host?: RegExp; domain?: RegExp; title?: RegExp; site?: RegExp }
+// Path rules see the path without a leading locale (en-us/, us/en/). Title rules apply off the homepage only. Domain
+// rules see every label of the domain but its last. Site rules see the site's declared name, and on the homepage its
+// title and first heading too.
 const RULES: Rule[] = [
   { tag: "job-posting", path: /^(careers?|jobs?|positions|openings)\/[^/]+/ },
   { tag: "careers", path: /^(careers?|jobs?|join(-us)?|work-with-us|hiring|open-roles|careers-home)(\/|$)/, host: /^(careers|jobs)$|^lifeat/, title: /\bcareers?\b|\bjobs\b|\bwe'?re hiring\b/i },
   { tag: "pricing", path: /(^|\/)(pricing|plans|prices)(\/|$)/, title: /\bpricing\b|\bplans\b/i },
-  { tag: "docs", path: /^(docs?|documentation|api(-reference)?|reference|guides?|developers?)(\/|$)/, host: /^(docs?|developers?)$/, title: /\bdocs\b|\bdocumentation\b|\bapi reference\b/i },
+  {
+    tag: "docs",
+    path: /^(docs?|documentation|api(-reference)?|reference|guides?|developers?|learn|overview)(\/|$)|^[^/]+\/(docs|documentation)(\/|$)/,
+    host: /^(docs?|developers?)$/,
+    domain: /^(docs?|documentation)$|.docs$/,
+    title: /\bdocs\b|\bdocumentation\b|\bapi reference\b/i,
+    site: /\b(docs|documentation)\s*(\([^)]*\)\s*)?($|[|\u2014\u2013:\u00b7\u2022]|-\s)/i,
+  },
   { tag: "research", path: /^(research|papers?|publications?)(\/|$)/, title: /\bresearch\b/i },
   { tag: "changelog", path: /^(changelog|releases|release-notes|whats-new)(\/|$)/, title: /\bchangelog\b|\brelease notes\b/i },
-  { tag: "blog", path: /^(blogs?|articles?|posts?|stories|news|newsroom|insights)(\/|$)/, host: /^(blog|newsroom|news)$/, title: /\bblog\b|\bnewsroom\b/i },
+  { tag: "blog", path: /^(blogs?|articles?|posts?|stories|news|newsroom|insights|hub)(\/|$)/, host: /^(blog|newsroom|news)$/, title: /\bblog\b|\bnewsroom\b/i },
   { tag: "legal", path: /(^|\/)(legal|privacy(-policy)?|terms(-of-(service|use))?|tos|cookies?(-policy)?|dpa|data-processing-addendum|data-privacy|trust)(\/|$)/, title: /\bprivacy policy\b|\bterms of (service|use)\b|\bdata processing\b|\blegal\b/i },
   { tag: "login", path: /(^|\/)(log-?in|sign-?in|sign-?up|register)(\/|$)/, host: /^(login|signin|accounts?|auth)$/, title: /\b(log ?in|sign ?in|sign ?up)\b/i },
   { tag: "support", path: /^(help|support|contact(-us|-sales)?|faqs?)(\/|$)/, host: /^(help|support)$/, title: /\bhelp center\b|\bsupport\b|\bcontact (us|sales)\b/i },
@@ -50,6 +59,7 @@ const RULES: Rule[] = [
   { tag: "app", path: /^(app|dashboard|workspace|console)(\/|$)/, host: /^(app|dashboard|console)$/ },
 ]
 const LOCALE = /^[a-z]{2}([-_][a-z]{2})?$/i
+const HOME = /^home$/
 
 /** The path's segments without leading locale segments, joined by "/" and lowercased ("" for the homepage). */
 function pathKey(path: string) {
@@ -58,8 +68,8 @@ function pathKey(path: string) {
   return parts.join("/")
 }
 
-/** The page types a page reads as, from its URL, title and first heading; empty when none fits. */
-export function pageTags(p: { url: string; path: string; title: string | null; headings?: string[] }): PageTag[] {
+/** The page types a page reads as, from its URL, title, first heading and the site's name; empty when none fits. */
+export function pageTags(p: { url: string; path: string; title: string | null; headings?: string[]; siteName?: string | null }): PageTag[] {
   let host = ""
   try {
     host = new URL(p.url).hostname.replace(/^www\./, "")
@@ -68,10 +78,19 @@ export function pageTags(p: { url: string; path: string; title: string | null; h
   const sub = labels.length > 2 ? labels[0]! : ""
   const key = pathKey(p.path)
   const title = [p.title ?? "", ...(p.headings ?? []).slice(0, 1)].join(" ")
+  const home = !key || HOME.test(key)
+  const names = [p.siteName ?? "", ...(home ? [p.title ?? "", p.headings?.[0] ?? ""] : [])]
   const tags = new Set<PageTag>()
-  if (!key) tags.add("homepage")
+  if (home) tags.add("homepage")
   for (const r of RULES) {
-    if ((r.path && key && r.path.test(key)) || (r.host && sub && r.host.test(sub)) || (r.title && key && r.title.test(title))) tags.add(r.tag)
+    if (
+      (r.path && !home && r.path.test(key)) ||
+      (r.host && sub && r.host.test(sub)) ||
+      (r.domain && labels.slice(0, -1).some((l) => r.domain!.test(l))) ||
+      (r.title && !home && r.title.test(title)) ||
+      (r.site && names.some((n) => r.site!.test(n)))
+    )
+      tags.add(r.tag)
   }
   if (tags.has("job-posting")) tags.add("careers")
   if (tags.has("blog") && /^(blogs?|articles?|posts?|news)\/[^/]+/.test(key)) tags.add("article")
