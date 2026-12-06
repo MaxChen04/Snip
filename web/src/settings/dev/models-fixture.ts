@@ -1,7 +1,7 @@
 // Dev-only stand-in for the search-model half of preload-settings.cjs:
-//   ?models=off | downloading | verifying | ready | error | starting | none   (Search by look)
+//   ?models=off | downloading | verifying | ready | error | starting | stopped | none   (Search by look)
 //   &theme=off | downloading | verifying | ready | error                      (More accurate theme search)
-// "none" leaves window.snipModels unset, as in a plain browser. Enable runs a fake download to the end.
+// "stopped" is a crashed model service. "none" leaves window.snipModels unset, as in a plain browser. Enable runs a fake download to the end.
 import type { ModelState, ModelStatus, ModelsBridge, ModelsState } from "../types"
 
 const listeners = new Set<(state: ModelsState) => void>()
@@ -17,9 +17,12 @@ export function createModelsFixture(): ModelsBridge | undefined {
     "bge-small": { state: "ready", received: 34_725_822, total: 34_725_822, version: "bge-small-en-v1.5-int8-1", dims: 384 },
   }
   const timers = new Map<string, number>()
-  let running = scenario !== "starting"
+  let running = scenario !== "starting" && scenario !== "stopped"
+  let crashed = scenario === "stopped"
   const set = (id: string, state: ModelState, received = models[id].received, error?: string) => Object.assign(models[id], { state, received, error })
-  const snapshot = (): ModelsState => ({ available: true, running, starting: !running, models: Object.fromEntries(Object.entries(models).map(([id, m]) => [id, { ...m }])) })
+  const snapshot = (): ModelsState => crashed
+    ? { available: true, running: false, starting: false, error: "The model service stopped (exit code 1)." }
+    : { available: true, running, starting: !running, models: Object.fromEntries(Object.entries(models).map(([id, m]) => [id, { ...m }])) }
   const emit = () => listeners.forEach(listener => listener(snapshot()))
   const stop = (id: string) => clearInterval(timers.get(id))
   const download = (id: string) => {
@@ -55,6 +58,7 @@ export function createModelsFixture(): ModelsBridge | undefined {
     state: async () => snapshot(),
     enable: async id => {
       running = true
+      crashed = false
       if (models[id].state !== "ready" && models[id].state !== "downloading") download(id)
       emit()
       return { ...models[id] }
