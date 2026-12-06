@@ -329,7 +329,7 @@ function ranks(list: Ranked[]) {
 async function summaryList(db: D1Database, words: string[], scope: Where, env?: SearchEnv): Promise<Ranked[]> {
   const l = env ? peekTextModel(env) : null
   const q = l && embed(l, words.join(" "), "query")
-  return q ? nearest(db, SUMMARY, modelTag(l.model), q, scope) : []
+  return q ? nearest(db, SUMMARY, modelTag(l.model), q, scope, { floor: l.model.minSimilarity }) : []
 }
 
 async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, env }: { bySite?: boolean; env?: SearchEnv } = {}): Promise<Ranking> {
