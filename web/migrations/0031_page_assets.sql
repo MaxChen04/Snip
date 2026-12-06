@@ -33,8 +33,8 @@ CREATE INDEX page_assets_ref ON page_assets (reference_id, sha256);
 -- Covering, so the storage sum (each file counted once) reads the indexes, not the table.
 CREATE INDEX page_assets_file ON page_assets (file_key, bytes);
 CREATE INDEX page_assets_thumb ON page_assets (thumb_key, thumb_bytes);
--- Whether a page's assets were kept: 'collected', 'limit' (the library's asset storage was full), 'signed-in' (captured
--- with a saved sign-in, so withheld). NULL for pages captured before Snip kept assets, whose bytes no longer exist.
+-- Whether a page's assets were kept: 'collected' or 'limit' (the library's asset storage was full). NULL for pages captured
+-- before Snip kept assets, whose bytes no longer exist. A signed-in page's assets are withheld with the page (pages.signed_in).
 ALTER TABLE pages ADD COLUMN assets_status TEXT;
 ALTER TABLE pages ADD COLUMN asset_count INTEGER NOT NULL DEFAULT 0;
 -- Library-wide settings that travel with the library (a move to cloud copies them): asset_limit_bytes, for now.
