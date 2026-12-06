@@ -134,7 +134,7 @@ test("the index is rebuilt after an export drops it, and follows recaptures", as
     await database.batch(SEARCH_INDEX_DROP.map((s) => database.prepare(s)))
     assert.equal(where((await searchPages(database, { q: "sourdough" })).items)[0], "bakery.test/")
     const counts = await db.tableCounts(database)
-    assert.ok(!Object.keys(counts.tables).some((t) => t.startsWith("search_")), "a move does not copy the index")
+    assert.ok(!Object.keys(counts.tables).some((t) => t.startsWith("search_")), "a move does not count derived search tables")
     const bakery = (await db.listReferences(database, { q: "bakery.test" })).items[0]!
     await db.requeueReference(database, bakery.id)
     assert.equal((await searchPages(database, { q: "sourdough" })).items.length, 0)

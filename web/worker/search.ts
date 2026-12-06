@@ -332,7 +332,7 @@ function ranks(list: Ranked[]) {
 async function summaryList(db: D1Database, words: string[], scope: Where, env?: SearchEnv): Promise<Ranked[]> {
   const l = env ? peekTextModel(env) : null
   const q = l && embed(l, words.join(" "), "query")
-  return q ? nearest(db, SUMMARY, modelTag(l.model), q, scope) : []
+  return q ? nearest(db, SUMMARY, modelTag(l.model), q, scope, { floor: l.model.minSimilarity }) : []
 }
 
 /** The look retriever: pages whose screenshot is nearest the query as CLIP reads it, when search by look is on. */

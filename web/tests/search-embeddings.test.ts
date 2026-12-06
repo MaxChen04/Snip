@@ -11,7 +11,7 @@ import { routeQuery } from "../worker/search-route"
 // A four-dimensional static model in the real file formats: "ai", "machine" and "learning" share a direction, as do
 // "bakery" and "bread", so a page can be found by what it is about without the query's words.
 const VOCAB = ["[PAD]", "[UNK]", "ai", "machine", "learning", "blog", "##s", "bakery", "bread", "payments", "research", "cafe"]
-const DIRS: Record<string, number[]> = { ai: [1, 0, 0, 0], machine: [1, 0, 0, 0], learning: [1, 0, 0, 0], research: [0.6, 0.2, 0, 0], blog: [0, 1, 0, 0], "##s": [0, 0.1, 0, 0], bakery: [0, 0, 1, 0], bread: [0, 0, 1, 0], cafe: [0, 0, 0.8, 0], payments: [0, 0, 0, 1] }
+const DIRS: Record<string, number[]> = { ai: [1, 0, 0, 0], machine: [1, 0, 0, 0], learning: [1, 0, 0, 0], research: [0.6, 0.2, 0, 0], blog: [0, 1, 0, 0], "##s": [0, 0.1, 0, 0], bakery: [0.6, 0, 0.8, 0], bread: [0, 0, 1, 0], cafe: [0, 0, 0.8, 0], payments: [0, 0, 0, 1] }
 const tokenizer = Buffer.from(JSON.stringify({
   normalizer: { type: "BertNormalizer", lowercase: true, strip_accents: null },
   model: { type: "WordPiece", unk_token: "[UNK]", continuing_subword_prefix: "##", max_input_chars_per_word: 100, vocab: Object.fromEntries(VOCAB.map((w, i) => [w, i])) },
@@ -25,7 +25,7 @@ function safetensors(rows: number[][]) {
 }
 const weights = safetensors(VOCAB.map((w) => DIRS[w] ?? [0, 0, 0, 0]))
 const file = (name: string, buf: Buffer) => ({ name, url: `https://models.test/toy/${name}`, sha256: createHash("sha256").update(buf).digest("hex"), bytes: buf.length })
-const TOY: TextModel = { id: "toy", version: 1, dims: 4, normalize: true, queryPrefix: "", documentPrefix: "", maxTokens: 64, kind: "static", files: { tokenizer: file("tokenizer.json", tokenizer), weights: file("model.safetensors", weights) } }
+const TOY: TextModel = { id: "toy", version: 1, dims: 4, normalize: true, queryPrefix: "", documentPrefix: "", maxTokens: 64, minSimilarity: 0.3, kind: "static", files: { tokenizer: file("tokenizer.json", tokenizer), weights: file("model.safetensors", weights) } }
 TEXT_MODELS.toy = TOY
 const served: Record<string, Buffer> = { [TOY.files.tokenizer.url]: tokenizer, [TOY.files.weights.url]: weights }
 const fetcher = (async (u: string | URL | Request) => (served[String(u)] ? new Response(served[String(u)]) : new Response("missing", { status: 404 }))) as typeof fetch
@@ -102,6 +102,7 @@ test("being about a query ranks a page without claiming its words matched", asyn
     const pay = await search(database, "payments", { env })
     assert.deepEqual(pay.pages.map((p) => p.reference.domain), ["pay.test"], "pages with nothing in common are not neighbours")
     const ai = await search(database, "ai", { env })
+    assert.deepEqual(ai.pages.map((p) => p.reference.domain), ["lab.test"], "a bakery at cosine 0.2 to AI is below the floor")
     assert.deepEqual(ai.pages[0]!.match.matched, [])
     assert.deepEqual(await searchMatches(database, "ai", {}, env), { pages: [], refs: [] }, "the feeds' filter still means the word was found")
   } finally {
