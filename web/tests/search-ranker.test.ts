@@ -6,7 +6,7 @@ import { app } from "../worker/app"
 import * as db from "../worker/db"
 import { htmlMeta, pageTags } from "../worker/page-tags"
 import { search, searchMatches, searchPages, searchReferences, withSearch } from "../worker/search"
-import { backfillSearchMeta, editDistance, SEARCH_INDEX_DROP } from "../worker/search-index"
+import { backfillSearchMeta, editDistance, SEARCH_INDEX_DROP, SEARCH_META_VERSION } from "../worker/search-index"
 
 type FixturePage = { path: string; title: string; headings?: string[]; body: string; snapshot?: string }
 type FixtureSite = { url: string; title: string; description?: string; siteName?: string; notes?: string; pages: FixturePage[] }
@@ -68,6 +68,55 @@ test("page types come from the URL, title and first heading", () => {
   assert.deepEqual(pageTags({ url: "https://acme.test/x", path: "/x", title: "Privacy Policy" }), ["legal"])
   assert.equal(editDistance("stirpe", "stripe"), 1)
   assert.equal(editDistance("spotfy", "spotify"), 1)
+})
+
+test("learn and nested docs paths read as docs, hub as blog, home and locale roots as the homepage", () => {
+  const tags = (path: string, title: string | null = null, host = "acme.test") => pageTags({ url: `https://${host}${path}`, path, title })
+  assert.deepEqual(tags("/learn"), ["docs"])
+  assert.deepEqual(tags("/azure/functions", null, "learn.acme.test"), ["docs"])
+  assert.deepEqual(tags("/php/docs"), ["docs"])
+  assert.deepEqual(tags("/v2/documentation/install"), ["docs"])
+  assert.deepEqual(tags("/hub"), ["blog"])
+  for (const path of ["/home", "/home/", "/us/home", "/en-us/home", "/en", "/en-us", "/de-de/", "/us/en/"]) assert.deepEqual(tags(path, "Pricing and plans"), ["homepage"], path)
+  assert.deepEqual(tags("/learn-more-about-pricing", "Pricing"), ["pricing"], "a word inside a segment names nothing")
+  assert.deepEqual(tags("/learn/crypto-basics/what-is-bitcoin"), [], "a learning centre's articles are not docs")
+  assert.deepEqual(tags("/us/en/learn/articles/stocks"), [])
+  assert.deepEqual(tags("/overview"), [])
+  assert.deepEqual(tags("/homes-for-sale"), [])
+  assert.deepEqual(tags("/home/garden"), [])
+  assert.deepEqual(tags("/hubspot-integration"), [])
+  assert.deepEqual(tags("/blog/learn"), ["blog", "article"])
+  assert.deepEqual(tags("/a/b/docs"), [], "docs deeper than the second segment is not a docs root")
+})
+
+test("a site whose domain or name says docs is docs, at its root too", () => {
+  const tags = (url: string, title: string | null, extra: { headings?: string[]; siteName?: string } = {}) => pageTags({ url, path: new URL(url).pathname, title, ...extra })
+  assert.deepEqual(tags("https://requests.readthedocs.io/", "Requests"), ["homepage", "docs"])
+  assert.deepEqual(tags("https://docs.rs/", "Docs.rs"), ["homepage", "docs"])
+  for (const url of ["https://pandadocs.test/", "https://doc.ai/", "https://medocs.example.test/", "https://docsend.test/"]) assert.deepEqual(tags(url, "Home"), ["homepage"], url)
+  assert.deepEqual(tags("https://py.kiln.test/", "Py 3.15.2 documentation"), ["homepage", "docs"])
+  assert.deepEqual(tags("https://flask.kiln.test/", "Welcome to Flask \u2014 Flask Documentation (3.1.x)", { headings: ["Welcome to Flask"] }), ["homepage", "docs"])
+  assert.deepEqual(tags("https://glaze.kiln.test/", "Glaze", { headings: ["Glaze docs"] }), ["homepage", "docs"])
+  assert.deepEqual(tags("https://glaze.kiln.test/", "Docs: Glaze"), ["homepage", "docs"])
+  assert.deepEqual(tags("https://kiln.test/", "Kiln", { siteName: "Docs - Kiln" }), ["homepage", "docs"])
+  assert.deepEqual(tags("https://kiln.test/", "Kiln", { siteName: "Docs: Kiln" }), ["homepage", "docs"])
+  assert.deepEqual(tags("https://kiln.test/library/json", "json \u2014 JSON encoder", { siteName: "Python documentation" }), ["docs"])
+  assert.deepEqual(tags("https://fastapi.kiln.test/", "FastAPI - FastAPI", { headings: ["FastAPI"] }), ["homepage"], "nothing says docs")
+  assert.deepEqual(tags("https://workspace.google.test/", "Google Workspace", { headings: ["Google Docs"] }), ["homepage"], "a product on its company's domain")
+  assert.deepEqual(tags("https://zoho.test/", "Zoho Docs | Online file storage"), ["homepage"])
+  assert.deepEqual(tags("https://readme.test/", "ReadMe | Interactive API Documentation"), ["homepage"])
+  assert.deepEqual(tags("https://gitbook.test/", "GitBook \u2013 AI-native documentation"), ["homepage"])
+  assert.deepEqual(tags("https://write.kiln.test/", "Write better docs"), ["homepage"])
+  assert.deepEqual(tags("https://mint.test/", "Mint | The intelligent documentation platform"), ["homepage"])
+  assert.deepEqual(tags("https://kiln.test/", "Kiln | docs-as-code for teams"), ["homepage"])
+  assert.deepEqual(tags("https://gitbook.test/about", "About us", { siteName: "GitBook \u2013 Documentation for technical teams" }), ["about"], "a site name that only mentions docs")
+})
+
+test("a long hostile title is tagged quickly", () => {
+  const title = "docs (".repeat(400_000 / 6)
+  const started = performance.now()
+  for (const path of ["/", "/x"]) pageTags({ url: `https://kiln.test${path}`, path, title, headings: [title], siteName: title })
+  assert.ok(performance.now() - started < 500, `took ${Math.round(performance.now() - started)} ms`)
 })
 
 test("a saved snapshot gives the site's name and its headings", () => {
@@ -166,6 +215,46 @@ test("pages from before tags are backfilled from their saved HTML, a few at a ti
     assert.equal(where((await searchPages(database, { q: "kiln studio" })).items)[0], "kiln.test/")
     const home = await database.prepare("SELECT tags FROM pages WHERE id = ?").bind(pages.get("kiln.test/")).first<{ tags: string }>()
     assert.equal(home?.tags, " homepage ")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a page whose site name says docs is tagged docs when captured", async () => {
+  const { mf, database } = await migratedDatabase()
+  try {
+    const pages = await capture(database, [{
+      url: "https://kiln.test", title: "Kiln", siteName: "Kiln documentation",
+      pages: [{ path: "/", title: "Kiln", body: "Welcome" }, { path: "/glazes", title: "Glazes", body: "Recipes" }],
+    }])
+    const tagsOf = async (key: string) => (await database.prepare("SELECT tags FROM pages WHERE id = ?").bind(pages.get(key)).first<{ tags: string | null }>())?.tags
+    assert.equal(await tagsOf("kiln.test/"), " homepage docs ")
+    assert.equal(await tagsOf("kiln.test/glazes"), " docs ")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("pages tagged by older rules are re-tagged, with the stored site name for the first page only", async () => {
+  const { mf, database, files } = await migratedDatabase()
+  try {
+    const html = `<html><head><meta property="og:site_name" content="Glaze documentation"></head><body><h1>Glazes</h1></body></html>`
+    const pages = new Map([
+      ...(await capture(database, [{
+        url: "https://kiln.test", title: "Kiln", siteName: "Kiln documentation",
+        pages: [{ path: "/", title: "Kiln", body: "Welcome" }, { path: "/pricing", title: "Plans", body: "Plans" }, { path: "/en-us/home", title: "Home", body: "Start here" }],
+      }])),
+      ...(await capture(database, [{ url: "https://glaze.test", title: "Glaze", pages: [{ path: "/", title: "Glaze", body: "Glazes", snapshot: html }, { path: "/recipes", title: "Recipes", body: "Recipes", snapshot: html }] }], files, { oldAgent: true })),
+    ])
+    await database.prepare("UPDATE refs SET site_name = 'Kiln Docs' WHERE url = 'https://kiln.test'").run()
+    await database.prepare("UPDATE pages SET tags = NULL, search_meta = ?").bind(SEARCH_META_VERSION - 1).run()
+    assert.deepEqual(await backfillSearchMeta(database, files), { done: 5, more: false })
+    const tagsOf = async (key: string) => (await database.prepare("SELECT tags, search_meta FROM pages WHERE id = ?").bind(pages.get(key)).first<{ tags: string | null; search_meta: number }>())
+    assert.deepEqual(await tagsOf("kiln.test/"), { tags: " homepage docs ", search_meta: SEARCH_META_VERSION })
+    assert.deepEqual(await tagsOf("kiln.test/pricing"), { tags: " pricing ", search_meta: SEARCH_META_VERSION }, "the reference's name is not this page's")
+    assert.deepEqual(await tagsOf("kiln.test/en-us/home"), { tags: " homepage ", search_meta: SEARCH_META_VERSION })
+    assert.deepEqual(await tagsOf("glaze.test/recipes"), { tags: " docs ", search_meta: SEARCH_META_VERSION }, "a page's own snapshot names its site")
+    assert.deepEqual(await backfillSearchMeta(database, files), { done: 0, more: false })
   } finally {
     await mf.dispose()
   }
