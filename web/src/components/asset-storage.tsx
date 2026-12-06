@@ -6,12 +6,15 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DropdownMenuItem } from "@/components/ui/dropdown-menu"
 import { api, type AssetStorage } from "@/lib/api"
+import { DEFAULT_ASSET_LIMIT_BYTES } from "../../shared/types"
 import { cn, formatBytes } from "@/lib/utils"
 
 const GB = 1024 ** 3
 /** The limits on offer. 0 keeps no assets at all; nothing already kept is deleted by any of them. */
 const PRESETS = [0, 1, 5, 10, 25, 50].map((n) => n * GB)
 const limitLabel = (n: number) => (n === 0 ? "Keep none" : formatBytes(n))
+/** The limit "Turn on assets" sets: the default, or the first preset with room past what assets already use. */
+export const limitWithRoom = (usedBytes: number) => PRESETS.find((n) => n >= DEFAULT_ASSET_LIMIT_BYTES && n > usedBytes) ?? PRESETS.at(-1)!
 
 export const FULL_TEXT = "Asset storage is full. New captures keep no assets until you raise the limit."
 

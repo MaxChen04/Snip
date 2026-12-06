@@ -46,7 +46,7 @@ jobs:
       - name: Build versioned Snip Dev beta
         run: |
           export SNIP_NODE_DISTRIBUTION="$(dirname "$(dirname "$(command -v node)")")"
-          node desktop/release.mjs --standalone --beta
+          node desktop/release.mjs --beta
       - name: Verify bundle version, capture and library persistence
         env:
           SNIP_EXPECTED_VERSION: ${{ inputs.version }}
