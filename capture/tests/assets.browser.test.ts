@@ -141,7 +141,7 @@ test("a capture keeps every asset the page used, tied to its element and section
         assert.ok(!uploads.get(at("/logo.svg")!.key!)!.body.toString().includes("onload"))
       })
 
-      await t.test("a capture with the saved sign-in keeps nothing and says why", async () => {
+      await t.test("a capture with the saved sign-in keeps its assets, for the Worker to mark with the page", async () => {
         const state = join(await mkdtemp(join(tmpdir(), "snip-state-")), "state.json")
         await writeFile(state, JSON.stringify({ cookies: [], origins: [] }))
         const previous = process.env.STORAGE_STATE
@@ -150,8 +150,8 @@ test("a capture keeps every asset the page used, tied to its element and section
           if (previous === undefined) delete process.env.STORAGE_STATE
           else process.env.STORAGE_STATE = previous
         })
-        assert.deepEqual([page.assets, page.assetsStatus], [[], "signed-in"])
-        assert.deepEqual([...uploads.keys()].filter((k) => /\/assets\/[0-9a-f]{64}/.test(k)), [])
+        assert.equal(page.assetsStatus, "collected")
+        assert.ok(page.assets!.length > 0 && page.assets!.every((a) => !a.key || uploads.has(a.key)))
       })
 
       await t.test("a full library keeps nothing new and says so", async () => {

@@ -1461,7 +1461,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   // Assets go to a Worker that keeps them, never from a capture made with the saved sign-in, and only while the library's limit has room.
   // Files stored by earlier pages of this run cost nothing again; a resumed run is a new attempt, with a prefix of its own.
   const assetBudget: AssetBudget = { uploaded: new Set(), remaining: job.assetBudget ?? 0 }
-  const collectAssets = features.has("assets") && !job.options?.signedIn
+  // A capture with the saved sign-in keeps its assets like the rest of its pages; the Worker marks them signed in (SNIP-32).
+  const collectAssets = features.has("assets")
   if (resume) log(`[${job.id}] resuming after ${captured} page(s)`)
 
   const checkpoint = (): CrawlState => ({
@@ -1807,7 +1808,6 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       const stylesKey = await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip"))
       const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
         if (!features.has("assets")) return {}
-        if (job.options?.signedIn) return { assets: [], assetsStatus: "signed-in" }
         if (assetBudget.remaining <= 0 && !assetWatch) return { assets: [], assetsStatus: "limit" }
         if (!assetWatch || !domAssets) return {}
         try {
