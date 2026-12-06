@@ -19,6 +19,7 @@ import { closeRenderer } from "../src/sheet"
 
 const PASSWORD = "not-a-real-password-7731"
 const prose = "Your Google Account settings and privacy controls. ".repeat(60)
+let loggedOut = 0
 
 function certificate(dir: string) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "1", "-subj", "/CN=snip-test"], { stdio: "ignore" })
@@ -65,6 +66,11 @@ async function withFakeGoogle(run: (rules: string) => Promise<void>) {
     }
     if (host === "myaccount.google.com") {
       const sid = cookieOf(req.headers.cookie, "SID")
+      // Visiting it would sign the saved account out for good.
+      if (path === "/Logout") {
+        loggedOut++
+        return html(`<title>Signed out</title>`, { "set-cookie": "SID=; Domain=google.com; Max-Age=0; Path=/; Secure" })
+      }
       if (path === "/ServiceLogin") return html(`<title>Sign in - Google Accounts</title><form><input name="email"><input type="password" name="pw"></form>`)
       // A page that signs this visitor out on its own host, so a crawl reaches it (another host is skipped as off-site anyway).
       if (path === "/security") return redirect("/ServiceLogin?continue=/security")
@@ -74,7 +80,7 @@ async function withFakeGoogle(run: (rules: string) => Promise<void>) {
       if (!sid || sid === "stale") return redirect("https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com/")
       // Google taking a sign-in back: the cookie is cleared, the page itself still loads.
       const clear = sid === "revoked" ? { "set-cookie": "SID=; Domain=google.com; Max-Age=0; Path=/; Secure" } : {}
-      return html(`<title>Google Account</title><h1>Welcome back</h1><nav><a href="/personal-info">Personal info</a> <a href="/security">Security</a></nav><p>${prose}</p><img src="/logo.svg" width="240" height="80" alt="Google"><script>localStorage.setItem("seen", "1")</script>`, clear)
+      return html(`<title>Google Account</title><h1>Welcome back</h1><nav><a href="/personal-info">Personal info</a> <a href="/security">Security</a> <a href="/Logout">Sign out</a></nav><p>${prose}</p><img src="/logo.svg" width="240" height="80" alt="Google"><script>localStorage.setItem("seen", "1")</script>`, clear)
     }
     if (host === "accounts.google.com" && path === "/ServiceLogin") return html(`<title>Sign in - Google Accounts</title><form><input name="email"><input type="password" name="pw"></form>`)
     res.writeHead(404).end()
@@ -201,6 +207,7 @@ test("a later capture of a Google page uses the saved sign-in, and a signed-out 
         const paths = crawl.pages.map((p) => p.path).sort()
         assert.ok(paths.includes("/") && paths.includes("/personal-info"), JSON.stringify(paths))
         assert.ok(!paths.includes("/security"), "a page that was signed out is not saved")
+        assert.equal(loggedOut, 0, "the crawl never follows the sign-out link")
         assert.ok(!crawl.pages.some((p) => p.landing === "sign-in"))
 
         // Signed out part way through a crawl: it stops with "Sign in again", keeping the pages captured before.
