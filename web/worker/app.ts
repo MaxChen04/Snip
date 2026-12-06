@@ -18,6 +18,7 @@ import {
 import * as db from "./db"
 import { search, withSearch } from "./search"
 import { searchUpkeep } from "./search-index"
+import { modelServiceReach } from "./models"
 import { validStylesSummary } from "../shared/style-parts"
 import { canvas } from "./canvas"
 import { assetFile, assetStorage, assetsApi, checkAssetBody, dropUnlisted, readCapped, usableAssets } from "./assets"
@@ -238,6 +239,9 @@ api.get("/cloud-status", async (c) => {
     signedInPages,
   })
 })
+
+// Whether search reaches the desktop model service it was given; Settings > Search says so when it doesn't.
+api.get("/search-models", async (c) => c.json({ service: await modelServiceReach(c.env) }))
 
 const listFilter = (q: Record<string, string>): db.ListFilter => ({
   q: q.q || undefined,

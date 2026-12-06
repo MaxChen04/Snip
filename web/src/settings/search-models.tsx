@@ -77,7 +77,8 @@ function useModels() {
     void bridge.state().then(next => { if (live) setState(next) }).catch(() => {})
     const stop = bridge.onProgress(next => {
       if (!live) return
-      setState(next)
+      // Progress comes from the model service, which can't say whether search reaches it: keep the last answer.
+      setState(current => (next.search || !current?.search ? next : { ...next, search: current.search }))
       // An action's failure is stale once the service reports that model off again.
       setFailures(current => Object.fromEntries(Object.entries(current).filter(([id]) => next.models?.[id]?.state !== "off")))
     })
@@ -86,6 +87,13 @@ function useModels() {
       stop()
     }
   }, [bridge])
+  // Nothing pushes the moment search reaches the service again, so while it can't, ask again now and then.
+  const away = state?.search?.reachable === false
+  useEffect(() => {
+    if (!bridge || !away) return
+    const timer = window.setInterval(() => void bridge.state().then(setState).catch(() => {}), 15_000)
+    return () => window.clearInterval(timer)
+  }, [bridge, away])
   const act = async (id: string, verb: Verb) => {
     if (!bridge || inFlight.current.has(id)) return
     inFlight.current.add(id)
@@ -181,7 +189,9 @@ function DefaultModelsRow({ state, pending, failures, act }: Pick<ReturnType<typ
 export function SearchModelsPanel() {
   const { bridge, state, pending, failures, act } = useModels()
   if (!bridge || !state?.available) return null
-  const serviceError = !state.running && !state.starting ? state.error : null
+  // A model that is on but out of search's reach must not read as working.
+  const unreachable = state.running && state.search?.reachable === false && Object.values(state.models ?? {}).some(m => m.state === "ready")
+  const serviceError = !state.running && !state.starting ? state.error : unreachable ? "Search can’t reach these models right now, so it’s matching page text only." : null
   const row = (choice: Choice, divider: boolean) => (
     <ModelRow
       key={choice.id}
