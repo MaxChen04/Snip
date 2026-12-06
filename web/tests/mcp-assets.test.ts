@@ -84,7 +84,7 @@ async function setup() {
     page(3),
   ]) ids.push(((await (await agent(`jobs/${job.id}/pages`, job.lease, JSON.stringify(p), "application/json")).json()) as { id: string }).id)
   await db.completeJob(database, ref.id, job.lease, { title: "Orbitly", description: null, favicon: null, coverKey: null, tokens: null })
-  return { mf, rpc, result, call, refId: ref.id, ids }
+  return { mf, database, rpc, result, call, refId: ref.id, ids, page, asset }
 }
 
 test("without the new arguments get_page, search_pages and get_reference answer as before", async () => {
@@ -249,6 +249,26 @@ test("get_reference part assets lists a website's assets once per file, paged, w
     const logoPage = await call("get_reference", { id: refId, part: "assets", asset_role: "logo", limit: 1 })
     assert.equal(logoPage.nextCursor, null)
     assert.ok((await result("get_reference", { id: refId, part: "assets", asset_role: "icon", cursor: first.nextCursor })).isError, "a cursor keeps its role")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a page with many assets lists only what fits in get_page's byte budget and says where to continue", async () => {
+  const { mf, database, call, page, asset } = await setup()
+  try {
+    const ref = await db.createReference(database, { url: "https://busy.test", mode: "single" })
+    const job = (await db.claimJob(database))!
+    const icon = asset(PNG2, "png", { role: "icon", alt: "a".repeat(400) })
+    const pageId = (await db.addPage(database, ref.id, job.lease, page(0), { list: Array.from({ length: 50 }, () => icon), status: "collected" }))!
+    const res = await call("get_page", { page_id: pageId, image: "none", include_assets: true, assets_limit: 50 })
+    const n = res.assets.items.length
+    assert.ok(n > 0 && n < 50, `cut to the budget, got ${n}`)
+    assert.equal(res.assets.total, 50)
+    assert.equal(res.assets.nextOffset, n)
+    assert.ok(Buffer.byteLength(JSON.stringify(res.assets.items)) <= 16_000)
+    const next = await call("get_page", { page_id: pageId, image: "none", include_assets: true, assets_limit: 50, assets_offset: n })
+    assert.ok(next.assets.items.length > 0)
   } finally {
     await mf.dispose()
   }
