@@ -7,9 +7,10 @@ import * as db from "../worker/db"
 import { forgetModelStatus, indexLooks } from "../worker/models"
 import { search } from "../worker/search"
 import { searchUpkeep } from "../worker/search-index"
+import { lookText } from "../worker/search-route"
 
 // A stand-in for the desktop model service: a screenshot's bytes say what it shows, and a query reads as dark when it
-// says dark or moody. Like CLIP's, the similarities sit close together (0.32 for a dark page, 0.30 for a light one),
+// says dark, so slang has to be described before it gets there. Like CLIP's, the similarities sit close together (0.32 for a dark page, 0.30 for a light one),
 // so only their order tells pages apart. "broken" is a screenshot the service refuses.
 function fakeService(state: { clip: string }) {
   const calls: string[] = []
@@ -26,7 +27,7 @@ function fakeService(state: { clip: string }) {
     if (state.clip !== "ready") return send(503, { error: "not ready", state: state.clip })
     if (req.url === "/encode/text") {
       const { texts } = JSON.parse(body.toString()) as { texts: string[] }
-      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vectors: texts.map((t) => text(/dark|moody/.test(t))) })
+      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vectors: texts.map((t) => text(/\bdark\b/.test(t))) })
     }
     if (req.url?.startsWith("/encode/image")) {
       if (body.toString() === "broken") return send(400, { error: "Unreadable image" })
@@ -129,6 +130,20 @@ test("screenshot indexing skips a screenshot it can't read, stops when its time 
     const rest = await indexLooks(t.database, t.files, t.env, { limit: 2 })
     assert.deepEqual(rest, { done: 2, more: true })
     assert.deepEqual(await indexLooks(t.database, t.files, t.env, { limit: 2 }), { done: 0, more: false }, "the refused one is not retried")
+  } finally {
+    await t.close()
+  }
+})
+
+test("design slang is described before the image search, and the description is the reason", async () => {
+  assert.equal(lookText("Poppy designs"), "vibrant, saturated, bold colours designs")
+  assert.equal(lookText("bold red"), "bold red", "words CLIP already reads as looks stay as they are")
+  const t = await setup()
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const res = await search(t.database, "moody sites", { env: t.env })
+    assert.equal(res.pages[0]?.reference.domain, "night.test")
+    assert.ok(res.pages[0]!.reasons.includes("looks: dark, low light, dramatic contrast"), res.pages[0]!.reasons.join(" | "))
   } finally {
     await t.close()
   }
