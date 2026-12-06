@@ -732,8 +732,8 @@ export async function withSearch<F extends ListFilter>(db: D1Database, f: F, env
 
 /**
  * The search the app's search field calls: the closest saved site, the best websites and the best pages for a query,
- * from the same ranking agents get. GET /api/search?q=...&limit=...; with debug, each page also says where each
- * retriever placed it, and the response how the query was routed.
+ * from the same ranking agents get. GET /api/search?q=...&limit=... With the `debug` option, which tests use, each page
+ * also says where each retriever placed it, and the response how the query was routed.
  */
 /** Saved sites whose domain is one of these hosts (with or without www.), oldest first. */
 async function sitesByHost(db: D1Database, hosts: string[]): Promise<Reference[]> {
