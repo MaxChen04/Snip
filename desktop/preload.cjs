@@ -14,6 +14,16 @@ contextBridge.exposeInMainWorld("snipDesktop", {
   checkQueue: () => ipcRenderer.send("snip:retry-capture"),
 })
 
+// Read-only: the main window shows the default search models' first download. Turning models on or off stays in Settings.
+contextBridge.exposeInMainWorld("snipModels", {
+  state: () => ipcRenderer.invoke("snip:models-state", {}),
+  onProgress: callback => {
+    const handler = (_event, payload) => callback(payload)
+    ipcRenderer.on("snip:models-progress", handler)
+    return () => ipcRenderer.removeListener("snip:models-progress", handler)
+  },
+})
+
 window.addEventListener("DOMContentLoaded", () => {
   let timer, restoring = false
   const remember = () => {

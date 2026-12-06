@@ -134,3 +134,69 @@ test("a model turned off while a request waited answers 503, and store failures 
   assert.equal(failed.status, 500)
   assert.match((await failed.json()).error, /^Couldn’t disable minilm-rerank: /)
 })
+
+test("text embedders answer /encode/text with their own dims and take at most 64 texts", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-api-"))
+  const models = { "bge-small": 384, "gemma2-text": 768 } as const
+  const state: Record<string, { enabled: boolean; ready: string }> = {}
+  for (const id of Object.keys(models)) {
+    await fs.mkdir(path.join(dir, id))
+    await fs.writeFile(path.join(dir, id, "model.onnx"), file)
+    state[id] = { enabled: true, ready: `${id}-test` }
+  }
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: state }))
+  const store = new ModelStore({ dir, specs: { "bge-small": spec("bge-small", 384), "gemma2-text": spec("gemma2-text", 768), "minilm-rerank": spec("minilm-rerank") } })
+  await store.init()
+  const calls: Array<[string, number]> = []
+  const runtime = {
+    encodeTexts: async (texts: string[], model?: string) => { calls.push([model ?? "clip-b32", texts.length]); return texts.map(() => Array(models[model as keyof typeof models]).fill(0)) },
+    encodeImage: async () => [],
+    rerank: async () => [],
+  }
+  const server = createModelsServer({ token, store, runtime })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(async () => { server.close(); await store.close(); await fs.rm(dir, { recursive: true, force: true }) })
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  const post = (body: unknown) => fetch(`${base}/encode/text`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body) })
+
+  const status = await (await fetch(`${base}/status`, { headers: { authorization: `Bearer ${token}` } })).json()
+  assert.deepEqual([status.models["bge-small"].dims, status.models["gemma2-text"].dims], [384, 768])
+  for (const [id, dims] of Object.entries(models)) {
+    const reply = await post({ model: id, texts: Array(LIMITS.texts).fill("a summary line") })
+    assert.equal(reply.status, 200, id)
+    const body = await reply.json()
+    assert.deepEqual([body.model, body.version, body.dims, body.vectors.length, body.vectors[0].length], [id, `${id}-test`, dims, 64, dims])
+  }
+  assert.deepEqual(calls, [["bge-small", 64], ["gemma2-text", 64]])
+  assert.equal((await post({ model: "bge-small", texts: Array(LIMITS.texts + 1).fill("x") })).status, 413)
+  assert.equal((await post({ model: "minilm-rerank", texts: ["x"] })).status, 400, "the re-ranker is not an embedder")
+  assert.equal(LIMITS.texts, 64)
+})
+
+test("a full batch of long texts fits the body limit and each text keeps its first 8,000 characters", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-api-"))
+  await fs.mkdir(path.join(dir, "bge-small"))
+  await fs.writeFile(path.join(dir, "bge-small/model.onnx"), file)
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "bge-small": { enabled: true, ready: "bge-small-test" } } }))
+  const store = new ModelStore({ dir, specs: { "bge-small": spec("bge-small", 384) } })
+  await store.init()
+  const lengths: number[][] = []
+  const runtime = { encodeTexts: async (texts: string[]) => { lengths.push(texts.map(text => text.length)); return texts.map(() => [1]) }, encodeImage: async () => [], rerank: async () => [] }
+  const server = createModelsServer({ token, store, runtime })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(async () => { server.close(); await store.close(); await fs.rm(dir, { recursive: true, force: true }) })
+  const post = (body: string) => fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/encode/text`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body })
+
+  const full = JSON.stringify({ model: "bge-small", texts: Array(64).fill("x".repeat(8000)) })
+  assert.ok(full.length > 512_000 && full.length < 1024 * 1024)
+  assert.equal((await post(full)).status, 200)
+  assert.deepEqual(lengths.pop(), Array(64).fill(8000), "no text is cut below 8,000 characters")
+  assert.equal((await post(JSON.stringify({ model: "bge-small", texts: ["y".repeat(9000)] }))).status, 200)
+  assert.deepEqual(lengths.pop(), [8000], "longer texts are cut to 8,000")
+
+  const over = JSON.stringify({ model: "bge-small", texts: Array(64).fill("z".repeat(16_400)) })
+  assert.ok(over.length > 1024 * 1024 && over.length < 1.1 * 1024 * 1024)
+  assert.equal((await post(over)).status, 413)
+})
