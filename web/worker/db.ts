@@ -796,9 +796,14 @@ export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
       const saved = await db.prepare(savedPages).bind(id ?? null, attempt ?? null).all<{ ord: number; favicon: string | null }>()
       const pagePrefixes = saved.results.map(({ ord }) => `${prefix}p${ord}/`)
       const icon = saved.results[0]?.favicon
+      // Asset files sit beside the pages in the attempt (one file however many pages use it), so a completed page's
+      // assets are kept by name rather than by its page prefix.
+      const assets = await db.prepare(`SELECT a.file_key AS f, a.thumb_key AS t FROM page_assets a JOIN pages p ON p.id = a.page_id
+        JOIN refs r ON r.id = p.reference_id WHERE r.id = ? AND r.capture_attempt = ?`).bind(id ?? null, attempt ?? null).all<{ f: string | null; t: string | null }>()
+      const keep = new Set(assets.results.flatMap(({ f, t }) => [f, t]).filter(Boolean))
       // Sweep even with unresolved writers, but never discard the tombstone while
       // one may still put an object after this listing.
-      await deletePrefix(files, prefix, (key) => key === icon || pagePrefixes.some((p) => key.startsWith(p)))
+      await deletePrefix(files, prefix, (key) => key === icon || keep.has(key) || pagePrefixes.some((p) => key.startsWith(p)))
       const deleted = await db.prepare(`DELETE FROM capture_cleanup WHERE prefix = ? AND NOT EXISTS
         (SELECT 1 FROM capture_uploads WHERE substr(object_key, 1, length(?)) = ?)
         AND (SELECT count(*) FROM (${savedPages})) = ?`)
