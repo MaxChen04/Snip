@@ -193,4 +193,4 @@ Packaged release apps back up an existing local database and apply pending migra
 - Cloud mode on the free plan: R2 10 GB (roughly 1,500 to 3,000 captured pages), D1 5 GB, Workers 100k requests a day.
 - Full-page screenshots are capped at 16,000 px tall.
 - Crawls stay on the same hostname and ignore query strings.
-- Captures show what an anonymous browser sees unless the capture uses a saved sign-in (`STORAGE_STATE` in `capture/.env`).
+- Captures show what an anonymous browser sees, except Google pages captured with the Google account added in Snip.app's Settings → Accounts.

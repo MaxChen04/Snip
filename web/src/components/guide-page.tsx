@@ -586,7 +586,7 @@ function LimitsSection() {
     ["Address", "Cloud mode uses https://snip.<your-subdomain>.workers.dev. Custom domains are not supported in this release."],
     ["Page height", "Full-page screenshots stop at 16,000 px, Chromium’s texture limit."],
     ["Crawl scope", "Crawls stay on one hostname, with or without www, and ignore query strings."],
-    ["Logins and bot walls", "Captures show what an anonymous browser sees, unless you tick “Use my saved sign-in” and point STORAGE_STATE at a Playwright sign-in file. Obvious cookie banners are dismissed."],
+    ["Logins and bot walls", "Captures show what an anonymous browser sees, except Google pages captured with the Google account added in Settings → Accounts. Obvious cookie banners are dismissed."],
     ["Hover recordings", "Up to 6 elements per page. Shared nav and footer effects are recorded once per site."],
   ]
   return (

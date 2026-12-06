@@ -1462,6 +1462,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   // A resumed crawl picks up its counts and findings; its pages are already saved.
   const allTokens: DesignTokens[] = resume?.tokens ? [resume.tokens] : []
   let meta: CrawlState["meta"] = resume?.meta ?? null
+  let accountChecked = false // a page of this run has been checked against the saved sign-in (see capture())
   let namedByWall = false // `meta` came from a page that was not the site (a sign-in page...): the first real page names the site
   let coverKey: string | null = null
   let iconTask: Promise<void> | undefined
@@ -1590,12 +1591,24 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       const chain = await redirectChain(response, settledUrl).catch(() => null)
       // What it landed on, when that isn't the page asked for: a sign-in page, a bot check, another site...
       const landing = chain ? await landingFor(dPage, url, chain.finalUrl).catch(() => null) : null
-      // A capture with the saved sign-in that was shown a sign-in page, or whose sign-in cookie the site took back, is signed
-      // out: the starting page stops it with "Sign in again", and a later page is not saved as a sign-in page.
-      if (account && (landing === "sign-in" || !signedIn(await desktop.cookies(), account))) {
-        if (job.mode === "single" || url === start) throw new SignInAgainError()
-        log(`  - ${path} was signed out, skipped`)
-        return
+      if (account) {
+        const first = !accountChecked
+        accountChecked = true
+        // The site took the sign-in cookie back: every page after this would be signed out too, so the capture stops with
+        // "Sign in again". A sign-in page on the first page of this run (the start, or the first after a resume) does the same;
+        // a later one can be a page that asks to confirm the password, so only that page is left out.
+        if (!signedIn(await desktop.cookies(), account)) throw new SignInAgainError()
+        if (landing === "sign-in") {
+          if (job.mode === "single" || url === start || first) throw new SignInAgainError()
+          log(`  - ${path} asked to sign in, skipped`)
+          return
+        }
+        // A Google address that sends the browser to another site (a redirect link) is not captured signed in.
+        if (providerFor(chain?.finalUrl ?? dPage.url()) !== account) {
+          if (job.mode === "single" || url === start) throw new Error(NOT_A_GOOGLE_PAGE)
+          log(`  - ${path} left ${account.name}, skipped`)
+          return
+        }
       }
       const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; orgName?: string | null; headings?: string[] }>(dPage, META_JS)
       tick()
@@ -1636,6 +1649,11 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         try {
           mPage = await newPage(mobile)
           await load(mPage, url, network, tick)
+          // The mobile page loads on its own: one that came out signed out is left out rather than saved beside a signed-in desktop shot.
+          if (account && (providerFor(mPage.url()) !== account || !signedIn(await mobile.cookies(), account) || (await landingFor(mPage, url, mPage.url()).catch(() => null)) === "sign-in")) {
+            log("  mobile page was signed out, skipped")
+            return null
+          }
           await recordScroll(mPage, false, "gif", tick)
           const shot = await fullPageShot(mPage, MOBILE_DPR, tick)
           // Sections that look different in view are patched into the shot; mobile sections are not stored.
@@ -1904,7 +1922,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         queue.unshift(url)
         continue
       }
-      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError) throw e
+      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError || (account && (e as Error).message === NOT_A_GOOGLE_PAGE)) throw e
       failures++
       if (url === start) startError = e
       log(`  ✗ ${url}: ${(e as Error).message.split("\n")[0]}`)

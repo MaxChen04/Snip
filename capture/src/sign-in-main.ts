@@ -30,6 +30,6 @@ try {
   process.exit(0)
 } catch (error) {
   // The message is Snip's own (Chrome did not start, the page did not open); nothing from a page or a cookie.
-  await send("failed", (error as Error).message.split("\n")[0]!.slice(0, 300))
+  await send("failed", String((error as Error)?.message ?? error).split("\n")[0]!.slice(0, 300))
   process.exit(1)
 }

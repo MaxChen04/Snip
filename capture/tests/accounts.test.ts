@@ -3,11 +3,11 @@ import assert from "node:assert/strict"
 import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { GOOGLE, listAccounts, onlyProvider, providerFor, readAccount, removeAccount, saveAccount, signedIn, type StorageState } from "../src/accounts"
+import { GOOGLE, onlyProvider, providerFor, readAccount, saveAccount, signedIn, type StorageState } from "../src/accounts"
 import { savedSignIn, SignInAgainError } from "../src/capture"
 import { NO_GOOGLE_ACCOUNT, NOT_A_GOOGLE_PAGE, SIGN_IN_AGAIN, diagnoseCaptureError } from "../../web/shared/capture-errors"
 
-const inYear = Date.now() / 1000 + 365 * 86400
+const inYear = Math.round(Date.now() / 1000) + 365 * 86400
 const cookie = (name: string, domain: string, expires = inYear) => ({ name, value: `value-of-${name}`, domain, path: "/", expires, httpOnly: true, secure: true, sameSite: "Lax" as const })
 const state = (): StorageState => ({
   cookies: [
@@ -53,7 +53,7 @@ test("signed in means an unexpired Google sign-in cookie", () => {
   assert.equal(signedIn([cookie("SID", ".notgoogle.com")], GOOGLE), false)
 })
 
-test("the saved sign-in is an owner-only file holding only Google's state, and Remove deletes it", () => {
+test("the saved sign-in is an owner-only file holding only Google's state, under a header with no cookie in it", () => {
   withDir((dir) => {
     saveAccount(dir, GOOGLE, state(), new Date("2026-12-06T00:00:00Z"))
     const file = join(dir, "google.json")
@@ -62,14 +62,11 @@ test("the saved sign-in is an owner-only file holding only Google's state, and R
     const text = readFileSync(file, "utf8")
     assert.ok(!text.includes("notgoogle") && !text.includes("evil.example") && !text.includes("doubleclick"), text)
     assert.equal(readAccount(dir, GOOGLE)?.state.cookies.length, 3)
-    const listed = listAccounts(dir)
-    assert.deepEqual(listed, [{ provider: "google", name: "Google", savedAt: "2026-12-06T00:00:00.000Z", expired: false }])
-    assert.ok(!JSON.stringify(listed).includes("value-of"), "the list shows no cookie")
-    assert.equal(removeAccount(dir, "google"), true)
-    assert.equal(readAccount(dir, GOOGLE), null)
-    assert.deepEqual(listAccounts(dir), [])
-    assert.equal(removeAccount(dir, "google"), false)
-    assert.equal(removeAccount(dir, "../google"), false, "only a known provider's file")
+    const { state: _, ...header } = JSON.parse(text)
+    assert.deepEqual(header, { provider: "google", name: "Google", domains: ["google.com"], savedAt: "2026-12-06T00:00:00.000Z", expiresAt: new Date(Math.round(inYear) * 1000).toISOString() })
+    assert.ok(!JSON.stringify(header).includes("value-of"), "the header Settings reads holds no cookie")
+    saveAccount(dir, GOOGLE, { cookies: [cookie("SID", ".google.com", -1)], origins: [] })
+    assert.equal(JSON.parse(readFileSync(file, "utf8")).expiresAt, null, "a session sign-in has no expiry date")
   })
 })
 
@@ -100,10 +97,11 @@ test("a capture marked signed in uses the saved Google account, or says plainly 
     assert.deepEqual(used.origins.map((o) => o.origin), ["https://myaccount.google.com"])
     saveAccount(dir, GOOGLE, { cookies: [cookie("SID", ".google.com", Date.now() / 1000 - 60)], origins: [] })
     assert.throws(() => savedSignIn("https://docs.google.com/", dir), (e) => e instanceof SignInAgainError && e.message === SIGN_IN_AGAIN)
-    assert.equal(listAccounts(dir)[0]?.expired, true)
   })
 })
 
-test("each sign-in error reads as a plain diagnosis", () => {
-  for (const error of [SIGN_IN_AGAIN, NO_GOOGLE_ACCOUNT, NOT_A_GOOGLE_PAGE]) assert.ok(diagnoseCaptureError(error), error)
+test("each sign-in error reads as its own plain diagnosis", () => {
+  assert.match(diagnoseCaptureError(SIGN_IN_AGAIN)!.fix, /^Sign in again/)
+  assert.match(diagnoseCaptureError(NO_GOOGLE_ACCOUNT)!.fix, /^Add your Google account/)
+  assert.match(diagnoseCaptureError(NOT_A_GOOGLE_PAGE)!.summary, /Google pages only/)
 })

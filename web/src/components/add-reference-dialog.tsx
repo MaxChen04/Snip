@@ -349,7 +349,7 @@ export function AddReferenceDialog({
                     <input type="checkbox" checked={signedIn} onChange={(e) => setSignedIn(e.target.checked)} className="mt-0.5 size-3.5 accent-(--ink-12)" />
                     <span className="grid">
                       <span className="text-xs">Use my saved sign-in</span>
-                      <span className="text-2xs text-ink-10">For pages behind a login. Needs STORAGE_STATE in capture/.env.</span>
+                      <span className="text-2xs text-ink-10">For Google pages. Add your Google account in Snip.app’s Settings first.</span>
                     </span>
                   </label>
                 </div>

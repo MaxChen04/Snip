@@ -2,7 +2,7 @@
 // and localStorage. Google is the only provider. The file never goes to the Worker, the library, an export or the cloud copy:
 // the capture agent reads it from disk for a capture the owner marked "Use my Google account".
 
-import { closeSync, constants, fstatSync, mkdirSync, chmodSync, openSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs"
+import { closeSync, constants, fstatSync, mkdirSync, chmodSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs"
 import { randomBytes } from "node:crypto"
 import { join } from "node:path"
 import type { BrowserContext } from "playwright"
@@ -31,19 +31,16 @@ export const GOOGLE: Provider = {
 
 export const PROVIDERS = [GOOGLE]
 
+/** The file. Everything but `state` is a header the app's Settings reads (desktop/accounts.cjs) without touching a cookie. */
 export interface SavedAccount {
   provider: string
-  savedAt: string
-  state: StorageState
-}
-
-/** What Settings shows: never a cookie, a value or an address. */
-export interface AccountSummary {
-  provider: string
   name: string
+  /** The sites it signs in to, with their subdomains: the gallery offers "Use my Google account" on these. */
+  domains: string[]
   savedAt: string
-  /** Every sign-in cookie has passed its own expiry, so a capture would be signed out. */
-  expired: boolean
+  /** When its last sign-in cookie runs out, or null while one lasts for the session. */
+  expiresAt: string | null
+  state: StorageState
 }
 
 const onSite = (host: string, provider: Provider) => {
@@ -83,7 +80,6 @@ export function signedIn(cookies: Pick<Cookie, "name" | "domain" | "expires">[],
 }
 
 const fileOf = (dir: string, provider: Provider) => join(dir, `${provider.id}.json`)
-const byId = (id: string) => PROVIDERS.find((p) => p.id === id) ?? null
 
 function ownerOnlyDir(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
@@ -93,7 +89,10 @@ function ownerOnlyDir(dir: string) {
 /** Replace the provider's saved sign-in with `state`, filtered to its site. Written whole (temp file, then rename), mode 600. */
 export function saveAccount(dir: string, provider: Provider, state: StorageState, now = new Date()): SavedAccount {
   ownerOnlyDir(dir)
-  const saved: SavedAccount = { provider: provider.id, savedAt: now.toISOString(), state: onlyProvider(state, provider) }
+  const kept = onlyProvider(state, provider)
+  const auth = kept.cookies.filter((c) => provider.authCookies.includes(c.name))
+  const expiresAt = auth.length && auth.every((c) => c.expires > 0) ? new Date(Math.max(...auth.map((c) => c.expires)) * 1000).toISOString() : null
+  const saved: SavedAccount = { provider: provider.id, name: provider.name, domains: provider.domains, savedAt: now.toISOString(), expiresAt, state: kept }
   const temp = join(dir, `.${provider.id}-${randomBytes(8).toString("hex")}.tmp`)
   try {
     writeFileSync(temp, JSON.stringify(saved), { mode: 0o600, flag: "wx" })
@@ -126,32 +125,5 @@ export function readAccount(dir: string | undefined, provider: Provider): SavedA
     return null
   } finally {
     closeSync(fd)
-  }
-}
-
-export function listAccounts(dir: string | undefined, now = Date.now()): AccountSummary[] {
-  if (!dir) return []
-  let names: string[]
-  try {
-    names = readdirSync(dir)
-  } catch {
-    return []
-  }
-  return PROVIDERS.filter((p) => names.includes(`${p.id}.json`)).flatMap((p) => {
-    const saved = readAccount(dir, p)
-    return saved ? [{ provider: p.id, name: p.name, savedAt: saved.savedAt, expired: !signedIn(saved.state.cookies, p, now) }] : []
-  })
-}
-
-/** Forget the provider's saved sign-in. Returns whether there was one. */
-export function removeAccount(dir: string, id: string): boolean {
-  const provider = byId(id)
-  if (!provider) return false
-  const file = fileOf(dir, provider)
-  try {
-    rmSync(file)
-    return true
-  } catch {
-    return false
   }
 }

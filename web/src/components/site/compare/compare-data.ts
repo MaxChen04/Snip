@@ -75,7 +75,7 @@ export const COMPARE_DATA: Record<CompareSlug, ComparePageData> = {
     ],
     snipDifferences: [
       "Snip captures the live page, not a catalog thumbnail. The screenshot, computed styles, CSS variables, tokens and motion recording come from the same page state.",
-      "It can use your own saved sign-in for pages you can already access. That makes it practical to capture a staging site, an account screen or a competitor page behind a login without bypassing anything.",
+      "It can sign in to Google pages with your own Google account, added once in the Mac app. Snip keeps only Google's sign-in, on your Mac, and never sees your password.",
       "The library is private by default. It lives on your Mac, or in your own Cloudflare account if you turn on cloud mode; there is no shared Snip gallery and no Snip account.",
       "The local MCP server exposes 17 tools for search, page reads, style reads, motion, captures, boards and notes. Your agent can request the exact reference and the exact CSS values behind it.",
       "Snip is free to use and self-host under the Apache 2.0 with Commons Clause license. Cloud mode uses Cloudflare's free plan for most libraries, but it is optional.",
@@ -171,7 +171,7 @@ export const COMPARE_DATA: Record<CompareSlug, ComparePageData> = {
       {
         question: "Can Snip capture a page behind a login?",
         answer:
-          "Yes, for a site you can already access. Snip uses a browser profile you control and a saved sign-in you explicitly choose. It does not bypass authentication or a paywall, and some sites still block automated browsers.",
+          "Google pages, yes. Add your Google account once in the Mac app's Settings: you sign in in your own Chrome, and Snip keeps only Google's sign-in on your Mac. Other sites are captured as a signed-out visitor sees them. Snip does not bypass authentication or a paywall.",
       },
       {
         question: "Does Snip have an MCP server like Mobbin?",
