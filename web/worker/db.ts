@@ -19,6 +19,7 @@ import {
   type Page,
   type PageSection,
   type PageWarning,
+  type Hop,
   type AltScheme,
   type PageUpload,
   type Paged,
@@ -28,6 +29,7 @@ import {
 } from "../shared/types"
 import { ABANDONED, STOPPED_EMPTY, WAITING } from "../shared/capture-errors"
 import { checkSiteUrl } from "../shared/site-url"
+import { cleanRedirects } from "../shared/redirects"
 import { outdatedHalf } from "../shared/capture-protocol"
 import { agentAdvice, agentState } from "../shared/agent-state"
 import { HEADING_LIMITS, pageTags, readTags, storeTags } from "./page-tags"
@@ -111,6 +113,8 @@ export function toPage(r: Row): Page {
     altScheme: parse<AltScheme>(r.alt_scheme_json),
     warnings: parse<PageWarning[]>(r.warnings_json) ?? [],
     tags: readTags(r.tags),
+    finalUrl: (r.final_url as string) ?? null,
+    redirects: parse<Hop[]>(r.redirects_json) ?? [],
     collectionIds: r.collection_ids ? String(r.collection_ids).split(",") : [],
     createdAt: r.created_at as string,
   }
@@ -121,7 +125,8 @@ export function toPage(r: Row): Page {
  * them (toPage gives null). Alias the pages table as `t`.
  */
 export const PAGE_LIST_COLUMNS = `t.id, t.reference_id, t.url, t.path, t.title, t.ord, t.desktop_key, t.desktop_thumb_key, t.desktop_width, t.desktop_height,
-  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.sections_json, t.alt_scheme_json, t.created_at, t.warnings_json, t.tags`
+  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.sections_json, t.alt_scheme_json, t.created_at, t.warnings_json, t.tags,
+  t.final_url, t.redirects_json`
 
 /** Selects a page row plus the collections it was saved to individually. Alias the pages table as `t`. */
 export const PAGE_COLLECTIONS = `(SELECT group_concat(pc.collection_id) FROM page_collections pc WHERE pc.reference_id = t.reference_id AND pc.page_path = t.path) AS collection_ids`
@@ -368,7 +373,7 @@ export type PageKey = [ord: number, createdAt: string, id: string]
 export type AnimationKey = [createdAt: string, id: string]
 
 const LISTED_PAGE_COLUMNS = `t.id, t.reference_id, t.url, t.path, t.title, t.ord, t.desktop_key, t.desktop_thumb_key, t.desktop_width, t.desktop_height,
-  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.warnings_json, t.created_at`
+  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.warnings_json, t.created_at, t.final_url, t.redirects_json`
 
 export async function listReferencePages(db: D1Database, referenceId: string, after: PageKey | null, limit: number) {
   const { results } = await db
@@ -488,7 +493,7 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
 }
 
 /** The website a page, section or recording came from, for a tile to label itself. Needs ref_title, ref_domain and ref_favicon in the row. */
-export const refSummary = (r: Row): RefSummary => ({ id: r.reference_id as string, title: (r.ref_title as string) ?? null, name: (r.ref_name as string) ?? null, domain: r.ref_domain as string, favicon: iconKey(r.ref_favicon) })
+export const refSummary = (r: Row): RefSummary => ({ id: r.reference_id as string, title: (r.ref_title as string) ?? null, ...(r.ref_name ? { name: r.ref_name as string } : {}), domain: r.ref_domain as string, favicon: iconKey(r.ref_favicon) })
 
 // Cross-reference feeds for the "Pages" and "Animations" gallery views.
 async function listChildren<T>(
@@ -933,19 +938,22 @@ export async function renewLease(db: D1Database, id: string, lease: string) {
 
 export async function addPage(db: D1Database, referenceId: string, lease: string, p: PageUpload) {
   const pageId = newId()
+  const landed = cleanRedirects(p.finalUrl, p.redirects)
   const ts = now()
   const stmts = [
     db
       .prepare(
         `INSERT INTO pages (id, reference_id, url, path, title, ord, desktop_key, desktop_thumb_key, desktop_width, desktop_height,
-          mobile_key, mobile_thumb_key, mobile_width, mobile_height, snapshot_key, styles_key, tokens_json, sections_json, alt_scheme_json, warnings_json, styles_summary_json, created_at)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?)`,
+          mobile_key, mobile_thumb_key, mobile_width, mobile_height, snapshot_key, styles_key, tokens_json, sections_json, alt_scheme_json, warnings_json, styles_summary_json, created_at,
+          final_url, redirects_json)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?)`,
       )
       .bind(
         pageId, referenceId, p.url, p.path, p.title, p.ord,
         p.desktopKey, p.desktopThumbKey, p.desktopWidth, p.desktopHeight,
         p.mobileKey, p.mobileThumbKey, p.mobileWidth, p.mobileHeight,
-        p.snapshotKey, p.stylesKey, p.tokens ? JSON.stringify(p.tokens) : null, Array.isArray(p.sections) ? JSON.stringify(p.sections) : null, p.altScheme ? JSON.stringify(p.altScheme) : null, p.warnings?.length ? JSON.stringify(p.warnings) : null, p.stylesSummary && p.stylesKey ? JSON.stringify(p.stylesSummary) : null, ts, referenceId, lease,
+        p.snapshotKey, p.stylesKey, p.tokens ? JSON.stringify(p.tokens) : null, Array.isArray(p.sections) ? JSON.stringify(p.sections) : null, p.altScheme ? JSON.stringify(p.altScheme) : null, p.warnings?.length ? JSON.stringify(p.warnings) : null, p.stylesSummary && p.stylesKey ? JSON.stringify(p.stylesSummary) : null, ts,
+        landed.finalUrl, landed.redirects.length ? JSON.stringify(landed.redirects) : null, referenceId, lease,
       ),
   ]
   // What search reads besides the page row (see search.ts). Section labels come from the sections themselves,
