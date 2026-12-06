@@ -1,6 +1,9 @@
 import { fetchTextModel, indexSummaries, reembed, type EmbedEnv } from "./embeddings"
 import { readText } from "./files"
-import { indexLooks, type ModelsEnv } from "./models"
+import { indexLooks, lastSearchAt, type ModelsEnv } from "./models"
+
+/** How long after a search the model service is left to queries before indexing uses it again. */
+const SEARCH_QUIET_MS = 3000
 import { HEADING_LIMITS, htmlMeta, pageTags, storeTags } from "./page-tags"
 
 // The full-text index is derived: rebuilt from pages and page_text whenever it is missing, and dropped before
@@ -203,14 +206,17 @@ export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budg
         console.error("text model unavailable", error)
       })
     }
-    let vectors = { more: false }
+    // The model service runs one job at a time, so embedding waits until searches pause: a search right after this
+    // pass would otherwise queue behind it. The idle agent's poll and the next quiet search pick it up.
+    const quiet = Date.now() - lastSearchAt() >= SEARCH_QUIET_MS
+    let vectors = { more: false, done: 0 }
     while (Date.now() < until) {
-      vectors = await indexSummaries(db, embedEnv)
-      if (!vectors.more) break
+      vectors = await indexSummaries(db, embedEnv, { service: quiet })
+      if (!vectors.more || !vectors.done) break
     }
     // Screenshots last: each costs the model service tens of milliseconds, so they get whatever budget is left.
-    let looks = { more: false }
-    while (env && Date.now() < until) {
+    let looks = { more: !quiet }
+    while (quiet && env && Date.now() < until) {
       looks = await indexLooks(db, files, env, { until })
       if (!looks.more) break
     }

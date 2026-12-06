@@ -5,7 +5,7 @@ import { nearest, servingEncoder, summaryLine, type EmbedEnv } from "./embedding
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
 import { lookText, looksOf, routeQuery, routeWeights, type Route } from "./search-route"
 import { DESIGN_WORD_SET } from "./design-words"
-import { LOOK, lookQueryVector, rerankScores, type ModelsEnv } from "./models"
+import { LOOK, lookQueryVector, noteSearch, rerankScores, type ModelsEnv } from "./models"
 
 // One search for the app and for agents. Independent retrievers each rank pages their own way, with a reason:
 //   site   the website's names (og:site_name, domain, title) matched exactly, by prefix or within a typo or two, and its notes
@@ -393,6 +393,7 @@ async function rerankTop(db: D1Database, query: string, pages: (Scored & { ord: 
 
 async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, env, rerank = false }: { bySite?: boolean; env?: SearchEnv; rerank?: boolean } = {}): Promise<Ranking> {
   const parsed = parse(query)
+  if (env) noteSearch()
   const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [], route: { visual: 0, design: new Set() } }
   if (!parsed.terms.length) return empty
   await ensureSearchIndex(db)

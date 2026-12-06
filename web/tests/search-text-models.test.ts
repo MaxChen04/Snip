@@ -4,7 +4,8 @@ import type { AddressInfo } from "node:net"
 import { test } from "node:test"
 import { migratedDatabase } from "../../qa/discovery/load"
 import * as db from "../worker/db"
-import { indexSummaries } from "../worker/embeddings"
+import { createHash } from "node:crypto"
+import { fetchTextModel, indexSummaries, loadTextModel, TEXT_MODELS, type StaticModel } from "../worker/embeddings"
 import { forgetModelStatus } from "../worker/models"
 import { search } from "../worker/search"
 
@@ -47,10 +48,10 @@ const SITES = [
   { url: "https://pay.test", title: "Pay", description: "Payments for the internet", heading: "Plans" },
 ]
 
-async function library(ready: Set<string>) {
+async function library(ready: Set<string>, extra: { url: string; title: string; description: string; heading: string }[] = []) {
   const svc = await service(ready)
   const { mf, database, files } = await migratedDatabase()
-  for (const site of SITES) {
+  for (const site of [...SITES, ...extra]) {
     const ref = await db.createReference(database, { url: site.url, mode: "single", notes: null })
     const job = (await db.claimJob(database))!
     await db.addPage(database, ref.id, job.lease, {
@@ -66,7 +67,17 @@ async function library(ready: Set<string>) {
     while ((await indexSummaries(database, env)).more);
   }
   const count = async (kind: string) => (await database.prepare("SELECT count(*) AS n FROM search_vectors WHERE kind = ?").bind(kind).first<{ n: number }>())!.n
-  return { database, env, svc, indexAll, count, close: async () => { svc.close(); await mf.dispose() } }
+  const addSite = async (site: (typeof SITES)[number]) => {
+    const ref = await db.createReference(database, { url: site.url, mode: "single", notes: null })
+    const job = (await db.claimJob(database))!
+    await db.addPage(database, ref.id, job.lease, {
+      url: site.url + "/", path: "/", title: site.title, ord: 0, desktopKey: null, desktopThumbKey: null, desktopWidth: null, desktopHeight: null,
+      mobileKey: null, mobileThumbKey: null, mobileWidth: null, mobileHeight: null, snapshotKey: null, stylesKey: null, tokens: null, animations: [],
+      text: { body: site.heading, headings: [site.heading], siteName: site.title, description: site.description },
+    })
+    await db.completeJob(database, ref.id, job.lease, { title: site.title, description: site.description, favicon: null, coverKey: null, tokens: null })
+  }
+  return { database, env, svc, indexAll, count, addSite, close: async () => { svc.close(); await mf.dispose() } }
 }
 
 test("with bge-small ready, pages are found by meaning through the model service", async () => {
@@ -124,6 +135,84 @@ test("indexes of models no longer configured are removed once the current ones a
     assert.equal(await t.count("summary"), 0)
     assert.equal(await t.count("summary:bge-small"), 3)
   } finally {
+    await t.close()
+  }
+})
+
+test("the default model's index keeps up with new pages while the accurate one serves, and survives it being unavailable", async () => {
+  const ready = new Set(["bge-small", "gemma2-text"])
+  const t = await library(ready)
+  try {
+    await t.indexAll()
+    await t.addSite({ url: "https://cafe.test", title: "Cafe", description: "Bread and coffee", heading: "Menu" })
+    await t.indexAll()
+    assert.equal(await t.count("summary:bge-small"), 4)
+    assert.equal(await t.count("summary:gemma2-text"), 4)
+    await search(t.database, "bakery", { env: t.env })
+    assert.equal(t.svc.asked.at(-1)!.texts[0], "task: search result | query: bakery")
+    ready.delete("gemma2-text")
+    forgetModelStatus()
+    await t.addSite({ url: "https://oven.test", title: "Oven", description: "Bread recipes", heading: "Loaves" })
+    await t.indexAll()
+    assert.equal(await t.count("summary:gemma2-text"), 4, "a configured model's index is kept while the model is away")
+  } finally {
+    await t.close()
+  }
+})
+
+test("a model that keeps failing doesn't hold back the other's index", async () => {
+  const ready = new Set(["bge-small", "gemma2-text"])
+  const t = await library(ready)
+  try {
+    const realFetch = globalThis.fetch
+    globalThis.fetch = (async (u: string | URL | Request, init?: RequestInit) =>
+      String(u).endsWith("/encode/text") && String(init?.body).includes("gemma2-text") ? new Response("{}", { status: 500 }) : realFetch(u, init)) as typeof fetch
+    try {
+      await indexSummaries(t.database, t.env)
+      forgetModelStatus()
+      await indexSummaries(t.database, t.env)
+    } finally {
+      globalThis.fetch = realFetch
+    }
+    assert.equal(await t.count("summary:gemma2-text"), 0)
+    assert.equal(await t.count("summary:bge-small"), 3)
+  } finally {
+    await t.close()
+  }
+})
+
+// A two-word static model standing in for potion, to test the upgrade from a potion index.
+const VOCAB = ["[PAD]", "[UNK]", "bread", "bakery", "payments"]
+const toyTokenizer = Buffer.from(JSON.stringify({ normalizer: { type: "BertNormalizer", lowercase: true, strip_accents: null }, model: { type: "WordPiece", unk_token: "[UNK]", continuing_subword_prefix: "##", max_input_chars_per_word: 100, vocab: Object.fromEntries(VOCAB.map((w, i) => [w, i])) } }))
+const rows = [[0, 0, 0, 0], [0, 0, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0], [0, 1, 0, 0]]
+const data = Buffer.from(new Float32Array(rows.flat()).buffer)
+const header = Buffer.from(JSON.stringify({ embeddings: { dtype: "F32", shape: [rows.length, 4], data_offsets: [0, data.length] } }))
+const len = Buffer.alloc(8)
+len.writeBigUInt64LE(BigInt(header.length))
+const toyWeights = Buffer.concat([len, header, data])
+const file = (name: string, buf: Buffer) => ({ name, url: `https://models.test/potion/${name}`, sha256: createHash("sha256").update(buf).digest("hex"), bytes: buf.length })
+
+test("after the update from potion, its index answers until bge-small covers the library", async () => {
+  const potion = TEXT_MODELS["potion-base-8M"]!
+  TEXT_MODELS["potion-base-8M"] = { ...(potion as StaticModel), dims: 4, minSimilarity: 0.3, files: { tokenizer: file("tokenizer.json", toyTokenizer), weights: file("model.safetensors", toyWeights) } }
+  const t = await library(new Set(["bge-small"]))
+  try {
+    const old = { ...t.env, SNIP_TEXT_MODEL: "potion-base-8M" }
+    const served: Record<string, Buffer> = { "https://models.test/potion/tokenizer.json": toyTokenizer, "https://models.test/potion/model.safetensors": toyWeights }
+    await fetchTextModel(old, (async (u: string) => new Response(served[String(u)])) as unknown as typeof fetch)
+    while ((await indexSummaries(t.database, old)).more);
+    assert.equal(await t.count("summary"), 3)
+    await loadTextModel(old)
+    await indexSummaries(t.database, t.env, { limit: 1 })
+    const asked = t.svc.asked.length
+    assert.deepEqual((await search(t.database, "bakery", { env: t.env })).pages.map((p) => p.reference.domain), ["crumb.test"])
+    assert.equal(t.svc.asked.length, asked, "the query was answered from the potion index")
+    await t.indexAll()
+    await search(t.database, "bakery", { env: t.env })
+    assert.equal(t.svc.asked.at(-1)!.model, "bge-small")
+    assert.equal(await t.count("summary"), 0)
+  } finally {
+    TEXT_MODELS["potion-base-8M"] = potion
     await t.close()
   }
 })

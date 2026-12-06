@@ -4,7 +4,7 @@
 // desktop model service runs. Vectors are derived: each row records the model and version it came from. A model change
 // re-indexes in the background, and until the new index covers the library, search keeps using the old one.
 
-import { encodeTexts, serviceModel, type ModelsEnv } from "./models"
+import { encodeTexts, forgetModelStatus, serviceModel, type ModelsEnv } from "./models"
 
 export interface ModelFile {
   name: string
@@ -96,6 +96,8 @@ export const TEXT_MODELS: Record<string, TextModel> = {
 /** "auto": the best model the model service has ready, most accurate first. */
 const AUTO = ["gemma2-text", "bge-small"]
 const configuredIds = (env: { SNIP_TEXT_MODEL?: string }) => (env.SNIP_TEXT_MODEL === "auto" ? AUTO : [env.SNIP_TEXT_MODEL ?? ""])
+/** Under "auto", a potion index left from before can still answer queries while the new one is built; it is never extended. */
+const AUTO_FALLBACK = ["potion-base-8M"]
 export interface EmbedEnv extends ModelsEnv {
   FILES?: R2Bucket
   /**
@@ -315,7 +317,6 @@ export function embed(l: Loaded, text: string, as: "query" | "document"): Float3
 
 // ---------- Stored vectors ----------
 
-/** int8 with one scale per vector: a quarter of the size, and cosine order is all but unchanged. */
 /** A model ready to embed now, and the tag and kind its vectors are stored under. */
 export interface Encoder {
   model: TextModel
@@ -368,13 +369,15 @@ function serviceEncoder(env: EmbedEnv, m: ServiceModel, version: string): Encode
  * The configured models that can embed right now, most preferred first. A static model counts once this isolate has
  * it loaded (`wait` loads it); a service model once the service reports it ready.
  */
-export async function textEncoders(env: EmbedEnv, { wait = false } = {}): Promise<Encoder[]> {
+export async function textEncoders(env: EmbedEnv, { wait = false, fallback = false } = {}): Promise<Encoder[]> {
   const out: Encoder[] = []
-  for (const id of configuredIds(env)) {
+  const ids = [...configuredIds(env), ...(fallback && env.SNIP_TEXT_MODEL === "auto" ? AUTO_FALLBACK : [])]
+  for (const id of ids) {
     const m = TEXT_MODELS[id]
     if (!m) continue
     if (m.kind === "static") {
-      const l = wait ? await loadTextModel(env) : peekTextModel(env)
+      const staticEnv = { ...env, SNIP_TEXT_MODEL: m.id }
+      const l = wait ? await loadTextModel(staticEnv) : peekTextModel(staticEnv)
       if (l) out.push(staticEncoder(l))
     } else {
       const ready = await serviceModel(env, m.id)
@@ -385,6 +388,8 @@ export async function textEncoders(env: EmbedEnv, { wait = false } = {}): Promis
 }
 
 const PAGES_TO_EMBED = "FROM pages p JOIN refs r ON r.id = p.reference_id WHERE (r.status = 'ready' OR p.ord > 0)"
+/** Summary vector kinds, as a range the (kind, model) index can serve: "summary" and "summary:*". */
+const SUMMARY_KINDS = "(v.kind = 'summary' OR (v.kind >= 'summary:' AND v.kind < 'summary;'))"
 const coverageCache = new WeakMap<D1Database, { at: number; pages: number; counts: Map<string, number> }>()
 
 /** How many pages should have a summary vector, and how many each kind and model has; cached briefly per isolate. */
@@ -393,7 +398,11 @@ async function coverage(db: D1Database) {
   if (hit && Date.now() - hit.at < 15_000) return hit
   const [pages, rows] = await Promise.all([
     db.prepare(`SELECT count(*) AS n ${PAGES_TO_EMBED}`).first<{ n: number }>(),
-    db.prepare(`SELECT kind, model, count(*) AS n FROM search_vectors WHERE kind = ? OR kind LIKE ? GROUP BY kind, model`).bind(SUMMARY, `${SUMMARY}:%`).all<{ kind: string; model: string; n: number }>(),
+    // Only vectors of pages that should have one count, so a page waiting on a recapture can't stand in for another.
+    db
+      .prepare(`SELECT v.kind, v.model, count(*) AS n FROM search_vectors v JOIN pages p ON p.id = v.page_id JOIN refs r ON r.id = p.reference_id
+                WHERE ${SUMMARY_KINDS} AND (r.status = 'ready' OR p.ord > 0) GROUP BY v.kind, v.model`)
+      .all<{ kind: string; model: string; n: number }>(),
   ])
   const value = { at: Date.now(), pages: pages?.n ?? 0, counts: new Map(rows.results.map((r) => [`${r.kind} ${r.model}`, r.n])) }
   coverageCache.set(db, value)
@@ -406,12 +415,15 @@ const covered = (c: Awaited<ReturnType<typeof coverage>>, e: Encoder) => c.count
  * covers most of it. So after switching models, search keeps using the old index until the new one has caught up.
  */
 export async function servingEncoder(db: D1Database, env: EmbedEnv): Promise<Encoder | null> {
-  const encoders = await textEncoders(env)
-  if (encoders.length < 2) return encoders[0] ?? null
+  if (!configuredIds(env).some((id) => TEXT_MODELS[id])) return null
   const c = await coverage(db)
+  const legacy = [...c.counts.keys()].some((k) => k.startsWith(`${SUMMARY} `))
+  const encoders = await textEncoders(env, { fallback: legacy })
+  if (!encoders.length) return null
   return encoders.find((e) => covered(c, e) >= c.pages) ?? encoders.reduce((a, b) => (covered(c, b) > covered(c, a) ? b : a))
 }
 
+/** int8 with one scale per vector: a quarter of the size, and cosine order is all but unchanged. */
 export function quantize(v: Float32Array) {
   let max = 0
   for (const x of v) max = Math.max(max, Math.abs(x))
@@ -437,14 +449,21 @@ const DESCRIPTION = "coalesce(x.description, CASE WHEN p.ord = 0 THEN r.descript
  * page's title, description and headings
  * are still what was embedded, so a backfill that changes them meanwhile wins and the page is embedded again.
  */
-export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 200 } = {}) {
+export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 200, service = true } = {}) {
   const encoders = await textEncoders(env, { wait: true })
   if (!encoders.length) return { done: 0, more: false, ready: false }
   // The preferred model first; the others keep their index current too, so turning a model off falls back to a
   // complete index.
+  let failed = false
+  let waiting = false
   for (const e of encoders) {
-    // Service models embed over HTTP, a few dozen pages a call.
-    const take = e.model.kind === "service" ? Math.min(limit, 32) : limit
+    // `service: false` while searches are using the model service; the Worker's own model needs no turn.
+    if (e.model.kind === "service" && !service) {
+      waiting = true
+      continue
+    }
+    // Service models embed over HTTP in small calls: the service runs one job at a time, and a search waits behind it.
+    const take = e.model.kind === "service" ? Math.min(limit, SERVICE_BATCH[e.model.id] ?? 8) : limit
     const { results } = await db
       .prepare(
         `SELECT p.id, p.title, ${DESCRIPTION} AS description, x.headings
@@ -456,7 +475,12 @@ export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 20
       .all<{ id: string; title: string | null; description: string | null; headings: string | null }>()
     if (!results.length) continue
     const vectors = await e.documents(results)
-    if (!vectors) return { done: 0, more: false, ready: false }
+    if (!vectors) {
+      // One model failing (busy, out of memory) shouldn't hold back the others' indexes.
+      forgetModelStatus()
+      failed = true
+      continue
+    }
     const stmts = results.map((p, i) => {
       const v = vectors[i] ?? new Float32Array(e.model.dims)
       const { scale, bytes } = quantize(v)
@@ -473,16 +497,21 @@ export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 20
     coverageCache.delete(db)
     return { done: results.length, more: true, ready: true }
   }
+  if (failed) return { done: 0, more: false, ready: false }
+  if (waiting) return { done: 0, more: true, ready: true }
   await retireOldIndexes(db, env)
   return { done: 0, more: false, ready: true }
 }
+
+/** Pages per call to the service: about half a second of work each (bge-small 7 ms a page, Gemma about 65). */
+const SERVICE_BATCH: Record<string, number> = { "bge-small": 32, "gemma2-text": 6 }
 
 /** Once every index is current, those of models no longer configured are dead weight. */
 async function retireOldIndexes(db: D1Database, env: EmbedEnv) {
   const keep = configuredIds(env).map((id) => TEXT_MODELS[id]).filter((m) => !!m).map(summaryKind)
   const { meta } = await db
-    .prepare(`DELETE FROM search_vectors WHERE (kind = ? OR kind LIKE ?) AND kind NOT IN (SELECT value FROM json_each(?))`)
-    .bind(SUMMARY, `${SUMMARY}:%`, JSON.stringify(keep))
+    .prepare(`DELETE FROM search_vectors AS v WHERE ${SUMMARY_KINDS} AND v.kind NOT IN (SELECT value FROM json_each(?))`)
+    .bind(JSON.stringify(keep))
     .run()
   if (meta.changes) coverageCache.delete(db)
 }

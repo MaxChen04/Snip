@@ -58,6 +58,13 @@ export async function readyVersion(env: ModelsEnv, model: string): Promise<strin
   return (await ready(env, model))?.version ?? null
 }
 
+let searchedAt = 0
+/** Notes that a search is using the model service, so background indexing leaves it alone for a moment. */
+export const noteSearch = () => {
+  searchedAt = Date.now()
+}
+export const lastSearchAt = () => searchedAt
+
 /** Forgets the cached status, so the next call asks the service again (tests, and after a failed call). */
 export const forgetModelStatus = () => {
   statusCache = null
