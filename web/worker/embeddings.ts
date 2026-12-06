@@ -22,6 +22,11 @@ export interface TextModel {
   queryPrefix: string
   documentPrefix: string
   maxTokens: number
+  /**
+   * Cosine below which a page is not a neighbour of the query at all. Static models score unrelated text well above
+   * zero, so each model needs its own floor (potion-base-8M's was set on SNIP-29's category labels).
+   */
+  minSimilarity: number
   kind: "static"
   files: { tokenizer: ModelFile; weights: ModelFile }
 }
@@ -38,6 +43,7 @@ export const TEXT_MODELS: Record<string, TextModel> = {
     queryPrefix: "",
     documentPrefix: "",
     maxTokens: 512,
+    minSimilarity: 0.25,
     kind: "static",
     files: {
       tokenizer: { name: "tokenizer.json", url: hf("minishlab/potion-base-8M", POTION_8M_REV, "tokenizer.json"), sha256: "e67e803f624fb4d67dea1c730d06e1067e1b14d830e2c2202569e3ef0f70bb50", bytes: 683666 },
@@ -278,8 +284,9 @@ const DESCRIPTION = "coalesce(x.description, CASE WHEN p.ord = 0 THEN r.descript
 
 /**
  * Embeds pages that have no summary vector from the current model (new captures, and every page after a model
- * change), a batch at a time; each batch is one transaction, so the pass can stop anywhere and resume. Only finished
- * captures, whose site description is final; and each write holds only if the page's title, description and headings
+ * change), a batch at a time; each batch is one transaction, so the pass can stop anywhere and resume. A start page
+ * waits for its capture to finish, since it falls back to the site's description; and each write holds only if the
+ * page's title, description and headings
  * are still what was embedded, so a backfill that changes them meanwhile wins and the page is embedded again.
  */
 export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 200 } = {}) {
@@ -291,7 +298,7 @@ export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 20
       `SELECT p.id, p.title, ${DESCRIPTION} AS description, x.headings
        FROM pages p JOIN refs r ON r.id = p.reference_id LEFT JOIN page_text x ON x.page_id = p.id
        LEFT JOIN search_vectors v ON v.page_id = p.id AND v.kind = ?
-       WHERE r.status = 'ready' AND (v.page_id IS NULL OR v.model <> ?) ORDER BY p.created_at, p.id LIMIT ?`,
+       WHERE (r.status = 'ready' OR p.ord > 0) AND (v.page_id IS NULL OR v.model <> ?) ORDER BY p.created_at, p.id LIMIT ?`,
     )
     .bind(SUMMARY, tag, limit)
     .all<{ id: string; title: string | null; description: string | null; headings: string | null }>()
@@ -371,7 +378,7 @@ async function readSet(db: D1Database, kind: string, tag: string, signature: str
 }
 
 /** Pages by cosine similarity of their stored vector of `kind` to `q`, best first, within the scope. */
-export async function nearest(db: D1Database, kind: string, tag: string, q: Float32Array, scope: { where: string[]; args: unknown[] }, limit = 100) {
+export async function nearest(db: D1Database, kind: string, tag: string, q: Float32Array, scope: { where: string[]; args: unknown[] }, { floor = 0, limit = 100 } = {}) {
   const [set, allowed] = await Promise.all([
     vectorSet(db, kind, tag),
     scope.where.length
@@ -388,8 +395,8 @@ export async function nearest(db: D1Database, kind: string, tag: string, q: Floa
     if (allowed && !allowed.has(set.ids[i]!)) continue
     let s = 0
     for (let j = 0, o = i * d; j < d && j < q.length; j++) s += q[j]! * set.vecs[o + j]!
-    // A page with nothing in common with the query is not a neighbour of it.
-    if (s > 0) out.push({ id: set.ids[i]!, score: s * set.scales[i]! })
+    const score = s * set.scales[i]!
+    if (score > floor) out.push({ id: set.ids[i]!, score })
   }
   return out.sort((a, b) => b.score - a.score).slice(0, limit)
 }
