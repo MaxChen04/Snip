@@ -17,6 +17,7 @@
       const fullCtx = full.getContext("2d")
       let index = 0
       let failure = null
+      let failureName = "Error"
       const decoder = new VideoDecoder({
         output: (frame) => {
           const i = index++
@@ -41,7 +42,7 @@
             frame.close()
           }
         },
-        error: (e) => { failure = String((e && e.message) || e) },
+        error: (e) => { failure = String((e && e.message) || e); failureName = (e && e.name) || "Error" },
       })
       decoder.configure({ codec, codedWidth: width, codedHeight: height })
       for (const c of chunks) {
@@ -49,10 +50,10 @@
         decoder.decode(new EncodedVideoChunk({ type: c.key ? "key" : "delta", timestamp: Math.round(c.ms * 1000), data: bytes.subarray(c.offset, c.offset + c.size) }))
         while (decoder.decodeQueueSize > 4) await new Promise((r) => decoder.addEventListener("dequeue", r, { once: true }))
       }
-      if (!failure) await decoder.flush().catch((e) => { failure = String((e && e.message) || e) })
+      if (!failure) await decoder.flush().catch((e) => { failure = String((e && e.message) || e); failureName = (e && e.name) || "Error" })
       decoder.state !== "closed" && decoder.close()
       await Promise.all(pending)
-      if (failure) throw new Error(failure)
+      if (failure) throw Object.assign(new Error(failure), { name: failureName })
       return { frames: index, kept }
     },
 
