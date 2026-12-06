@@ -23,6 +23,8 @@ import {
   type Hop,
   type AltScheme,
   type PageUpload,
+  type PageAssetUpload,
+  type AssetsStatus,
   type Paged,
   type RefSummary,
   type Reference,
@@ -36,6 +38,7 @@ import { agentAdvice, agentState } from "../shared/agent-state"
 import { HEADING_LIMITS, pageTags, readTags, storeTags } from "./page-tags"
 import { cleanHeadings, SEARCH_META_VERSION } from "./search-index"
 import type { StylesSummary } from "../shared/style-parts"
+import { assetStatements } from "./assets"
 
 // Data access shared by the HTTP API and the MCP server.
 
@@ -118,6 +121,8 @@ export function toPage(r: Row): Page {
     landing: (r.landing as PageLanding) ?? null,
     signedIn: r.signed_in === 1,
     collectionIds: r.collection_ids ? String(r.collection_ids).split(",") : [],
+    assetsStatus: (r.assets_status as Page["assetsStatus"]) ?? null,
+    assetCount: (r.asset_count as number) ?? 0,
     createdAt: r.created_at as string,
   }
 }
@@ -128,7 +133,7 @@ export function toPage(r: Row): Page {
  */
 export const PAGE_LIST_COLUMNS = `t.id, t.reference_id, t.url, t.path, t.title, t.ord, t.desktop_key, t.desktop_thumb_key, t.desktop_width, t.desktop_height,
   t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.sections_json, t.alt_scheme_json, t.created_at, t.warnings_json, t.tags,
-  t.final_url, t.redirects_json, t.landing, t.signed_in`
+  t.final_url, t.redirects_json, t.landing, t.signed_in, t.assets_status, t.asset_count`
 
 /** Selects a page row plus the collections it was saved to individually. Alias the pages table as `t`. */
 export const PAGE_COLLECTIONS = `(SELECT group_concat(pc.collection_id) FROM page_collections pc WHERE pc.reference_id = t.reference_id AND pc.page_path = t.path) AS collection_ids`
@@ -379,7 +384,7 @@ export type PageKey = [ord: number, createdAt: string, id: string]
 export type AnimationKey = [createdAt: string, id: string]
 
 const LISTED_PAGE_COLUMNS = `t.id, t.reference_id, t.url, t.path, t.title, t.ord, t.desktop_key, t.desktop_thumb_key, t.desktop_width, t.desktop_height,
-  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.warnings_json, t.created_at, t.final_url, t.redirects_json, t.landing, t.signed_in`
+  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.warnings_json, t.created_at, t.final_url, t.redirects_json, t.landing, t.signed_in, t.assets_status, t.asset_count`
 
 export async function listReferencePages(db: D1Database, referenceId: string, after: PageKey | null, limit: number) {
   const { results } = await db
@@ -798,9 +803,14 @@ export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
       const saved = await db.prepare(savedPages).bind(id ?? null, attempt ?? null).all<{ ord: number; favicon: string | null }>()
       const pagePrefixes = saved.results.map(({ ord }) => `${prefix}p${ord}/`)
       const icon = saved.results[0]?.favicon
+      // Asset files sit beside the pages in the attempt (one file however many pages use it), so a completed page's
+      // assets are kept by name rather than by its page prefix.
+      const assets = await db.prepare(`SELECT a.file_key AS f, a.thumb_key AS t FROM page_assets a JOIN pages p ON p.id = a.page_id
+        JOIN refs r ON r.id = p.reference_id WHERE r.id = ? AND r.capture_attempt = ?`).bind(id ?? null, attempt ?? null).all<{ f: string | null; t: string | null }>()
+      const keep = new Set(assets.results.flatMap(({ f, t }) => [f, t]).filter(Boolean))
       // Sweep even with unresolved writers, but never discard the tombstone while
       // one may still put an object after this listing.
-      await deletePrefix(files, prefix, (key) => key === icon || pagePrefixes.some((p) => key.startsWith(p)))
+      await deletePrefix(files, prefix, (key) => key === icon || keep.has(key) || pagePrefixes.some((p) => key.startsWith(p)))
       const deleted = await db.prepare(`DELETE FROM capture_cleanup WHERE prefix = ? AND NOT EXISTS
         (SELECT 1 FROM capture_uploads WHERE substr(object_key, 1, length(?)) = ?)
         AND (SELECT count(*) FROM (${savedPages})) = ?`)
@@ -966,7 +976,7 @@ export async function setShareSignedIn(db: D1Database, id: string, allow: boolea
   return result.meta.changes > 0
 }
 
-export async function addPage(db: D1Database, referenceId: string, lease: string, p: PageUpload) {
+export async function addPage(db: D1Database, referenceId: string, lease: string, p: PageUpload, assets?: { list: PageAssetUpload[]; status: AssetsStatus }) {
   const pageId = newId()
   const landed = cleanRedirects(p.finalUrl, p.redirects)
   const ts = now()
@@ -1007,6 +1017,7 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
     )
   if (siteName && !p.landing)
     stmts.push(db.prepare(`UPDATE refs SET site_name = ? WHERE id = ? AND (site_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
+  if (assets) stmts.push(...assetStatements(db, pageId, referenceId, assets.list, assets.status))
   for (const a of p.animations) {
     stmts.push(
       db
