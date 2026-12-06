@@ -287,6 +287,8 @@ const QUALITY = { name: 1, notes: 1, tag: 1, text: 0.9, look: 0.9, about: 0.6, s
 const SIMILAR_TOP = 20
 /** ...and whose similarity is at least this share of the nearest page's. */
 const SIMILAR_SHARE = 0.5
+/** How many of the look retriever's first pages count as looking like the query. */
+const LOOK_TOP = 10
 /** Words too generic to say what a page is about in a reason. */
 const GENERIC = new Set(["page", "pages", "site", "sites", "website", "websites", "web"])
 
@@ -386,7 +388,9 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
   // may have little to do with the query.
   const near = (hits: Ranked[]) => new Set(hits.slice(0, SIMILAR_TOP).filter((h) => h.score >= (hits[0]?.score ?? 0) * SIMILAR_SHARE).map((h) => h.id))
   const similar = near(summaryHits)
-  const looksLike = near(lookHits)
+  // CLIP's text-to-image similarities sit in a band about 0.02 wide on any library, so only their order means anything:
+  // the first few in that order look the part.
+  const looksLike = new Set(lookHits.slice(0, LOOK_TOP).map((h) => h.id))
   const candidates = [...fused.keys()]
   if (!candidates.length) return { ...empty, corrected, textWords, sites: found, route }
 
@@ -439,8 +443,9 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     if (looksLike.has(row.id)) {
       // In a mostly visual query the other words describe the look too ("lots of whitespace"), so the screenshot
       // answers them better than a page that happens to say "lots". Graded by place, so the closest look leads.
-      const q = QUALITY.look * (1 - (0.5 * (placed.get(row.id)?.look ?? 0)) / SIMILAR_TOP)
-      const seen = parsed.terms.map((_, i) => i).filter((i) => (route.design.has(i) || route.visual >= 0.5) && best(i) < q)
+      // A word that names a site or page type is the user's own filter, never something a look can stand in for.
+      const q = QUALITY.look * (1 - (0.5 * (placed.get(row.id)?.look ?? 0)) / LOOK_TOP)
+      const seen = parsed.terms.map((_, i) => i).filter((i) => !named.has(i) && (route.design.has(i) || route.visual >= 0.5) && best(i) < q)
       seen.forEach((i) => lift.set(i, q))
       const shown = seen.filter((i) => route.design.has(i))
       if (shown.length) reasons.push(`looks: ${shown.map((i) => parsed.words[i]).join(", ")}`)
@@ -448,8 +453,8 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     if (similar.has(row.id)) {
       const lacking = parsed.terms.map((_, i) => i).filter((i) => best(i) < QUALITY.similar && !route.design.has(i))
       lacking.forEach((i) => lift.set(i, QUALITY.similar))
-      const named = lacking.map((i) => parsed.words[i]!).filter((w) => !GENERIC.has(w))
-      if (named.length) reasons.push(`about: ${named.join(" ")}`)
+      const about = lacking.map((i) => parsed.words[i]!).filter((w) => !GENERIC.has(w))
+      if (about.length) reasons.push(`about: ${about.join(" ")}`)
     }
     const score = parsed.terms.reduce((sum, _, i) => sum + best(i), 0) / n + fused.get(row.id)! + start
     return { id: row.id, referenceId: row.reference_id, score, covered, reasons, ranks: placed.get(row.id) ?? {}, ord: row.ord, created: row.created }
