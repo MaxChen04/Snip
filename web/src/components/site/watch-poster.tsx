@@ -13,7 +13,7 @@ const chapters = [
     num: "01",
     short: "Paste once",
     title: "Paste once. Watch pages land.",
-    desc: "Pick Landing page or Whole site. A crawl reads the sitemap, then follows the site\u2019s own links, pricing first.",
+    desc: "Type a site in search, then pick its landing page or a crawl. A crawl reads the sitemap, then follows the site\u2019s own links, pricing first.",
   },
   { id: "lens", num: "02", short: "The lens", title: "Skim it all with the lens.", desc: "" },
   { id: "board", num: "03", short: "Boards", title: "Make a board of the good bits.", desc: "" },

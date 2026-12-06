@@ -279,7 +279,6 @@ export function HeroAppWindow() {
   const [lensOn, setLensOn] = useState(true)
   const [filter, setFilter] = useState("all")
   const [query, setQuery] = useState("")
-  const [focused, setFocused] = useState(false)
   const [dragging, setDragging] = useState(false)
 
   useIsoLayoutEffect(() => {
@@ -471,14 +470,11 @@ export function HeroAppWindow() {
           </div>
           <div className="pointer-events-none absolute inset-x-0 top-0 z-50 grid grid-cols-[64px_minmax(0,1fr)] items-center gap-3 px-6 py-3 sm:grid-cols-[minmax(0,1fr)_384px_minmax(0,1fr)] *:pointer-events-auto">
             <div />
-            <label data-island="true" className="flex h-10 w-full cursor-text items-center gap-2 rounded-full px-3 [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md transition-shadow duration-150 has-[input:focus]:shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08),0_0_0_3px_var(--dev-sky)]">
+            <label data-island="true" className="flex h-10 w-full cursor-text items-center gap-2 rounded-full px-3 [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md transition-[scale] duration-(--spring-duration) ease-(--spring-ease) motion-safe:hover:scale-[1.02] motion-safe:has-[input:focus]:scale-[1.02]">
               <span className="size-3.5 shrink-0 [color:var(--ink-9)]">
                 <Icon d={IC.search} />
               </span>
-              <input ref={input} value={query} onChange={(e) => setQuery(e.target.value)} onFocus={() => setFocused(true)} onBlur={() => setFocused(false)} placeholder="Search saves" aria-label="Search your saves" className="min-w-0 flex-1 bg-transparent outline-none [color:var(--ink-12)] placeholder:[color:var(--ink-10)]" />
-              {!focused && !query && (
-                <span className="grid h-5 min-w-5 place-items-center rounded-[4px] px-1 text-[12px] [background-color:var(--ink-3)] [color:var(--ink-10)]">/</span>
-              )}
+              <input ref={input} value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search saves or paste a link" aria-label="Search your saves" className="min-w-0 flex-1 bg-transparent outline-none [color:var(--ink-12)] placeholder:[color:var(--ink-10)]" />
               {query && (
                 <button type="button" aria-label="Clear search" onClick={() => setQuery("")} className="grid size-5 shrink-0 place-items-center rounded-full [background-color:var(--ink-3)] [color:var(--ink-11)] hover:[color:var(--ink-12)]">
                   <span className="size-3">
@@ -503,25 +499,36 @@ export function HeroAppWindow() {
             </div>
           </div>
           <div className={"pointer-events-none absolute inset-x-0 bottom-0 z-50 items-end gap-3 px-6 pb-6 *:pointer-events-auto " + (compact ? "flex justify-between" : "grid grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)]")}>
-            <div className={compact ? "hidden" : "flex justify-start"}>
-              <div data-island="true" className="flex h-12 items-center rounded-full px-5 whitespace-nowrap tabular-nums [background-color:var(--control)] [color:var(--ink-11)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
-                <span>{FAR.tiles.length} saved</span>
+            <div className="flex justify-start">
+              <div data-island="true" className="flex h-10 shrink-0 items-center gap-0.5 rounded-full p-1 [background-color:var(--control)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
+                {!compact && (<>
+<button type="button" aria-label="Select" aria-pressed={tool === "arrow"} onClick={() => setTool("arrow")} className="group relative grid size-8 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.94] aria-pressed:[background-color:var(--ink-4)] aria-pressed:[color:var(--ink-12)]">
+                  <span className="size-4">
+                    <Icon d={IC.cursor} w={1.5} />
+                  </span>
+                  <Tip label="Select" hint="V" />
+                </button>
+                <button type="button" aria-label="Hand" aria-pressed={tool === "hand"} onClick={() => setTool("hand")} className="group relative grid size-8 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.94] aria-pressed:[background-color:var(--ink-4)] aria-pressed:[color:var(--ink-12)]">
+                  <span className="size-4">
+                    <Icon d={IC.hand} w={1.5} />
+                  </span>
+                  <Tip label="Hand" hint="H" />
+                </button>
+</>)}
+                <button type="button" aria-label="Lens" aria-pressed={lensOn} onClick={() => setLensOn((on) => !on)} className="group relative grid size-8 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.94] aria-pressed:[background-color:var(--ink-4)] aria-pressed:[color:var(--ink-12)]">
+                  <span className="size-4">
+                    <Icon d={IC.lens} w={1.5} />
+                  </span>
+                  <Tip label={lensOn ? "Lens on" : "Lens off"} hint="L" />
+                </button>
               </div>
             </div>
             <div data-island="true" className="flex h-12 shrink-0 items-center gap-0.5 rounded-full p-1 [background-color:var(--control)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
-              <button type="button" aria-label="Add a site or images" className="group relative grid size-10 shrink-0 place-items-center rounded-full [background-color:var(--ink-3)] [color:var(--ink-12)] transition-colors duration-150 hover:[background-color:var(--ink-4)] active:scale-[0.94]">
-                <span className="block size-[18px] transition-transform duration-200 group-hover:rotate-90">
-                  <Icon d={IC.plus} />
-                </span>
-                <Tip label="Add a site or images" />
-              </button>
-              <span className="mx-1 h-5 w-px shrink-0 [background-color:var(--ink-5)]" />
               {FILTERS.map((f) => (
-                <button key={f.key} type="button" aria-label={f.label} aria-pressed={filter === f.key} onClick={() => setFilter(f.key)} className="group relative flex h-10 shrink-0 items-center gap-1.5 rounded-full px-3 whitespace-nowrap [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] hover:[color:var(--ink-12)] active:scale-[0.97] aria-pressed:[background-color:var(--ink-12)] aria-pressed:[color:var(--ink-1)] aria-pressed:hover:[background-color:var(--ink-12)] aria-pressed:hover:[color:var(--ink-1)]">
+                <button key={f.key} type="button" aria-label={f.label} aria-pressed={filter === f.key} onClick={() => setFilter(f.key)} className="group relative grid size-10 shrink-0 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] hover:[color:var(--ink-12)] active:scale-[0.97] aria-pressed:[background-color:var(--ink-12)] aria-pressed:[color:var(--ink-1)] aria-pressed:hover:[background-color:var(--ink-12)] aria-pressed:hover:[color:var(--ink-1)]">
                   <span className="size-[18px] shrink-0">
                     <Icon d={IC[f.icon]} />
                   </span>
-                  {!compact && <span>{f.label}</span>}
                   <Tip label={f.label} hint={f.count} />
                 </button>
               ))}
@@ -535,49 +542,25 @@ export function HeroAppWindow() {
               </button>
 </>)}
             </div>
-            <div className="flex justify-end">
-              <div data-island="true" className="flex h-12 shrink-0 items-center gap-0.5 rounded-full p-1 [background-color:var(--control)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
-                {!compact && (<>
-<button type="button" aria-label="Select" aria-pressed={tool === "arrow"} onClick={() => setTool("arrow")} className="group relative grid size-10 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.94] aria-pressed:[background-color:var(--ink-4)] aria-pressed:[color:var(--ink-12)]">
-                  <span className="size-[18px]">
-                    <Icon d={IC.cursor} w={1.5} />
-                  </span>
-                  <Tip label="Select" hint="V" />
-                </button>
-                <button type="button" aria-label="Hand" aria-pressed={tool === "hand"} onClick={() => setTool("hand")} className="group relative grid size-10 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.94] aria-pressed:[background-color:var(--ink-4)] aria-pressed:[color:var(--ink-12)]">
-                  <span className="size-[18px]">
-                    <Icon d={IC.hand} w={1.5} />
-                  </span>
-                  <Tip label="Hand" hint="H" />
-                </button>
-                <span className="mx-1 h-5 w-px shrink-0 [background-color:var(--ink-5)]" />
-</>)}
-                <button type="button" aria-label="Lens" aria-pressed={lensOn} onClick={() => setLensOn((on) => !on)} className="group relative grid size-10 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.94] aria-pressed:[background-color:var(--ink-4)] aria-pressed:[color:var(--ink-12)]">
-                  <span className="size-[18px]">
-                    <Icon d={IC.lens} w={1.5} />
-                  </span>
-                  <Tip label={lensOn ? "Lens on" : "Lens off"} hint="L" />
-                </button>
-{!compact && (<>
-                <span className="mx-1 h-5 w-px shrink-0 [background-color:var(--ink-5)]" />
-                <button type="button" aria-label="Zoom out" aria-disabled={v.z <= home.z + 0.001} onClick={() => zoomTo(v.z / 1.25)} className="grid size-10 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.92] aria-disabled:pointer-events-none aria-disabled:opacity-40">
-                  <span className="size-[18px]">
+            <div className={compact ? "hidden" : "flex justify-end"}>
+              <div data-island="true" className="flex h-10 shrink-0 items-center gap-0.5 rounded-full p-1 [background-color:var(--control)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
+                <button type="button" aria-label="Zoom out" aria-disabled={v.z <= home.z + 0.001} onClick={() => zoomTo(v.z / 1.25)} className="grid size-8 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.92] aria-disabled:pointer-events-none aria-disabled:opacity-40">
+                  <span className="size-4">
                     <Icon d={IC.minus} />
                   </span>
                 </button>
-                <button type="button" aria-label={"Zoom " + pct + "%, reset to 100%"} onClick={() => zoomTo(1)} className="grid h-10 w-12 place-items-center rounded-full tabular-nums transition-colors duration-150 hover:[background-color:var(--ink-3)]">{pct + "%"}</button>
-                <button type="button" aria-label="Zoom in" aria-disabled={v.z >= MAX_Z - 0.001} onClick={() => zoomTo(v.z * 1.25)} className="grid size-10 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.92] aria-disabled:pointer-events-none aria-disabled:opacity-40">
-                  <span className="size-[18px]">
+                <button type="button" aria-label={"Zoom " + pct + "%, reset to 100%"} onClick={() => zoomTo(1)} className="grid h-8 w-11 place-items-center rounded-full text-[12px] tabular-nums transition-colors duration-150 hover:[background-color:var(--ink-3)]">{pct + "%"}</button>
+                <button type="button" aria-label="Zoom in" aria-disabled={v.z >= MAX_Z - 0.001} onClick={() => zoomTo(v.z * 1.25)} className="grid size-8 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.92] aria-disabled:pointer-events-none aria-disabled:opacity-40">
+                  <span className="size-4">
                     <Icon d={IC.plus} />
                   </span>
                 </button>
-                <button type="button" aria-label="Recenter" onClick={() => setView(null)} className="group relative grid size-10 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.92]">
+                <button type="button" aria-label="Recenter" onClick={() => setView(null)} className="group relative grid size-8 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.92]">
                   <span className="size-4">
                     <Icon d={IC.full} />
                   </span>
                   <Tip label="Recenter" hint="0" side="end" />
                 </button>
-</>)}
               </div>
             </div>
           </div>
