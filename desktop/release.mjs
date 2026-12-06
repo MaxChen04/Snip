@@ -55,8 +55,6 @@ try {
   }
   run('npm', ['run', 'build', '-w', 'web'], { cwd: stage, env: { ...buildEnv, WRANGLER_WRITE_LOGS: 'false', WRANGLER_SEND_METRICS: 'false' } })
   const browsers = path.join(stage, 'browsers')
-  // For an offline local smoke test only, a preinstalled Playwright cache may seed the browser.
-  if (!release && process.env.SNIP_SMOKE_BROWSER_CACHE) copy(process.env.SNIP_SMOKE_BROWSER_CACHE, browsers)
   run('node', [path.join(stage, 'node_modules/playwright/cli.js'), 'install', '--only-shell', 'chromium'], { cwd: stage, env: { ...buildEnv, PLAYWRIGHT_BROWSERS_PATH: browsers } })
   // Installer bookkeeping contains staging paths and is unnecessary at runtime.
   fs.rmSync(path.join(browsers, '.links'), { recursive: true, force: true })
@@ -86,7 +84,6 @@ try {
     download: { checksums: JSON.parse(fs.readFileSync(path.join(here, 'node_modules/electron/checksums.json'))) },
     // Packager's copy resolves symlinks to staging paths. Rewrite them before signing.
     afterCopyExtraResources: [({ buildPath }) => repairAndValidateRuntime(stage, path.join(buildPath, `${identity.name}.app/Contents/Resources/runtime`))],
-    ...(!release && process.env.SNIP_SMOKE_ELECTRON_ZIP_DIR ? { electronZipDir: process.env.SNIP_SMOKE_ELECTRON_ZIP_DIR } : {}),
     ...(release ? { osxSign: { identity: signing.identity, hardenedRuntime: true }, osxNotarize: signing.notarize } : {}) })
   const built = path.join(result, `${identity.name}.app`)
   if (!release) run('codesign', ['--force', '--deep', '--sign', '-', built])

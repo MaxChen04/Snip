@@ -1,8 +1,9 @@
 import { Hono, type Context } from "hono"
-import { MAX_NAME, type BoardCanvas, type BoardGroup, type BoardItem, type BoardItemKind, type BoardItemStyle, type LibraryTypeCounts, type PageSection, type Paged, type SavedImage, type SectionItem } from "../shared/types"
+import { MAX_NAME, type BoardCanvas, type BoardGroup, type BoardItem, type BoardItemKind, type BoardItemStyle, type LibraryTypeCounts, type PageSection, type Paged, type SavedImage, type SectionItem, type ImageSource } from "../shared/types"
 import type { AppEnv } from "./auth"
 import * as db from "./db"
 import { withSearch } from "./search"
+import { getAsset } from "./assets"
 
 // The canvas: uploaded images, sections listed on their own, per-kind counts for the filter dock,
 // and where things sit on a board. Mounted on /api, so it shares the session and origin checks.
@@ -71,6 +72,7 @@ const toImage = (r: db.Row): SavedImage => ({
   mime: r.mime as string,
   palette: db.parse<string[]>(r.palette_json) ?? [],
   collectionIds: r.collection_ids ? String(r.collection_ids).split(",") : [],
+  source: db.parse<ImageSource>(r.source_json),
   createdAt: r.created_at as string,
 })
 
@@ -134,13 +136,22 @@ canvas.post("/images", async (c) => {
     return bad(c, "collection not found")
   }
 
+  // Saved from a page's assets: the image keeps a link back to that page and section. The bytes are the browser's own, sent again.
+  const assetId = form.get("assetId")
+  let source: ImageSource | null = null
+  if (assetId !== null) {
+    const asset = typeof assetId === "string" ? await getAsset(c.env.DB, assetId) : null
+    if (!asset) return bad(c, "asset not found")
+    source = { assetId: asset.id, pageId: asset.pageId, referenceId: asset.referenceId, section: asset.section, url: asset.url }
+  }
+
   const id = db.newId()
   const key = `uploads/${id}/original.${type.ext}`
   const thumbKey = `uploads/${id}/thumb.${thumbType.ext}`
   const ts = db.now()
   const stmts = [
-    c.env.DB.prepare(`INSERT INTO images (id, title, file_key, thumb_key, width, height, mime, palette_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-      .bind(id, file.name.replace(/\.[^.]*$/, "").trim().slice(0, MAX_TITLE) || null, key, thumbKey, width, height, type.mime, JSON.stringify(cleanPalette(form.get("palette"))), ts),
+    c.env.DB.prepare(`INSERT INTO images (id, title, file_key, thumb_key, width, height, mime, palette_json, source_json, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .bind(id, file.name.replace(/\.[^.]*$/, "").trim().slice(0, MAX_TITLE) || null, key, thumbKey, width, height, type.mime, JSON.stringify(cleanPalette(form.get("palette"))), source ? JSON.stringify(source) : null, ts),
   ]
   if (collectionId) {
     stmts.push(c.env.DB.prepare(`INSERT OR IGNORE INTO image_collections (collection_id, image_id, added_at) SELECT id, ?, ? FROM collections WHERE id = ?`).bind(id, ts, collectionId))
@@ -211,7 +222,7 @@ async function listSections(database: D1Database, f: db.ListFilter): Promise<Pag
     args.push(cur[0], cur[0], pageId, pageId, Number(cur[1].slice(at + 1)))
   }
   const { results } = await database
-    .prepare(`SELECT t.id, t.reference_id, t.url, t.path, t.desktop_width, t.created_at, r.title AS ref_title, r.domain AS ref_domain, r.favicon AS ref_favicon, s.key AS idx, s.value AS section
+    .prepare(`SELECT t.id, t.reference_id, t.url, t.path, t.desktop_width, t.created_at, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon, s.key AS idx, s.value AS section
       FROM pages t JOIN refs r ON r.id = t.reference_id JOIN json_each(t.sections_json) s
       ${db.whereSql(where)} ORDER BY t.created_at DESC, t.id DESC, s.key LIMIT ?`)
     .bind(...args, limit + 1)
@@ -313,7 +324,7 @@ async function getBoard(database: D1Database, id: string): Promise<BoardCanvas |
     database.prepare(`SELECT * FROM board_items WHERE collection_id = ? ORDER BY z, kind, item_id, page_path`).bind(id),
     database.prepare(`${db.REF_SELECT} WHERE r.id IN (SELECT reference_id FROM reference_collections WHERE collection_id = ?) ORDER BY r.created_at DESC, r.id DESC`).bind(id),
     // Saved pages point at (website, path); resolve them to the current page rows.
-    database.prepare(`SELECT t.*, r.title AS ref_title, r.domain AS ref_domain, r.favicon AS ref_favicon, ${db.PAGE_COLLECTIONS} FROM page_collections pc
+    database.prepare(`SELECT t.*, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon, ${db.PAGE_COLLECTIONS} FROM page_collections pc
       JOIN pages t ON t.reference_id = pc.reference_id AND t.path = pc.page_path JOIN refs r ON r.id = t.reference_id
       WHERE pc.collection_id = ? ORDER BY pc.added_at DESC, t.id`).bind(id),
     database.prepare(`${IMAGE_SELECT} WHERE i.id IN (SELECT image_id FROM image_collections WHERE collection_id = ?) ORDER BY i.created_at DESC, i.id DESC`).bind(id),

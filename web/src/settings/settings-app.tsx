@@ -234,6 +234,7 @@ export function SettingsApp() {
         onOpenChange={open => setDialog(open ? "enable" : null)}
         empty={cloud.local?.empty === true}
         refs={cloud.local?.refs ?? null}
+        signedInPages={cloud.local?.signedInPages ?? null}
         onConfirm={() => void startEnable()}
       />
       <TurnOffDialog

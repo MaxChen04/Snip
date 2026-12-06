@@ -11,7 +11,7 @@ import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, DuplicateError, fileUrl, type CaptureMode, type Page, type Reference } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { cn } from "@/lib/utils"
-import { warningText } from "@/lib/page-warnings"
+import { hasWarning, warningText } from "@/lib/page-warnings"
 import { WAITING } from "../../../shared/capture-errors"
 import { enterSite } from "@/lib/scope"
 import { siteNameOf } from "../../../shared/labels"
@@ -236,7 +236,7 @@ function Status({
   if (r.status === "ready") {
     const n = r.pageCount || pages.length
     // What the capture agent noticed about the pages it saved: one page says it in full, several point at the website.
-    const flagged = pages.filter((pg) => pg.warnings.length)
+    const flagged = pages.filter(hasWarning)
     const warning = flagged.length > 1 ? `${flagged.length} of ${n} pages have a warning. Open the website to see which.` : flagged[0] ? warningText(flagged[0]) : null
     return (
       <div role="status" className="flex items-center gap-2 px-1.5 py-1 text-xs">

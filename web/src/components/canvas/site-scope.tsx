@@ -178,11 +178,17 @@ export function SiteScopeDetails({ site, onChange }: { site: ReturnType<typeof u
     const id = toast.loading("Preparing export…")
     try {
       const n = await exportReference(r, pages, animations, (done, total) => toast.loading(`Preparing export… ${done}/${total}`, { id }))
-      toast.success(`Exported ${n} files`, { id })
+      const leftOut = !r.shareSignedIn && pages.some((p) => p.signedIn)
+      toast.success(leftOut ? `Exported ${n} files. Pages captured while signed in were left out.` : `Exported ${n} files`, { id })
     } catch (e) {
       toast.error(`Export failed: ${(e as Error).message}`, { id })
     }
   }
+  const shareSignedIn = (allow: boolean) =>
+    void act(async () => {
+      await api.setShareSignedIn(r.id, allow)
+      site.update((d) => ({ ...d, reference: { ...d.reference, shareSignedIn: allow } }))
+    })
   const name = siteNameOf(r)
   return (
     <>
@@ -256,6 +262,15 @@ export function SiteScopeDetails({ site, onChange }: { site: ReturnType<typeof u
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
+          {(r.options?.signedIn || pages.some((p) => p.signedIn)) && (
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input type="checkbox" checked={!!r.shareSignedIn} disabled={working} onChange={(e) => shareSignedIn(e.target.checked)} className="mt-0.5 size-3.5 accent-(--ink-12)" />
+              <span className="grid">
+                <span className="text-xs">Let agents and exports use these pages</span>
+                <span className="text-2xs text-ink-10">Captured while signed in, so they can show your account. Agents and .zip exports skip them until you allow it.</span>
+              </span>
+            </label>
+          )}
           <p className="text-2xs text-ink-10 tabular-nums">
             {[plural(r.pageCount, "page"), plural(sections, "section"), plural(animations.length, "recording"), optionLabel(r), `saved ${savedOn(r.createdAt)}`].filter(Boolean).join(" · ")}
             {boards.length > 0 && (

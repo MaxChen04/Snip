@@ -87,7 +87,7 @@ const STATES: Record<string, CloudSnapshotState> = {
     busy: false,
     running: null,
     engine: { available: true },
-    local: { reachable: true, empty: false, refs: 42 },
+    local: { reachable: true, empty: false, refs: 42, signedInPages: 12 },
     app: { version: "0.2.0", dataRoot: "/Users/max/Snip", captureEnv: ".env" },
   },
   "local-empty": {

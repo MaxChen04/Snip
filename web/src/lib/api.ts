@@ -1,6 +1,9 @@
 import type {
   AgentPresence,
   Animation,
+  AssetRole,
+  AssetStorage,
+  AssetsStatus,
   BoardCanvas,
   BoardGroup,
   BoardItem,
@@ -14,6 +17,7 @@ import type {
   LibraryPositionsSnapshot,
   LibraryTypeCounts,
   Page,
+  PageAsset,
   Paged,
   Reference,
   RefSummary,
@@ -25,6 +29,9 @@ import type {
 export type {
   AgentPresence,
   Animation,
+  AssetRole,
+  AssetStorage,
+  AssetsStatus,
   BoardCanvas,
   BoardGroup,
   BoardItem,
@@ -38,6 +45,7 @@ export type {
   LibraryPositionsSnapshot,
   LibraryTypeCounts,
   Page,
+  PageAsset,
   Paged,
   Reference,
   RefSummary,
@@ -46,6 +54,10 @@ export type {
   StorageUsage,
 }
 export type PageWithRef = Page & { reference: RefSummary }
+/** A website's asset, each file once, with how many of its pages used it. */
+export type SiteAsset = PageAsset & { pages: number }
+/** Pages of a website by whether their assets were kept; "none" counts pages captured before Snip kept them. */
+export type AssetStatusCounts = Partial<Record<AssetsStatus | "none", number>>
 export type AnimationWithRef = Animation & { reference: RefSummary }
 
 export class UnauthorizedError extends Error {}
@@ -132,7 +144,7 @@ export const api = {
    * Upload one image (multipart). The browser makes the thumbnail and palette; see lib/images.ts.
    * With collectionId it is also put on that board.
    */
-  uploadImage: async (body: { file: Blob; fileName: string; thumb: Blob; width: number; height: number; palette: string[]; collectionId?: string }) => {
+  uploadImage: async (body: { file: Blob; fileName: string; thumb: Blob; width: number; height: number; palette: string[]; collectionId?: string; assetId?: string }) => {
     const form = new FormData()
     form.set("file", body.file, body.fileName)
     // WebP, or JPEG where the browser can't encode WebP.
@@ -141,6 +153,8 @@ export const api = {
     form.set("height", String(body.height))
     form.set("palette", JSON.stringify(body.palette))
     if (body.collectionId) form.set("collectionId", body.collectionId)
+    // Saved from a page's assets: the image keeps a link back to the page and section it came from.
+    if (body.assetId) form.set("assetId", body.assetId)
     // No content-type header: the browser sets the multipart boundary.
     const res = await fetch("/api/images", { method: "POST", body: form })
     if (res.status === 401) throw signedOut()
@@ -196,8 +210,20 @@ export const api = {
     return result
   },
   setNotes: (id: string, notes: string) => request<{ ok: true }>(`/api/references/${id}`, { method: "PATCH", body: JSON.stringify({ notes }) }),
+  setShareSignedIn: (id: string, shareSignedIn: boolean) => request<{ ok: true }>(`/api/references/${id}`, { method: "PATCH", body: JSON.stringify({ shareSignedIn }) }),
   agent: () => request<AgentPresence>("/api/agent"),
   storage: () => request<StorageUsage>("/api/storage"),
+  /** A page's assets in page order, or one section's (its index in page.sections). */
+  pageAssets: (id: string, section?: number) =>
+    request<{ status: AssetsStatus | null; items: PageAsset[] }>(`/api/pages/${id}/assets${section === undefined ? "" : `?${qs({ section })}`}`),
+  /** A website's assets, each file once, 100 at a time; roles narrows to those roles. */
+  referenceAssets: (id: string, opts: { roles?: AssetRole[]; offset?: number } = {}) =>
+    request<{ items: SiteAsset[]; total: number; nextOffset: number | null; statuses: AssetStatusCounts; roles: Partial<Record<AssetRole, number>> }>(
+      `/api/references/${id}/assets?${qs({ role: opts.roles?.join(","), offset: opts.offset || undefined })}`,
+    ),
+  assetStorage: () => request<AssetStorage>("/api/assets/storage"),
+  /** The library's limit for asset storage; 0 keeps none. Lowering it never deletes what is stored. */
+  setAssetLimit: (limitBytes: number) => request<AssetStorage>("/api/assets/storage", { method: "PUT", body: JSON.stringify({ limitBytes }) }),
   deleteReference: (id: string) => request<{ ok: true }>(`/api/references/${id}`, { method: "DELETE" }),
   setMembership: (id: string, cid: string, member: boolean) =>
     request<{ ok: true }>(`/api/references/${id}/collections/${cid}`, { method: member ? "PUT" : "DELETE" }),

@@ -1,6 +1,6 @@
 import { memo, useRef, useState, useSyncExternalStore, type AnchorHTMLAttributes, type CSSProperties, type FocusEvent, type PointerEvent, type Ref } from "react"
 import { CheckIcon, ChevronRightIcon, TriangleAlertIcon } from "@/components/icons"
-import { warningText } from "@/lib/page-warnings"
+import { hasWarning, warningText } from "@/lib/page-warnings"
 import { captureLabel } from "@/components/capture-controls"
 import { SiteIcon } from "@/components/site-icon"
 import { fileUrl } from "@/lib/api"
@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils"
 import { isVideoKey, type RefSummary, type SectionItem } from "../../../shared/types"
 import { CUT_FADE_FROM, isCutPage, type CanvasItem } from "@/components/canvas/types"
 import { pageScreensSrc, subscribePageScreens } from "@/components/canvas/page-screens"
-import { pageLabel, siteNameOf } from "../../../shared/labels"
+import { siteNameOf } from "../../../shared/labels"
 
 /** The website an item belongs to. Uploaded images have none. */
 export function siteOf(item: CanvasItem): string | null {
@@ -77,11 +77,8 @@ function source(item: CanvasItem): { domain: string; icon: string | null; path?:
 /** A tile's accessible name. */
 export function tileLabel(item: CanvasItem) {
   switch (item.kind) {
-    case "page": {
-      const page = pageLabel(item.page, item.page.reference)
-      const site = siteNameOf(item.page.reference)
-      return page === site || page === item.page.reference.name ? site : `${page} · ${site}`
-    }
+    case "page":
+      return item.page.title || `${item.page.reference.domain}${item.page.path}`
     case "section":
       return `${item.section.label} · ${item.section.reference.domain}`
     case "animation":
@@ -212,7 +209,7 @@ export const CanvasTile = memo(function CanvasTile({
   const src = source(item)
   const name = tileLabel(item)
   // A page the capture agent flagged (blank, cut off) says so on its tile.
-  const warning = item.kind === "page" && item.page.warnings?.length ? warningText(item.page) : ""
+  const warning = item.kind === "page" && hasWarning(item.page) ? warningText(item.page) : ""
   // ink-3, not surface-top: a quiet placeholder until the image loads, and letterboxing that stays dark in dark mode.
   const face = "relative block size-full cursor-pointer overflow-hidden rounded-md bg-ink-3 shadow-card transition-[scale,opacity,box-shadow] duration-150 ease-out active:scale-[0.99] motion-reduce:active:scale-100"
   const inner = (
@@ -352,7 +349,7 @@ export const HomeTile = memo(function HomeTile({
   const face = useRef<HTMLButtonElement>(null)
   const chip = useRef<HTMLAnchorElement>(null)
   const name = tileLabel(item)
-  const warning = item.kind === "page" && item.page.warnings?.length ? warningText(item.page) : ""
+  const warning = item.kind === "page" && hasWarning(item.page) ? warningText(item.page) : ""
   // Pointer or focus moving between the tile and its chip (a sibling element) keeps the chip.
   const leave = (e: PointerEvent | FocusEvent) => {
     const to = e.relatedTarget

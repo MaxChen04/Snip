@@ -10,8 +10,10 @@ import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddress
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
 import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } from "./sheet"
 import { redirectChain } from "./redirects"
+import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, type Recording } from "./video"
+import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget } from "./assets"
 
 // Playwright's page.screenshot waits for document.fonts.ready bounded only by its 30 s timeout, so one unanswered web font fails
 // the page. That wait is off here and done, capped, by screenshot() below. Playwright reads the variable at every screenshot, so
@@ -31,28 +33,26 @@ const MOTION_JS = script("motion")
 const TEXT_JS = script("text")
 const MAX_SECTIONS = 24
 // Live section clips: a section is recorded only if two stills taken LIVE_PROBE_MS apart differ.
-const LIVE_SECTIONS = process.env.SNIP_LIVE_SECTIONS !== "false"
-const MAX_LIVE = Math.max(0, Number(process.env.SNIP_LIVE_MAX ?? 8))
-const LIVE_MS = Math.min(8000, Math.max(1000, Number(process.env.SNIP_LIVE_MS ?? 3000)))
+const MAX_LIVE = 8
+const LIVE_MS = 3000
 const LIVE_PROBE_MS = 400
 const LIVE_RECHECK_MS = 900 // further watching of a section that kept repainting but had not changed yet (see recordLiveSections)
 const LIVE_BUSY_FRAMES = 4 // frames in the probe window that count as repainting: a one-off repaint (a transition ending) sends two or three
 const LIVE_FRAME_MS = 33 // ~30 fps; the screencast is asked for every second frame of up to ~60
-const LIVE_SETTLE_MS = Math.max(0, Number(process.env.SNIP_LIVE_SETTLE_MS ?? 400)) // longest wait for one-shot animations (scroll reveals) to finish before probing
+const LIVE_SETTLE_MS = 400 // longest wait for one-shot animations (scroll reveals) to finish before probing
 const LIVE_MIN_CHANGED = 0.002 // share of a section's pixels that must change between probe frames (a caret is far less)
 // A moving section up to this many viewports tall is recorded whole, in a viewport grown to fit it; taller ones get a
 // viewport-high clip over a still remainder.
-const LIVE_TALL = Math.max(1, Number(process.env.SNIP_LIVE_TALL ?? 1.5))
+const LIVE_TALL = 1.5
 const LIVE_QUIET_MS = 1000 // no frame for this long before the window ends: the motion stopped, so it doesn't loop
-const LIVE_QUANTIZER = Math.min(63, Math.max(0, Number(process.env.SNIP_LIVE_QUANTIZER ?? 40)))
-const LIVE_CLIP_BYTES = Math.max(100_000, Number(process.env.SNIP_LIVE_CLIP_BYTES ?? 2_500_000))
-const LIVE_PAGE_BYTES = Math.max(100_000, Number(process.env.SNIP_LIVE_PAGE_BYTES ?? 8_000_000))
+const LIVE_QUANTIZER = 40
+const LIVE_CLIP_BYTES = 2_500_000
+const LIVE_PAGE_BYTES = 8_000_000
 const OTHER_SCHEME_CHANGED = 0.15 // share of the viewport that must change when the color scheme flips: the page has a theme for it
 const IN_VIEW_CHANGED = 0.02 // share of a section that must differ in view from the full-page shot to patch it in
 const IN_VIEW_EXTRA = 3 // further frames down a tall section that is patched
-const LIVE_CRAWL_PAGES = Math.max(0, Number(process.env.SNIP_LIVE_PAGES ?? 20)) // pages of a crawl that get clips
+const LIVE_CRAWL_PAGES = 20 // pages of a crawl that get clips
 // Pages without clips (later crawl pages, the mobile shot) still get in-view patches, from one still per section.
-const IN_VIEW_PATCH = process.env.SNIP_INVIEW_PATCH !== "false"
 const DISMISS_POPUPS = process.env.DISMISS_POPUPS !== "false"
 const run = <T>(page: PwPage, source: string, arg?: unknown) => page.evaluate(`(${source})(${JSON.stringify(arg ?? null)})`) as Promise<T>
 
@@ -188,6 +188,16 @@ class InitialPageHttpError extends Error {
   }
 }
 
+/** What a loaded page landed on instead of `url` (see landing.ts), from its address, title and visible text. */
+async function landingFor(page: PwPage, url: string, finalUrl: string): Promise<Landing | null> {
+  const seen = await page.evaluate(() => {
+    const text = document.body?.innerText ?? ""
+    const password = [...document.querySelectorAll('input[type="password"]')].some((el) => (el as HTMLElement).checkVisibility?.() ?? true)
+    return { title: document.title || null, text: text.slice(0, 2000), textLength: text.length, password }
+  })
+  return landingOf({ requestedUrl: url, finalUrl, ...seen })
+}
+
 /**
  * The page this one duplicates, or null. `titles` holds every page captured in this run (a failed or skipped
  * URL is not in it) with its title. Redirecting to a different same-site URL in it always counts. A canonical
@@ -202,6 +212,8 @@ export function duplicateOf(
   root: URL,
   titles: Map<string, string | null>,
 ): string | null {
+  // A URL some earlier page of this run already landed on (two links redirected to the same sign-in page) is that page.
+  if (titles.has(url)) return url
   const redirect = normalize(finalUrl, root)
   if (redirect && redirect !== url && titles.has(redirect)) return redirect
   const target = canonical && normalize(canonical, root)
@@ -619,9 +631,9 @@ export async function recordLiveSections(
   tick: Tick = noTick,
 ): Promise<(LiveClip | null)[]> {
   const out: (LiveClip | null)[] = cuts.map(() => null)
-  const live = LIVE_SECTIONS && format === "webm" && MAX_LIVE > 0
+  const live = format === "webm"
   // Without clips, in-view patches still come from one still per section: no probe, no screencast.
-  const patchOnly = !live && !!inView && IN_VIEW_PATCH
+  const patchOnly = !live && !!inView
   if (!cuts.length || (!live && !patchOnly)) return out
   const browser = page.context().browser()!
   const { width: vw, height: vh } = page.viewportSize()!
@@ -1323,7 +1335,7 @@ export const LEASE_CHECK_MS = 2000
  * `signal` asks the crawl to wind down at its next page boundary; `progress` tells the runtime the capture is still moving.
  * A page that finishes no step for `pageStallMs` (see PAGE_STALL_MS) is given up on like any page that fails.
  */
-export async function captureJob(browser: Browser, api: SnipApi, job: Job, signal = new AbortController().signal, progress = () => {}, { pageStallMs = PAGE_STALL_MS, leaseCheckMs = LEASE_CHECK_MS }: { pageStallMs?: number; leaseCheckMs?: number } = {}) {
+export async function captureJob(browser: Browser, api: SnipApi, job: Job, signal = new AbortController().signal, progress = () => {}, { pageStallMs = PAGE_STALL_MS, leaseCheckMs = LEASE_CHECK_MS, liveCrawlPages = LIVE_CRAWL_PAGES }: { pageStallMs?: number; leaseCheckMs?: number; liveCrawlPages?: number } = {}) {
   await assertPublicUrl(job.url)
   const options = job.options ?? {}
   const colorScheme = options.colorScheme === "dark" ? "dark" : "light"
@@ -1393,7 +1405,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
         return api.complete(id, result, cancelled.signal)
       } },
     })
-    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs)
+    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs, liveCrawlPages)
     cancelled.signal.throwIfAborted()
   } catch (error) {
     cancelled.signal.throwIfAborted()
@@ -1407,7 +1419,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
   }
 }
 
-async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number) {
+async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number) {
   const root = new URL(job.url)
   const prefix = `refs/${job.id}/${job.attempt}`
   // Protocol 3 predates video. Missing capabilities mean the Worker still renders recordings as GIF images.
@@ -1432,6 +1444,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   // A resumed crawl picks up its counts and findings; its pages are already saved.
   const allTokens: DesignTokens[] = resume?.tokens ? [resume.tokens] : []
   let meta: CrawlState["meta"] = resume?.meta ?? null
+  let namedByWall = false // `meta` came from a page that was not the site (a sign-in page...): the first real page names the site
   let coverKey: string | null = null
   let iconTask: Promise<void> | undefined
   let captured = resume?.captured ?? 0
@@ -1443,6 +1456,11 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   const liveSeen = new Map<string, LiveReuse>()
   // Sections and clips are only sent to a Worker that stores them; an older one would accept the files and drop them.
   const features = new Set(job.features ?? [])
+  // Assets go to a Worker that keeps them, never from a capture made with the saved sign-in, and only while the library's limit has room.
+  // Files stored by earlier pages of this run cost nothing again; a resumed run is a new attempt, with a prefix of its own.
+  const assetBudget: AssetBudget = { uploaded: new Set(), remaining: job.assetBudget ?? 0 }
+  // A capture with the saved sign-in keeps its assets like the rest of its pages; the Worker marks them signed in (SNIP-32).
+  const collectAssets = features.has("assets")
   if (resume) log(`[${job.id}] resuming after ${captured} page(s)`)
 
   const checkpoint = (): CrawlState => ({
@@ -1534,6 +1552,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     const capture = async () => {
       // ---- Desktop ----
       const dPage = await newPage(desktop)
+      const assetWatch = collectAssets && assetBudget.remaining > 0 ? watchAssets(dPage) : null
       // Files the page itself (not an embed) could not load: with a flat shot they say the page came out blank for lack of them.
       let failedLoads = 0
       dPage.on("requestfailed", (r) => { if (!r.isNavigationRequest() && r.failure()?.errorText !== "net::ERR_ABORTED" && r.frame() === dPage.mainFrame()) failedLoads++ })
@@ -1551,14 +1570,25 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       }
       // Where the page ended up (and how), as the load settled: later steps scroll and click, and a page can navigate itself again.
       const chain = await redirectChain(response, settledUrl).catch(() => null)
+      // What it landed on, when that isn't the page asked for: a sign-in page, a bot check, another site...
+      const landing = chain ? await landingFor(dPage, url, chain.finalUrl).catch(() => null) : null
       const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; orgName?: string | null; headings?: string[] }>(dPage, META_JS)
       tick()
       const duplicate = duplicateOf(url, dPage.url(), pageMeta.canonical, pageMeta.title, root, titles)
       if (duplicate) {
-        log(`  - ${path} duplicates ${duplicate}, skipped`)
+        log(duplicate === url ? `  - ${path} is where an earlier page landed, skipped` : `  - ${path} duplicates ${duplicate}, skipped`)
         return
       }
-      if (!meta) meta = pageMeta
+      // The website is named from its first real page: a sign-in page, bot check, consent page, error page or another site
+      // names nothing and gives it no icon.
+      const placeholder = landing !== null && landing !== "locale"
+      if (!meta) {
+        meta = placeholder ? { ...pageMeta, title: null, description: null, favicon: null } : pageMeta
+        namedByWall = placeholder
+      } else if (namedByWall && !placeholder) {
+        meta = { ...meta, title: pageMeta.title, description: pageMeta.description, favicon: meta.favicon ?? pageMeta.favicon }
+        namedByWall = false
+      }
       // The icon is saved beside the first page's own work, never ahead of it. Its key replaces the URL in `meta` when it
       // lands: a pause checkpoint carries whichever it has by then, and completion waits for it (its fetch gives up after 10 s).
       // A resumed crawl whose checkpoint already holds the key (not a URL) keeps it; one that only has the URL tries once.
@@ -1624,8 +1654,15 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           return undefined
         })
         : undefined
+      // Every element that shows an image, icon or video, at the top like the shot its boxes are matched to. Losing it loses only the assets.
+      const domAssets = assetWatch
+        ? await readDomAssets(dPage, sectionCuts).then((found) => (tick(), found), (e) => {
+          log("  assets skipped:", (e as Error).message.split("\n")[0])
+          return null
+        })
+        : null
       // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
-      const liveOn = features.has("live") && (job.mode !== "crawl" || captured < LIVE_CRAWL_PAGES)
+      const liveOn = features.has("live") && (job.mode !== "crawl" || captured < liveCrawlPages)
       const inView: InView = { shot: desktopShot.buf, patches: [] }
       const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick)
       // Sections that look different scrolled into view replace their band in the full-page shot, before it is cut.
@@ -1651,6 +1688,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         { phase: "scroll", entries: scrollMotion },
         ...hovers.map((h) => ({ phase: "hover" as const, entries: h.motion, label: h.label })),
       ], tech && !Array.isArray(tech) ? tech : null)
+      // Bodies are read from the browser while the page is open; a few seconds at most for the last ones.
+      if (assetWatch) await assetWatch.settle(3000)
+      assetWatch?.stop()
       await dPage.close()
       tick()
       const mobileShots = await mobileTask
@@ -1764,6 +1804,22 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       if ((failedLoads > 0 || empty) && await isFlat(desktopShot.buf)) warnings.push("blank")
       if (desktopShot.truncated) warnings.push("truncated")
       const stylesKey = await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip"))
+      const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
+        if (!features.has("assets")) return {}
+        if (assetBudget.remaining <= 0 && !assetWatch) return { assets: [], assetsStatus: "limit" }
+        if (!assetWatch || !domAssets) return {}
+        try {
+          // Each asset built and each file stored is a step, so a page with many assets isn't taken for a stalled one.
+          const built = await buildPageAssets(assetWatch, domAssets, desktopShot, tick)
+          const { assets, status } = await uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal)
+          return { assets, assetsStatus: status }
+        } catch (e) {
+          if (e instanceof JobGoneError) throw e
+          log("  assets not saved:", (e as Error).message.split("\n")[0])
+          return {}
+        }
+      }
+      const pageAssets = await collectPageAssets()
       const upload: PageUpload = {
         url,
         path,
@@ -1785,7 +1841,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         altScheme: await uploadOtherScheme(),
         ...(warnings.length ? { warnings } : {}),
         ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
-        ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: pageMeta.siteName ?? null, orgName: pageMeta.orgName ?? null, description: pageMeta.description ?? null } } : {}),
+        ...(landing ? { landing } : {}),
+        ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: landing && landing !== "locale" ? null : pageMeta.siteName ?? null, orgName: landing && landing !== "locale" ? null : pageMeta.orgName ?? null, description: pageMeta.description ?? null } } : {}),
+        ...pageAssets,
         animations,
         // Saved with the page, so a crawl whose agent dies is resumed from its last saved page.
         state: { ...checkpoint(), captured: captured + 1, tokens: mergeTokens([...allTokens, styles.tokens]) },
@@ -1797,7 +1855,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       captured++
       unreachable = 0
       titles.set(url, pageMeta.title)
-      log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
+      const landed = chain ? normalize(chain.finalUrl, root) : null
+      if (landed && landed !== url && !titles.has(landed)) titles.set(landed, pageMeta.title)
+      log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${pageAssets.assets ? `, ${pageAssets.assets.length} assets${pageAssets.assetsStatus === "limit" ? " (asset storage full)" : ""}` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
     }
     try {
       // Raced, not just awaited: a call into a page whose script never lets go of the thread (page.evaluate has no timeout) never returns.

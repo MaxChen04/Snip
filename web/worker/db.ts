@@ -18,10 +18,14 @@ import {
   MAX_NAME,
   type Page,
   type PageSection,
+  type PageLanding,
   type PageWarning,
   type Hop,
   type AltScheme,
   type PageUpload,
+  type PageAssetUpload,
+  type AssetsStatus,
+  type AssetRole,
   type Paged,
   type RefSummary,
   type Reference,
@@ -36,6 +40,7 @@ import { HEADING_LIMITS, pageTags, readTags, storeTags } from "./page-tags"
 import { cleanHeadings, SEARCH_META_VERSION } from "./search-index"
 import { nameOf, relabelSites } from "./site-labels"
 import type { StylesSummary } from "../shared/style-parts"
+import { assetStatements } from "./assets"
 
 // Data access shared by the HTTP API and the MCP server.
 
@@ -79,6 +84,7 @@ export function toReference(r: Row): Reference {
     notes: (r.notes as string) ?? null,
     siteName: (r.site_name as string) ?? null,
     name: nameOf(r),
+    shareSignedIn: r.share_signed_in === 1,
     options: parse<CaptureOptions>(r.capture_options),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
@@ -115,7 +121,11 @@ export function toPage(r: Row): Page {
     tags: readTags(r.tags),
     finalUrl: (r.final_url as string) ?? null,
     redirects: parse<Hop[]>(r.redirects_json) ?? [],
+    landing: (r.landing as PageLanding) ?? null,
+    signedIn: r.signed_in === 1,
     collectionIds: r.collection_ids ? String(r.collection_ids).split(",") : [],
+    assetsStatus: (r.assets_status as Page["assetsStatus"]) ?? null,
+    assetCount: (r.asset_count as number) ?? 0,
     createdAt: r.created_at as string,
   }
 }
@@ -126,7 +136,7 @@ export function toPage(r: Row): Page {
  */
 export const PAGE_LIST_COLUMNS = `t.id, t.reference_id, t.url, t.path, t.title, t.ord, t.desktop_key, t.desktop_thumb_key, t.desktop_width, t.desktop_height,
   t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.sections_json, t.alt_scheme_json, t.created_at, t.warnings_json, t.tags,
-  t.final_url, t.redirects_json`
+  t.final_url, t.redirects_json, t.landing, t.signed_in, t.assets_status, t.asset_count`
 
 /** Selects a page row plus the collections it was saved to individually. Alias the pages table as `t`. */
 export const PAGE_COLLECTIONS = `(SELECT group_concat(pc.collection_id) FROM page_collections pc WHERE pc.reference_id = t.reference_id AND pc.page_path = t.path) AS collection_ids`
@@ -145,6 +155,7 @@ function toAnimation(r: Row): Animation {
     height: r.height as number,
     sheetKey: (r.sheet_key as string) ?? null,
     meta: parse<AnimationMeta>(r.meta_json),
+    signedIn: r.signed_in === 1,
     createdAt: r.created_at as string,
   }
 }
@@ -173,6 +184,8 @@ export interface ListFilter {
   path?: string
   domain?: string
   status?: string
+  /** Pages only: those that kept at least one asset with this role (page_assets). */
+  assetRole?: AssetRole
   /** Animations only: search words from animationWords. Motion words and kinds must all match; any one of the rest must. */
   words?: string[]
   sort?: SortOrder
@@ -180,6 +193,8 @@ export interface ListFilter {
   cursor?: string | null
   /** What search matched for q (search.ts withSearch); when set, it replaces q's substring filter for websites and pages. */
   match?: { pages: string[]; refs: string[] }
+  /** Leave out websites whose signed-in pages agents may not read (WITHHELD_REFS). MCP sets it; the app does not. */
+  excludeWithheld?: boolean
 }
 
 export const REF_SELECT = `SELECT r.*, (SELECT group_concat(collection_id) FROM reference_collections rc WHERE rc.reference_id = r.id) AS collection_ids,
@@ -192,7 +207,7 @@ export const REF_SELECT = `SELECT r.*, (SELECT group_concat(collection_id) FROM 
  * thumbnails, which summaries never return (toReference gives null or empty for them).
  */
 export const REF_SUMMARY_SELECT = `SELECT r.id, r.url, r.domain, r.title, r.description, r.favicon, r.mode, r.max_pages, r.status, r.capture_control,
-  r.progress, r.error, r.cover_key, r.page_count, r.animation_count, r.notes, r.site_name, r.org_name, r.name, r.name_version, r.created_at, r.updated_at, r.claimed_at, r.capture_run,
+  r.progress, r.error, r.cover_key, r.page_count, r.animation_count, r.notes, r.site_name, r.org_name, r.name, r.name_version, r.share_signed_in, r.created_at, r.updated_at, r.claimed_at, r.capture_run,
   (SELECT group_concat(collection_id) FROM reference_collections rc WHERE rc.reference_id = r.id) AS collection_ids
   FROM refs r`
 
@@ -223,6 +238,7 @@ export function referenceWhere(f: ListFilter): Where {
     where.push(`r.id = ?`)
     args.push(f.referenceId)
   }
+  if (f.excludeWithheld) where.push(`r.id NOT IN (${WITHHELD_REFS})`)
   if (f.status === "paused") where.push(`r.capture_control = 'paused'`)
   else if (f.status) {
     where.push(`r.status = ? AND coalesce(r.capture_control, '') != 'paused'`)
@@ -373,7 +389,7 @@ export type PageKey = [ord: number, createdAt: string, id: string]
 export type AnimationKey = [createdAt: string, id: string]
 
 const LISTED_PAGE_COLUMNS = `t.id, t.reference_id, t.url, t.path, t.title, t.ord, t.desktop_key, t.desktop_thumb_key, t.desktop_width, t.desktop_height,
-  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.warnings_json, t.created_at, t.final_url, t.redirects_json`
+  t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.warnings_json, t.created_at, t.final_url, t.redirects_json, t.landing, t.signed_in, t.assets_status, t.asset_count`
 
 export async function listReferencePages(db: D1Database, referenceId: string, after: PageKey | null, limit: number) {
   const { results } = await db
@@ -391,7 +407,7 @@ export type ListedAnimation = Omit<Animation, "meta"> & { frameCount: number; ha
 export async function listReferenceAnimations(db: D1Database, referenceId: string, after: AnimationKey | null, limit: number): Promise<ListedAnimation[]> {
   const { results } = await db
     .prepare(
-      `SELECT a.id, a.reference_id, a.page_id, a.kind, a.label, a.selector, a.viewport, a.gif_key, a.width, a.height, a.sheet_key, a.created_at,
+      `SELECT a.id, a.reference_id, a.page_id, a.kind, a.label, a.selector, a.viewport, a.gif_key, a.width, a.height, a.sheet_key, a.created_at, a.signed_in,
          coalesce(json_array_length(a.meta_json, '$.frames'), 0) AS frame_count, p.path AS page_path,
          json_extract(a.meta_json, '$.keyFrames.sheet') IS NOT NULL AS has_key_frames
        FROM animations a LEFT JOIN pages p ON p.id = a.page_id
@@ -489,6 +505,11 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
     where.push(`t.reference_id = ?`)
     args.push(f.referenceId)
   }
+  if (table === "pages" && f.assetRole) {
+    where.push(`EXISTS (SELECT 1 FROM page_assets pa WHERE pa.page_id = t.id AND pa.role = ?)`)
+    args.push(f.assetRole)
+  }
+  if (f.excludeWithheld) where.push(`t.reference_id NOT IN (${WITHHELD_REFS})`)
   return { where, args }
 }
 
@@ -791,9 +812,14 @@ export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
       const saved = await db.prepare(savedPages).bind(id ?? null, attempt ?? null).all<{ ord: number; favicon: string | null }>()
       const pagePrefixes = saved.results.map(({ ord }) => `${prefix}p${ord}/`)
       const icon = saved.results[0]?.favicon
+      // Asset files sit beside the pages in the attempt (one file however many pages use it), so a completed page's
+      // assets are kept by name rather than by its page prefix.
+      const assets = await db.prepare(`SELECT a.file_key AS f, a.thumb_key AS t FROM page_assets a JOIN pages p ON p.id = a.page_id
+        JOIN refs r ON r.id = p.reference_id WHERE r.id = ? AND r.capture_attempt = ?`).bind(id ?? null, attempt ?? null).all<{ f: string | null; t: string | null }>()
+      const keep = new Set(assets.results.flatMap(({ f, t }) => [f, t]).filter(Boolean))
       // Sweep even with unresolved writers, but never discard the tombstone while
       // one may still put an object after this listing.
-      await deletePrefix(files, prefix, (key) => key === icon || pagePrefixes.some((p) => key.startsWith(p)))
+      await deletePrefix(files, prefix, (key) => key === icon || keep.has(key) || pagePrefixes.some((p) => key.startsWith(p)))
       const deleted = await db.prepare(`DELETE FROM capture_cleanup WHERE prefix = ? AND NOT EXISTS
         (SELECT 1 FROM capture_uploads WHERE substr(object_key, 1, length(?)) = ?)
         AND (SELECT count(*) FROM (${savedPages})) = ?`)
@@ -936,7 +962,30 @@ export async function renewLease(db: D1Database, id: string, lease: string) {
   return result.meta.changes > 0
 }
 
-export async function addPage(db: D1Database, referenceId: string, lease: string, p: PageUpload) {
+/**
+ * 1 when a website's capture options ask for the agent's saved sign-in, else 0, from the refs row in scope. The agent loads its
+ * sign-in (STORAGE_STATE) only for such a capture, so this is what marks a page as captured signed in.
+ */
+const SIGNED_IN_OPTION = `CASE WHEN (CASE WHEN json_valid(capture_options) THEN json_extract(capture_options, '$.signedIn') END) = 1 THEN 1 ELSE 0 END`
+
+/**
+ * Websites whose signed-in captures agents may not read: captured with the saved sign-in (or holding a page marked so) and not
+ * allowed by the owner. A capture still running with the option counts before its first page lands.
+ */
+export const WITHHELD_REFS = `SELECT id FROM refs WHERE share_signed_in = 0 AND (${SIGNED_IN_OPTION} = 1 OR EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id AND signed_in = 1))`
+
+export async function withheldReferenceIds(db: D1Database): Promise<Set<string>> {
+  const { results } = await db.prepare(WITHHELD_REFS).all<{ id: string }>()
+  return new Set(results.map((r) => r.id))
+}
+
+/** Allow or withdraw agents' and exports' reading of a website's signed-in pages. */
+export async function setShareSignedIn(db: D1Database, id: string, allow: boolean) {
+  const result = await db.prepare(`UPDATE refs SET share_signed_in = ?, updated_at = ? WHERE id = ?`).bind(allow ? 1 : 0, now(), id).run()
+  return result.meta.changes > 0
+}
+
+export async function addPage(db: D1Database, referenceId: string, lease: string, p: PageUpload, assets?: { list: PageAssetUpload[]; status: AssetsStatus }) {
   const pageId = newId()
   const landed = cleanRedirects(p.finalUrl, p.redirects)
   const ts = now()
@@ -945,15 +994,15 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
       .prepare(
         `INSERT INTO pages (id, reference_id, url, path, title, ord, desktop_key, desktop_thumb_key, desktop_width, desktop_height,
           mobile_key, mobile_thumb_key, mobile_width, mobile_height, snapshot_key, styles_key, tokens_json, sections_json, alt_scheme_json, warnings_json, styles_summary_json, created_at,
-          final_url, redirects_json)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?)`,
+          final_url, redirects_json, landing, signed_in)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT ${SIGNED_IN_OPTION} FROM refs WHERE id = ?) WHERE EXISTS (SELECT 1 FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?)`,
       )
       .bind(
         pageId, referenceId, p.url, p.path, p.title, p.ord,
         p.desktopKey, p.desktopThumbKey, p.desktopWidth, p.desktopHeight,
         p.mobileKey, p.mobileThumbKey, p.mobileWidth, p.mobileHeight,
         p.snapshotKey, p.stylesKey, p.tokens ? JSON.stringify(p.tokens) : null, Array.isArray(p.sections) ? JSON.stringify(p.sections) : null, p.altScheme ? JSON.stringify(p.altScheme) : null, p.warnings?.length ? JSON.stringify(p.warnings) : null, p.stylesSummary && p.stylesKey ? JSON.stringify(p.stylesSummary) : null, ts,
-        landed.finalUrl, landed.redirects.length ? JSON.stringify(landed.redirects) : null, referenceId, lease,
+        landed.finalUrl, landed.redirects.length ? JSON.stringify(landed.redirects) : null, p.landing ?? null, referenceId, referenceId, lease,
       ),
   ]
   // What search reads besides the page row (see search.ts). Section labels come from the sections themselves,
@@ -975,17 +1024,18 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
         .prepare(`INSERT INTO page_text (page_id, reference_id, sections, body, section_text_json, headings, description) SELECT ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)`)
         .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, headings, description, pageId),
     )
-  if (siteName)
+  if (siteName && !p.landing)
     stmts.push(db.prepare(`UPDATE refs SET site_name = ?, name_version = 0 WHERE id = ? AND (site_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
   const orgName = typeof p.text?.orgName === "string" ? p.text.orgName.replace(/\s+/g, " ").trim().slice(0, HEADING_LIMITS.length) : ""
-  if (orgName)
+  if (orgName && !p.landing)
     stmts.push(db.prepare(`UPDATE refs SET org_name = ?, name_version = 0 WHERE id = ? AND (org_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(orgName, referenceId, p.ord, pageId))
+  if (assets) stmts.push(...assetStatements(db, pageId, referenceId, assets.list, assets.status))
   for (const a of p.animations) {
     stmts.push(
       db
         .prepare(
-          `INSERT INTO animations (id, reference_id, page_id, kind, label, selector, viewport, gif_key, width, height, sheet_key, meta_json, created_at)
-           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM pages WHERE id = ?)`,
+          `INSERT INTO animations (id, reference_id, page_id, kind, label, selector, viewport, gif_key, width, height, sheet_key, meta_json, created_at, signed_in)
+           SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, signed_in FROM pages WHERE id = ?`,
         )
         .bind(
           newId(), referenceId, pageId, a.kind, a.label, a.selector, a.viewport, a.gifKey, a.width, a.height,
@@ -1248,6 +1298,11 @@ export async function getCaptureStatus(db: D1Database, ref: Reference): Promise<
 }
 
 // ---------- Owner and library counts (cloud status and the transfer surface) ----------
+
+/** How many saved pages were captured with the saved sign-in on websites whose owner has not let agents read them. */
+export async function signedInPageCount(db: D1Database) {
+  return (await db.prepare(`SELECT count(*) AS n FROM pages p JOIN refs r ON r.id = p.reference_id WHERE p.signed_in = 1 AND r.share_signed_in = 0`).first<{ n: number }>())?.n ?? 0
+}
 
 export type LibraryCounts = { refs: number; pages: number; animations: number; collections: number; images: number }
 

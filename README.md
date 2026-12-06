@@ -97,7 +97,7 @@ Installs set up earlier with GitHub sign-in keep working: their secrets stay in 
 - **Page sections** with individual crops, plus bounded **live clips** for moving sections and alternate light/dark captures when the site responds to the color-scheme change
 - **Motion measurements** from CSS transitions, CSS animations and Web Animations, with a per-site motion profile available to agents
 
-Pages behind a login can be captured with a saved sign-in (`STORAGE_STATE`, see [capture options](#capture-agent-options-captureenv)).
+Pages behind a login can be captured with a saved sign-in (`STORAGE_STATE`, see [capture options](#capture-agent-options-captureenv)). Pages captured that way are marked as signed in; agents (MCP) and the .zip export skip them until you tick **Let agents and exports use these pages** in the site's details.
 
 ## Using it
 
@@ -245,7 +245,6 @@ Normal successful tool results carry the same JSON as text and as `structuredCon
 | `SCROLL_FPS` | `30` | Scroll recording frames per second (5–50) |
 | `SCROLL_STEP` | `40` | Pixels scrolled per scroll recording frame (min 8) |
 | `SCROLL_MAX_FRAMES` | `360` | Frame cap per scroll recording; long pages take bigger steps |
-| `SNIP_RECORDING_FORMAT` | `webm` | Prefer WebM when the Worker and browser support it; otherwise GIF. `gif` always records GIFs (several times bigger) |
 | `SNIP_VIDEO_QUANTIZER` | `34` | Video quality, 0 (best, biggest) to 63 (smallest) |
 | `SHEET_FRAMES` | `9` | Frames sampled per animation for its contact sheet (2–16) |
 | `SHEET_WIDTH` | `1536` | Max contact sheet width in px |

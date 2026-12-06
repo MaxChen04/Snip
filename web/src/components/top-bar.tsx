@@ -4,7 +4,8 @@ import { Link } from "wouter"
 import { motion, useReducedMotion } from "motion/react"
 import { ArrowLeft, BookmarkIcon, KeyRound, LogOutIcon, McpServerIcon, MonitorIcon, MoonIcon, SunIcon } from "@/components/icons"
 import { BookmarkletDialog } from "@/components/bookmarklet-dialog"
-import { api, type StorageUsage } from "@/lib/api"
+import { api, type AssetStorage, type StorageUsage } from "@/lib/api"
+import { AssetLimitDialog, AssetStorageRow } from "@/components/asset-storage"
 import { useAddFlow } from "@/components/add-flow"
 import { isLocalOrigin } from "@/lib/mcp"
 import { useTheme } from "@/components/theme-provider"
@@ -19,7 +20,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { cn } from "@/lib/utils"
+import { cn, formatBytes } from "@/lib/utils"
 import { useGridSize, useHomeView, type GridSize, type HomeView } from "@/lib/prefs"
 
 // Balanced toolbar lanes keep search centered on the window, not between unequal controls.
@@ -117,12 +118,6 @@ function McpButton() {
   )
 }
 
-export function formatBytes(n: number) {
-  if (n < 1024 ** 2) return `${Math.max(0, Math.round(n / 1024))} KB`
-  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(n < 10 * 1024 ** 2 ? 1 : 0)} MB`
-  return `${+(n / 1024 ** 3).toFixed(1)} GB`
-}
-
 function StorageMeter({ usage }: { usage: StorageUsage | null | "error" }) {
   if (usage === "error") return null
   // Local mode has no quota: the bytes are files in the library folder. Only a hosted Snip
@@ -156,11 +151,20 @@ function AccountMenu({ login }: { login: string }) {
   const [grid, setGrid] = useGridSize()
   const [view, setView] = useHomeView()
   const [usage, setUsage] = useState<StorageUsage | null | "error">(null)
+  const [assets, setAssets] = useState<AssetStorage | null | "error">(null)
   const [bookmarklet, setBookmarklet] = useState(false)
+  const [assetLimit, setAssetLimit] = useState(false)
   return (
     <>
     <BookmarkletDialog open={bookmarklet} onOpenChange={setBookmarklet} />
-    <DropdownMenu onOpenChange={(open) => open && api.storage().then(setUsage, () => setUsage("error"))}>
+    <AssetLimitDialog open={assetLimit} onOpenChange={setAssetLimit} onSaved={setAssets} />
+    <DropdownMenu
+      onOpenChange={(open) => {
+        if (!open) return
+        api.storage().then(setUsage, () => setUsage("error"))
+        api.assetStorage().then(setAssets, () => setAssets("error"))
+      }}
+    >
       <DropdownMenuTrigger
         render={
           <button
@@ -213,6 +217,7 @@ function AccountMenu({ login }: { login: string }) {
         </div>
         <DropdownMenuSeparator />
         <StorageMeter usage={usage} />
+        <AssetStorageRow storage={assets} onChange={() => setAssetLimit(true)} />
         <DropdownMenuSeparator />
         <DropdownMenuItem render={<a href="/passkeys" />}>
           <KeyRound /> Passkeys and devices
