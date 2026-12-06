@@ -3,8 +3,6 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { chromium } from "playwright"
 
-// Only the first crawl page gets clips here, so the second takes the patch-only pass. Read when capture.ts first loads.
-process.env.SNIP_LIVE_PAGES = "1"
 const SECTIONS_JS = readFileSync(new URL("../src/inpage/sections.js", import.meta.url), "utf8")
 const MOTION_JS = readFileSync(new URL("../src/inpage/motion.js", import.meta.url), "utf8")
 const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined })
@@ -705,7 +703,7 @@ test("a crawl page past the clip limit and the mobile shot still get in-view pat
     await captureJob(browser, api as never, {
       id: "inview", url, mode: "crawl", maxPages: 2, attempt: "a".repeat(32), resume: null, options: null,
       recordingFormats: ["gif", "webm"], features: ["sections", "live"],
-    })
+    }, undefined, undefined, { liveCrawlPages: 1 })
     assert.equal(pages.length, 2)
     const px = async (key: string, x: number, y: number) => [...(await sharp(uploads.get(key)!).extract({ left: x, top: y, width: 1, height: 1 }).raw().toBuffer())]
     for (const page of pages) {
