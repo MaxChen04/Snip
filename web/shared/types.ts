@@ -163,7 +163,7 @@ export interface Page {
   tags?: string[]
   /**
    * Where the capture ended up when it loaded `url`, without query or fragment. Null for pages captured before Snip recorded it.
-   * Equal to `url` (less its query) when nothing redirected.
+   * `url` as recorded (see shared/redirects.ts recordedUrl: no query, fragment, credentials or path parameters) when nothing redirected.
    */
   finalUrl?: string | null
   /** The URLs the load left on its way to `finalUrl`, in order. Empty when it went straight there, and for older captures. */

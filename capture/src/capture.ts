@@ -240,8 +240,9 @@ async function screenshot(page: PwPage, options?: Parameters<PwPage["screenshot"
   return page.screenshot(options)
 }
 
-/** Loads the page and returns the HTTP status of the document it landed on, or null if there was no response. */
-async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick): Promise<{ status: number | null; response: PwResponse | null }> {
+/** Loads the page and returns the HTTP status of the document it landed on (null if there was no response), that response, and
+ * the URL the load settled on before any banner was clicked. */
+async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick): Promise<{ status: number | null; response: PwResponse | null; settledUrl: string }> {
   let response: PwResponse | null = null
   try {
     response = await page.goto(url, { waitUntil: "load", timeout: 45_000 })
@@ -252,10 +253,12 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
   network?.assertAllowed()
   tick()
   await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {}) // a page that never goes idle is normal: no tick for giving up on it
+  // Where the load settled, before a banner click can navigate somewhere else.
+  const settledUrl = page.url()
   await dismissBanners(page, tick)
   if (await fontsReady(page)) tick() // fonts that never settled are not a step that finished
   await sleep(600)
-  return { status: response?.status() ?? null, response }
+  return { status: response?.status() ?? null, response, settledUrl }
 }
 
 /** Close cookie banners and popups in the page and its frames. Banners often animate in late, so try twice. */
@@ -1530,7 +1533,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       let failedLoads = 0
       dPage.on("requestfailed", (r) => { if (!r.isNavigationRequest() && r.failure()?.errorText !== "net::ERR_ABORTED" && r.frame() === dPage.mainFrame()) failedLoads++ })
       dPage.on("response", (r) => { if (r.status() >= 400 && !r.request().isNavigationRequest() && r.frame() === dPage.mainFrame()) failedLoads++ })
-      const { status, response } = await load(dPage, url, network, tick)
+      const { status, response, settledUrl } = await load(dPage, url, network, tick)
       // An error document is not a successful capture of the requested site. Child links can be skipped, but the
       // starting page fails the whole job instead of silently saving an error page or completing from sitemap links.
       if (status !== null && status >= 400 && (job.mode === "single" || url === start)) throw new InitialPageHttpError(status)
@@ -1541,8 +1544,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         log(`  - ${path} ${skip}, skipped`)
         return
       }
-      // Where the page ended up (and how), read now: later steps scroll and click, and a page can navigate itself again.
-      const chain = await redirectChain(response, dPage.url()).catch(() => null)
+      // Where the page ended up (and how), as the load settled: later steps scroll and click, and a page can navigate itself again.
+      const chain = await redirectChain(response, settledUrl).catch(() => null)
       const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; headings?: string[] }>(dPage, META_JS)
       tick()
       const duplicate = duplicateOf(url, dPage.url(), pageMeta.canonical, pageMeta.title, root, titles)

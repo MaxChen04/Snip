@@ -20,6 +20,7 @@ async function withSite(run: (base: string) => Promise<void>) {
     const path = req.url!.split("?")[0]
     const go = (status: number, location: string) => { res.writeHead(status, { location }); res.end() }
     if (path === "/app") return go(302, "/account?session=secret")
+    if (path === "/pricing" && !req.url!.includes("lang=")) return go(302, "/pricing?lang=en")
     if (path === "/account") return go(301, "/login?next=%2Fapp")
     if (path === "/scripted") { res.writeHead(200, { "content-type": "text/html" }); return res.end(html("Moving", `<script>location.replace("/login?from=script")</script>`)) }
     res.writeHead(200, { "content-type": "text/html" })
@@ -57,6 +58,10 @@ test("a saved page reports its final URL and every redirect on the way, without 
       const straight = await capture(browser, `${base}/`)
       assert.equal(straight.finalUrl, `${base}/`)
       assert.equal(straight.redirects, undefined, "no hops, nothing sent")
+
+      const relang = await capture(browser, `${base}/pricing`)
+      assert.equal(relang.finalUrl, `${base}/pricing`)
+      assert.equal(relang.redirects, undefined, "a redirect that only added a query is no redirect")
 
       const chained = await capture(browser, `${base}/app`)
       assert.equal(chained.url, `${base}/app`, "the page is still the URL that was asked for")
