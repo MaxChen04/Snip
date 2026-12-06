@@ -1,8 +1,10 @@
-// Text embeddings for search: a static (model2vec) model over each page's summary line, the title, description and
-// first headings, stored per page in search_vectors and scanned by cosine at query time. No ONNX: a static model is a
-// token table, so it runs in the Worker, locally and in the cloud. The weights are fetched once from Hugging Face at a
-// pinned revision, checked against their sha256 and kept in the files bucket under models/. Vectors are derived:
-// each row records the model it came from, so changing the model re-indexes every page in the background.
+// Text embeddings for search over each page's summary line (title, description and first headings), stored per page in
+// search_vectors and scanned by cosine at query time. Two kinds of model: a static (model2vec) token table that runs in
+// the Worker itself, fetched once into the files bucket; and transformer models (bge-small, EmbeddingGemma 2) that the
+// desktop model service runs. Vectors are derived: each row records the model and version it came from. A model change
+// re-indexes in the background, and until the new index covers the library, search keeps using the old one.
+
+import { encodeTexts, serviceModel, type ModelsEnv } from "./models"
 
 export interface ModelFile {
   name: string
@@ -11,11 +13,8 @@ export interface ModelFile {
   bytes: number
 }
 
-/** One text embedding model. Swapping the default is a new entry here and a new DEFAULT_TEXT_MODEL. */
-export interface TextModel {
-  /** Stored with every vector; bump the version to re-embed with the same files. */
+interface ModelBase {
   id: string
-  version: number
   dims: number
   normalize: boolean
   /** Prepended to queries and documents (e5/bge-style models want "query: " and "passage: "). */
@@ -27,10 +26,28 @@ export interface TextModel {
    * zero, so each model needs its own floor (potion-base-8M's was set on SNIP-29's category labels).
    */
   minSimilarity: number
+}
+
+/** A token table the Worker runs itself. */
+export interface StaticModel extends ModelBase {
   kind: "static"
+  /** Stored with every vector; bump the version to re-embed with the same files. */
+  version: number
   files: { tokenizer: ModelFile; weights: ModelFile }
 }
 
+/** A model the desktop model service runs; its version is the service's, and vectors are stored under their own kind. */
+export interface ServiceModel extends ModelBase {
+  kind: "service"
+  /** EmbeddingGemma wants the title apart: "title: {title} | text: {rest}". */
+  titled: boolean
+}
+
+export type TextModel = StaticModel | ServiceModel
+
+/** Similarity floors from the corpus sweep (see the PR); a new model needs its own. */
+const BGE_FLOOR = 0.5
+const GEMMA_FLOOR = 0.3
 const POTION_8M_REV = "bf8b056651a2c21b8d2565580b8569da283cab23"
 const hf = (repo: string, rev: string, name: string) => `https://huggingface.co/${repo}/resolve/${rev}/${name}`
 
@@ -50,17 +67,52 @@ export const TEXT_MODELS: Record<string, TextModel> = {
       weights: { name: "model.safetensors", url: hf("minishlab/potion-base-8M", POTION_8M_REV, "model.safetensors"), sha256: "f65d0f325faadc1e121c319e2faa41170d3fa07d8c89abd48ca5358d9a223de2", bytes: 30236760 },
     },
   },
+  // SNIP-29's bake-off: category top-1 81% against potion-8M's 57% on the same summary lines; the default.
+  "bge-small": {
+    id: "bge-small",
+    kind: "service",
+    dims: 384,
+    normalize: true,
+    queryPrefix: "Represent this sentence for searching relevant passages: ",
+    documentPrefix: "",
+    maxTokens: 512,
+    minSimilarity: BGE_FLOOR,
+    titled: false,
+  },
+  // The accuracy-first option, downloaded only when the user turns it on (346 MB, about 1.2-1.5 GB of memory).
+  "gemma2-text": {
+    id: "gemma2-text",
+    kind: "service",
+    dims: 768,
+    normalize: true,
+    queryPrefix: "task: search result | query: ",
+    documentPrefix: "",
+    maxTokens: 512,
+    minSimilarity: GEMMA_FLOOR,
+    titled: true,
+  },
 }
-export interface EmbedEnv {
+
+/** "auto": the best model the model service has ready, most accurate first. */
+const AUTO = ["gemma2-text", "bge-small"]
+const configuredIds = (env: { SNIP_TEXT_MODEL?: string }) => (env.SNIP_TEXT_MODEL === "auto" ? AUTO : [env.SNIP_TEXT_MODEL ?? ""])
+export interface EmbedEnv extends ModelsEnv {
   FILES?: R2Bucket
-  /** The text model by id, set in wrangler.jsonc vars; unset or unknown ("off") means no summary retriever. */
+  /**
+   * The text model by id, or "auto" for the best one the model service has ready; set in wrangler.jsonc vars. Unset or
+   * unknown ("off") means no summary retriever.
+   */
   SNIP_TEXT_MODEL?: string
 }
 
-export const textModel = (env: EmbedEnv): TextModel | null => TEXT_MODELS[env.SNIP_TEXT_MODEL ?? ""] ?? null
+/** The static model configured, if the configured model is one. */
+export const textModel = (env: EmbedEnv): StaticModel | null => {
+  const m = TEXT_MODELS[env.SNIP_TEXT_MODEL ?? ""]
+  return m?.kind === "static" ? m : null
+}
 /** What a vector row records as its source; rows with another tag are stale. */
-export const modelTag = (m: { id: string; version: number }) => `${m.id}@${m.version}`
-const fileKey = (m: TextModel, f: ModelFile) => `models/${m.id}/${f.sha256.slice(0, 16)}/${f.name}`
+export const modelTag = (m: { id: string; version: number | string }) => `${m.id}@${m.version}`
+const fileKey = (m: StaticModel, f: ModelFile) => `models/${m.id}/${f.sha256.slice(0, 16)}/${f.name}`
 
 // ---------- Tokenizer (BERT WordPiece, as tokenizer.json describes it) ----------
 
@@ -154,7 +206,7 @@ export function tokenize(text: string, wp: WordPiece, max: number): number[] {
 // ---------- Static model ----------
 
 interface Loaded {
-  model: TextModel
+  model: StaticModel
   wp: WordPiece
   table: Float32Array
 }
@@ -176,7 +228,7 @@ async function sha256(buf: ArrayBuffer) {
 }
 
 /** A model file from the bucket, or null when it isn't there yet. */
-async function readFile(files: R2Bucket, m: TextModel, f: ModelFile) {
+async function readFile(files: R2Bucket, m: StaticModel, f: ModelFile) {
   const obj = await files.get(fileKey(m, f))
   return obj ? obj.arrayBuffer() : null
 }
@@ -264,6 +316,102 @@ export function embed(l: Loaded, text: string, as: "query" | "document"): Float3
 // ---------- Stored vectors ----------
 
 /** int8 with one scale per vector: a quarter of the size, and cosine order is all but unchanged. */
+/** A model ready to embed now, and the tag and kind its vectors are stored under. */
+export interface Encoder {
+  model: TextModel
+  tag: string
+  kind: string
+  query(text: string): Promise<Float32Array | null>
+  documents(pages: SummarySource[]): Promise<(Float32Array | null)[] | null>
+}
+
+type SummarySource = { title: string | null; description: string | null; headings: string | null }
+
+/** Where a model's summary vectors live: the static model's under "summary", each service model's under its own kind, so
+ * the old model's index stays readable while the new one is built. */
+export const summaryKind = (m: TextModel) => (m.kind === "static" ? SUMMARY : `${SUMMARY}:${m.id}`)
+
+function staticEncoder(l: Loaded): Encoder {
+  return {
+    model: l.model,
+    tag: modelTag(l.model),
+    kind: summaryKind(l.model),
+    query: async (text) => embed(l, text, "query"),
+    documents: async (pages) => pages.map((p) => embed(l, summaryLine(p), "document")),
+  }
+}
+
+/** The text a service model reads for a page. */
+function documentText(m: ServiceModel, p: SummarySource) {
+  if (!m.titled) return m.documentPrefix + summaryLine(p)
+  const rest = summaryLine({ ...p, title: null })
+  return `title: ${p.title?.replace(/\s+/g, " ").trim() || "none"} | text: ${rest}`
+}
+
+function serviceEncoder(env: EmbedEnv, m: ServiceModel, version: string): Encoder {
+  return {
+    model: m,
+    tag: modelTag({ id: m.id, version }),
+    kind: summaryKind(m),
+    query: async (text) => {
+      const r = await encodeTexts(env, m.id, [m.queryPrefix + text])
+      return r?.version === version ? r.vectors[0]! : null
+    },
+    documents: async (pages) => {
+      const r = await encodeTexts(env, m.id, pages.map((p) => documentText(m, p)), { timeoutMs: 20_000 })
+      return r?.version === version ? r.vectors : null
+    },
+  }
+}
+
+/**
+ * The configured models that can embed right now, most preferred first. A static model counts once this isolate has
+ * it loaded (`wait` loads it); a service model once the service reports it ready.
+ */
+export async function textEncoders(env: EmbedEnv, { wait = false } = {}): Promise<Encoder[]> {
+  const out: Encoder[] = []
+  for (const id of configuredIds(env)) {
+    const m = TEXT_MODELS[id]
+    if (!m) continue
+    if (m.kind === "static") {
+      const l = wait ? await loadTextModel(env) : peekTextModel(env)
+      if (l) out.push(staticEncoder(l))
+    } else {
+      const ready = await serviceModel(env, m.id)
+      if (ready && ready.dims === m.dims) out.push(serviceEncoder(env, m, ready.version))
+    }
+  }
+  return out
+}
+
+const PAGES_TO_EMBED = "FROM pages p JOIN refs r ON r.id = p.reference_id WHERE (r.status = 'ready' OR p.ord > 0)"
+const coverageCache = new WeakMap<D1Database, { at: number; pages: number; counts: Map<string, number> }>()
+
+/** How many pages should have a summary vector, and how many each kind and model has; cached briefly per isolate. */
+async function coverage(db: D1Database) {
+  const hit = coverageCache.get(db)
+  if (hit && Date.now() - hit.at < 15_000) return hit
+  const [pages, rows] = await Promise.all([
+    db.prepare(`SELECT count(*) AS n ${PAGES_TO_EMBED}`).first<{ n: number }>(),
+    db.prepare(`SELECT kind, model, count(*) AS n FROM search_vectors WHERE kind = ? OR kind LIKE ? GROUP BY kind, model`).bind(SUMMARY, `${SUMMARY}:%`).all<{ kind: string; model: string; n: number }>(),
+  ])
+  const value = { at: Date.now(), pages: pages?.n ?? 0, counts: new Map(rows.results.map((r) => [`${r.kind} ${r.model}`, r.n])) }
+  coverageCache.set(db, value)
+  return value
+}
+const covered = (c: Awaited<ReturnType<typeof coverage>>, e: Encoder) => c.counts.get(`${e.kind} ${e.tag}`) ?? 0
+
+/**
+ * The encoder whose index search reads: the most preferred one whose index covers the library, else the one that
+ * covers most of it. So after switching models, search keeps using the old index until the new one has caught up.
+ */
+export async function servingEncoder(db: D1Database, env: EmbedEnv): Promise<Encoder | null> {
+  const encoders = await textEncoders(env)
+  if (encoders.length < 2) return encoders[0] ?? null
+  const c = await coverage(db)
+  return encoders.find((e) => covered(c, e) >= c.pages) ?? encoders.reduce((a, b) => (covered(c, b) > covered(c, a) ? b : a))
+}
+
 export function quantize(v: Float32Array) {
   let max = 0
   for (const x of v) max = Math.max(max, Math.abs(x))
@@ -290,33 +438,53 @@ const DESCRIPTION = "coalesce(x.description, CASE WHEN p.ord = 0 THEN r.descript
  * are still what was embedded, so a backfill that changes them meanwhile wins and the page is embedded again.
  */
 export async function indexSummaries(db: D1Database, env: EmbedEnv, { limit = 200 } = {}) {
-  const l = await loadTextModel(env)
-  if (!l) return { done: 0, more: false, ready: false }
-  const tag = modelTag(l.model)
-  const { results } = await db
-    .prepare(
-      `SELECT p.id, p.title, ${DESCRIPTION} AS description, x.headings
-       FROM pages p JOIN refs r ON r.id = p.reference_id LEFT JOIN page_text x ON x.page_id = p.id
-       LEFT JOIN search_vectors v ON v.page_id = p.id AND v.kind = ?
-       WHERE (r.status = 'ready' OR p.ord > 0) AND (v.page_id IS NULL OR v.model <> ?) ORDER BY p.created_at, p.id LIMIT ?`,
-    )
-    .bind(SUMMARY, tag, limit)
-    .all<{ id: string; title: string | null; description: string | null; headings: string | null }>()
-  if (!results.length) return { done: 0, more: false, ready: true }
-  const stmts = results.map((p) => {
-    const v = embed(l, summaryLine(p), "document") ?? new Float32Array(l.model.dims)
-    const { scale, bytes } = quantize(v)
-    return db
+  const encoders = await textEncoders(env, { wait: true })
+  if (!encoders.length) return { done: 0, more: false, ready: false }
+  // The preferred model first; the others keep their index current too, so turning a model off falls back to a
+  // complete index.
+  for (const e of encoders) {
+    // Service models embed over HTTP, a few dozen pages a call.
+    const take = e.model.kind === "service" ? Math.min(limit, 32) : limit
+    const { results } = await db
       .prepare(
-        `INSERT INTO search_vectors (page_id, kind, model, dims, scale, vec) SELECT ?, ?, ?, ?, ?, ?
-         WHERE EXISTS (SELECT 1 FROM pages p JOIN refs r ON r.id = p.reference_id LEFT JOIN page_text x ON x.page_id = p.id
-           WHERE p.id = ? AND p.title IS ? AND ${DESCRIPTION} IS ? AND x.headings IS ?)
-         ON CONFLICT (page_id, kind) DO UPDATE SET model = excluded.model, dims = excluded.dims, scale = excluded.scale, vec = excluded.vec`,
+        `SELECT p.id, p.title, ${DESCRIPTION} AS description, x.headings
+         FROM pages p JOIN refs r ON r.id = p.reference_id LEFT JOIN page_text x ON x.page_id = p.id
+         LEFT JOIN search_vectors v ON v.page_id = p.id AND v.kind = ?
+         WHERE (r.status = 'ready' OR p.ord > 0) AND (v.page_id IS NULL OR v.model <> ?) ORDER BY p.created_at, p.id LIMIT ?`,
       )
-      .bind(p.id, SUMMARY, tag, l.model.dims, scale, bytes, p.id, p.title, p.description, p.headings)
-  })
-  await db.batch(stmts)
-  return { done: results.length, more: results.length === limit, ready: true }
+      .bind(e.kind, e.tag, take)
+      .all<{ id: string; title: string | null; description: string | null; headings: string | null }>()
+    if (!results.length) continue
+    const vectors = await e.documents(results)
+    if (!vectors) return { done: 0, more: false, ready: false }
+    const stmts = results.map((p, i) => {
+      const v = vectors[i] ?? new Float32Array(e.model.dims)
+      const { scale, bytes } = quantize(v)
+      return db
+        .prepare(
+          `INSERT INTO search_vectors (page_id, kind, model, dims, scale, vec) SELECT ?, ?, ?, ?, ?, ?
+           WHERE EXISTS (SELECT 1 FROM pages p JOIN refs r ON r.id = p.reference_id LEFT JOIN page_text x ON x.page_id = p.id
+             WHERE p.id = ? AND p.title IS ? AND ${DESCRIPTION} IS ? AND x.headings IS ?)
+           ON CONFLICT (page_id, kind) DO UPDATE SET model = excluded.model, dims = excluded.dims, scale = excluded.scale, vec = excluded.vec`,
+        )
+        .bind(p.id, e.kind, e.tag, v.length, scale, bytes, p.id, p.title, p.description, p.headings)
+    })
+    await db.batch(stmts)
+    coverageCache.delete(db)
+    return { done: results.length, more: true, ready: true }
+  }
+  await retireOldIndexes(db, env)
+  return { done: 0, more: false, ready: true }
+}
+
+/** Once every index is current, those of models no longer configured are dead weight. */
+async function retireOldIndexes(db: D1Database, env: EmbedEnv) {
+  const keep = configuredIds(env).map((id) => TEXT_MODELS[id]).filter((m) => !!m).map(summaryKind)
+  const { meta } = await db
+    .prepare(`DELETE FROM search_vectors WHERE (kind = ? OR kind LIKE ?) AND kind NOT IN (SELECT value FROM json_each(?))`)
+    .bind(SUMMARY, `${SUMMARY}:%`, JSON.stringify(keep))
+    .run()
+  if (meta.changes) coverageCache.delete(db)
 }
 
 /** Takes a page's vectors out so the next pass embeds it again (its title, description or headings changed). */

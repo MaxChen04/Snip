@@ -1,7 +1,7 @@
 import type { Reference } from "../shared/types"
 import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row, type Where } from "./db"
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
-import { embed, modelTag, nearest, peekTextModel, SUMMARY, summaryLine, type EmbedEnv } from "./embeddings"
+import { nearest, servingEncoder, summaryLine, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
 import { lookText, looksOf, routeQuery, routeWeights, type Route } from "./search-route"
 import { DESIGN_WORD_SET } from "./design-words"
@@ -337,11 +337,11 @@ function ranks(list: Ranked[]) {
 }
 
 /** Every page some retriever found, best first. */
-/** The summary retriever: pages whose summary line is nearest the query, when the text model is loaded. */
+/** The summary retriever: pages whose summary line is nearest the query, when a text model is ready. */
 async function summaryList(db: D1Database, words: string[], scope: Where, env?: SearchEnv): Promise<Ranked[]> {
-  const l = env ? peekTextModel(env) : null
-  const q = l && embed(l, words.join(" "), "query")
-  return q ? nearest(db, SUMMARY, modelTag(l.model), q, scope, { floor: l.model.minSimilarity }) : []
+  const e = env ? await servingEncoder(db, env) : null
+  const q = e && (await e.query(words.join(" ")))
+  return e && q ? nearest(db, e.kind, e.tag, q, scope, { floor: e.model.minSimilarity }) : []
 }
 
 /** The look retriever: pages whose screenshot is nearest the query as CLIP reads it, when search by look is on. */
