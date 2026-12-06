@@ -33,9 +33,12 @@ export function routeWeights({ visual }: Route, seeing: boolean) {
 }
 
 /** What a design word looks like, for the image search and the reason: slang becomes its description. */
-export const looksOf = (word: string) => DESIGN_SLANG[word]?.join(", ") ?? word
+export const looksOf = (word: string) => DESIGN_SLANG[word] ?? [word]
 
-/** The query as the image model should read it: every slang word replaced by what it looks like. */
-export function lookText(query: string) {
-  return query.replace(/[\p{L}\p{N}]+/gu, (w) => (DESIGN_SLANG[w.toLowerCase()] ? looksOf(w.toLowerCase()) : w))
+/**
+ * The query as the image model should read it: every slang word replaced by what it looks like, and the words that
+ * name a site or page type left out, since they are filters the image can't show.
+ */
+export function lookText(words: string[], named: Set<number> = new Set()) {
+  return words.flatMap((w, i) => (named.has(i) ? [] : [looksOf(w).join(", ")])).join(" ")
 }

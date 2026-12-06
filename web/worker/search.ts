@@ -341,8 +341,8 @@ async function summaryList(db: D1Database, words: string[], scope: Where, env?: 
 }
 
 /** The look retriever: pages whose screenshot is nearest the query as CLIP reads it, when search by look is on. */
-async function lookList(db: D1Database, query: string, scope: Where, env?: SearchEnv): Promise<Ranked[]> {
-  const q = env ? await lookQueryVector(env, lookText(query.slice(0, 300))) : null
+async function lookList(db: D1Database, text: string, scope: Where, env?: SearchEnv): Promise<Ranked[]> {
+  const q = env && text ? await lookQueryVector(env, text) : null
   return q ? nearest(db, LOOK, q.version, q.vector, scope) : []
 }
 
@@ -369,7 +369,7 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     tagList(db, tags, scope),
     textList(db, textWords, parsed.open, scope),
     summaryList(db, parsed.words, scope, env),
-    route.visual > 0 ? lookList(db, query, scope, env) : [],
+    route.visual > 0 ? lookList(db, lookText(parsed.words, named), scope, env) : [],
   ])
   const seeing = lookHits.length > 0
   const weight = routeWeights(route, seeing)
@@ -451,9 +451,10 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
       const seen = parsed.terms.map((_, i) => i).filter((i) => !named.has(i) && (route.design.has(i) || route.visual >= 0.5) && best(i) < q)
       seen.forEach((i) => lift.set(i, q))
       const shown = seen.filter((i) => route.design.has(i))
-      const looks = [...new Set(shown.filter((i) => !LOOK_GENERIC.has(parsed.words[i]!)).flatMap((i) => looksOf(parsed.words[i]!).split(", ")))]
-      // The reason is for the few that lead the look list; the rest are lifted only by their place in it.
-      if (looks.length && looksLike.get(row.id)! < LOOK_SHOWN) reasons.push(`looks: ${looks.join(", ")}`)
+      const described = [...new Set(shown.filter((i) => !LOOK_GENERIC.has(parsed.words[i]!)).flatMap((i) => looksOf(parsed.words[i]!)))]
+      const looks = described.length ? described : shown.map((i) => parsed.words[i]!)
+      // Only the few that lead the look list claim the look; the rest say they are near it.
+      if (shown.length) reasons.push(looksLike.get(row.id)! < LOOK_SHOWN ? `looks: ${looks.join(", ")}` : "similar look")
     }
     if (similar.has(row.id)) {
       const lacking = parsed.terms.map((_, i) => i).filter((i) => best(i) < QUALITY.similar && !route.design.has(i))

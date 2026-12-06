@@ -152,8 +152,9 @@ test("screenshot indexing skips a screenshot it can't read, stops when its time 
 })
 
 test("design slang is described before the image search, and the description is the reason", async () => {
-  assert.equal(lookText("Poppy designs"), "vibrant, saturated, bold colours designs")
-  assert.equal(lookText("bold red"), "bold red", "words CLIP already reads as looks stay as they are")
+  assert.equal(lookText(["poppy", "designs"]), "vibrant, saturated, bold colours designs")
+  assert.equal(lookText(["bold", "red"]), "bold red", "words CLIP already reads as looks stay as they are")
+  assert.equal(lookText(["poppy", "dark"], new Set([0])), "dark", "a word that names a site is not described")
   const t = await setup()
   try {
     await indexLooks(t.database, t.files, t.env)
@@ -183,6 +184,31 @@ test("refusals in a row stop indexing without marking those screenshots unreadab
     assert.deepEqual(await indexLooks(t.database, t.files, t.env), { done: 0, more: false })
     const marked = await t.database.prepare("SELECT count(*) AS n FROM search_vectors WHERE model LIKE 'unreadable:%'").first<{ n: number }>()
     assert.equal(marked?.n, 0)
+  } finally {
+    await t.close()
+  }
+})
+
+test("a look reason names each thing once, and a vague look word still gives a reason", async () => {
+  const t = await setup()
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const reason = async (q: string) => (await search(t.database, q, { env: t.env })).pages.find((p) => p.reference.domain === "night.test")!.reasons.find((r) => r.startsWith("looks:"))
+    assert.equal(await reason("moody dark"), "looks: dark, low light, dramatic contrast")
+    assert.equal(await reason("dark vibe"), "looks: dark")
+    assert.equal(await reason("dark vibes only"), "looks: dark")
+  } finally {
+    await t.close()
+  }
+})
+
+test("a query of only a vague look word still says why each result is there", async () => {
+  const t = await setup()
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const res = await search(t.database, "vibe", { env: t.env })
+    assert.ok(res.pages.length > 0)
+    assert.ok(res.pages.every((p) => p.reasons.length > 0), res.pages.map((p) => `${p.reference.domain} ${p.reasons.join("|")}`).join("; "))
   } finally {
     await t.close()
   }
