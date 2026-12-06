@@ -268,7 +268,7 @@ api.get("/search", async (c) => {
   const q = c.req.query("q") ?? ""
   const limit = Math.min(Math.max(Number(c.req.query("limit")) || 20, 1), 50)
   upkeep(c)
-  return c.json(await search(c.env.DB, q, { limit, env: c.env, debug: c.req.query("debug") === "1" }))
+  return c.json(await search(c.env.DB, q, { limit, env: c.env }))
 })
 api.get("/animations", async (c) => c.json(await db.listAnimations(c.env.DB, listFilter(c.req.query()))))
 
