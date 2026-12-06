@@ -34,6 +34,10 @@ interface Entry {
   run?: Promise<void>
   retryTimer?: NodeJS.Timeout
   failures: number
+  /** Checksum failures since the user last turned the model on; automatic retries stop after a few. */
+  checksumFailures: number
+  /** Whether this launch has already refetched the model because its files would not load. */
+  refetched: boolean
   op: Promise<unknown>
 }
 
@@ -55,6 +59,8 @@ export interface StoreOptions {
 }
 
 class StallError extends Error {}
+class ChecksumError extends Error {}
+const MAX_CHECKSUM_FAILURES = 3
 
 async function sizeOf(file: string) {
   try {
@@ -85,7 +91,7 @@ export class ModelStore extends EventEmitter {
     this.fetch = options.fetch ?? globalThis.fetch
     const specs = options.specs ?? MODELS
     for (const spec of Object.values(specs)) {
-      if (spec) this.entries.set(spec.id, { spec, state: "off", received: 0, enabled: spec.enabledByDefault, failures: 0, op: Promise.resolve() })
+      if (spec) this.entries.set(spec.id, { spec, state: "off", received: 0, enabled: spec.enabledByDefault, failures: 0, checksumFailures: 0, refetched: false, op: Promise.resolve() })
     }
   }
 
@@ -203,12 +209,12 @@ export class ModelStore extends EventEmitter {
     entry.retryTimer.unref()
   }
 
-  private fail(entry: Entry, message: string) {
+  private fail(entry: Entry, message: string, { retry = true } = {}) {
     entry.state = "error"
     entry.error = message
     entry.failures++
     this.changed()
-    this.scheduleRetry(entry)
+    if (retry) this.scheduleRetry(entry)
   }
 
   private download(entry: Entry) {
@@ -246,7 +252,8 @@ export class ModelStore extends EventEmitter {
           signal.throwIfAborted()
           if (digest !== file.sha256) {
             await fs.rm(`${target}.part`, { force: true })
-            throw new Error(`${file.path} failed its checksum and was deleted.`)
+            entry.checksumFailures++
+            throw new ChecksumError(`${file.path} failed its checksum and was deleted.`)
           }
           await fs.rename(`${target}.part`, target)
         }
@@ -260,7 +267,9 @@ export class ModelStore extends EventEmitter {
         this.changed()
       } catch (error) {
         if (signal.aborted) return
-        this.fail(entry, error instanceof Error ? error.message : String(error))
+        // Repeated checksum failures are not a network blip: wait for Retry or the next launch.
+        const giveUp = error instanceof ChecksumError && entry.checksumFailures >= MAX_CHECKSUM_FAILURES
+        this.fail(entry, error instanceof Error ? error.message : String(error), { retry: !giveUp })
       } finally {
         if (entry.controller === controller) entry.controller = undefined
       }
@@ -348,6 +357,7 @@ export class ModelStore extends EventEmitter {
     return this.serial(entry, async () => {
       entry.enabled = true
       entry.failures = 0
+      entry.checksumFailures = 0
       await this.save()
       if (entry.state !== "ready" && !entry.controller) this.download(entry)
       return this.statusOf(entry)
@@ -380,23 +390,38 @@ export class ModelStore extends EventEmitter {
   }
 
   /**
-   * A ready model whose files would not load: discard them and fetch again. Returns false when the model was no
-   * longer ready (turned off, or already being replaced).
+   * A ready model whose files would not load. It stops serving at once. If its files no longer match the registry
+   * they are deleted and fetched again, at most once per launch; if they match, refetching cannot help, so the
+   * model stays in error with the load message until the user retries.
    */
   reportBroken(id: ModelId, message: string) {
     const entry = this.entries.get(id)!
     if (entry.state !== "ready") return false
     entry.state = "error"
-    entry.error = message
+    entry.error = `${id} wouldn’t load: ${message}`
+    this.changed()
     void this.serial(entry, async () => {
       if (entry.state !== "error" || !entry.enabled) return
       await this.options.onUnload?.(id)
+      if ((await this.intact(entry)) || entry.refetched) return
+      entry.refetched = true
+      entry.failures++
       await fs.rm(this.dirFor(id), { recursive: true, force: true })
       entry.readyVersion = undefined
       await this.save().catch(() => {})
       this.download(entry)
     })
-    this.changed()
+    return true
+  }
+
+  private async intact(entry: Entry) {
+    for (const file of entry.spec.files) {
+      try {
+        if ((await sha256(path.join(this.dirFor(entry.spec.id), file.path))) !== file.sha256) return false
+      } catch {
+        return false
+      }
+    }
     return true
   }
 

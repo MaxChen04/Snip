@@ -32,7 +32,7 @@ const runtime: ModelRuntime = new ModelRuntime({
   stateOf: id => store.statusOf(id).state,
   onLoadError: (id, error) => {
     console.error(`${id} failed to load: ${error instanceof Error ? error.message : String(error)}`)
-    store.reportBroken(id, "The model files wouldn’t load, so Snip is fetching them again.")
+    store.reportBroken(id, error instanceof Error ? error.message : String(error))
   },
 })
 const store: ModelStore = new ModelStore({ dir, onUnload: id => runtime.release(id) })
