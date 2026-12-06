@@ -90,6 +90,9 @@ async function setup() {
 test("without the new arguments get_page, search_pages and get_reference answer as before", async () => {
   const { mf, rpc, call, ids, refId } = await setup()
   try {
+    const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } })
+    assert.match(init.instructions, /get_reference part "assets"/)
+    assert.match(init.instructions, /copyrighted by their sites/)
     const { tools } = await rpc("tools/list", {})
     assert.equal(tools.length, 18, "no new tools")
     const schema = (name: string) => (tools as { name: string; inputSchema: { properties: Record<string, any>; required?: string[] } }[]).find((t) => t.name === name)!.inputSchema
