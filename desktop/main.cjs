@@ -759,22 +759,29 @@ registerCloudIpc()
 
 const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, start: () => start("models") })
 function registerModelsIpc() {
-  const guard = handler => async (event, payload = {}) => {
-    if (!trustedSettingsSender(event)) return { error: "untrusted" }
+  const guard = (handler, trusted = trustedSettingsSender) => async (event, payload = {}) => {
+    if (!trusted(event)) return { error: "untrusted" }
     try {
       return await handler(payload && typeof payload === "object" ? payload : {})
     } catch (error) {
       return { error: error?.message ?? "Snip couldn’t complete that." }
     }
   }
-  ipcMain.handle("snip:models-state", guard(() => modelsCalls.state()))
+  // The main window reads the state too, for its download notice; only Settings can act.
+  ipcMain.handle("snip:models-state", guard(() => modelsCalls.state(), event => trustedSettingsSender(event) || trustedSender(event)))
   for (const verb of ["enable", "cancel", "disable"]) ipcMain.handle(`snip:models-${verb}`, guard(({ id }) => modelsCalls.action(id, verb)))
 }
 registerModelsIpc()
+function sendModelsProgress(state) {
+  sendToSettings("snip:models-progress", state)
+  // The same window trustedSender accepts: the local main window, on the gallery.
+  const pin = win && !win.isDestroyed() ? pins.get(win) : null
+  if (pin?.role === "local" && pin.origin === services.web.url && isGallery(win.webContents.getURL())) win.webContents.send("snip:models-progress", state)
+}
 services.models.on("message", message => {
-  if (message?.type === "snip:models-status" && message.models && typeof message.models === "object") sendToSettings("snip:models-progress", { available: true, running: true, models: message.models })
+  if (message?.type === "snip:models-status" && message.models && typeof message.models === "object") sendModelsProgress({ available: true, running: true, models: message.models })
 })
-services.models.on("change", () => void modelsCalls.state().then(state => sendToSettings("snip:models-progress", state)))
+services.models.on("change", () => void modelsCalls.state().then(sendModelsProgress))
 
 async function stopWeb() {
   if (shutdown || quitting) return

@@ -2,11 +2,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
+import { readFile } from "node:fs/promises"
 import sharp from "sharp"
 import { MODELS, type ModelId } from "../src/models/registry"
 import { modelFile } from "./model-files"
 import { clipPixels } from "../src/models/runtime"
-import { ClipTokenizer, WordPieceTokenizer } from "../src/models/tokenizers"
+import { ClipTokenizer, SentencePieceBpeTokenizer, WordPieceTokenizer } from "../src/models/tokenizers"
 
 // Ids from the Python `tokenizers` package (truncation 77 for CLIP, 256 for MiniLM pairs) on the pinned
 // tokenizer.json files, which the tests fetch from their pinned URLs (see model-files.ts) rather than commit.
@@ -51,6 +52,45 @@ test("WordPiece strips accents, isolates punctuation and falls back to [UNK] per
   const tokenizer = new WordPieceTokenizer({ model: { type: "WordPiece", vocab, unk_token: "[UNK]", continuing_subword_prefix: "##" } }, 8)
   assert.deepEqual(tokenizer.tokens("Café! Playing zzz"), [4, 5, 6, 7, 1])
   assert.deepEqual(tokenizer.encodePair("cafe cafe cafe", "x x x x"), { ids: [2, 4, 4, 3, 8, 8, 8, 3], typeIds: [0, 0, 0, 0, 1, 1, 1, 1] })
+})
+
+test("bge-small pins the same tokenizer.json as MiniLM and encodes single texts like Python, truncating at 512", () => {
+  const bge = MODELS["bge-small"].files.find(file => file.path === "tokenizer.json")!
+  const minilm = MODELS["minilm-rerank"].files.find(file => file.path === "tokenizer.json")!
+  assert.deepEqual([bge.sha256, bge.bytes], [minilm.sha256, minilm.bytes])
+  const tokenizer = new WordPieceTokenizer(JSON.parse(readFileSync(tokenizerFile("minilm-rerank"), "utf8")), 512)
+  const cases = JSON.parse(readFileSync(new URL("./fixtures/bge-tokenizer-ids.json", import.meta.url), "utf8")) as Array<{ text: string; ids: number[] }>
+  for (const { text, ids } of cases) assert.deepEqual(tokenizer.encode(text).ids, ids, text.slice(0, 40))
+  assert.ok(cases.some(({ ids }) => ids.length === 512))
+})
+
+// Gemma's full pinned tokenizer.json (32 MB, fetched and cached like the others); the ids are Python `tokenizers` on it.
+const gemmaTokenizer = async () => JSON.parse(await readFile(await modelFile("gemma2-text"), "utf8"))
+test("Gemma's byte-fallback BPE matches Python, with special tokens parsed or read as text", async () => {
+  const json = await gemmaTokenizer()
+  const cases = JSON.parse(readFileSync(new URL("./fixtures/gemma-tokenizer-ids.json", import.meta.url), "utf8")) as Record<"parse" | "text", Array<{ text: string; ids: number[] }>>
+  const parse = new SentencePieceBpeTokenizer(json, 512)
+  const text = new SentencePieceBpeTokenizer(json, 512, { specialAsText: true })
+  for (const { text: value, ids } of cases.parse) assert.deepEqual(parse.encode(value), ids, value.slice(0, 40))
+  for (const { text: value, ids } of cases.text) assert.deepEqual(text.encode(value), ids, value.slice(0, 40))
+  assert.ok(cases.parse.some(({ ids }) => ids.includes(258880)), "a marker string becomes its special token when parsed")
+  assert.ok(!cases.text.some(({ ids }) => ids.includes(258880)), "and stays text otherwise")
+  assert.ok(cases.parse.some(({ ids }) => ids.length === 512))
+})
+
+test("Gemma's prefix cut keeps exactly the tokens a whole-text BPE would keep", async () => {
+  const tokenizer = new SentencePieceBpeTokenizer(await gemmaTokenizer(), 512)
+  const long = [
+    "Snip captures design references from websites, with screenshots, styles and motion. ".repeat(80),
+    "dark minimal landing page    ".repeat(200),
+    "a".repeat(9000),
+    "日本語のウェブサイト 🚀✨ ".repeat(300),
+  ]
+  for (const text of long) {
+    const whole = [tokenizer.bos, ...tokenizer.tokens(text).slice(0, 510), tokenizer.eos]
+    assert.deepEqual(tokenizer.encode(text), whole, text.slice(0, 30))
+    assert.equal(whole.length, 512)
+  }
 })
 
 // sha256 of the float32 CHW tensor Pillow (BICUBIC) and numpy produce for the same synthetic image.

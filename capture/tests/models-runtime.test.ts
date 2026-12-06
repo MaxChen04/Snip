@@ -47,3 +47,20 @@ test("an image over the decode cap says it is too large", async () => {
   const huge = await sharp({ create: { width: 6000, height: 4500, channels: 3, background: "#fff" } }).png({ compressionLevel: 1 }).toBuffer()
   await assert.rejects(clipPixels(huge), /Image is too large \(over 25 megapixels\)/)
 })
+
+test("text-embedding requests are refused sooner than others when the queue backs up", async () => {
+  const { TEXT_QUEUE_LIMIT } = await import("../src/models/runtime")
+  const runtime = new ModelRuntime({ dirFor: () => "/nonexistent", queueLimit: 16, stateOf: () => "off" })
+  let release!: () => void
+  const blocker = runtime.queue.run(() => new Promise<void>(resolve => { release = resolve }))
+  await new Promise(resolve => setImmediate(resolve))
+  const waiting = Array.from({ length: TEXT_QUEUE_LIMIT }, () => runtime.encodeTexts(["q"], "gemma2-text").catch(error => error))
+  const extra = runtime.encodeTexts(["q"], "bge-small").catch(error => error)
+  const rerank = runtime.rerank("q", ["d"]).catch(error => error)
+  release()
+  await blocker
+  assert.ok((await extra) instanceof BusyError, "a fifth waiting text request is refused")
+  for (const result of await Promise.all(waiting)) assert.ok(result instanceof NotReadyError)
+  assert.ok((await rerank) instanceof NotReadyError, "other requests still queue")
+  assert.equal(TEXT_QUEUE_LIMIT, 4)
+})
