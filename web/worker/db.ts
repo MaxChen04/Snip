@@ -284,11 +284,14 @@ export async function keyFramesPending(db: D1Database, version: number, limit: n
   }))
 }
 
-/** Stores key frames on a recording, unless it was deleted or recaptured since (its recording key changed). */
+/** Stores key frames on a recording, unless it was deleted or recaptured since (its recording key changed) or holds newer ones. */
 export async function setKeyFrames(db: D1Database, id: string, recordingKey: string, keyFrames: KeyFrames) {
   const result = await db
-    .prepare(`UPDATE animations SET meta_json = json_set(meta_json, '$.keyFrames', json(?)) WHERE id = ? AND gif_key = ? AND meta_json IS NOT NULL`)
-    .bind(JSON.stringify(keyFrames), id, recordingKey)
+    .prepare(
+      `UPDATE animations SET meta_json = json_set(meta_json, '$.keyFrames', json(?)) WHERE id = ? AND gif_key = ? AND meta_json IS NOT NULL
+       AND coalesce(json_extract(meta_json, '$.keyFrames.version'), 0) <= ?`,
+    )
+    .bind(JSON.stringify(keyFrames), id, recordingKey, keyFrames.version)
     .run()
   return result.meta.changes > 0
 }
@@ -424,10 +427,11 @@ const MOTION_PROPERTIES: Record<string, string[]> = {
   color: ["color", "background-color", "border-color", "fill"], blur: ["filter", "backdrop-filter"],
 }
 const NOISE_WORDS = new Set(["animation", "animations", "animated", "motion", "effect", "effects", "the", "a", "an", "on", "of", "in", "with", "and"])
-/** Search words for animations: lower-cased, motion words mapped to their tag, filler dropped. */
+/** Search words for animations: lower-cased, filler dropped. Empty when the query is only filler. */
 export function animationWords(query: string) {
-  return [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}.-]+/u).filter((w) => w && !NOISE_WORDS.has(w)).map((w) => ANIMATION_WORDS[w] ?? w))].slice(0, 8)
+  return [...new Set(query.toLowerCase().split(/[^\p{L}\p{N}.-]+/u).filter((w) => w && !NOISE_WORDS.has(w)))].slice(0, 8)
 }
+const motionTag = (word: string) => (Object.hasOwn(ANIMATION_WORDS, word) ? ANIMATION_WORDS[word]! : null)
 
 export function childWhere(table: "pages" | "animations", f: ListFilter): Where {
   const where: string[] = []
@@ -442,16 +446,17 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
     args.push(...fields.map(() => `%${f.q}%`))
   }
   if (table === "animations" && f.words?.length) {
-    // Motion words and the kind must all match; other words (a site, a label) need only one to match.
-    const motion = new Set(Object.values(ANIMATION_WORDS))
-    const required = f.words.filter((w) => motion.has(w))
-    const loose = f.words.filter((w) => !motion.has(w))
+    // Motion words and the kind must all match; other words (a site, a label) need only one to match. A motion word
+    // matches as typed or as its tag.
+    const required = f.words.filter((w) => motionTag(w))
+    const loose = f.words.filter((w) => !motionTag(w))
     const clause = (word: string) => {
       const like = `%${word}%`
-      const logged = MOTION_PROPERTIES[word] ?? []
-      args.push(like, like, like, word, like, `%"${word}"%`, ...logged.map((prop) => `%"property":"${prop}%`))
-      return `t.label LIKE ? OR r.title LIKE ? OR r.url LIKE ? OR t.kind = ? OR EXISTS (SELECT 1 FROM pages wp WHERE wp.id = t.page_id AND wp.path LIKE ?)
-        OR json_extract(t.meta_json, '$.keyFrames.tags') LIKE ?${logged.map(() => " OR t.meta_json LIKE ?").join("")}`
+      const tag = motionTag(word)
+      const logged = (tag && MOTION_PROPERTIES[tag]) || []
+      args.push(like, like, like, like, ...(tag ? [tag, `%"${tag}"%`] : []), ...logged.map((prop) => `%"property":"${prop}%`))
+      return `t.label LIKE ? OR r.title LIKE ? OR r.url LIKE ? OR EXISTS (SELECT 1 FROM pages wp WHERE wp.id = t.page_id AND wp.path LIKE ?)${
+        tag ? ` OR t.kind = ? OR json_extract(t.meta_json, '$.keyFrames.tags') LIKE ?` : ""}${logged.map(() => " OR t.meta_json LIKE ?").join("")}`
     }
     for (const word of required) where.push(`(${clause(word)})`)
     if (loose.length) where.push(`(${loose.map(clause).join(" OR ")})`)
