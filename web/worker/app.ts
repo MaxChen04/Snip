@@ -1,5 +1,5 @@
 import { Hono, type Context } from "hono"
-import { ASSETS_STATUSES, PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
+import { ASSET_LIMITS, ASSETS_STATUSES, PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
 import { acceptsGzip, getFile } from "./files"
 import {
   type AppEnv,
@@ -20,7 +20,7 @@ import { search, withSearch } from "./search"
 import { searchUpkeep } from "./search-index"
 import { validStylesSummary } from "../shared/style-parts"
 import { canvas } from "./canvas"
-import { assetFile, assetStorage, assetsApi, capturedSignedIn, checkAssetBody, validAssets } from "./assets"
+import { assetFile, assetStorage, assetsApi, capturedSignedIn, checkAssetBody, dropUnlisted, readCapped, validAssets } from "./assets"
 import { libraryPositions } from "./library-positions"
 import { signInPath } from "../shared/safe-next"
 import { CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, parseProtocol, refusalMessage } from "../shared/capture-protocol"
@@ -169,8 +169,11 @@ app.get("/files/*", async (c) => {
   if (passthrough) headers.set("content-encoding", "gzip")
   headers.set("cache-control", "private, max-age=86400, immutable")
   headers.set("x-content-type-options", "nosniff")
-  if (key.endsWith(".html") || key.endsWith(".svg") || /^refs\/[^/]+\/[^/]+\/assets\//.test(key)) {
-    // Captured third-party HTML, a site's SVG icon or any file a page used, opened on its own: no scripts, opaque origin, no access to our cookies.
+  if (/^refs\/[^/]+\/[^/]+\/assets\//.test(key)) {
+    // Any file a page used, opened on its own: no scripts, no popups, and nothing fetched from anywhere, so an SVG can't track who opened it.
+    headers.set("content-security-policy", "sandbox; default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; media-src 'self'")
+  } else if (key.endsWith(".html") || key.endsWith(".svg")) {
+    // Captured third-party HTML, or a site's SVG icon opened on its own: no scripts, opaque origin, no access to our cookies.
     headers.set("content-security-policy", "sandbox allow-popups; script-src 'none'; object-src 'none'; base-uri *")
   }
   if (key.endsWith(".json") && c.req.query("download")) {
@@ -439,7 +442,8 @@ agent.post("/jobs/claim", async (c) => {
     ...job,
     recordingFormats: ["gif", "webm"],
     features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets"],
-    assetBudget: storage.limitBytes - storage.usedBytes,
+    // A capture with a saved sign-in keeps no assets, so its agent is given nothing to spend.
+    assetBudget: job.options?.signedIn ? 0 : storage.limitBytes - storage.usedBytes,
   })
 })
 
@@ -491,7 +495,17 @@ agent.put("/files/*", async (c) => {
       await db.finishUpload(c.env.DB, upload)
       return c.json({ error: "bad key" }, 400)
     }
-    const bytes = await c.req.arrayBuffer()
+    // Bytes seen through a saved sign-in may be private to that account, so they are never stored, not just left unlisted.
+    if (await capturedSignedIn(c.env.DB, parts[1]!)) {
+      await db.finishUpload(c.env.DB, upload)
+      return c.json({ error: "assets are not kept for signed-in captures" }, 403)
+    }
+    // A file over its cap is refused as soon as it shows it, never buffered whole.
+    const bytes = await readCapped(c.req.raw, file.kind === "thumb" ? ASSET_LIMITS.thumbBytes : ASSET_LIMITS.fileBytes)
+    if (!bytes) {
+      await db.finishUpload(c.env.DB, upload)
+      return c.json({ error: "asset too large" }, 413)
+    }
     const refused = await checkAssetBody(file, bytes)
     if (refused) {
       await db.finishUpload(c.env.DB, upload)
@@ -554,12 +568,18 @@ agent.post("/jobs/:id/pages", async (c) => {
   if (keys.some((key) => key && !key.startsWith(prefix))) return c.json({ error: "bad file key" }, 400)
   if (page.assets !== undefined && !validAssets(page.assets, prefix)) return c.json({ error: "bad assets" }, 400)
   if (page.assetsStatus !== undefined && !(ASSETS_STATUSES as readonly unknown[]).includes(page.assetsStatus)) return c.json({ error: "bad assets" }, 400)
-  // A page captured with a saved sign-in keeps no assets, whatever the agent sent: they may be private to that account.
-  const signedIn = page.assets !== undefined || page.assetsStatus !== undefined ? await capturedSignedIn(c.env.DB, id) : false
-  const assets = signedIn ? { list: [], status: "signed-in" as const } : page.assetsStatus ? { list: page.assets ?? [], status: page.assetsStatus } : undefined
+  // A page captured with a saved sign-in keeps no assets, whatever the agent sent: they may be private to that account. A full library
+  // keeps none either, however the agent counted its budget: two captures can each have been given what was left.
+  const signedIn = await capturedSignedIn(c.env.DB, id)
+  const full = !signedIn && page.assets?.length ? (await assetStorage(c.env.DB)).full : false
+  const assets = signedIn ? { list: [], status: "signed-in" as const }
+    : full ? { list: [], status: "limit" as const }
+    : page.assetsStatus ? { list: page.assets ?? [], status: page.assetsStatus } : undefined
   // A summary that doesn't check out is dropped, not refused: the page still has its full styles file.
   const stylesSummary = page.stylesKey && validStylesSummary(page.stylesSummary, prefix) ? page.stylesSummary : null
   const pageId = await db.addPage(c.env.DB, id, lease, { ...page, stylesSummary }, assets)
+  // Files the agent uploaded for assets that were not kept would sit unlisted and uncounted until the website goes: remove those no page uses.
+  if (pageId && assets && !assets.list.length && page.assets?.length) c.executionCtx.waitUntil(dropUnlisted(c.env.DB, c.env.FILES, page.assets))
   return pageId ? c.json({ id: pageId }) : c.json({ error: "job is gone" }, 410)
 })
 

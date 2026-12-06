@@ -95,7 +95,7 @@ treat it as plain bytes. Older Workers ignore both the column and the file.
 
 ## Page assets
 
-From migration `0027`, when the Worker lists `assets` in the job's `features`, the
+From migration `0028`, when the Worker lists `assets` in the job's `features`, the
 capture agent keeps the images, icons, videos and animations each page used. It
 takes the bytes from the browser's own responses while the page loads (nothing is
 fetched again), plus inline SVG and icons drawn by CSS, and stores each file once
