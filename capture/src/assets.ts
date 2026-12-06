@@ -30,6 +30,11 @@ const DOM_ELEMENTS = 8000
 const SVG_MARKUP_BYTES = 256 * 1024
 const DRAWN_PER_PAGE = 24
 const UPLOADS_AT_ONCE = 6
+/** One blob read in the page, and all of a page's together. */
+const BLOB_READ_MS = 2000
+const BLOB_READS_MS = 5000
+/** Response bodies read over CDP at once: each can be up to the file cap before it is checked. */
+const BODY_READS_AT_ONCE = 4
 /** A raster smaller than this, and at most this wide, is its own preview. */
 const OWN_PREVIEW = { bytes: 64 * 1024, px: 640 }
 const THUMB_PX = 320
@@ -144,6 +149,18 @@ export function watchAssets(page: PwPage) {
   const log = new Map<string, Logged>()
   const pending: Promise<unknown>[] = []
   let held = 0
+  let active = 0
+  const waiting: (() => void)[] = []
+  const reading = async (read: () => Promise<void>) => {
+    if (active >= BODY_READS_AT_ONCE) await new Promise<void>((resolve) => waiting.push(resolve))
+    active++
+    try {
+      await read()
+    } finally {
+      active--
+      waiting.shift()?.()
+    }
+  }
   const onResponse = (res: PwResponse) => {
     try {
       if (res.frame() !== page.mainFrame()) return
@@ -163,13 +180,24 @@ export function watchAssets(page: PwPage) {
         entry.tooBig = true
         return
       }
-      pending.push(res.body().then((body) => {
+      pending.push(reading(async () => {
+        // Without a declared length (chunked or compressed), the size the network saw decides before the body crosses CDP.
+        const size = Number.isFinite(declared) ? declared : (await res.request().sizes()).responseBodySize
+        const reserve = Math.max(size, 0) || ASSET_LIMITS.fileBytes
+        if (size > ASSET_LIMITS.fileBytes || held + reserve > MEMORY_BYTES) {
+          entry.tooBig = true
+          return
+        }
+        held += reserve
+        const body = await res.body().catch(() => null)
+        held -= reserve
+        if (!body) return
         if (body.length > ASSET_LIMITS.fileBytes || held + body.length > MEMORY_BYTES) entry.tooBig = true
         else {
           held += body.length
           entry.body = body
         }
-      }, () => {}))
+      }).catch(() => {}))
     } catch {
       // A response the page dropped as it was read.
     }
@@ -188,11 +216,14 @@ export type AssetWatch = ReturnType<typeof watchAssets>
  * in the page (they exist nowhere else); a blob video is not.
  */
 export async function readDomAssets(page: PwPage, cuts: { y: number; height: number }[]) {
-  const dom = (await page.evaluate(`(${ASSETS_JS})(${JSON.stringify({ cuts: cuts.map((c) => ({ y: c.y, height: c.height })), maxElements: DOM_ELEMENTS, maxSvgBytes: SVG_MARKUP_BYTES })})`)) as DomAssets
+  const dom = (await page.evaluate(`(${ASSETS_JS})(${JSON.stringify({ cuts: cuts.map((c) => ({ y: c.y, height: c.height })), maxElements: DOM_ELEMENTS, maxSvgBytes: SVG_MARKUP_BYTES, maxDataUrl: Math.ceil((ASSET_LIMITS.fileBytes * 4) / 3) + 1024 })})`)) as DomAssets
   const blobs = new Map<string, Buffer>()
   const wanted = [...new Set(dom.items.filter((i) => i.kind !== "video" && i.url?.startsWith("blob:")).map((i) => i.url!))].slice(0, 40)
+  // The page's own fetch reads them, which a site can make hang: each read and all of them together are bounded.
+  const until = Date.now() + BLOB_READS_MS
   for (const url of wanted) {
-    const b64 = await page.evaluate(async ({ url, max }) => {
+    if (Date.now() >= until) break
+    const read = page.evaluate(async ({ url, max }) => {
       try {
         const blob = await (await fetch(url)).blob()
         if (blob.size > max) return null
@@ -204,7 +235,8 @@ export async function readDomAssets(page: PwPage, cuts: { y: number; height: num
         return null
       }
     }, { url, max: ASSET_LIMITS.fileBytes }).catch(() => null)
-    if (b64) blobs.set(url, Buffer.from(b64, "base64"))
+    const b64 = await Promise.race([read, new Promise<null>((resolve) => setTimeout(resolve, Math.min(BLOB_READ_MS, until - Date.now()), null))])
+    if (typeof b64 === "string") blobs.set(url, Buffer.from(b64, "base64"))
   }
   return { dom, blobs }
 }
@@ -252,6 +284,9 @@ async function describeFile(bytes: Buffer, url: string | null): Promise<FileInfo
   let frames = 1
   let transparent = false
   if (type.ext === "svg") {
+    // The Worker reads SVG as plain UTF-8 only; one it would refuse is not uploaded.
+    const declared = /^\s*<\?xml[^>]*\bencoding\s*=\s*["']([^"']*)["']/i.exec(bytes.subarray(0, 200).toString("latin1").replace(/^\uFEFF|^\xEF\xBB\xBF/, ""))?.[1]
+    if (bytes.includes(0) || (declared && !/^utf-?8$/i.test(declared))) return null
     const clean = sanitizeSvg(bytes.toString("utf8"))
     if (!clean) return null
     stored = Buffer.from(clean, "utf8")
@@ -275,6 +310,17 @@ async function describeFile(bytes: Buffer, url: string | null): Promise<FileInfo
   return { sha256: sha(stored), bytes: stored, ext: type.ext, mime: type.mime, url, width, height, frames, transparent }
 }
 
+/** The full-page screenshot decoded once per page, however many boxes are cut from it. */
+const decodedShots = new WeakMap<object, Promise<{ data: Buffer; info: { width: number; height: number; channels: 1 | 2 | 3 | 4 } }>>()
+function decoded(shot: { buf: Buffer }) {
+  let raw = decodedShots.get(shot)
+  if (!raw) {
+    raw = sharp(shot.buf, { limitInputPixels: false }).raw().toBuffer({ resolveWithObject: true }).then(({ data, info }) => ({ data, info: { width: info.width, height: info.height, channels: info.channels } }))
+    decodedShots.set(shot, raw)
+  }
+  return raw
+}
+
 /** A box of the screenshot, where the page showed something, as a preview or a drawn icon. */
 async function crop(shot: { buf: Buffer; width: number; height: number } | null, rect: Rect | null, format: "png" | "webp") {
   if (!shot || !rect) return null
@@ -284,7 +330,8 @@ async function crop(shot: { buf: Buffer; width: number; height: number } | null,
   const height = Math.min(shot.height - top, Math.round(rect[3]) - (top - Math.round(rect[1])))
   if (width < 4 || height < 4) return null
   try {
-    const img = sharp(shot.buf).extract({ left, top, width, height }).resize(THUMB_PX, THUMB_PX, { fit: "inside", withoutEnlargement: true })
+    const raw = await decoded(shot)
+    const img = sharp(raw.data, { raw: raw.info }).extract({ left, top, width, height }).resize(THUMB_PX, THUMB_PX, { fit: "inside", withoutEnlargement: true })
     return format === "png" ? await img.png().toBuffer() : await img.webp({ quality: 75 }).toBuffer()
   } catch {
     return null
@@ -366,6 +413,7 @@ export async function buildPageAssets(
   watch: Pick<AssetWatch, "log">,
   found: { dom: DomAssets; blobs: Map<string, Buffer> },
   shot: { buf: Buffer; width: number; height: number } | null,
+  step = () => {},
 ): Promise<BuiltAsset[]> {
   const { dom, blobs } = found
   const groups = new Map<string, Gathered>()
@@ -445,6 +493,7 @@ export async function buildPageAssets(
 
   const built: (BuiltAsset & { priority: number; order: [number, number, number, number] })[] = []
   for (const g of groups.values()) {
+    step()
     if (g.info && posters.has(g.info.url ?? "") && !g.uses.length) continue
     const role = roleOf(g, dom.viewport)
     if (!role) continue
@@ -517,7 +566,7 @@ export interface AssetBudget {
  * Stores what fits in the library's remaining budget and returns the page's assets with the status to send. A file another page of
  * this capture already stored costs nothing again. A file that fails to upload costs only itself; a job that is gone stops here.
  */
-export async function uploadPageAssets(api: Pick<SnipApi, "upload">, prefix: string, built: BuiltAsset[], budget: AssetBudget): Promise<{ assets: PageAssetUpload[]; status: AssetsStatus }> {
+export async function uploadPageAssets(api: Pick<SnipApi, "upload">, prefix: string, built: BuiltAsset[], budget: AssetBudget, step = () => {}): Promise<{ assets: PageAssetUpload[]; status: AssetsStatus }> {
   let limited = false
   const chosen: { a: BuiltAsset; key: string | null; thumbKey: string | null }[] = []
   for (const a of built) {
@@ -534,45 +583,71 @@ export async function uploadPageAssets(api: Pick<SnipApi, "upload">, prefix: str
   const failed = new Set<string>()
   const jobs: (() => Promise<void>)[] = []
   const queued = new Set<string>()
-  for (const { a, key, thumbKey } of chosen) {
-    for (const [k, bytes, type] of [[key, a.file, a.mime], [thumbKey, a.thumb?.bytes, a.thumb?.ext === "png" ? "image/png" : "image/webp"]] as const) {
-      if (!k || !bytes || budget.uploaded.has(k) || queued.has(k)) continue
-      queued.add(k)
-      jobs.push(async () => {
-        try {
-          await api.upload(k, bytes, type)
-          budget.uploaded.add(k)
-        } catch (error) {
-          if (error instanceof JobGoneError) throw error
-          failed.add(k)
-        }
-      })
+  // One file, then its preview, which is pointless once the file failed. A failed upload gives back what it was charged.
+  const put = async (k: string | null, bytes: Buffer | null | undefined, type: string) => {
+    if (!k || !bytes || budget.uploaded.has(k)) return true
+    try {
+      await api.upload(k, bytes, type)
+      budget.uploaded.add(k)
+      return true
+    } catch (error) {
+      if (error instanceof JobGoneError || (error as Error)?.name === "AbortError") throw error
+      failed.add(k)
+      budget.remaining += bytes.length
+      return false
+    } finally {
+      step()
     }
   }
+  for (const { a, key, thumbKey } of chosen) {
+    const file = key && !queued.has(key) ? key : null
+    const thumb = thumbKey && !queued.has(thumbKey) ? thumbKey : null
+    if (!file && !thumb) continue
+    if (file) queued.add(file)
+    if (thumb) queued.add(thumb)
+    jobs.push(async () => {
+      if (!(await put(file, a.file, a.mime))) {
+        if (thumb) {
+          failed.add(thumb)
+          budget.remaining += a.thumb!.bytes.length
+        }
+        return
+      }
+      await put(thumb, a.thumb?.bytes, a.thumb?.ext === "png" ? "image/png" : "image/webp")
+    })
+  }
+  // A job that is gone or cancelled stops every worker, not just the one that saw it.
   await Promise.all(Array.from({ length: UPLOADS_AT_ONCE }, async () => {
-    for (let job = jobs.shift(); job; job = jobs.shift()) await job()
+    try {
+      for (let job = jobs.shift(); job; job = jobs.shift()) await job()
+    } catch (error) {
+      jobs.length = 0
+      throw error
+    }
   }))
   const assets: PageAssetUpload[] = []
   for (const { a, key, thumbKey } of chosen) {
     if (key && failed.has(key)) continue
     const thumbStored = thumbKey && !failed.has(thumbKey) ? thumbKey : null
+    // Every value a site controls is brought within what the Worker accepts, so one odd asset can't cost the page.
+    const size = (n: number | null) => (n !== null && Number.isInteger(n) && n >= 0 && n <= 100_000 ? n : null)
     assets.push({
       sha256: key ? a.sha256 : null,
       key,
       thumbKey: thumbStored,
-      mime: a.mime,
+      mime: /^[\w.+-]{1,40}\/[\w.+-]{1,59}$/.test(a.mime) ? a.mime.toLowerCase() : key ? "application/octet-stream" : mimeOfVideo(a.url ?? ""),
       bytes: key ? a.file!.length : 0,
       thumbBytes: thumbStored ? a.thumb!.bytes.length : 0,
-      width: a.width,
-      height: a.height,
+      width: size(a.width),
+      height: size(a.height),
       role: a.role,
       source: a.source,
-      url: a.url,
-      alt: a.alt,
-      section: a.section,
-      rect: a.rect,
+      url: a.url && a.url.length <= 2048 && /^https?:\/\//i.test(a.url) ? a.url : null,
+      alt: a.alt?.slice(0, 300) ?? null,
+      section: a.section !== null && Number.isInteger(a.section) && a.section >= 0 && a.section <= 63 ? a.section : null,
+      rect: a.rect && a.rect.every((n) => Number.isFinite(n) && Math.abs(n) <= 1e6) ? a.rect : null,
       visible: a.visible,
-      uses: a.uses,
+      uses: Math.min(Math.max(1, Math.round(a.uses) || 1), 100_000),
     })
   }
   return { assets, status: limited ? "limit" : "collected" }

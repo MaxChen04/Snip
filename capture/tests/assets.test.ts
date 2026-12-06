@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import sharp from "sharp"
 import { ASSET_LIMITS, UNSAFE_SVG, buildPageAssets, parseDataUrl, roleOf, sanitizeSvg, sniffAsset, uploadPageAssets, type DomAssets, type DomUse } from "../src/assets"
 import { JobGoneError } from "../src/api"
+import { validAssets } from "../../web/worker/assets"
 
 // The collector's rules without a browser: what a file is, what an SVG keeps, which role an asset plays, which files are dropped,
 // and what is stored once the library's budget runs out.
@@ -162,4 +163,40 @@ test("storing stops at the library's budget, never stores a file twice in one ca
   assert.equal(stored.filter((k) => k.includes("1111")).length, 1, "a file is stored once per capture")
   assert.ok(stored.every((k) => /^refs\/r\/a\/assets\/[0-9]{64}\.png$/.test(k)))
   await assert.rejects(uploadPageAssets({ upload: async () => { throw new JobGoneError() } }, "refs/r/a/", [file(6, 1)], { uploaded: new Set(), remaining: 10 }), JobGoneError)
+})
+
+test("a failed upload gives its budget back and stores no preview of a file that isn't there", async () => {
+  const thumb = { bytes: Buffer.alloc(20, 9), ext: "webp" as const, name: "7".repeat(64) }
+  const asset = (n: number, size: number, withThumb = false) => ({ sha256: String(n).repeat(64).slice(0, 64), ext: "png", file: Buffer.alloc(size, n), thumb: withThumb ? { ...thumb, name: String(n).repeat(64).slice(0, 64) } : null, mime: "image/png", width: 10, height: 10, role: "image" as const, source: "img" as const, url: null, alt: null, section: 0, rect: null, visible: true, uses: 1 })
+  const stored: string[] = []
+  const api = { upload: async (key: string) => { if (key.includes("1111")) throw new Error("storage said no"); stored.push(key); return key } }
+  const budget = { uploaded: new Set<string>(), remaining: 1000 }
+  const { assets } = await uploadPageAssets(api, "refs/r/a/", [asset(1, 300, true), asset(2, 100)], budget)
+  assert.deepEqual(assets.map((a) => a.sha256![0]), ["2"])
+  assert.deepEqual(stored, [`refs/r/a/assets/${"2".repeat(64)}.png`], "no preview stored for the file that failed")
+  assert.equal(budget.remaining, 900, "only what was stored is spent")
+  // A job that is gone stops every upload still queued, not just the one that saw it.
+  let calls = 0
+  const gone = { upload: async () => { calls++; await new Promise((r) => setTimeout(r, 5)); throw new JobGoneError() } }
+  await assert.rejects(uploadPageAssets(gone, "refs/r/a/", Array.from({ length: 40 }, (_, i) => asset(i + 10, 1)).map((a, i) => ({ ...a, sha256: i.toString(16).padStart(64, "0") })), { uploaded: new Set(), remaining: 1000 }), JobGoneError)
+  assert.ok(calls <= 6, `${calls} uploads tried after the job was gone`)
+})
+
+test("whatever values a site hands the collector, the Worker accepts every asset it sends", async () => {
+  const sha = (n: number) => n.toString(16).padStart(64, "0")
+  const odd = (n: number, o: object) => ({ sha256: sha(n), ext: "png", file: Buffer.alloc(10, n), thumb: null, mime: "image/png", width: 10, height: 10, role: "image" as const, source: "img" as const, url: "https://cdn.test/a.png", alt: null, section: 0, rect: [0, 0, 10, 10] as [number, number, number, number], visible: true, uses: 1, ...o })
+  const built = [
+    odd(1, { width: 200_000, height: 10 }),
+    odd(2, { rect: [0, 2_000_000, 10, 10] }),
+    odd(3, { uses: 250_000 }),
+    odd(4, { url: `https://cdn.test/${"a".repeat(3000)}.png`, alt: "x".repeat(500) }),
+    odd(5, { mime: "image/png; charset=" + "x".repeat(120) }),
+    { ...odd(6, {}), sha256: null, ext: null, file: null, role: "video" as const, source: "video" as const, mime: "video/mp4; codecs=" + "y".repeat(200), url: "https://cdn.test/v.mp4" },
+    odd(7, { section: 99, rect: [0, NaN, 10, 10] }),
+  ]
+  const { assets } = await uploadPageAssets({ upload: async (k: string) => k }, "refs/r/a/", built, { uploaded: new Set(), remaining: 1e9 })
+  assert.equal(assets.length, built.length, "no asset dropped for an odd value")
+  for (const a of assets) assert.ok(validAssets([a], "refs/r/a/"), JSON.stringify(a).slice(0, 300))
+  assert.ok(validAssets(assets, "refs/r/a/"), "the page as a whole")
+  assert.deepEqual([assets[0]!.width, assets[1]!.rect, assets[2]!.uses, assets[3]!.url, assets[5]!.mime], [null, null, 100_000, null, "video/mp4"])
 })

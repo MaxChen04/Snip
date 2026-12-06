@@ -2,7 +2,7 @@
 // video or animation, with the URL it shows, its rendered box in document CSS px and the section of `cuts` it sits in. Open
 // shadow roots are walked too. Inline SVG is serialised with same-document <use> symbols resolved. Elements drawn by CSS alone
 // (an icon-font glyph, a small painted shape inside a control) are returned as boxes, for Node to crop from the screenshot.
-({ cuts, maxElements, maxSvgBytes }) => {
+({ cuts, maxElements, maxSvgBytes, maxDataUrl }) => {
   const roots = [document]
   const seenRoots = new Set()
   const walk = (root) => {
@@ -61,6 +61,8 @@
   const label = (el) => (el.getAttribute("alt") || el.getAttribute("aria-label") || el.getAttribute("title") || "").replace(/\s+/g, " ").trim().slice(0, 300) || null
   const items = []
   const push = (el, item) => {
+    // A page can't make the list, or one data: URL in it, larger than Node will ever keep.
+    if (items.length >= maxElements || (item.url && item.url.startsWith("data:") && item.url.length > maxDataUrl)) return
     const rect = box(el)
     items.push({ ...item, rect, visible: shown(el, rect), section: sectionAt(rect), alt: item.alt === undefined ? label(el) : item.alt, ...context(el) })
   }
