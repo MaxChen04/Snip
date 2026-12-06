@@ -10,6 +10,7 @@ import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddress
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
 import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } from "./sheet"
 import { redirectChain } from "./redirects"
+import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, type Recording } from "./video"
 
@@ -188,6 +189,16 @@ class InitialPageHttpError extends Error {
   }
 }
 
+/** What a loaded page landed on instead of `url` (see landing.ts), from its address, title and visible text. */
+async function landingFor(page: PwPage, url: string, finalUrl: string): Promise<Landing | null> {
+  const seen = await page.evaluate(() => {
+    const text = document.body?.innerText ?? ""
+    const password = [...document.querySelectorAll('input[type="password"]')].some((el) => (el as HTMLElement).checkVisibility?.() ?? true)
+    return { title: document.title || null, text: text.slice(0, 2000), textLength: text.length, password }
+  })
+  return landingOf({ requestedUrl: url, finalUrl, ...seen })
+}
+
 /**
  * The page this one duplicates, or null. `titles` holds every page captured in this run (a failed or skipped
  * URL is not in it) with its title. Redirecting to a different same-site URL in it always counts. A canonical
@@ -202,6 +213,8 @@ export function duplicateOf(
   root: URL,
   titles: Map<string, string | null>,
 ): string | null {
+  // A URL some earlier page of this run already landed on (two links redirected to the same sign-in page) is that page.
+  if (titles.has(url)) return url
   const redirect = normalize(finalUrl, root)
   if (redirect && redirect !== url && titles.has(redirect)) return redirect
   const target = canonical && normalize(canonical, root)
@@ -1411,6 +1424,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   const visited: string[] = resume ? [...resume.visited] : []
   const seen = new Set([...visited, ...queue])
   const titles = new Map<string, string | null>() // every page captured in this run, for duplicateOf; empty after a resume
+  const walls = new Map<string, string>() // sign-in, bot-check and consent pages this run landed on (final URL), and the URL saved as each
   if (job.mode === "crawl" && !resume) {
     const urls = (await sitemapUrls(sidecar, root)).flatMap((u) => normalize(u, root) ?? [])
     for (const { href } of rankLinks(urls.map((href) => ({ href, nav: false })))) {
@@ -1543,6 +1557,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       }
       // Where the page ended up (and how), read now: later steps scroll and click, and a page can navigate itself again.
       const chain = await redirectChain(response, dPage.url()).catch(() => null)
+      // What it landed on, when that isn't the page asked for: a sign-in page, a bot check, another site...
+      const landing = chain ? await landingFor(dPage, url, chain.finalUrl).catch(() => null) : null
       const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; headings?: string[] }>(dPage, META_JS)
       tick()
       const duplicate = duplicateOf(url, dPage.url(), pageMeta.canonical, pageMeta.title, root, titles)
@@ -1550,7 +1566,16 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         log(`  - ${path} duplicates ${duplicate}, skipped`)
         return
       }
-      if (!meta) meta = pageMeta
+      // A second URL that landed on the same sign-in, bot-check or consent page (on any host) is that page again.
+      const wall = landing === "sign-in" || landing === "bot-wall" || landing === "consent-wall" ? chain?.finalUrl ?? null : null
+      if (wall && walls.has(wall)) {
+        log(`  - ${path} landed on the same ${landing} page as ${walls.get(wall)}, skipped`)
+        return
+      }
+      // The website is named from its first real page: a sign-in page, bot check, consent page or error page names nothing.
+      const placeholder = landing === "sign-in" || landing === "bot-wall" || landing === "consent-wall" || landing === "error"
+      if (!meta) meta = placeholder ? { ...pageMeta, title: null, description: null } : pageMeta
+      else if (!placeholder && meta.title === null && pageMeta.title) meta = { ...meta, title: pageMeta.title, description: meta.description ?? pageMeta.description }
       // The icon is saved beside the first page's own work, never ahead of it. Its key replaces the URL in `meta` when it
       // lands: a pause checkpoint carries whichever it has by then, and completion waits for it (its fetch gives up after 10 s).
       // A resumed crawl whose checkpoint already holds the key (not a URL) keeps it; one that only has the URL tries once.
@@ -1777,6 +1802,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         altScheme: await uploadOtherScheme(),
         ...(warnings.length ? { warnings } : {}),
         ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
+        ...(landing ? { landing } : {}),
         ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: pageMeta.siteName ?? null, description: pageMeta.description ?? null } } : {}),
         animations,
         // Saved with the page, so a crawl whose agent dies is resumed from its last saved page.
@@ -1789,6 +1815,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       captured++
       unreachable = 0
       titles.set(url, pageMeta.title)
+      if (wall) walls.set(wall, url)
+      const landed = normalize(dPage.url(), root)
+      if (landed && landed !== url && !titles.has(landed)) titles.set(landed, pageMeta.title)
       log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
     }
     try {
