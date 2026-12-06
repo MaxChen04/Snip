@@ -3,9 +3,10 @@ import assert from "node:assert/strict"
 import { chromium } from "playwright"
 import sharp from "sharp"
 import type { PendingKeyFrames } from "../src/api"
-import { keyFramesFor, keyFramesWorker } from "../src/keyframes-agent"
+import { keyFramesFor, keyFramesWorker, UnreadableRecordingError } from "../src/keyframes-agent"
 import { closeRenderer } from "../src/sheet"
 import { encodeRecording } from "../src/video"
+import { muxWebm } from "../src/webm"
 
 /** A 160×96 button-like hover: a dark bar slides across the top while hovered, and goes again on leave. */
 async function hoverFrames() {
@@ -73,7 +74,7 @@ test("the idle worker saves key frames for what is pending, an unreadable record
       },
     }
     const worker = keyFramesWorker(api as never, () => {})
-    assert.equal(await worker.run(async () => browser, new AbortController().signal), true)
+    for (let round = 0; round < 3; round++) assert.equal(await worker.run(async () => browser, new AbortController().signal), true, "one recording a round")
     assert.deepEqual(saved.map((s) => s.id), ["good", "broken"])
     assert.ok(saved[0]!.keyFrames.frames.length && saved[0]!.sheet)
     assert.match(saved[1]!.keyFrames.unavailable!, /couldn't be worked out/)
@@ -83,6 +84,26 @@ test("the idle worker saves key frames for what is pending, an unreadable record
     worker.nudge()
     saved.length = 0
     assert.equal(await worker.run(async () => browser, stopped.signal), false, "a stop ends the batch before the next recording")
+  } finally {
+    await closeRenderer()
+    await browser.close()
+  }
+})
+
+test("a recording whose frames the browser can't decode is unreadable, so it is stored as unavailable rather than retried", async () => {
+  const browser = await chromium.launch()
+  try {
+    const junk = muxWebm({ width: 64, height: 48, frames: [0, 33_000, 66_000].map((timestamp, i) => ({ data: Buffer.from([i, 1, 2, 3]), timestamp, key: i === 0 })), durationMs: 100 })
+    await assert.rejects(keyFramesFor(browser, item(), junk), UnreadableRecordingError)
+    const saved: { id: string; unavailable?: string }[] = []
+    const worker = keyFramesWorker({
+      keyFramesPending: async () => (saved.length ? [] : [item({ id: "junk" })]),
+      recording: async () => junk,
+      saveKeyFrames: async (id, body) => { saved.push({ id, unavailable: body.keyFrames.unavailable }); return true },
+    }, () => {})
+    assert.equal(await worker.run(async () => browser, new AbortController().signal), true)
+    assert.equal(saved[0]?.id, "junk")
+    assert.match(saved[0]?.unavailable ?? "", /couldn't be worked out/)
   } finally {
     await closeRenderer()
     await browser.close()

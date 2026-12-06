@@ -5,6 +5,9 @@
 /** The longest web address accepted, as typed (after trimming). Browsers and servers give up on much less than this. */
 export const MAX_SITE_URL_LENGTH = 2048
 
+/** Endings of file names and code ("next.config", "main.go", "logo.svg"): words with them are not web addresses. */
+export const FILE_ENDING = /^(js|ts|jsx|tsx|mjs|cjs|py|md|mdx|rb|go|rs|sh|css|scss|html|json|yaml|yml|toml|txt|csv|config|lock|png|jpe?g|gif|svg|webp|pdf|mp4|mov|zip)$/i
+
 export type SiteUrlCheck = { url: URL } | { error: string }
 
 /**
