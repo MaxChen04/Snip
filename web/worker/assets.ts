@@ -142,6 +142,17 @@ export function validAssets(assets: unknown, prefix: string): assets is PageAsse
   return [...pageFiles.values()].reduce((sum, n) => sum + n, 0) <= ASSET_LIMITS.pageBytes
 }
 
+/**
+ * The assets of a page that can be kept: each one checked on its own, so one the Worker can't accept is left out rather than costing
+ * the whole page, then the page caps applied in the agent's order. Null when the list isn't a list at all.
+ */
+export function usableAssets(assets: unknown, prefix: string): PageAssetUpload[] | null {
+  if (!Array.isArray(assets)) return null
+  const kept: PageAssetUpload[] = []
+  for (const a of assets) if (kept.length < ASSET_LIMITS.perPage && validAssets([...kept, a], prefix)) kept.push(a as PageAssetUpload)
+  return kept
+}
+
 const ASSET_COLUMNS = `id, page_id, reference_id, ord, sha256, file_key, thumb_key, mime, bytes, thumb_bytes, width, height, role, source, source_url, alt, section, rect_json, visible, uses`
 const CHUNK = 50
 
