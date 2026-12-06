@@ -2,7 +2,7 @@
 // sha256 before the model is marked ready. Bump `version` whenever a file or the preprocessing changes: stored
 // vectors carry it, and a changed version deletes the old files and fetches again.
 
-export type ModelId = "clip-b32" | "minilm-rerank"
+export type ModelId = "clip-b32" | "minilm-rerank" | "bge-small" | "gemma2-text"
 
 export interface ModelFile {
   /** Path under the model's directory and in the repository. */
@@ -50,7 +50,31 @@ export const MODELS: Record<ModelId, ModelSpec> = {
       ["tokenizer.json", "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66", 711396],
     ],
   ),
+  // The default text embedder (SNIP-29 bake-off): CLS pooling of last_hidden_state, 384 dims. Its tokenizer.json is
+  // byte-identical to MiniLM's (BERT uncased WordPiece).
+  "bge-small": spec(
+    { id: "bge-small", version: "bge-small-en-v1.5-int8-1", repo: "Xenova/bge-small-en-v1.5", revision: "ea104dacec62c0de699686887e3f920caeb4f3e3", dims: 384, enabledByDefault: true },
+    [
+      ["onnx/model_quantized.onnx", "6c9c6101a956d62dfb5e7190c538226c0c5bb9cb27b651234b6df063ee7dbfe4", 34014426],
+      ["tokenizer.json", "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66", 711396],
+    ],
+  ),
+  // EmbeddingGemma 2, text graph only (the vision and audio encoders are separate files we never fetch); the graph's
+  // `sentence_embedding` output is already pooled, 768 dims. Licence: the model card links
+  // ai.google.dev/gemma/docs/gemma_4_license, which is the verbatim Apache License 2.0 text; the repository is not
+  // gated, and Snip downloads the files on first use rather than redistributing them.
+  "gemma2-text": spec(
+    { id: "gemma2-text", version: "embeddinggemma-2-int8-1", repo: "onnx-community/embeddinggemma-2-ONNX", revision: "daa72c51243991dfcaf9f9137d2c573d8f7790c0", dims: 768, enabledByDefault: false },
+    [
+      ["onnx/model_quantized.onnx", "d06edd601f851c633a2519304cbeb8dc6170d7ceb61b436625c17fb9b6e74953", 495165],
+      ["onnx/model_quantized.onnx_data", "278a7ff1248c3618e4bd11a607fc54f7bdc7778854230f3956d3f86bd9db4f3b", 313724928],
+      ["tokenizer.json", "4d777ef5bdc1aa36227abdfb77c3e49e7b9c892d16e1b6bda41c393504828be4", 32170510],
+    ],
+  ),
 }
+
+/** Models that turn text into vectors through POST /encode/text. */
+export const TEXT_MODELS: ReadonlySet<ModelId> = new Set(["clip-b32", "bge-small", "gemma2-text"])
 
 export const MODEL_IDS = Object.keys(MODELS) as ModelId[]
 

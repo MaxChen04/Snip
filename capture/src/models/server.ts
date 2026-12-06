@@ -2,17 +2,17 @@
 // that desktop/main.cjs mints per launch.
 import { timingSafeEqual } from "node:crypto"
 import http from "node:http"
-import { isModelId, type ModelId } from "./registry"
+import { TEXT_MODELS, isModelId, type ModelId } from "./registry"
 import { BusyError, InputError, NotReadyError, RuntimeUnavailableError, type ModelRuntime } from "./runtime"
 import type { ModelStore } from "./store"
 
 export const LIMITS = {
-  jsonBytes: 256 * 1024,
+  jsonBytes: 1024 * 1024,
   imageBytes: 8 * 1024 * 1024,
   texts: 64,
   docs: 50,
   /** Characters kept from each text before tokenizing; the tokenizers truncate long before this. */
-  textChars: 4000,
+  textChars: 8000,
 }
 
 class HttpError extends Error {
@@ -70,7 +70,7 @@ export function createModelsServer({ token, store, runtime }: { token: string; s
 
   const ready = (id: unknown, capability: "text" | "image" | "rerank"): ModelId => {
     if (!isModelId(id) || !store.has(id)) throw new HttpError(404, "Unknown model")
-    const fits = capability === "rerank" ? id === "minilm-rerank" : id === "clip-b32"
+    const fits = capability === "rerank" ? id === "minilm-rerank" : capability === "text" ? TEXT_MODELS.has(id) : id === "clip-b32"
     if (!fits) throw new HttpError(400, `${id} can’t do that`)
     const { state } = store.statusOf(id)
     if (state !== "ready") throw new HttpError(503, `${id} is not ready`, { state })
@@ -97,7 +97,7 @@ export function createModelsServer({ token, store, runtime }: { token: string; s
     if (req.method === "POST" && url.pathname === "/encode/text") {
       const body = await readJson(req)
       const id = ready(body.model, "text")
-      const vectors = await runtime.encodeTexts(strings(body.texts, "texts", LIMITS.texts))
+      const vectors = await runtime.encodeTexts(strings(body.texts, "texts", LIMITS.texts), id)
       const { version, dims } = store.statusOf(id)
       return send(res, 200, { model: id, version, dims, vectors })
     }

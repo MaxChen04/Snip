@@ -275,3 +275,44 @@ test("an unusable models folder leaves enabled models in error instead of crashi
   await until(store, "error")
   await store.close()
 })
+
+test("turning both default models off keeps them off, and unfetched, across restarts", async t => {
+  const dir = await tempDir(t)
+  const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
+  t.after(files.close)
+  const specs = () => ({
+    "minilm-rerank": spec(files.url, { enabledByDefault: true }),
+    "bge-small": spec(files.url, { id: "bge-small", enabledByDefault: true }),
+  })
+  const store = new ModelStore({ dir, specs: specs() })
+  await store.init()
+  await store.disable("minilm-rerank")
+  await store.disable("bge-small")
+  await store.close()
+  const fetched = files.ranges.length
+
+  for (let launch = 0; launch < 2; launch++) {
+    const again = new ModelStore({ dir, specs: specs() })
+    await again.init()
+    assert.deepEqual([again.statusOf("minilm-rerank").state, again.statusOf("bge-small").state], ["off", "off"])
+    await again.close()
+  }
+  assert.equal(files.ranges.length, fetched, "nothing is fetched on the next launches")
+  assert.equal(await exists(path.join(dir, "bge-small")), false)
+})
+
+test("no status is reported before the saved state is read, so a model on by default never reads as turned off", async t => {
+  const dir = await tempDir(t)
+  const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
+  t.after(files.close)
+  // Search by look was turned on earlier and comes first, so its download starts while init is still going.
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "clip-b32": { enabled: true } } }))
+  const store = new ModelStore({ dir, specs: { "clip-b32": spec(files.url, { id: "clip-b32" }), "minilm-rerank": spec(files.url, { enabledByDefault: true }) } })
+  const seen: string[] = []
+  store.on("change", (status: Record<string, ModelStatus>) => seen.push(status["minilm-rerank"]!.state))
+  await store.init()
+  await until(store, "ready")
+  assert.ok(seen.length > 0)
+  assert.ok(!seen.includes("off"), `the re-ranker was reported ${JSON.stringify(seen)}`)
+  await store.close()
+})
