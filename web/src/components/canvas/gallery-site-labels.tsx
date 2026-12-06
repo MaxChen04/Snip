@@ -5,6 +5,7 @@ import { MAX_ZOOM, type InfiniteCanvasHandle, type WorldRect } from "./infinite-
 import type { Placement } from "./home-layout"
 import { clustersOf } from "./far-view"
 import type { CanvasItem } from "./types"
+import { siteNameOf } from "../../../shared/labels"
 
 export const SITE_LABEL_ZOOM = 0.3
 
@@ -18,7 +19,7 @@ export function frameGallery(canvas: InfiniteCanvasHandle, area: WorldRect | und
 const siteOfTile = (item: CanvasItem | undefined) => {
   if (!item || item.kind === "image") return null
   const r = item.kind === "website" ? item.reference : item.kind === "page" ? item.page.reference : item.kind === "section" ? item.section.reference : item.animation.reference
-  return { key: r.domain || r.id, name: r.title || r.domain || "Website", domain: r.domain, icon: r.favicon }
+  return { key: r.domain || r.id, name: r.domain ? siteNameOf(r) : "Website", domain: r.domain, icon: r.favicon }
 }
 
 type SitePin = {

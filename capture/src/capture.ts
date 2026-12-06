@@ -1567,7 +1567,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       const chain = await redirectChain(response, settledUrl).catch(() => null)
       // What it landed on, when that isn't the page asked for: a sign-in page, a bot check, another site...
       const landing = chain ? await landingFor(dPage, url, chain.finalUrl).catch(() => null) : null
-      const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; headings?: string[] }>(dPage, META_JS)
+      const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; orgName?: string | null; headings?: string[] }>(dPage, META_JS)
       tick()
       const duplicate = duplicateOf(url, dPage.url(), pageMeta.canonical, pageMeta.title, root, titles)
       if (duplicate) {
@@ -1811,7 +1811,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         ...(warnings.length ? { warnings } : {}),
         ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
         ...(landing ? { landing } : {}),
-        ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: landing && landing !== "locale" ? null : pageMeta.siteName ?? null, description: pageMeta.description ?? null } } : {}),
+        ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: landing && landing !== "locale" ? null : pageMeta.siteName ?? null, orgName: landing && landing !== "locale" ? null : pageMeta.orgName ?? null, description: pageMeta.description ?? null } } : {}),
         animations,
         // Saved with the page, so a crawl whose agent dies is resumed from its last saved page.
         state: { ...checkpoint(), captured: captured + 1, tokens: mergeTokens([...allTokens, styles.tokens]) },

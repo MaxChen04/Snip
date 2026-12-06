@@ -38,6 +38,7 @@ import { SPRING } from "@/lib/spring"
 import { cn } from "@/lib/utils"
 import { Cursor02Icon, HandIcon, ZoomInAreaIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
+import { siteNameOf } from "../../../shared/labels"
 
 const FILTERS: CanvasFilter[] = ["all", "websites", "pages", "sections", "animations", "images"]
 const SITE_FILTERS: SiteFilter[] = ["all", "pages", "sections", "animations", "tokens"]
@@ -392,7 +393,7 @@ export function CanvasHome({ login }: { login: string }) {
   const siteData = useSite(site)
   const detail = site ? siteData.detail : null
   const reference = detail?.reference
-  const title = site ? (reference?.title || reference?.domain || "Website") : "All saves"
+  const title = site ? (reference ? siteNameOf(reference) : "Website") : "All saves"
   const { filter: libraryFilter, open, setParams, onOpen, close } = useCanvasRoute(title)
   const rawFilter = params.get("filter") as SiteFilter | null
   const siteFilter: SiteFilter = rawFilter && SITE_FILTERS.includes(rawFilter) ? rawFilter : "pages"
@@ -701,7 +702,7 @@ export function CanvasHome({ login }: { login: string }) {
   const sitePage = index < 0 && detail ? detail.pages.find((p) => `page:${p.id}` === open) : undefined
   const openItem: CanvasItem | undefined =
     index >= 0 ? list[index]
-    : sitePage && detail ? { kind: "page", id: sitePage.id, page: { ...sitePage, reference: { id: detail.reference.id, title: detail.reference.title, domain: detail.reference.domain, favicon: detail.reference.favicon } } }
+    : sitePage && detail ? { kind: "page", id: sitePage.id, page: { ...sitePage, reference: { id: detail.reference.id, title: detail.reference.title, name: detail.reference.name ?? null, domain: detail.reference.domain, favicon: detail.reference.favicon } } }
     : undefined
   // The open item left the list (deleted from the inspector, or filtered away): close, so ?open= and the
   // history entry don't outlive it. In a site, only once its pages are known.

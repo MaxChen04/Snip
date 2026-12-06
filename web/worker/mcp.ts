@@ -158,6 +158,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
 
   const summarizeRef = async (r: Reference) => ({
     id: r.id,
+    name: r.name ?? r.domain.replace(/^www\./, ""),
     title: r.title,
     url: r.url,
     domain: r.domain,

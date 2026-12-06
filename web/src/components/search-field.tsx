@@ -15,6 +15,7 @@ import { enterSite } from "@/lib/scope"
 import { isRunning, readQuery, type Intent } from "@/lib/search-intent"
 import { CRAWL_LIMITS, extractUrls } from "@/lib/site-url"
 import { cn } from "@/lib/utils"
+import { pageLabel, siteNameOf } from "../../shared/labels"
 
 /** The website the canvas is scoped to: a removable chip at the front of search. */
 export type SearchScope = { domain: string; icon: string | null; details?: ReactNode; onLeave: () => void }
@@ -315,7 +316,7 @@ function siteOption(r: Reference, leave: () => void, label?: ReactNode): Option 
     key: `site-${r.id}`,
     icon: <SiteIcon domain={r.domain} icon={r.favicon} />,
     label: label ?? r.domain,
-    detail: r.title ?? undefined,
+    detail: siteNameOf(r) !== r.domain.replace(/^www\./, "") ? siteNameOf(r) : undefined,
     trail: isRunning(r) ? (
       <>
         <Spinner aria-hidden className="size-3" /> {r.status === "paused" ? "Paused" : "Capturing"}
@@ -345,7 +346,7 @@ function libraryOptions(m: SiteMatch, leave: () => void, skipSite?: string, skip
       return {
         key: `page-${h.page.id}`,
         icon: <SiteIcon domain={h.reference.domain} icon={h.reference.favicon} />,
-        label: h.page.title || where,
+        label: pageLabel(h.page, h.reference),
         detail: [...h.reasons, where].join(" · "),
         run: () => (leave(), enterSite(h.reference.id, `page:${h.page.id}`)),
       }
@@ -377,7 +378,7 @@ function resultOptions(o: {
     if (same) {
       options.push(siteOption(same, leave))
       if (intent.path) {
-        if (match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: match.page.title ?? undefined, trail: "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
+        if (match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: pageLabel(match.page, same), trail: "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
         else if (match.page === null) options.push({ key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) })
       } else if (!isRunning(same)) {
         options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })

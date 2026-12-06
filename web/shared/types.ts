@@ -116,6 +116,11 @@ export interface Reference {
   notes: string | null
   /** The name the site declares for itself (og:site_name), when the capture found one. */
   siteName?: string | null
+  /**
+   * What Snip calls the website (shared/labels.ts): the name it declares when that agrees with its address, else the part of its
+   * first page's title that does, else its address. Absent from Workers older than labels.
+   */
+  name?: string | null
   /** The owner lets agents (MCP) and the .zip export read this website's pages captured while signed in. Default false. */
   shareSignedIn?: boolean
   options: CaptureOptions | null
@@ -500,6 +505,8 @@ export interface PageUpload {
     headings?: string[]
     /** The name the site declares (og:site_name, else application-name). */
     siteName?: string | null
+    /** The name in the page's JSON-LD Organization or WebSite. Agents before site labels send none. */
+    orgName?: string | null
     /** The page's meta description, for search's summary line. */
     description?: string | null
   }
@@ -579,6 +586,8 @@ export interface Paged<T> {
 export interface RefSummary {
   id: string
   title: string | null
+  /** What Snip calls the website. Null until it has been labelled; show the domain then. */
+  name?: string | null
   domain: string
   favicon: string | null
 }

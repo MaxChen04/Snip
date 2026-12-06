@@ -35,6 +35,7 @@ import { outdatedHalf } from "../shared/capture-protocol"
 import { agentAdvice, agentState } from "../shared/agent-state"
 import { HEADING_LIMITS, pageTags, readTags, storeTags } from "./page-tags"
 import { cleanHeadings, SEARCH_META_VERSION } from "./search-index"
+import { nameOf, relabelSites } from "./site-labels"
 import type { StylesSummary } from "../shared/style-parts"
 
 // Data access shared by the HTTP API and the MCP server.
@@ -78,6 +79,7 @@ export function toReference(r: Row): Reference {
     collectionIds: r.collection_ids ? String(r.collection_ids).split(",") : [],
     notes: (r.notes as string) ?? null,
     siteName: (r.site_name as string) ?? null,
+    name: nameOf(r),
     shareSignedIn: r.share_signed_in === 1,
     options: parse<CaptureOptions>(r.capture_options),
     createdAt: r.created_at as string,
@@ -197,7 +199,7 @@ export const REF_SELECT = `SELECT r.*, (SELECT group_concat(collection_id) FROM 
  * thumbnails, which summaries never return (toReference gives null or empty for them).
  */
 export const REF_SUMMARY_SELECT = `SELECT r.id, r.url, r.domain, r.title, r.description, r.favicon, r.mode, r.max_pages, r.status, r.capture_control,
-  r.progress, r.error, r.cover_key, r.page_count, r.animation_count, r.notes, r.site_name, r.share_signed_in, r.created_at, r.updated_at, r.claimed_at, r.capture_run,
+  r.progress, r.error, r.cover_key, r.page_count, r.animation_count, r.notes, r.site_name, r.org_name, r.name, r.name_version, r.share_signed_in, r.created_at, r.updated_at, r.claimed_at, r.capture_run,
   (SELECT group_concat(collection_id) FROM reference_collections rc WHERE rc.reference_id = r.id) AS collection_ids
   FROM refs r`
 
@@ -212,9 +214,9 @@ export function referenceWhere(f: ListFilter): Where {
     where.push(`r.id IN (SELECT value FROM json_each(?))`)
     args.push(JSON.stringify(f.match.refs))
   } else if (f.q) {
-    where.push(`(r.title LIKE ? OR r.url LIKE ? OR r.description LIKE ? OR r.notes LIKE ?)`)
+    where.push(`(r.name LIKE ? OR r.title LIKE ? OR r.url LIKE ? OR r.description LIKE ? OR r.notes LIKE ?)`)
     const like = `%${f.q}%`
-    args.push(like, like, like, like)
+    args.push(like, like, like, like, like)
   }
   if (f.collectionId) {
     where.push(`EXISTS (SELECT 1 FROM reference_collections rc WHERE rc.reference_id = r.id AND rc.collection_id = ?)`)
@@ -242,7 +244,7 @@ export async function listReferences(db: D1Database, f: ListFilter & { summary?:
   const limit = Math.min(Math.max(f.limit ?? 24, 1), 100)
   const { where, args } = referenceWhere(f)
   // One expression is the sort key: it orders the rows, bounds the next page and is read back for the cursor.
-  const key = f.sort === "name" ? `lower(coalesce(r.title, r.domain))` : `r.created_at`
+  const key = f.sort === "name" ? `lower(coalesce(r.name, r.title, r.domain))` : `r.created_at`
   const [dir, after] = f.sort === "name" || f.sort === "oldest" ? ["ASC", ">"] : ["DESC", "<"]
   const cur = decodeCursor(f.cursor)
   if (cur) {
@@ -500,7 +502,7 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
 }
 
 /** The website a page, section or recording came from, for a tile to label itself. Needs ref_title, ref_domain and ref_favicon in the row. */
-export const refSummary = (r: Row): RefSummary => ({ id: r.reference_id as string, title: (r.ref_title as string) ?? null, domain: r.ref_domain as string, favicon: iconKey(r.ref_favicon) })
+export const refSummary = (r: Row): RefSummary => ({ id: r.reference_id as string, title: (r.ref_title as string) ?? null, ...(r.ref_name ? { name: r.ref_name as string } : {}), domain: r.ref_domain as string, favicon: iconKey(r.ref_favicon) })
 
 // Cross-reference feeds for the "Pages" and "Animations" gallery views.
 async function listChildren<T>(
@@ -518,7 +520,7 @@ async function listChildren<T>(
     args.push(cur[0], cur[0], cur[1])
   }
   const dir = asc ? "ASC" : "DESC"
-  const sql = `SELECT ${table === "pages" ? `${PAGE_LIST_COLUMNS}, ${PAGE_COLLECTIONS}` : "t.*"}, r.title AS ref_title, r.domain AS ref_domain, r.favicon AS ref_favicon FROM ${table} t JOIN refs r ON r.id = t.reference_id ${whereSql(where)} ORDER BY t.created_at ${dir}, t.id ${dir} LIMIT ?`
+  const sql = `SELECT ${table === "pages" ? `${PAGE_LIST_COLUMNS}, ${PAGE_COLLECTIONS}` : "t.*"}, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon FROM ${table} t JOIN refs r ON r.id = t.reference_id ${whereSql(where)} ORDER BY t.created_at ${dir}, t.id ${dir} LIMIT ?`
   const { results } = await db.prepare(sql).bind(...args, limit + 1).all<Row>()
   const page = results.slice(0, limit)
   const items = page.map((r) => ({
@@ -830,7 +832,7 @@ const MAX_STALE_RECLAIMS = 3
 /** Ends the captures matching `where` (its bound values in `args`) with what they have: ready with their pages, stopped-empty without. */
 const settleStopped = (db: D1Database, where: string, args: unknown[], ts: string) => [
   db.prepare(`UPDATE refs SET status = 'ready', progress = NULL, error = NULL, capture_control = NULL, capture_lease = NULL,
-    title = coalesce(json_extract(crawl_state, '$.meta.title'), title), description = coalesce(json_extract(crawl_state, '$.meta.description'), description),
+    title = coalesce(json_extract(crawl_state, '$.meta.title'), title), name_version = 0, description = coalesce(json_extract(crawl_state, '$.meta.description'), description),
     favicon = CASE WHEN instr(json_extract(crawl_state, '$.meta.favicon'), 'refs/' || id || '/' || capture_attempt || '/') = 1 THEN json_extract(crawl_state, '$.meta.favicon') ELSE favicon END,
     tokens_json = json_extract(crawl_state, '$.tokens'), crawl_state = NULL, updated_at = ?
     WHERE ${where} AND ${HAS_PAGES}`).bind(ts, ...args),
@@ -1006,7 +1008,10 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
         .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, headings, description, pageId),
     )
   if (siteName && !p.landing)
-    stmts.push(db.prepare(`UPDATE refs SET site_name = ? WHERE id = ? AND (site_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
+    stmts.push(db.prepare(`UPDATE refs SET site_name = ?, name_version = 0 WHERE id = ? AND (site_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
+  const orgName = typeof p.text?.orgName === "string" ? p.text.orgName.replace(/\s+/g, " ").trim().slice(0, HEADING_LIMITS.length) : ""
+  if (orgName && !p.landing)
+    stmts.push(db.prepare(`UPDATE refs SET org_name = ?, name_version = 0 WHERE id = ? AND (org_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(orgName, referenceId, p.ord, pageId))
   for (const a of p.animations) {
     stmts.push(
       db
@@ -1036,12 +1041,15 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
 export async function completeJob(db: D1Database, id: string, lease: string, c: JobComplete) {
   const result = await db
     .prepare(
-      `UPDATE refs SET status = 'ready', progress = NULL, error = NULL, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, title = coalesce(?, title), description = coalesce(?, description),
+      `UPDATE refs SET status = 'ready', progress = NULL, error = NULL, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, name_version = 0, title = coalesce(?, title), description = coalesce(?, description),
         favicon = coalesce(?, favicon), cover_key = coalesce(?, cover_key), tokens_json = ?, updated_at = ? WHERE id = ? AND status = 'capturing' AND capture_lease = ?`,
     )
     .bind(c.title, c.description, c.favicon, c.coverKey, c.tokens ? JSON.stringify(c.tokens) : null, now(), id, lease)
     .run()
-  return result.meta.changes > 0
+  if (!result.meta.changes) return false
+  // Labelled now rather than by the next background pass, so the finished website shows its name at once.
+  await relabelSites(db, { ids: [id] }).catch((error) => console.error("site label", error))
+  return true
 }
 
 export async function failJob(db: D1Database, id: string, lease: string, error: string) {
