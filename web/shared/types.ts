@@ -168,6 +168,8 @@ export interface Page {
   finalUrl?: string | null
   /** The URLs the load left on its way to `finalUrl`, in order. Empty when it went straight there, and for older captures. */
   redirects?: Hop[]
+  /** What the capture landed on instead of the page asked for. Null when it is that page, and for older captures. */
+  landing?: PageLanding | null
   /** Collections this page was saved to on its own (not through its website). */
   collectionIds: string[]
   createdAt: string
@@ -185,6 +187,13 @@ export interface Hop {
 /** The two things the capture agent flags on a page it saved: "blank" (nothing visible) and "truncated" (cut off before the end). */
 export const PAGE_WARNINGS = ["blank", "truncated"] as const
 export type PageWarning = (typeof PAGE_WARNINGS)[number]
+
+/**
+ * What a capture landed on when it was not the page asked for: a sign-in page, a bot check, a cookie or consent page, an error
+ * page served with a success status, another site, or the same page under a locale prefix ("/pricing" opened as "/en-us/pricing").
+ */
+export const PAGE_LANDINGS = ["sign-in", "bot-wall", "consent-wall", "error", "other-site", "locale"] as const
+export type PageLanding = (typeof PAGE_LANDINGS)[number]
 
 /**
  * The desktop page in the color scheme it was not captured in (dark for a light capture), when flipping
@@ -472,6 +481,8 @@ export interface PageUpload {
   finalUrl?: string
   /** The hops on the way to finalUrl, at most 20. Sent only when there were some. */
   redirects?: Hop[]
+  /** What it landed on instead of the page asked for. Sent only when it is not that page; older agents send none. */
+  landing?: PageLanding
   /**
    * The page's visible text, for search: the whole page, and each section's share of it (same order as sections).
    * Sent when the Worker advertises "text"; older agents send none.
