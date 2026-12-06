@@ -29,7 +29,7 @@ import { itemAspect, RELOAD_EVENT, reloadCanvas, type CanvasFilter, type CanvasI
 import { Zoom } from "@/components/canvas/zoom-controls"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import { api, type Filters, type LibraryTypeCounts, type Paged } from "@/lib/api"
+import { api, type Filters, type LibraryTypeCounts, type Page, type Paged, type RefSummary, type SectionItem } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
 import { masonryCols, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
@@ -42,6 +42,16 @@ import { HugeiconsIcon } from "@hugeicons/react"
 const FILTERS: CanvasFilter[] = ["all", "websites", "pages", "sections", "animations", "images"]
 const SITE_FILTERS: SiteFilter[] = ["all", "pages", "sections", "animations", "tokens"]
 export const keyOf = (it: CanvasItem) => `${it.kind}:${it.id}`
+
+/** A section of one of a site's pages as the sections feed lists it, for a link that opens it outside that feed. */
+const sectionItem = (page: Page, index: number, reference: RefSummary): CanvasItem => {
+  const s = page.sections[index]!
+  const section: SectionItem = {
+    id: `${page.id}:${index}`, pageId: page.id, referenceId: page.referenceId, index, kind: s.kind, label: s.label, key: s.key, thumbKey: s.thumbKey ?? null,
+    width: page.desktopWidth ?? 1440, height: Math.round(s.height), path: page.path, url: page.url, reference, createdAt: page.createdAt,
+  }
+  return { kind: "section", id: section.id, section }
+}
 
 // Each feed loads up to CAP items up front; the layout keeps placements when the feed refreshes.
 const PAGE = 100
@@ -699,9 +709,14 @@ export function CanvasHome({ login }: { login: string }) {
   // A page asked for by link (an old /r/:id?tab=…&page= link, or Tokens with a page open) may be outside this feed:
   // the site's own pages have it.
   const sitePage = index < 0 && detail ? detail.pages.find((p) => `page:${p.id}` === open) : undefined
+  // So may a section: an asset's "Found in" and a saved image's "From" link to one.
+  const sectionMatch = index < 0 && !sitePage && detail ? /^section:(.+):(\d+)$/.exec(open ?? "") : null
+  const sectionPage = sectionMatch ? detail?.pages.find((p) => p.id === sectionMatch[1] && p.sections[Number(sectionMatch[2])]) : undefined
+  const siteRef = detail ? { id: detail.reference.id, title: detail.reference.title, domain: detail.reference.domain, favicon: detail.reference.favicon } : undefined
   const openItem: CanvasItem | undefined =
     index >= 0 ? list[index]
-    : sitePage && detail ? { kind: "page", id: sitePage.id, page: { ...sitePage, reference: { id: detail.reference.id, title: detail.reference.title, domain: detail.reference.domain, favicon: detail.reference.favicon } } }
+    : sitePage && siteRef ? { kind: "page", id: sitePage.id, page: { ...sitePage, reference: siteRef } }
+    : sectionPage && sectionMatch && siteRef ? sectionItem(sectionPage, Number(sectionMatch[2]), siteRef)
     : undefined
   // The open item left the list (deleted from the inspector, or filtered away): close, so ?open= and the
   // history entry don't outlive it. In a site, only once its pages are known.

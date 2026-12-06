@@ -275,6 +275,7 @@ export async function startApp() {
       ({ method, path }) =>
         method === "GET" && path === "/api/counts" ? { json: { websites: 0, pages: 0, sections: 0, animations: 0, images: 0 } } : undefined,
       ({ method, path }) => (method === "GET" && path === "/api/storage" ? { json: { bytes: 0, objects: 0, partial: false, freeBytes: 1e10 } } : undefined),
+      ({ method, path }) => (method === "GET" && path === "/api/assets/storage" ? { json: { usedBytes: 0, limitBytes: 5 * 1024 ** 3, full: false } } : undefined),
       ({ method, path }) => (method === "GET" && /^\/api\/(pages|animations|sections|images)$/.test(path) ? { json: { items: [], nextCursor: null } } : undefined),
       ({ method, path, body }) => {
         if (method === "GET" && path === "/api/library-positions") return { json: state.libraryPositions }
