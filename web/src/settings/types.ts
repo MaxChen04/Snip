@@ -211,8 +211,42 @@ export interface CloudReply {
   error?: string
 }
 
+export type ModelState = "off" | "downloading" | "verifying" | "ready" | "error"
+
+export interface ModelStatus {
+  state: ModelState
+  received: number
+  total: number
+  error?: string
+  version: string
+  dims?: number
+}
+
+/** The local model service as Settings sees it. `available` is false in cloud mode, where it never runs. */
+export interface ModelsState {
+  available: boolean
+  running?: boolean
+  starting?: boolean
+  error?: string | null
+  models?: Record<string, ModelStatus>
+}
+
+export interface ModelsReply extends Partial<ModelStatus> {
+  error?: string
+}
+
+/** desktop/preload-settings.cjs: the search-model bridge. */
+export interface ModelsBridge {
+  state(): Promise<ModelsState>
+  enable(id: string): Promise<ModelsReply>
+  cancel(id: string): Promise<ModelsReply>
+  disable(id: string): Promise<ModelsReply>
+  onProgress(callback: (state: ModelsState) => void): () => void
+}
+
 declare global {
   interface Window {
     snipCloud?: CloudBridge
+    snipModels?: ModelsBridge
   }
 }

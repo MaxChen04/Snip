@@ -33,6 +33,7 @@ function setup() {
     keepLocalCaptureEnv: () => {},
     modePlan: () => ({ kind: "cloud", stopCapture: false, stopWeb: false, recreateWindow: false, start: ["capture"] }),
     start: key => calls.push(`start:${key}`), stopWeb: async () => {}, recreateWindow: () => {}, refresh: () => {},
+    runsModels: () => currentMode !== "cloud", stopModels: async () => { calls.push("stop:models") },
     win: { isDestroyed: () => false, loadURL: async url => { calls.push(`load:${url}`) } },
     cloudOrigin: () => "https://library.test", isCloudRoute: () => true,
     makeLog: () => ({ end: async () => {} }),
@@ -180,7 +181,7 @@ test("the Settings preload maps update to its fixed IPC with no caller arguments
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../preload-settings.cjs"), "utf8"), {
     require: id => {
       assert.equal(id, "electron")
-      return { contextBridge: { exposeInMainWorld: (_name, value) => { bridge = value } }, ipcRenderer: { invoke: (...args) => calls.push(args) } }
+      return { contextBridge: { exposeInMainWorld: (name, value) => { if (name === "snipCloud") bridge = value } }, ipcRenderer: { invoke: (...args) => calls.push(args) } }
     },
   })
   bridge.update({ command: "delete-resources" })

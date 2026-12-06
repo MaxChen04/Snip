@@ -3,7 +3,7 @@ const fs = require("node:fs/promises")
 const path = require("node:path")
 const { createRequire } = require("node:module")
 const { pathToFileURL } = require("node:url")
-const { storageConfig, migrate } = require("./local-server.cjs")
+const { storageConfig, migrate, launchVars } = require("./local-server.cjs")
 
 async function main() {
   const [, , root, portText, dataRoot] = process.argv
@@ -32,6 +32,9 @@ async function main() {
     if (stopping) return
     // Place the config beside the test library's .dev.vars. Vite must never read
     // the source checkout's everyday credentials or persist into its storage.
+    // The model endpoint changes every launch, so it goes in with the vars; PUBLIC_URL stays with the library here.
+    const { SNIP_MODELS_URL, SNIP_MODELS_TOKEN } = launchVars(process.env)
+    if (SNIP_MODELS_URL) config.vars = { ...config.vars, SNIP_MODELS_URL, SNIP_MODELS_TOKEN }
     const configPath = path.join(dataRoot, "web/wrangler.dev.json")
     await fs.writeFile(configPath, JSON.stringify(config) + "\n", { mode: 0o600 })
     process.env.SNIP_WRANGLER_CONFIG = configPath

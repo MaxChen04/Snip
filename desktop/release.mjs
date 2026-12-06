@@ -24,7 +24,8 @@ const node = path.join(nodeDistribution, 'bin/node')
 const license = path.join(nodeDistribution, 'LICENSE')
 if (!fs.existsSync(node) || !fs.existsSync(license)) throw new Error('Node distribution must contain bin/node and LICENSE.')
 const run = (command, argv, options = {}) => execFileSync(command, argv, { stdio: 'inherit', ...options })
-const buildEnv = { ...subprocessEnvironment(process.env), CLOUDFLARE_CF_FETCH_ENABLED: 'false' }
+// ONNXRUNTIME_NODE_INSTALL=skip: the CPU binding ships in the package; never fetch extra (CUDA) binaries.
+const buildEnv = { ...subprocessEnvironment(process.env), CLOUDFLARE_CF_FETCH_ENABLED: 'false', ONNXRUNTIME_NODE_INSTALL: 'skip' }
 const capture = (command, argv) => execFileSync(command, argv, { encoding: 'utf8' }).trim()
 if (capture(node, ['-p', 'process.platform + ":" + process.arch + ":" + process.versions.node.split(".")[0]']) !== 'darwin:arm64:24') throw new Error('Node distribution must be macOS arm64 Node 24.')
 const minimumOS = capture('otool', ['-l', node]).match(/\bminos\s+(\d+)\.(\d+)/)
@@ -42,6 +43,16 @@ try {
   for (const dir of ['web/src', 'web/shared', 'web/worker', 'web/public', 'web/migrations', 'capture/src']) copy(path.join(root, dir), path.join(stage, dir))
   // Install only from the lockfile into fresh staging; never copy checkout dependencies.
   run('npm', ['ci'], { cwd: stage, env: { ...buildEnv, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } })
+  // onnxruntime-node ships every platform's binaries (~570 MB); Snip.app runs only on macOS arm64.
+  const ortBin = path.join(stage, 'node_modules/onnxruntime-node/bin')
+  for (const napi of fs.existsSync(ortBin) ? fs.readdirSync(ortBin) : []) {
+    for (const platform of fs.readdirSync(path.join(ortBin, napi))) {
+      for (const arch of platform === 'darwin' ? fs.readdirSync(path.join(ortBin, napi, platform)) : ['']) {
+        if (platform !== 'darwin' || arch !== 'arm64') fs.rmSync(path.join(ortBin, napi, platform, arch), { recursive: true, force: true })
+      }
+    }
+    if (!fs.existsSync(path.join(ortBin, napi, 'darwin/arm64/onnxruntime_binding.node'))) throw new Error(`onnxruntime-node lost its darwin/arm64 binding in ${napi}`)
+  }
   run('npm', ['run', 'build', '-w', 'web'], { cwd: stage, env: { ...buildEnv, WRANGLER_WRITE_LOGS: 'false', WRANGLER_SEND_METRICS: 'false' } })
   const browsers = path.join(stage, 'browsers')
   // For an offline local smoke test only, a preinstalled Playwright cache may seed the browser.

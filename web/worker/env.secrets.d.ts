@@ -16,4 +16,7 @@ interface Env {
   GITHUB_CLIENT_SECRET: string
   /** Local .dev.vars only; never deployed. */
   DEV_LOGIN: string
+  /** The desktop app's local model service, minted per launch (desktop/models.cjs). Absent in the cloud. */
+  SNIP_MODELS_URL?: string
+  SNIP_MODELS_TOKEN?: string
 }

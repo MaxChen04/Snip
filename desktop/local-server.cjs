@@ -189,6 +189,17 @@ async function migrate(root, dataRoot, signal, migrationConfig) {
 }
 
 let stopping = false;
+/**
+ * Worker vars that belong to this launch rather than the library: the port the app serves on, and the per-launch
+ * endpoint of the local model service (desktop/models.cjs).
+ */
+function launchVars(env) {
+  const vars = {};
+  if (env.SNIP_PUBLIC_URL) vars.PUBLIC_URL = env.SNIP_PUBLIC_URL;
+  if (env.SNIP_MODELS_URL && env.SNIP_MODELS_TOKEN) Object.assign(vars, { SNIP_MODELS_URL: env.SNIP_MODELS_URL, SNIP_MODELS_TOKEN: env.SNIP_MODELS_TOKEN });
+  return vars;
+}
+
 async function main() {
   const root = path.resolve(process.argv[2] || '');
   const port = Number(process.argv[3]);
@@ -237,6 +248,7 @@ async function main() {
   // anchored to the original project config (including Wrangler's precedence).
   config.userConfigPath = path.join(dataWeb, 'wrangler.jsonc');
 
+  const vars = launchVars(process.env);
   startup = unstable_startWorker({
     config,
     dev: {
@@ -248,7 +260,7 @@ async function main() {
       persist: path.join(dataWeb, '.wrangler/state'),
     },
     // Bindings given here win over .dev.vars, which names the port the library was set up on.
-    ...(process.env.SNIP_PUBLIC_URL ? { bindings: { PUBLIC_URL: { type: 'plain_text', value: process.env.SNIP_PUBLIC_URL } } } : {}),
+    ...(Object.keys(vars).length ? { bindings: Object.fromEntries(Object.entries(vars).map(([name, value]) => [name, { type: 'plain_text', value }])) } : {}),
   });
   worker = await startup;
   startup = null;
@@ -267,4 +279,4 @@ if (require.main === module) main().catch(error => {
   }
 });
 
-module.exports = { storageConfig, migrate };
+module.exports = { storageConfig, migrate, launchVars };

@@ -170,6 +170,11 @@ function modeServices(mode) {
   return mode === "unreadable" ? [] : mode === "cloud" ? ["capture"] : ["web", "capture"]
 }
 
+/** The model service runs beside the local Worker only; a cloud Worker could never reach it. */
+function runsModels(mode) {
+  return modeServices(mode).includes("web")
+}
+
 /** "local" for a fresh library. A stale lock never changes mode. */
 function cloudMode(state) {
   return state && MODES.has(state.mode) ? state.mode : "local"
@@ -229,13 +234,25 @@ function portOverrides({ port, mode }) {
 
 // The env file never replaces a variable the child already has, so a queue identity inherited from the
 // launching shell (another Snip's dev session, say) would send this agent to the wrong queue.
-const inheritedQueue = ["SNIP_URL", "CAPTURE_TOKEN", "SNIP_PUBLIC_URL"]
+// The model endpoint is minted per launch, so one from the shell would point the Worker at another app's service.
+const inheritedQueue = ["SNIP_URL", "CAPTURE_TOKEN", "SNIP_PUBLIC_URL", "SNIP_MODELS_URL", "SNIP_MODELS_TOKEN", "SNIP_MODELS_DIR", "SNIP_MODELS_PORT"]
 
-/** The environment for the `web` or `capture` child, from the app's own environment `base`. */
-function serviceEnv({ key, base, port, mode, captureEnvFile }) {
+/**
+ * What the model endpoint `models` ({ url, token, port, dir }) adds: the local Worker gets its URL and token, the
+ * model service its port, token and directory. Nothing in cloud mode.
+ */
+function modelsOverrides({ key, mode, models }) {
+  if (!models || !runsModels(mode)) return {}
+  if (key === "web") return { SNIP_MODELS_URL: models.url, SNIP_MODELS_TOKEN: models.token }
+  if (key === "models") return { SNIP_MODELS_PORT: String(models.port), SNIP_MODELS_TOKEN: models.token, SNIP_MODELS_DIR: models.dir }
+  return {}
+}
+
+/** The environment for the `web`, `capture` or `models` child, from the app's own environment `base`. */
+function serviceEnv({ key, base, port, mode, captureEnvFile, models }) {
   const env = { ...base }
   for (const name of inheritedQueue) delete env[name]
-  return { ...env, ...(key === "capture" && captureEnvFile ? { SNIP_CAPTURE_ENV_FILE: captureEnvFile } : {}), ...portOverrides({ port, mode })[key] }
+  return { ...env, ...(key === "capture" && captureEnvFile ? { SNIP_CAPTURE_ENV_FILE: captureEnvFile } : {}), ...portOverrides({ port, mode })[key], ...modelsOverrides({ key, mode, models }) }
 }
 
 /** Copy the live capture env to `.env.local` before the cloud file takes over. */
@@ -256,6 +273,7 @@ module.exports = {
   readCloud,
   cloudModeFor,
   modeServices,
+  runsModels,
   cloudMode,
   usesCloud,
   modePlan,
