@@ -62,3 +62,7 @@ export function dirName(value: string | null | undefined): string {
 export function shortDate(iso: string | null): string | null {
   return date(iso, { day: "numeric", month: "short" })
 }
+
+/** The one line the enable-cloud sheet adds when some pages were captured while signed in. */
+export const signedInPagesLine = (n: number) =>
+  `${n.toLocaleString("en-US")} ${n === 1 ? "page was" : "pages were"} captured while signed in. ${n === 1 ? "It moves" : "They move"} to your cloud library and ${n === 1 ? "stays" : "stay"} hidden from agents.`
