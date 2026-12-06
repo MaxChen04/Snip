@@ -1,7 +1,6 @@
 import type { Animation, Page, Reference } from "../../shared/types"
 import { pageSummary } from "../../shared/page-summary"
 import { zip, type ZipEntry } from "./zip"
-import { siteNameOf } from "../../shared/labels"
 
 const slug = (s: string) =>
   s
@@ -37,7 +36,7 @@ export function exportPlan(r: Reference, pages: Page[], animations: Animation[])
     pages: pages.map((p) => ({ ...pageSummary(p), folder: pageDir.get(p.id), tokens: p.tokens, desktop: { width: p.desktopWidth, height: p.desktopHeight }, mobile: { width: p.mobileWidth, height: p.mobileHeight } })),
     animations: animations.map((a) => ({ id: a.id, pageId: a.pageId, kind: a.kind, label: a.label, selector: a.selector, viewport: a.viewport, width: a.width, height: a.height, meta: a.meta })),
   }
-  return { name: `snip-${slug(siteNameOf(r))}.zip`, files, metadata }
+  return { name: `snip-${slug(r.name || r.title || r.domain)}.zip`, files, metadata }
 }
 
 /** Downloads a reference's screenshots, HTML snapshots, styles, recordings and tokens as one .zip. */
