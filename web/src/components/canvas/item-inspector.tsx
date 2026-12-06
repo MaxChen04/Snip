@@ -36,16 +36,17 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { SiteLink, siteOf } from "@/components/canvas/tiles"
+import { AssetsPanel } from "@/components/canvas/assets-panel"
 import { RELOAD_EVENT, reloadCanvas, type CanvasItem } from "@/components/canvas/types"
 import { api, fileUrl, type Animation, type Page, type Reference, type SavedImage, type SectionItem } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
 import { cn } from "@/lib/utils"
 import type { PageView } from "../../../shared/selection"
-import { isVideoKey } from "../../../shared/types"
+import { isVideoKey, type ImageSource } from "../../../shared/types"
 
 type Detail = Awaited<ReturnType<typeof api.reference>>
 export type PagePrompt = { views: Record<string, PageView>; onView: (pageId: string, view: PageView | null) => void }
-type Tab = "sections" | "palette" | "tokens" | "motion" | "html" | "css"
+type Tab = "sections" | "assets" | "palette" | "tokens" | "motion" | "html" | "css"
 
 // One fetch per website while the app is open, so stepping through a site's pages doesn't refetch.
 // Anything that adds or removes material drops the lot.
@@ -383,6 +384,7 @@ function Body({
   // ---- Tabs: only the ones with something in them; Motion shows its own empty state ----
   const tabs: { value: Tab; label: string }[] = []
   if (showsPage && page?.sections.length) tabs.push({ value: "sections", label: "Sections" })
+  if ((showsPage && page) || item.kind === "website") tabs.push({ value: "assets", label: "Assets" })
   if (item.kind === "image" && item.image.palette.length) tabs.push({ value: "palette", label: "Colors" })
   if (tokens) tabs.push({ value: "tokens", label: "Tokens" })
   if (refId) {
@@ -484,6 +486,7 @@ function Body({
             <DialogTitle className="line-clamp-2 text-xl leading-7 tracking-tight text-balance text-ink-12">{info.title}</DialogTitle>
             <DialogDescription className="truncate text-xs text-ink-10">{meta}</DialogDescription>
             {showsPage && !!page?.warnings?.length && <p className="text-xs text-pretty text-ink-11">{warningText(page)}</p>}
+            {item.kind === "image" && item.image.source && <ImageFrom source={item.image.source} />}
           </div>
           <div className="flex items-center gap-2 pt-1">
             <Popover>
@@ -576,6 +579,15 @@ function Body({
                   <SectionList page={page} look={look} active={device === "desktop" ? active : null} hover={hover} onHover={setHover} onSelect={pickSection} picked={promptView?.sections ?? []} onPick={full ? pickForPrompt : undefined} />
                 </TabsContent>
               )}
+              {(showsPage && page) || item.kind === "website" ? (
+                <TabsContent value="assets" className="min-h-0 overflow-y-auto">
+                  <AssetsPanel
+                    scope={item.kind === "website" ? { kind: "website", reference: detail?.reference ?? item.reference, pages: detail?.pages } : { kind: "page", page: page!, section: item.kind === "section" ? item.section.index : undefined }}
+                    onFoundIn={showsPage ? pickSection : undefined}
+                    onRecapture={canRecapture ? () => setRecapturing(true) : undefined}
+                  />
+                </TabsContent>
+              ) : null}
               {item.kind === "image" && (
                 <TabsContent value="palette" className="min-h-0 overflow-y-auto">
                   <Palette colors={item.image.palette} />
@@ -631,6 +643,29 @@ function Body({
       </Dialog>
       {reference && <RecaptureDialog domain={reference.domain} pageCount={reference.pageCount} open={recapturing} onOpenChange={setRecapturing} onConfirm={() => void recapture()} />}
     </>
+  )
+}
+
+/** Where an image saved from a page's assets came from, linking back to that page and section. */
+function ImageFrom({ source }: { source: ImageSource }) {
+  const { detail, error } = useDetail(source.referenceId)
+  const page = detail?.pages.find((p) => p.id === source.pageId)
+  const section = page && source.section !== null ? page.sections[source.section] : undefined
+  if (error || (detail && !page)) return <p className="text-xs text-ink-10">From a page that's no longer saved</p>
+  if (!page) return <Skeleton className="h-5 w-48 rounded-sm" />
+  const label = [page.title || page.path, section ? section.label || section.kind : null].filter(Boolean).join(" · ")
+  return (
+    <p className="flex min-w-0 items-center gap-1 text-xs text-ink-10">
+      From
+      <SiteLink
+        id={source.referenceId}
+        open={section ? `section:${page.id}:${source.section}` : `page:${page.id}`}
+        title={`Open ${label}`}
+        className="min-w-0 truncate text-ink-11 underline decoration-ink-6 underline-offset-2 hover:text-ink-12 hover:decoration-ink-10"
+      >
+        {label}
+      </SiteLink>
+    </p>
   )
 }
 
