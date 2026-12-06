@@ -155,6 +155,29 @@ test("the agent stores a page's assets under its capture, checked, and the app r
   }
 })
 
+test("cancelling a capture keeps the assets of the pages it already saved and retires the rest", async () => {
+  const { mf, database, files, claim, put, addPage } = await setup()
+  try {
+    const ref = await db.createReference(database, { url: "https://example.com", mode: "crawl", maxPages: 5 })
+    const job = await claim()
+    const prefix = `refs/${ref.id}/${job.attempt}/`
+    const thumb = `${prefix}assets/${sha(WEBP)}-thumb.webp`
+    await put(job, `${prefix}assets/${sha(PNG)}.png`, PNG)
+    await put(job, thumb, WEBP)
+    assert.equal((await addPage(job, page(0, { assets: [asset(prefix, PNG, "png", { thumbKey: thumb, thumbBytes: WEBP.length })], assetsStatus: "collected" }))).status, 200)
+    // The next page's asset was uploaded but the page never committed.
+    await put(job, `${prefix}assets/${sha(SVG)}.svg`, SVG)
+    const { capture_run } = (await database.prepare("SELECT capture_run FROM refs WHERE id = ?").bind(ref.id).first<{ capture_run: number }>())!
+    assert.ok(await db.cancelReference(database, ref.id, capture_run))
+    await db.cleanupRetiredFiles(database, files)
+    const left = (await files.list({ prefix: `${prefix}assets/` })).objects.map((o) => o.key).sort()
+    assert.deepEqual(left, [`${prefix}assets/${sha(PNG)}.png`, thumb].sort())
+    assert.equal((await database.prepare("SELECT count(*) AS n FROM page_assets WHERE reference_id = ?").bind(ref.id).first<{ n: number }>())!.n, 1)
+  } finally {
+    await mf.dispose()
+  }
+})
+
 test("a capture made with a saved sign-in keeps no assets, whatever the agent sends", async () => {
   const { mf, database, claim, put, addPage, get } = await setup()
   try {
