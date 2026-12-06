@@ -27,6 +27,8 @@ In cloud mode the same tab is organised as panels: **Cloud library** with the ad
 
 The main window is the cloud gallery in cloud mode and no longer has the local preload bridge; Settings stays reachable from the menu bar, and its Cloud tab shows the cloud address, the install steps and the local rows. Capture stays on this Mac and is pointed at the cloud library. Passkeys and devices are managed in the browser at `/passkeys`, linked from Settings.
 
+**Accounts → Add Google account** opens your installed Google Chrome on an empty profile at Google's sign-in. Sign in as usual; Snip notices, keeps only google.com's cookies and localStorage in an owner-only file in the app's own data folder under `~/Library/Application Support` (an `accounts` folder, never the library), closes Chrome and deletes the profile. Snip never sees your password. Google pages you add after that are captured signed in (**Use my Google account** in the Add dialog, on by default for Google pages); a capture Google has signed out of stops with **Sign in again** instead of saving a sign-in page. **Remove** forgets it. The empty library offers the same step, and both show in local and cloud mode, because captures run on this Mac either way. Snip and Snip Dev keep separate accounts.
+
 **Access → Sign in another browser** mints a one-time link for a browser that has no passkey yet; see [Signing another browser in](deploy.md#signing-another-browser-in). Settings is passkeys-only for every install, including older ones that still allow GitHub on the sign-in page. [Cloud mode](deploy.md) explains what moves, the Cloudflare approvals, turning it off and the command-line path.
 
 ## Release app and updates
