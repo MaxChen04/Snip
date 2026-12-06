@@ -437,6 +437,11 @@ async function uploadSectionThumb(api: SnipApi, key: string, crop: Buffer) {
 
 const ICON_MAX_BYTES = 256 * 1024
 
+// An SVG file opens with <svg>, after an XML declaration, comments and an svg DOCTYPE (with or without an internal subset, as
+// Illustrator writes it). An HTML DOCTYPE is not one: a soft 404 page that holds inline SVG is not an icon. No part can run past
+// its own end ("-->", "]"), so the match is linear in the bytes a site sends, never exponential. Case-sensitive, as XML is.
+const SVG_START = /^[\s\uFEFF]*(?:<\?xml[^>]*>\s*)?(?:(?:<!--(?:(?!-->)[\s\S])*-->|<!DOCTYPE\s+svg\b[^>[]*(?:\[[^\]]*\])?\s*>)\s*)*<svg[\s/>]/
+
 /** What a site's icon is, judged by its bytes (the site's Content-Type is not trusted). Null for anything that is not an image. */
 export function iconType(b: Buffer): { ext: string; type: string } | null {
   const at = (...bytes: number[]) => bytes.every((x, i) => b[i] === x)
@@ -445,7 +450,7 @@ export function iconType(b: Buffer): { ext: string; type: string } | null {
   if (at(0x47, 0x49, 0x46, 0x38)) return { ext: "gif", type: "image/gif" }
   if (at(0xff, 0xd8, 0xff)) return { ext: "jpg", type: "image/jpeg" }
   if (b.toString("latin1", 0, 4) === "RIFF" && b.toString("latin1", 8, 12) === "WEBP") return { ext: "webp", type: "image/webp" }
-  if (/^[\s\uFEFF]*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)?<svg[\s>]/.test(b.toString("utf8", 0, 2048))) return { ext: "svg", type: "image/svg+xml" }
+  if (SVG_START.test(b.toString("utf8", 0, 4096))) return { ext: "svg", type: "image/svg+xml" }
   return null
 }
 
