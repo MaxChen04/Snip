@@ -35,6 +35,8 @@ const BLOB_READ_MS = 2000
 const BLOB_READS_MS = 5000
 /** Response bodies read over CDP at once: each can be up to the file cap before it is checked. */
 const BODY_READS_AT_ONCE = 4
+/** How long a response without a declared length may take to finish before its body is given up on. */
+const SIZE_WAIT_MS = 3000
 /** A raster smaller than this, and at most this wide, is its own preview. */
 const OWN_PREVIEW = { bytes: 64 * 1024, px: 640 }
 const THUMB_PX = 320
@@ -182,7 +184,9 @@ export function watchAssets(page: PwPage) {
       }
       pending.push(reading(async () => {
         // Without a declared length (chunked or compressed), the size the network saw decides before the body crosses CDP.
-        const size = Number.isFinite(declared) ? declared : (await res.request().sizes()).responseBodySize
+        // A response that never finishes (a streamed feed) would hold its slot for the life of the page: past a few seconds it is let go.
+        const size = Number.isFinite(declared) ? declared
+          : await Promise.race([res.request().sizes().then((s) => s.responseBodySize), new Promise<number>((resolve) => setTimeout(resolve, SIZE_WAIT_MS, Infinity))])
         const reserve = Math.max(size, 0) || ASSET_LIMITS.fileBytes
         if (size > ASSET_LIMITS.fileBytes || held + reserve > MEMORY_BYTES) {
           entry.tooBig = true
@@ -566,7 +570,7 @@ export interface AssetBudget {
  * Stores what fits in the library's remaining budget and returns the page's assets with the status to send. A file another page of
  * this capture already stored costs nothing again. A file that fails to upload costs only itself; a job that is gone stops here.
  */
-export async function uploadPageAssets(api: Pick<SnipApi, "upload">, prefix: string, built: BuiltAsset[], budget: AssetBudget, step = () => {}): Promise<{ assets: PageAssetUpload[]; status: AssetsStatus }> {
+export async function uploadPageAssets(api: Pick<SnipApi, "upload">, prefix: string, built: BuiltAsset[], budget: AssetBudget, step = () => {}, signal?: AbortSignal): Promise<{ assets: PageAssetUpload[]; status: AssetsStatus }> {
   let limited = false
   const chosen: { a: BuiltAsset; key: string | null; thumbKey: string | null }[] = []
   for (const a of built) {
@@ -591,7 +595,7 @@ export async function uploadPageAssets(api: Pick<SnipApi, "upload">, prefix: str
       budget.uploaded.add(k)
       return true
     } catch (error) {
-      if (error instanceof JobGoneError || (error as Error)?.name === "AbortError") throw error
+      if (error instanceof JobGoneError || signal?.aborted) throw error
       failed.add(k)
       budget.remaining += bytes.length
       return false

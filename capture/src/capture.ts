@@ -1788,7 +1788,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         try {
           // Each asset built and each file stored is a step, so a page with many assets isn't taken for a stalled one.
           const built = await buildPageAssets(assetWatch, domAssets, desktopShot, tick)
-          const { assets, status } = await uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick)
+          const { assets, status } = await uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal)
           return { assets, assetsStatus: status }
         } catch (e) {
           if (e instanceof JobGoneError) throw e

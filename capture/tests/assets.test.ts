@@ -180,6 +180,13 @@ test("a failed upload gives its budget back and stores no preview of a file that
   const gone = { upload: async () => { calls++; await new Promise((r) => setTimeout(r, 5)); throw new JobGoneError() } }
   await assert.rejects(uploadPageAssets(gone, "refs/r/a/", Array.from({ length: 40 }, (_, i) => asset(i + 10, 1)).map((a, i) => ({ ...a, sha256: i.toString(16).padStart(64, "0") })), { uploaded: new Set(), remaining: 1000 }), JobGoneError)
   assert.ok(calls <= 6, `${calls} uploads tried after the job was gone`)
+  // A stop aborts with its own reason, not an AbortError: it still stops every queued upload.
+  const stop = new AbortController()
+  const reason = new Error("stopped")
+  let tried = 0
+  const stopping = { upload: async () => { tried++; stop.abort(reason); throw reason } }
+  await assert.rejects(uploadPageAssets(stopping, "refs/r/a/", Array.from({ length: 40 }, (_, i) => ({ ...asset(1, 1), sha256: (i + 100).toString(16).padStart(64, "0") })), { uploaded: new Set(), remaining: 1000 }, () => {}, stop.signal), /stopped/)
+  assert.ok(tried <= 6, `${tried} uploads tried after the stop`)
 })
 
 test("whatever values a site hands the collector, the Worker accepts every asset it sends", async () => {
