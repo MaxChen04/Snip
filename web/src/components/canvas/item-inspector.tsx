@@ -43,6 +43,7 @@ import { useCollections } from "@/lib/collections"
 import { cn } from "@/lib/utils"
 import type { PageView } from "../../../shared/selection"
 import { isVideoKey, type ImageSource } from "../../../shared/types"
+import { siteNameOf } from "../../../shared/labels"
 
 type Detail = Awaited<ReturnType<typeof api.reference>>
 export type PagePrompt = { views: Record<string, PageView>; onView: (pageId: string, view: PageView | null) => void }
@@ -271,7 +272,7 @@ function Body({
     item.kind === "page" ? { domain: item.page.reference.domain, icon: item.page.reference.favicon, title: item.page.title || item.page.path, path: item.page.path, url: item.page.url, at: item.page.createdAt }
     : item.kind === "section" ? { domain: item.section.reference.domain, icon: item.section.reference.favicon, title: item.section.label, path: item.section.path, url: item.section.url, at: item.section.createdAt }
     : item.kind === "animation" ? { domain: item.animation.reference.domain, icon: item.animation.reference.favicon, title: motionLabel(item.animation), path: page?.path, url: page?.url ?? detail?.reference.url, at: item.animation.createdAt }
-    : item.kind === "website" ? { domain: item.reference.domain, icon: item.reference.favicon, title: item.reference.title || item.reference.domain, path: undefined, url: item.reference.url, at: item.reference.createdAt }
+    : item.kind === "website" ? { domain: item.reference.domain, icon: item.reference.favicon, title: siteNameOf(item.reference), path: undefined, url: item.reference.url, at: item.reference.createdAt }
     : { domain: undefined, icon: null, title: item.image.title || "Untitled image", path: undefined, url: fileUrl(item.image.key), at: item.image.createdAt }
   const meta =
     item.kind === "image" ? `${item.image.width} × ${item.image.height} · ${savedOn(info.at)}`
@@ -867,7 +868,7 @@ function WebsitePreview({ reference, pages, failed }: { reference: Reference; pa
     <>
       <div className="min-h-0 flex-1 overflow-hidden rounded-xl bg-surface-top shadow-card">
         {cover ? (
-          <img src={fileUrl(cover)} alt={reference.title ?? reference.domain} className="size-full object-cover object-top" />
+          <img src={fileUrl(cover)} alt={siteNameOf(reference)} className="size-full object-cover object-top" />
         ) : (
           <div className="grid size-full place-items-center text-xs text-ink-10">No cover yet</div>
         )}

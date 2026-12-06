@@ -1,3 +1,4 @@
+import { relabelSites } from "./site-labels"
 import { fetchTextModel, indexSummaries, reembed, type EmbedEnv } from "./embeddings"
 import { readText } from "./files"
 import { indexLooks, lastSearchAt, type ModelsEnv } from "./models"
@@ -155,7 +156,7 @@ export async function backfillSearchMeta(db: D1Database, files: R2Bucket | undef
           )
           .bind(p.id, p.reference_id, headings.join("\n"), p.id),
       )
-    if (siteName) stmts.push(db.prepare("UPDATE refs SET site_name = ? WHERE id = ? AND site_name IS NULL").bind(siteName, p.reference_id))
+    if (siteName) stmts.push(db.prepare("UPDATE refs SET site_name = ?, name_version = 0 WHERE id = ? AND site_name IS NULL").bind(siteName, p.reference_id))
     if (indexed) stmts.push(reindex(db, p.id))
     if (headings?.length && p.headings == null) stmts.push(reembed(db, p.id))
     await db.batch(stmts)
@@ -198,6 +199,12 @@ export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budg
       changed ||= pass.done > 0
       more = pass.more
     } while (more && Date.now() < until)
+    // Websites labelled by an older version, or whose title or declared name changed since, get their label again.
+    let labels = { more: true, done: 0 }
+    while (labels.more && Date.now() < until) {
+      // A failed batch waits for the next upkeep; it must not keep search and embeddings from their turn.
+      labels = await relabelSites(db).catch((error) => (console.error("site labels", error), { more: false, done: 0 }))
+    }
     if (changed) await ensureSearchIndex(db)
     const embedEnv = { ...env, FILES: files }
     if (files && env?.SNIP_TEXT_MODEL && Date.now() >= modelRetryAt && Date.now() < until) {
@@ -221,7 +228,7 @@ export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budg
       looks = await indexLooks(db, files, env, { until })
       if (!looks.more) break
     }
-    if (!more && !vectors.more && !looks.more) idleUntil = Date.now() + 60_000
+    if (!more && !labels.more && !vectors.more && !looks.more) idleUntil = Date.now() + 60_000
   })()
     .catch((error) => console.error("search upkeep failed", error))
     .finally(() => {
