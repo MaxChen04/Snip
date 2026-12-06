@@ -99,3 +99,21 @@ test("EmbeddingGemma batches texts shortest first and returns each vector in its
   await small.encodeTexts(texts, "bge-small")
   assert.deepEqual(bge.feeds.map(feed => (feed.input_ids.dims as number[])[0]), [1, 1, 1])
 })
+
+test("Gemma's padded batches stay within 4,096 tokens each", async t => {
+  const gemma = fakeSession(["input_ids", "attention_mask", "image_features", "video_features", "audio_features"], () => ({}))
+  ;(gemma.session as unknown as { run: (feeds: Record<string, Tensor>) => Promise<unknown> }).run = async feeds => {
+    gemma.feeds.push(feeds)
+    const rows = Number(feeds.input_ids.dims[0])
+    return { sentence_embedding: { data: new Float32Array(rows * 2).fill(1), dims: [rows, 2] } }
+  }
+  const { runtime } = await runtimeFor(t, "gemma2-text", "gemma2-text-subset", gemma.session)
+  const texts = Array.from({ length: 16 }, (_, i) => `text ${i}: ` + "dark minimal landing page ".repeat(200))
+  const vectors = await runtime.encodeTexts(texts, "gemma2-text")
+  assert.equal(vectors.length, 16)
+  const shapes = gemma.feeds.map(feed => feed.input_ids.dims.map(Number))
+  assert.ok(shapes.every(([, width]) => width === 512), `every text fills 512 tokens: ${JSON.stringify(shapes)}`)
+  assert.ok(shapes.every(([rows, width]) => rows * width <= 4096), JSON.stringify(shapes))
+  assert.equal(shapes.reduce((n, [rows]) => n + rows, 0), 16)
+  assert.ok(shapes.length >= 2 && shapes.some(([rows]) => rows > 1), "batched, in more than one run")
+})

@@ -173,3 +173,30 @@ test("text embedders answer /encode/text with their own dims and take at most 64
   assert.equal((await post({ model: "minilm-rerank", texts: ["x"] })).status, 400, "the re-ranker is not an embedder")
   assert.equal(LIMITS.texts, 64)
 })
+
+test("a full batch of long texts fits the body limit and each text keeps its first 8,000 characters", async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-api-"))
+  await fs.mkdir(path.join(dir, "bge-small"))
+  await fs.writeFile(path.join(dir, "bge-small/model.onnx"), file)
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "bge-small": { enabled: true, ready: "bge-small-test" } } }))
+  const store = new ModelStore({ dir, specs: { "bge-small": spec("bge-small", 384) } })
+  await store.init()
+  const lengths: number[][] = []
+  const runtime = { encodeTexts: async (texts: string[]) => { lengths.push(texts.map(text => text.length)); return texts.map(() => [1]) }, encodeImage: async () => [], rerank: async () => [] }
+  const server = createModelsServer({ token, store, runtime })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  t.after(async () => { server.close(); await store.close(); await fs.rm(dir, { recursive: true, force: true }) })
+  const post = (body: string) => fetch(`http://127.0.0.1:${(server.address() as { port: number }).port}/encode/text`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body })
+
+  const full = JSON.stringify({ model: "bge-small", texts: Array(64).fill("x".repeat(8000)) })
+  assert.ok(full.length > 512_000 && full.length < 1024 * 1024)
+  assert.equal((await post(full)).status, 200)
+  assert.deepEqual(lengths.pop(), Array(64).fill(8000), "no text is cut below 8,000 characters")
+  assert.equal((await post(JSON.stringify({ model: "bge-small", texts: ["y".repeat(9000)] }))).status, 200)
+  assert.deepEqual(lengths.pop(), [8000], "longer texts are cut to 8,000")
+
+  const over = JSON.stringify({ model: "bge-small", texts: Array(64).fill("z".repeat(16_400)) })
+  assert.ok(over.length > 1024 * 1024 && over.length < 1.1 * 1024 * 1024)
+  assert.equal((await post(over)).status, 413)
+})
