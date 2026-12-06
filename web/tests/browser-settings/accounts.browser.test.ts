@@ -24,6 +24,8 @@ test("adding the Google account is one click; the row says what is happening, th
     await page.getByText("Sign in in the Chrome window that opened. Snip continues by itself.").waitFor()
     assert.equal(await page.getByRole("button", { name: "Add Google account" }).count(), 0, "no second Add while the window is open")
     await page.getByText(/^Added .+\. Google pages you capture use it\.$/).waitFor({ timeout: 10_000 })
+    // Google can sign it out before any date passes, so signing in again is always one click away.
+    await page.getByRole("button", { name: "Sign in again" }).waitFor()
     await page.getByRole("button", { name: "Remove" }).click()
     await page.getByRole("button", { name: "Add Google account" }).waitFor()
     await page.getByText("Google account removed from Snip").waitFor()
@@ -46,7 +48,7 @@ test("Cancel closes the sign-in and leaves no account", async () => {
 })
 
 test("a signed-out account offers Sign in again; a Mac without Chrome is told so in one line", async () => {
-  const expired = await openSettings(browser, server, { mode: "cloud", search: "?accounts=expired" })
+  const expired = await openSettings(browser, server, { mode: "local", search: "?accounts=expired" })
   try {
     await expired.page.getByText("Google signed you out. Sign in again to keep capturing Google pages signed in.").waitFor()
     await expired.page.getByRole("button", { name: "Sign in again" }).waitFor()

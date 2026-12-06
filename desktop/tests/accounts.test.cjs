@@ -73,7 +73,7 @@ test("one sign-in at a time: a second Add joins the open window, and both caller
   assert.deepEqual(await bridge.add("nope/../x"), { status: "failed", error: "Unknown account type." })
   write(dir, "google.json", google())
   children[0].emit("message", { type: "snip:sign-in", status: "saved" })
-  children[0].emit("exit", 0)
+  children[0].emit("close", 0)
   assert.deepEqual(await first, { status: "saved" })
   assert.deepEqual(await again, { status: "saved" })
   assert.deepEqual(notes, ["opening", "saved"])
@@ -93,7 +93,7 @@ test("the child's messages decide the result; a child that dies says so", async 
   assert.equal(bridge.cancel().cancelled, true)
   assert.deepEqual(child.sent, [{ type: "snip:cancel" }])
   child.emit("message", { type: "snip:sign-in", status: "cancelled" })
-  child.emit("exit", 0)
+  child.emit("close", 0)
   assert.deepEqual(await added, { status: "cancelled" })
   assert.deepEqual(notes, ["opening", "waiting", "cancelled"])
   assert.equal(bridge.busy(), false)
@@ -103,7 +103,7 @@ test("the child's messages decide the result; a child that dies says so", async 
   child.connected = false
   bridge.cancel()
   assert.deepEqual(child.killed, ["SIGTERM"], "a child that lost its channel is stopped by signal")
-  child.emit("exit", null, "SIGKILL")
+  child.emit("close", null, "SIGKILL")
   assert.deepEqual(await crashed, { status: "failed", error: "The sign-in window stopped unexpectedly." })
 
   const missing = accountsBridge({ dir, spawn: () => { throw new Error("Snip is still starting. Try again in a moment.") } })
@@ -115,7 +115,8 @@ test("a sign-in profile left by a killed sign-in is deleted when the app starts,
   write(dir, "google.json", google())
   fs.mkdirSync(path.join(dir, ".sign-in-old", "Default"), { recursive: true })
   write(path.join(dir, ".sign-in-old", "Default"), "Cookies", "old session")
-  assert.equal(sweepProfiles(dir), 1)
+  write(dir, ".google-0123.tmp", "{")
+  assert.equal(sweepProfiles(dir), 2)
   assert.deepEqual(fs.readdirSync(dir), ["google.json"])
   assert.equal(sweepProfiles(path.join(dir, "missing")), 0)
 })
@@ -143,10 +144,10 @@ test("the real sign-in child answers over IPC the way the bridge reads it", asyn
   assert.deepEqual(await bridge.add("unknown"), { status: "failed", error: "Unknown account type." })
 })
 
-test("only the capture agent is told where the accounts are, and never by the shell that launched the app", () => {
+test("only the local capture agent is told where the accounts are, and never by the shell that launched the app", () => {
   const base = { PATH: process.env.PATH, SNIP_ACCOUNTS_DIR: "/somewhere/else" }
   assert.equal(serviceEnv({ key: "capture", base, port: 5173, mode: "local", accountsDir: "/app/accounts" }).SNIP_ACCOUNTS_DIR, "/app/accounts")
-  assert.equal(serviceEnv({ key: "capture", base, port: 5173, mode: "cloud", accountsDir: "/app/accounts" }).SNIP_ACCOUNTS_DIR, "/app/accounts", "captures run on this Mac in cloud mode too")
+  assert.equal(serviceEnv({ key: "capture", base, port: 5173, mode: "cloud", accountsDir: "/app/accounts" }).SNIP_ACCOUNTS_DIR, undefined, "in cloud mode any signed-in device could queue a capture")
   assert.equal(serviceEnv({ key: "web", base, port: 5173, mode: "local", accountsDir: "/app/accounts" }).SNIP_ACCOUNTS_DIR, undefined)
   assert.equal(serviceEnv({ key: "models", base, port: 5173, mode: "local", accountsDir: "/app/accounts" }).SNIP_ACCOUNTS_DIR, undefined)
   assert.equal(serviceEnv({ key: "capture", base, port: 5173, mode: "local" }).SNIP_ACCOUNTS_DIR, undefined)
@@ -154,6 +155,8 @@ test("only the capture agent is told where the accounts are, and never by the sh
 
 test("the gallery can list and add but not remove; the account folder is the app's, not the library's", () => {
   const main = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8")
+  assert.match(main, /ipcMain\.handle\("snip:accounts-list", guard\(local\(/, "nothing is offered in cloud mode")
+  assert.match(main, /ipcMain\.handle\("snip:accounts-add", guard\(local\(/)
   assert.match(main, /ipcMain\.handle\("snip:accounts-remove", guard\(\(\{ provider \}\) => accounts\.remove\(provider\), trustedSettingsSender\)\)/)
   assert.match(main, /const ACCOUNTS_DIR = accountsDir\(app\.getPath\("userData"\)\)/)
   const gallery = fs.readFileSync(path.join(__dirname, "../preload.cjs"), "utf8")

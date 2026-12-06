@@ -18,8 +18,8 @@ export function AccountsPanel() {
         ? "Google signed you out. Sign in again to keep capturing Google pages signed in."
         : `Added ${shortDate(google.savedAt) ?? "earlier"}. Google pages you capture use it.`
   const remove = async () => {
-    await removeGoogleAccount()
-    toast.success("Google account removed from Snip")
+    if (await removeGoogleAccount()) toast.success("Google account removed from Snip")
+    else toast.error("Snip couldn’t remove the Google account. Try again.")
   }
   return (
     <>
@@ -56,11 +56,10 @@ export function AccountsPanel() {
               </Button>
             ) : (
               <>
-                {google.expired ? (
-                  <Button variant="outline" size="sm" onClick={() => void addGoogleAccount()}>
-                    Sign in again
-                  </Button>
-                ) : null}
+                {/* Google can sign the account out on its side before any date passes: signing in again is always one click. */}
+                <Button variant="outline" size="sm" onClick={() => void addGoogleAccount()}>
+                  Sign in again
+                </Button>
                 <Button variant="destructive" size="sm" onClick={() => void remove()}>
                   Remove
                 </Button>

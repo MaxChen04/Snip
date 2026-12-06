@@ -256,8 +256,9 @@ function serviceEnv({ key, base, port, mode, captureEnvFile, models, accountsDir
   return {
     ...env,
     ...(key === "capture" && captureEnvFile ? { SNIP_CAPTURE_ENV_FILE: captureEnvFile } : {}),
-    // This app's saved sign-ins (desktop/accounts.cjs), in local and cloud mode alike: captures always run on this Mac.
-    ...(key === "capture" && accountsDir ? { SNIP_ACCOUNTS_DIR: accountsDir } : {}),
+    // This app's saved sign-ins (desktop/accounts.cjs), in local mode only: in cloud mode any signed-in device could queue a
+    // capture, so the agent is never handed them there.
+    ...(key === "capture" && accountsDir && mode !== "cloud" ? { SNIP_ACCOUNTS_DIR: accountsDir } : {}),
     ...portOverrides({ port, mode })[key],
     ...modelsOverrides({ key, mode, models }),
   }

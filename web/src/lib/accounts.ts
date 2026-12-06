@@ -44,8 +44,9 @@ const PROBLEMS: Partial<Record<SignInStatus, string>> = {
   "no-chrome": "Google Chrome isn’t installed on this Mac. Install it, then try again.",
   "timed-out": "The sign-in window closed after 15 minutes. Try again when you’re ready.",
 }
+const COULD_NOT_OPEN = "Snip couldn’t open the sign-in window."
 const problemOf = (status: SignInStatus | undefined, error?: string) =>
-  status ? (PROBLEMS[status] ?? (status === "failed" ? (error ?? "Snip couldn’t open the sign-in window.") : null)) : (error ?? null)
+  status ? (PROBLEMS[status] ?? (status === "failed" ? (error ?? COULD_NOT_OPEN) : null)) : error ? COULD_NOT_OPEN : null
 
 async function refresh() {
   const b = bridge()
@@ -96,7 +97,7 @@ export async function addGoogleAccount(): Promise<{ saved: boolean; problem: str
     saved = reply.status === "saved"
     problem = problemOf(reply.status, reply.error)
   } catch {
-    problem = "Snip couldn’t open the sign-in window."
+    problem = COULD_NOT_OPEN
   }
   set({ signingIn: false, problem })
   await refresh()
@@ -105,9 +106,11 @@ export async function addGoogleAccount(): Promise<{ saved: boolean; problem: str
 
 export const cancelSignIn = () => void bridge()?.cancel().catch(() => {})
 
-export async function removeGoogleAccount() {
-  await bridge()?.remove?.("google")
+/** Whether the saved sign-in is gone afterwards. */
+export async function removeGoogleAccount(): Promise<boolean> {
+  const reply = await bridge()?.remove?.("google").catch(() => null)
   await refresh()
+  return !!reply?.removed || !state.google
 }
 
 /** Whether the account signs in to this page: one of its sites or their subdomains, the only cookies it keeps. */

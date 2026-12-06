@@ -1,6 +1,6 @@
 // Saved sign-ins ("accounts", Google only) as Settings and the gallery see them: list, add (the sign-in window in
 // capture/src/sign-in-main.ts, run as a child process), cancel and remove. The files themselves stay in `dir`
-// (userData/accounts, mode 600); nothing here reads or returns a cookie.
+// (userData/accounts, mode 600); nothing here returns a cookie.
 const fs = require("node:fs")
 const path = require("node:path")
 
@@ -62,9 +62,17 @@ function sweepProfiles(dir) {
   } catch {
     return 0
   }
-  const stale = names.filter(name => name.startsWith(".sign-in-"))
-  for (const name of stale) fs.rmSync(path.join(dir, name), { recursive: true, force: true })
-  return stale.length
+  // Also a half-written save (accounts.ts writes a temp file, then renames it).
+  const stale = names.filter(name => name.startsWith(".sign-in-") || (name.startsWith(".") && name.endsWith(".tmp")))
+  let removed = 0
+  for (const name of stale) {
+    // A Chrome still exiting can hold files a moment longer: never let that stop the app from starting.
+    try {
+      fs.rmSync(path.join(dir, name), { recursive: true, force: true, maxRetries: 3 })
+      removed++
+    } catch {}
+  }
+  return removed
 }
 
 /**
@@ -98,7 +106,8 @@ function accountsBridge({ dir, spawn, notify = () => {} }) {
         else finish(outcome)
       })
       child.on("error", error => finish({ status: "failed", error: error?.message ?? "Snip couldn’t open the sign-in window." }))
-      child.on("exit", () => finish({ status: "failed", error: "The sign-in window stopped unexpectedly." }))
+      // "close", not "exit": it also waits for the IPC channel, so the child's last message is read first.
+      child.on("close", () => finish({ status: "failed", error: "The sign-in window stopped unexpectedly." }))
     })
     running = { provider, child, result }
     notify({ provider, status: "opening" })

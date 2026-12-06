@@ -820,8 +820,10 @@ function registerAccountsIpc() {
     }
   }
   // The gallery can list and add (its "Sign in again" and Add page); only Settings removes.
-  ipcMain.handle("snip:accounts-list", guard(() => accounts.list()))
-  ipcMain.handle("snip:accounts-add", guard(({ provider }) => accounts.add(provider)))
+  // Local mode only: the capture agent gets the accounts folder only then (serviceEnv), so the windows offer nothing in cloud mode.
+  const local = handler => payload => (mode() === "cloud" ? { error: "local-only" } : handler(payload))
+  ipcMain.handle("snip:accounts-list", guard(local(() => accounts.list())))
+  ipcMain.handle("snip:accounts-add", guard(local(({ provider }) => accounts.add(provider))))
   ipcMain.handle("snip:accounts-cancel", guard(() => accounts.cancel()))
   ipcMain.handle("snip:accounts-remove", guard(({ provider }) => accounts.remove(provider), trustedSettingsSender))
 }
@@ -1083,6 +1085,11 @@ app.whenReady().then(async () => {
   }
   // Only the instance holding the single-instance lock gets here, before any window can start a sign-in.
   sweepProfiles(ACCOUNTS_DIR)
+  // The saved sign-in stays out of Time Machine backups.
+  try {
+    fs.mkdirSync(ACCOUNTS_DIR, { recursive: true, mode: 0o700 })
+    require("node:child_process").execFile("/usr/bin/tmutil", ["addexclusion", ACCOUNTS_DIR], () => {})
+  } catch {}
   serveSettings()
   if (nightly && !releaseBuild) app.dock.setIcon(path.join(ROOT, "desktop/assets/Snip-dev.png"))
   const icon = nativeImage.createFromPath(path.join(ROOT, "web/public/favicon-32.png")).resize({ width: 18, height: 18 })

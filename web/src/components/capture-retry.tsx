@@ -8,7 +8,7 @@ import { reloadCanvas } from "@/components/canvas/types"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, NotFoundError } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { diagnoseCaptureError, NO_GOOGLE_ACCOUNT, SIGN_IN_AGAIN, STOPPED_EMPTY } from "../../shared/capture-errors"
+import { diagnoseCaptureError, NO_GOOGLE_ACCOUNT, NOT_A_GOOGLE_PAGE, SIGN_IN_AGAIN, STOPPED_EMPTY } from "../../shared/capture-errors"
 import { addGoogleAccount, useAccounts } from "@/lib/accounts"
 
 export { diagnoseCaptureError }
@@ -59,8 +59,11 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
   const accounts = useAccounts()
   const diagnosis = diagnoseCaptureError(error)
   const stopped = error === STOPPED_EMPTY
-  // Signed out of Google, or no account yet: in the Mac app the button signs in first, then retries by itself.
-  const signIn = accounts.available && (error === SIGN_IN_AGAIN || error === NO_GOOGLE_ACCOUNT)
+  // Retrying can't help a non-Google page marked signed in (saved before Google accounts): it is added again instead.
+  if (error === NOT_A_GOOGLE_PAGE) return null
+  // Signed out of Google, or no account yet: in the Mac app the button signs in first, then retries by itself. An account
+  // added since the failure needs no second sign-in: plain Retry.
+  const signIn = accounts.available && (error === SIGN_IN_AGAIN || (error === NO_GOOGLE_ACCOUNT && !accounts.google))
   if (signIn)
     return (
       <button

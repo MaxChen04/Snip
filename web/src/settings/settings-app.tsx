@@ -226,7 +226,7 @@ export function SettingsApp() {
                 <SearchModelsPanel />
               </>
             )}
-            {/* Captures run on this Mac in local and cloud mode alike, so its saved sign-in shows in both. */}
+            {/* Shown only while the library is local: main answers "local-only" in cloud mode, which hides it. */}
             {mode === "unreadable" ? null : <AccountsPanel />}
           </>
         )}
