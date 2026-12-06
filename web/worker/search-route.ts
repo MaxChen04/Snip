@@ -1,3 +1,4 @@
+import { DESIGN_SLANG } from "./design-slang"
 import { DESIGN_WORD_SET } from "./design-words"
 
 // The query router: how much a query is about the look of a page. SNIP-29 measured that fusing an image retriever at
@@ -29,4 +30,12 @@ export function routeWeights({ visual }: Route, seeing: boolean) {
   const v = seeing ? visual : 0
   const read = 1 - 0.5 * v
   return { site: 1.5 * read, tags: 0.8 * read, text: read, summary: 1, look: 2 * v }
+}
+
+/** What a design word looks like, for the image search and the reason: slang becomes its description. */
+export const looksOf = (word: string) => DESIGN_SLANG[word]?.join(", ") ?? word
+
+/** The query as the image model should read it: every slang word replaced by what it looks like. */
+export function lookText(query: string) {
+  return query.replace(/[\p{L}\p{N}]+/gu, (w) => (DESIGN_SLANG[w.toLowerCase()] ? looksOf(w.toLowerCase()) : w))
 }

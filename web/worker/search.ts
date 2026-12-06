@@ -3,7 +3,7 @@ import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, re
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
 import { embed, modelTag, nearest, peekTextModel, SUMMARY, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
-import { routeQuery, routeWeights, type Route } from "./search-route"
+import { lookText, looksOf, routeQuery, routeWeights, type Route } from "./search-route"
 import { LOOK, lookQueryVector, type ModelsEnv } from "./models"
 
 // One search for the app and for agents. Independent retrievers each rank pages their own way, with a reason:
@@ -289,6 +289,8 @@ const SIMILAR_TOP = 20
 const SIMILAR_SHARE = 0.5
 /** Words too generic to say what a page is about in a reason. */
 const GENERIC = new Set(["page", "pages", "site", "sites", "website", "websites", "web"])
+/** Design words that ask for a look without naming one. */
+const LOOK_GENERIC = new Set(["look", "looks", "looking", "feel", "vibe", "vibes", "aesthetic"])
 
 interface Scored {
   id: string
@@ -337,7 +339,7 @@ async function summaryList(db: D1Database, words: string[], scope: Where, env?: 
 
 /** The look retriever: pages whose screenshot is nearest the query as CLIP reads it, when search by look is on. */
 async function lookList(db: D1Database, query: string, scope: Where, env?: SearchEnv): Promise<Ranked[]> {
-  const q = env ? await lookQueryVector(env, query.slice(0, 300)) : null
+  const q = env ? await lookQueryVector(env, lookText(query.slice(0, 300))) : null
   return q ? nearest(db, LOOK, q.version, q.vector, scope) : []
 }
 
@@ -443,7 +445,8 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
       const seen = parsed.terms.map((_, i) => i).filter((i) => (route.design.has(i) || route.visual >= 0.5) && best(i) < q)
       seen.forEach((i) => lift.set(i, q))
       const shown = seen.filter((i) => route.design.has(i))
-      if (shown.length) reasons.push(`looks: ${shown.map((i) => parsed.words[i]).join(", ")}`)
+      const looks = [...new Set(shown.filter((i) => !LOOK_GENERIC.has(parsed.words[i]!)).flatMap((i) => looksOf(parsed.words[i]!).split(", ")))]
+      if (looks.length) reasons.push(`looks: ${looks.join(", ")}`)
     }
     if (similar.has(row.id)) {
       const lacking = parsed.terms.map((_, i) => i).filter((i) => best(i) < QUALITY.similar && !route.design.has(i))
