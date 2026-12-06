@@ -33,19 +33,19 @@ export const TAG_WORDS: Record<string, PageTag> = Object.fromEntries(
 
 type Rule = { tag: PageTag; path?: RegExp; host?: RegExp; domain?: RegExp; title?: RegExp; site?: RegExp }
 // Path rules see the path without a leading locale (en-us/, us/en/). Title rules apply off the homepage only. Domain
-// rules see every label of the domain but its last. Site rules see the site's declared name, and on the homepage its
-// title and first heading too.
+// rules see the whole host. Site rules see the site's declared name, and on the homepage a title or first heading that
+// names the site (see namesSite).
 const RULES: Rule[] = [
   { tag: "job-posting", path: /^(careers?|jobs?|positions|openings)\/[^/]+/ },
   { tag: "careers", path: /^(careers?|jobs?|join(-us)?|work-with-us|hiring|open-roles|careers-home)(\/|$)/, host: /^(careers|jobs)$|^lifeat/, title: /\bcareers?\b|\bjobs\b|\bwe'?re hiring\b/i },
   { tag: "pricing", path: /(^|\/)(pricing|plans|prices)(\/|$)/, title: /\bpricing\b|\bplans\b/i },
   {
     tag: "docs",
-    path: /^(docs?|documentation|api(-reference)?|reference|guides?|developers?|learn|overview)(\/|$)|^[^/]+\/(docs|documentation)(\/|$)/,
-    host: /^(docs?|developers?)$/,
-    domain: /^(docs?|documentation)$|.docs$/,
+    path: /^(docs?|documentation|api(-reference)?|reference|guides?|developers?)(\/|$)|^learn$|^[^/]+\/(docs|documentation)(\/|$)/,
+    host: /^(docs?|developers?|learn)$/,
+    domain: /(^|\.)(docs|documentation)\.|(^|\.)readthedocs\.io$/,
     title: /\bdocs\b|\bdocumentation\b|\bapi reference\b/i,
-    site: /\b(docs|documentation)\s*(\([^)]*\)\s*)?($|[|\u2014\u2013:\u00b7\u2022]|-\s)/i,
+    site: /\b(docs|documentation)\s*(\([^()]*\)\s*)?($|[|\u2014\u2013:\u00b7\u2022]|-\s)/i,
   },
   { tag: "research", path: /^(research|papers?|publications?)(\/|$)/, title: /\bresearch\b/i },
   { tag: "changelog", path: /^(changelog|releases|release-notes|whats-new)(\/|$)/, title: /\bchangelog\b|\brelease notes\b/i },
@@ -60,6 +60,22 @@ const RULES: Rule[] = [
 ]
 const LOCALE = /^[a-z]{2}([-_][a-z]{2})?$/i
 const HOME = /^home$/
+const SEGMENTS = /\s+[|\u2014\u2013:\u00b7\u2022-]\s+|\s*[|\u2014\u2013\u00b7\u2022]\s*/
+const VERSION = /\([^()]*\)|\bv?\d+(\.(\d+|x))*\b/gi
+
+/**
+ * Whether a title or heading names the site itself as what `kind` matches ("Flask Documentation (3.1.x)" on
+ * flask.palletsprojects.com): a segment of at most four words whose rest, without the kind and any version, is one of
+ * the host's subdomain labels. A product on its company's own domain ("Google Docs" on workspace.google.com) is not.
+ */
+function namesSite(text: string, kind: RegExp, subdomains: string[]) {
+  if (!subdomains.length) return false
+  return text.slice(0, HEADING_LIMITS.length).split(SEGMENTS).some((segment) => {
+    if (segment.trim().split(/\s+/).length > 4 || !kind.test(segment)) return false
+    const rest = segment.replace(kind, " ").replace(VERSION, " ").toLowerCase().replace(/[^a-z0-9]/g, "")
+    return rest.length >= 2 && subdomains.includes(rest)
+  })
+}
 
 /** The path's segments without leading locale segments, joined by "/" and lowercased ("" for the homepage). */
 function pathKey(path: string) {
@@ -79,16 +95,18 @@ export function pageTags(p: { url: string; path: string; title: string | null; h
   const key = pathKey(p.path)
   const title = [p.title ?? "", ...(p.headings ?? []).slice(0, 1)].join(" ")
   const home = !key || HOME.test(key)
-  const names = [p.siteName ?? "", ...(home ? [p.title ?? "", p.headings?.[0] ?? ""] : [])]
+  const siteName = (p.siteName ?? "").slice(0, HEADING_LIMITS.length)
+  const named = home ? [p.title ?? "", p.headings?.[0] ?? ""] : []
+  const subdomains = labels.slice(0, -2)
   const tags = new Set<PageTag>()
   if (home) tags.add("homepage")
   for (const r of RULES) {
     if (
       (r.path && !home && r.path.test(key)) ||
       (r.host && sub && r.host.test(sub)) ||
-      (r.domain && labels.slice(0, -1).some((l) => r.domain!.test(l))) ||
+      (r.domain && r.domain.test(host)) ||
       (r.title && !home && r.title.test(title)) ||
-      (r.site && names.some((n) => r.site!.test(n)))
+      (r.site && (r.site.test(siteName) || named.some((n) => namesSite(n, r.site!, subdomains))))
     )
       tags.add(r.tag)
   }
@@ -110,7 +128,7 @@ export function siteNames(r: { domain: string; title?: string | null; siteName?:
   const labels = host.split(".")
   if (labels.length >= 2) names.add(labels[labels.length - 2]!)
   const flat = host.replace(/[^a-z0-9]/g, "")
-  for (const seg of (r.title ?? "").split(/\s+[|\u2014\u2013:\u00b7\u2022-]\s+|\s*[|\u2014\u2013\u00b7\u2022]\s*/)) {
+  for (const seg of (r.title ?? "").split(SEGMENTS)) {
     const s = seg.trim()
     const f = s.toLowerCase().replace(/[^a-z0-9]/g, "")
     if (s && s.split(/\s+/).length <= 3 && f.length >= 2 && flat.includes(f)) names.add(s)

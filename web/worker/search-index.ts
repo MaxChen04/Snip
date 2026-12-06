@@ -117,16 +117,17 @@ export async function correctWords(db: D1Database, words: string[]): Promise<Map
 /**
  * Derives tags, headings and the site's name for pages that predate them (search_meta below the current version),
  * reading headings and og:site_name from each page's saved HTML when the capture didn't send them. Each page is
- * written in its own transaction and marked done, so the pass can stop anywhere and pick up where it left off.
+ * written in its own transaction and marked done, so the pass can stop anywhere and pick up where it left off. The
+ * site's stored name is one per reference, so it only tags the reference's first page.
  */
 export async function backfillSearchMeta(db: D1Database, files: R2Bucket | undefined, { limit = 25 } = {}) {
   const { results } = await db
     .prepare(
-      `SELECT p.id, p.reference_id, p.url, p.path, p.title, p.snapshot_key, x.page_id AS text_row, x.headings, r.site_name
+      `SELECT p.id, p.reference_id, p.url, p.path, p.title, p.ord, p.snapshot_key, x.page_id AS text_row, x.headings, r.site_name
        FROM pages p LEFT JOIN refs r ON r.id = p.reference_id LEFT JOIN page_text x ON x.page_id = p.id WHERE p.search_meta < ? ORDER BY p.created_at, p.id LIMIT ?`,
     )
     .bind(SEARCH_META_VERSION, limit)
-    .all<{ id: string; reference_id: string; url: string; path: string; title: string | null; snapshot_key: string | null; text_row: string | null; headings: string | null; site_name: string | null }>()
+    .all<{ id: string; reference_id: string; url: string; path: string; title: string | null; ord: number; snapshot_key: string | null; text_row: string | null; headings: string | null; site_name: string | null }>()
   if (!results.length) return { done: 0, more: false }
   const indexed = await searchIndexExists(db)
   for (const p of results) {
@@ -138,7 +139,7 @@ export async function backfillSearchMeta(db: D1Database, files: R2Bucket | undef
       if (html) ({ headings, siteName } = htmlMeta(html))
     }
     const stmts = [
-      db.prepare("UPDATE pages SET tags = ?, search_meta = ? WHERE id = ?").bind(storeTags(pageTags({ url: p.url, path: p.path, title: p.title, headings: headings ?? [], siteName: siteName ?? p.site_name })), SEARCH_META_VERSION, p.id),
+      db.prepare("UPDATE pages SET tags = ?, search_meta = ? WHERE id = ?").bind(storeTags(pageTags({ url: p.url, path: p.path, title: p.title, headings: headings ?? [], siteName: siteName ?? (p.ord === 0 ? p.site_name : null) })), SEARCH_META_VERSION, p.id),
     ]
     if (headings?.length && p.headings == null)
       stmts.push(
