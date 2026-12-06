@@ -8,7 +8,7 @@ import { useDesktopState } from "@/hooks/use-desktop-state"
 import { SavePagesButton } from "@/components/save-pages"
 import { TokensPanel } from "@/components/tokens-panel"
 import { TopBar } from "@/components/top-bar"
-import { CaptureCard } from "@/components/canvas/capture-card"
+import { CaptureLanding, CaptureStatus, FirstRunPrompt } from "@/components/canvas/capture-card"
 import { DropOverlay } from "@/components/canvas/drop-overlay"
 import { BottomBar, cornerButton, cornerIsland, IslandDivider } from "@/components/canvas/bottom-bar"
 import { countOf, FilterDock } from "@/components/canvas/filter-dock"
@@ -779,7 +779,8 @@ export function CanvasHome({ login }: { login: string }) {
   const plaza = useMemo(
     () => (
       <div ref={measurePlaza} className={cn("absolute top-0 left-0 flex w-max -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-4", free && "z-10")}>
-        {!site && <CaptureCard firstRun={firstRun} compact={!firstRun} />}
+        {!site && firstRun && <FirstRunPrompt />}
+        {!site && <CaptureLanding />}
         {messages}
       </div>
     ),
@@ -820,7 +821,7 @@ export function CanvasHome({ login }: { login: string }) {
     if (toggle || edit.gallery.tool === "arrow") edit.select(key, toggle)
   }, [edit.gallery.tool, edit.select])
   const renderWorld = useCallback(
-    // The plaza comes first so the capture card is the first stop when tabbing into the canvas.
+    // The plaza comes first so the first-run prompt is the first stop when tabbing into the canvas.
     (rect: WorldRect) => (
       <>
         {plaza}
@@ -924,6 +925,7 @@ export function CanvasHome({ login }: { login: string }) {
         }
       />
       <div className="pointer-events-none absolute inset-x-0 top-16 z-50 flex flex-col items-center gap-2 px-4 max-sm:top-28">
+        {!site && <CaptureStatus className="pointer-events-auto" />}
         {reference && reference.status !== "ready" && (
           <div className="pointer-events-auto max-w-full">
             <CapturePill r={reference} onChange={() => void siteData.reload()} />
@@ -1019,11 +1021,16 @@ export function CanvasHome({ login }: { login: string }) {
         </div>
       ) : view === "grid" ? (
         <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-20 pb-28 sm:px-6">
-          {firstRun || (items?.length === 0 && !q && !site) ? (
-            <CaptureCard firstRun={firstRun} className="mt-[12vh]" />
+          {firstRun ? (
+            <div className="mt-[12vh] flex flex-col items-center gap-3">
+              <FirstRunPrompt />
+              <CaptureLanding />
+            </div>
+          ) : items?.length === 0 && !q && !site ? (
+            <div className="flex justify-center"><CaptureLanding /></div>
           ) : (
             <div className="flex flex-col gap-4">
-              {!site && <CaptureCard compact />}
+              {!site && <div className="flex justify-center empty:hidden"><CaptureLanding /></div>}
               {(messages || caption) && <div className="flex flex-col items-center gap-2 text-2xs text-ink-10">{messages ?? caption}</div>}
               {!items ? (
                 <div className={cn(masonryCols[gridSize], "gap-4 [&>*]:mb-4")}>

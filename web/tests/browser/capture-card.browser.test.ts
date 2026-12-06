@@ -5,7 +5,7 @@ import { STOPPED_EMPTY, WAITING } from "../../shared/capture-errors.ts"
 import type { Reference } from "../../shared/types.ts"
 import { parseProgress } from "../../src/lib/capture-progress.ts"
 import { realLibrary } from "./real-library.ts"
-import { openAddDialog, openCreateFromSearch, boardOf, reference, searchField, startApp, until, websiteItem, type App } from "./harness.ts"
+import { openAddDialog, openCreateFromSearch, boardOf, reference, savedPage, searchField, sleep, startApp, until, websiteItem, type App } from "./harness.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -119,6 +119,53 @@ test("crawls offer Cancel beside Pause or Resume and retain completed pages in t
     assert.equal(await t.page.getByRole("button", { name: "Cancel", exact: true }).count(), 0)
     assert.equal(t.state.references.ref1!.pageCount, 2)
   }
+})
+
+test("a running capture's status and Cancel stay on screen after the canvas pans away and in a scrolled Grid", async () => {
+  const viewport = { width: 1280, height: 800 }
+  const ref = reference({ id: "ref1", status: "capturing", mode: "single", progress: "Capturing 1/1: /", pageCount: 0 })
+  const pages = Array.from({ length: 40 }, (_, i) => ({
+    ...savedPage({ id: `p${i}`, referenceId: "saved", title: `Page ${i}`, path: `/p${i}`, createdAt: new Date(Date.UTC(2026, 0, 1) - i * 60_000).toISOString() }),
+    reference: { id: "saved", title: "Saved", domain: "saved.example", favicon: null },
+  }))
+  const t = await app.session({ state: { references: { ref1: ref } }, viewport })
+  t.on("GET", "/api/references", (req) => (req.query.get("status") === "capturing" ? { json: { items: [ref], nextCursor: null } } : undefined))
+  t.on("GET", "/api/pages", () => ({ json: { items: pages, nextCursor: null } }))
+  t.on("GET", "/api/counts", () => ({ json: { websites: 2, pages: pages.length, sections: 0, animations: 0, images: 0 } }))
+  const { page } = t
+  const inView = async () => {
+    const b = await card(t).boundingBox()
+    return !!b && b.x >= 0 && b.y >= 0 && b.x + b.width <= viewport.width && b.y + b.height <= viewport.height
+  }
+  const cancel = card(t).getByRole("button", { name: "Cancel", exact: true })
+
+  await t.goto("/")
+  await page.getByRole("button", { name: "Page 0", exact: true }).waitFor()
+  await cancel.waitFor()
+  const before = (await page.getByRole("button", { name: "Page 0", exact: true }).boundingBox())!
+  await page.getByRole("region", { name: /^All saves/ }).focus()
+  for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowDown")
+  for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowRight")
+  await sleep(400)
+  const moved = await page.getByRole("button", { name: "Page 0", exact: true }).boundingBox()
+  assert.ok(!moved || Math.hypot(moved.x - before.x, moved.y - before.y) > 800, "the canvas moved well away from the origin")
+  assert.equal(await inView(), true, "the status is on screen after panning away from the origin")
+  assert.equal(await page.locator("[data-capture-status]").count(), 1, "one status, in one place")
+  await cancel.click({ trial: true })
+
+  await page.evaluate(() => { localStorage.setItem("rs.view", "grid"); window.dispatchEvent(new Event("rs:view")) })
+  await page.getByRole("button", { name: "Page 39", exact: true }).waitFor()
+  await page.getByRole("button", { name: "Page 39", exact: true }).scrollIntoViewIfNeeded()
+  await sleep(200)
+  assert.equal(await inView(), true, "the status is on screen in a scrolled Grid")
+  assert.equal(await page.locator("[data-capture-status]").count(), 1)
+  t.on("POST", "/api/references/ref1/cancel", () => {
+    t.state.references.ref1 = { ...ref, status: "failed", error: STOPPED_EMPTY, progress: null }
+    return { json: t.state.references.ref1 }
+  })
+  await cancel.click()
+  await card(t).getByText("You stopped this capture before any pages were saved.").waitFor()
+  assert.deepEqual(t.consoleErrors, [])
 })
 
 test("Cancel stays inside narrow capture cards in light and dark themes", async () => {

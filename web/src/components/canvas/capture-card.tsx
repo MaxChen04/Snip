@@ -100,23 +100,49 @@ const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 const EXAMPLES = ["stripe.com", "linear.app", "vercel.com", "rauno.me"]
 const RUNNING: Reference["status"][] = ["queued", "capturing", "paused"]
 
+// The capture the status card shows, so the pages landing at the canvas origin follow the same one.
+let front: Detail | null = null
+const frontListeners = new Set<() => void>()
+const setFront = (next: Detail | null) => {
+  if (next === front) return
+  front = next
+  frontListeners.forEach((l) => l())
+}
+const subscribeFront = (l: () => void) => {
+  frontListeners.add(l)
+  return () => void frontListeners.delete(l)
+}
+
+/** Empty library: the "Start your library" heading, and example sites until a capture starts. */
+export function FirstRunPrompt({ className }: { className?: string }) {
+  const ids = useSyncExternalStore(subscribe, () => session)
+  const tryExample = (site: string) => void captureLink(new URL(`https://${site}`), { mode: "single" }).catch((e) => toast.error((e as Error).message))
+  return (
+    <div data-no-pan className={cn("flex flex-col items-center gap-3", className)}>
+      <div className="flex flex-col items-center gap-1.5 text-center">
+        <h1 className="text-2xl text-ink-12">Start your library</h1>
+        <p className="max-w-[440px] text-sm text-ink-11">Type or paste a site’s address in search above to save it. Snip keeps its pages, sections, colors and type here.</p>
+      </div>
+      {!ids.length && (
+        <div className="flex flex-wrap items-center justify-center gap-1.5">
+          <span className="pr-1 text-2xs text-ink-10">Try one</span>
+          {EXAMPLES.map((site) => (
+            <button key={site} type="button" onClick={() => tryExample(site)} className="tactile press h-7 rounded-full px-3 text-2xs">
+              {site}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /**
- * The running capture's progress with pause/stop, at the canvas origin (or atop the grid). Self-contained: it polls and
- * fires reloadCanvas() as pages land. Without `firstRun` (or with `compact`) it renders nothing while no capture runs.
+ * The running capture's progress with pause/stop. It sits fixed in the viewport under search, in Canvas and Grid alike, so
+ * a capture can always be seen and cancelled wherever the canvas was moved. Self-contained: it polls and fires
+ * reloadCanvas() as pages land. It renders nothing while no capture runs.
  */
-export function CaptureCard({
-  boardId,
-  firstRun,
-  className,
-  compact,
-}: {
-  /** Example captures also go on this board. */
-  boardId?: string
-  /** Empty library: show the "Start your library" heading and example sites. */
-  firstRun?: boolean
-  className?: string
-  compact?: boolean
-}) {
+export function CaptureStatus({ className }: { className?: string }) {
   // Every capture the card follows is polled while any runs; it shows the one capturing, whichever was started last here.
   const ids = useSyncExternalStore(subscribe, () => session)
   const [details, setDetails] = useState<Record<string, Detail>>({})
@@ -164,6 +190,8 @@ export function CaptureCard({
     void poll().catch(() => {})
   }, [ids])
   usePoll(poll, running || more > 0, r?.status === "paused" ? undefined : LIVE_POLL)
+  useEffect(() => setFront(view ?? null), [view])
+  useEffect(() => () => setFront(null), [])
 
   // A finished capture stays for a moment with its result, then the card goes back to idle.
   useEffect(() => {
@@ -172,41 +200,19 @@ export function CaptureCard({
     return () => clearTimeout(t)
   }, [r?.status, r?.id])
 
-  const tryExample = (site: string) =>
-    void captureLink(new URL(`https://${site}`), { mode: "single", boardId }).catch((e) => toast.error((e as Error).message))
-
-  if ((compact || !firstRun) && !cur) return null
+  if (!cur) return null
 
   return (
-    <div data-no-pan className={cn("flex flex-col items-center gap-3", className)}>
-      {firstRun && !compact && (
-        <div className="flex flex-col items-center gap-1.5 text-center">
-          <h1 className="text-2xl text-ink-12">Start your library</h1>
-          <p className="max-w-[440px] text-sm text-ink-11">Type or paste a site’s address in search above to save it. Snip keeps its pages, sections, colors and type here.</p>
-        </div>
-      )}
-
-      {cur && (
-        <div data-capture-status className="surface-raised w-[520px] max-w-[calc(100vw-2rem)] rounded-3xl bg-card p-2 shadow-modal">
-          <Status r={r} pages={view?.pages ?? []} more={more} onChange={() => poll().catch(() => {})} onOpen={(id) => enterSite(id)} />
-        </div>
-      )}
-
-      {r && view && <Landing r={r} pages={view.pages} />}
-
-      {firstRun && !cur && !compact && (
-        <div className="flex flex-wrap items-center justify-center gap-1.5">
-          <span className="pr-1 text-2xs text-ink-10">Try one</span>
-          {EXAMPLES.map((site) => (
-            <button key={site} type="button" onClick={() => tryExample(site)} className="tactile press h-7 rounded-full px-3 text-2xs">
-              {site}
-            </button>
-          ))}
-        </div>
-      )}
-
+    <div data-no-pan data-capture-status className={cn("surface-raised w-[520px] max-w-[calc(100vw-2rem)] rounded-3xl bg-card p-2 shadow-modal", className)}>
+      <Status r={r} pages={view?.pages ?? []} more={more} onChange={() => poll().catch(() => {})} onOpen={(id) => enterSite(id)} />
     </div>
   )
+}
+
+/** The pages of the shown capture as they land, at the canvas origin where they will join the field. */
+export function CaptureLanding() {
+  const d = useSyncExternalStore(subscribeFront, () => front)
+  return d ? <Landing r={d.reference} pages={d.pages} /> : null
 }
 
 function Status({
