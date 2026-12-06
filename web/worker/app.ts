@@ -425,6 +425,8 @@ agent.post("/jobs/claim", async (c) => {
   })
   c.executionCtx.waitUntil(db.cleanupRetiredFiles(c.env.DB, c.env.FILES))
   await db.touchPresence(c.env.DB, job ? "busy" : "idle", job?.id ?? null)
+  // An idle agent asks every few seconds: the time to index in the background, never during a capture.
+  if (!job) upkeep(c)
   // Advertise on every claim, including resumed jobs: the destination may have been upgraded since the last one.
   return job ? c.json({ ...job, recordingFormats: ["gif", "webm"], features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts"] }) : c.body(null, 204)
 })

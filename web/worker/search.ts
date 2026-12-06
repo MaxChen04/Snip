@@ -4,12 +4,15 @@ import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
 import { embed, loadTextModel, modelTag, nearest, SUMMARY, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
 import { routeQuery, routeWeights, type Route } from "./search-route"
+import { LOOK, lookQueryVector, type ModelsEnv } from "./models"
 
 // One search for the app and for agents. Independent retrievers each rank pages their own way, with a reason:
 //   site   the website's names (og:site_name, domain, title) matched exactly, by prefix or within a typo or two, and its notes
 //   tags   the page's type (pricing, careers, blog...) named by a query word
 //   text   the full-text index over title, path, headings, section labels and page text, with misspelled words corrected
 //   summary  a text embedding of each page's title, description and headings (embeddings.ts), for what a page is about
+//   look   an image-text embedding of each page's top-fold screenshot (models.ts), for how a page looks; only where
+//          the desktop app's model service runs and search by look is on
 // Fusion ranks a page first by how many query terms some retriever covered for it, so "AI blogs" combines the blog tag
 // with "AI" in a site's name or a page's text, then by weighted reciprocal rank fusion of where each retriever placed
 // it. The router (search-route.ts) sets the weights: design words move weight from reading retrievers to seeing ones.
@@ -111,7 +114,7 @@ interface Retriever {
 }
 
 /** What the search functions need besides the database: the files bucket (model weights) and model choices. */
-export type SearchEnv = EmbedEnv
+export type SearchEnv = EmbedEnv & ModelsEnv
 
 interface SiteMatch {
   score: number
@@ -279,7 +282,7 @@ const RRF_K = 10
 const WEIGHTS = { site: 1.5, tags: 0.8, text: 1 }
 // What covering a term is worth, by how: a name, the user's note or a page type is a deliberate label; text is incidental,
 // and a page that is merely about the query (an embedding neighbour) or mentions a design word in its text is weaker still.
-const QUALITY = { name: 1, notes: 1, tag: 1, text: 0.9, about: 0.6, similar: 0.5, designText: 0.45 }
+const QUALITY = { name: 1, notes: 1, tag: 1, text: 0.9, look: 0.9, about: 0.6, similar: 0.5, designText: 0.45 }
 /** How many of an embedding retriever's nearest pages count as covering the query's terms. */
 const SIMILAR_TOP = 20
 /** Words too generic to say what a page is about in a reason. */
@@ -330,6 +333,12 @@ async function summaryList(db: D1Database, query: string, scope: Where, env?: Se
   return q ? nearest(db, SUMMARY, modelTag(l.model), q, scope) : []
 }
 
+/** The look retriever: pages whose screenshot is nearest the query as CLIP reads it, when search by look is on. */
+async function lookList(db: D1Database, query: string, scope: Where, env?: SearchEnv): Promise<Ranked[]> {
+  const q = env ? await lookQueryVector(env, query) : null
+  return q ? nearest(db, LOOK, q.version, q.vector, scope) : []
+}
+
 async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, env }: { bySite?: boolean; env?: SearchEnv } = {}): Promise<Ranking> {
   const parsed = parse(query)
   const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [], route: { visual: 0, design: new Set() } }
@@ -348,19 +357,21 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     return fix ?? w
   })
   const route = routeQuery(parsed.words, parsed.terms, named)
-  const seeing = false
-  const weight = routeWeights(route, seeing)
-  const [siteHits, tagHits, textHits, summaryHits] = await Promise.all([
+  const [siteHits, tagHits, textHits, summaryHits, lookHits] = await Promise.all([
     siteList(db, sites, scope),
     tagList(db, tags, scope),
     textList(db, textWords, parsed.open, scope),
     summaryList(db, query, scope, env),
+    route.visual > 0 ? lookList(db, query, scope, env) : [],
   ])
+  const seeing = lookHits.length > 0
+  const weight = routeWeights(route, seeing)
   const retrievers: Retriever[] = [
     { name: "site", weight: weight.site, list: siteHits },
     { name: "tags", weight: weight.tags, list: tagHits },
     { name: "text", weight: weight.text, list: textHits },
     { name: "summary", weight: weight.summary, list: summaryHits },
+    { name: "look", weight: weight.look, list: lookHits },
   ]
   const fused = new Map<string, number>()
   const placed = new Map<string, Record<string, number>>()
@@ -370,6 +381,7 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
       placed.set(id, { ...placed.get(id), [r.name]: n })
     }
   const similar = new Set(summaryHits.slice(0, SIMILAR_TOP).map((h) => h.id))
+  const looksLike = new Set(lookHits.slice(0, SIMILAR_TOP).map((h) => h.id))
   const candidates = [...fused.keys()]
   if (!candidates.length) return { ...empty, corrected, textWords, sites: found, route }
 
@@ -415,6 +427,16 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     const inText = [...(text.get(row.id) ?? [])].filter((i) => (worth.get(i) ?? 0) < textWorth(i))
     inText.forEach((i) => credit(i, textWorth(i)))
     if (inText.length) reasons.push(`text: ${inText.map((i) => textWords[i]).join(", ")}`)
+    if (looksLike.has(row.id)) {
+      // In a mostly visual query the other words describe the look too ("lots of whitespace"), so the screenshot
+      // answers them better than a page that happens to say "lots".
+      // Graded by place, so among the pages that look the part the closest still leads.
+      const q = QUALITY.look * (1 - (0.5 * (placed.get(row.id)?.look ?? 0)) / SIMILAR_TOP)
+      const seen = parsed.terms.map((_, i) => i).filter((i) => (route.design.has(i) || route.visual >= 0.5) && (worth.get(i) ?? 0) < q)
+      seen.forEach((i) => credit(i, q))
+      const shown = seen.filter((i) => route.design.has(i))
+      if (shown.length) reasons.push(`looks: ${shown.map((i) => parsed.words[i]).join(", ")}`)
+    }
     if (similar.has(row.id)) {
       const about = parsed.terms.map((_, i) => i).filter((i) => (worth.get(i) ?? 0) < QUALITY.similar && !route.design.has(i))
       about.forEach((i) => credit(i, QUALITY.similar))

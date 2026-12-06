@@ -28,5 +28,5 @@ export function routeQuery(words: string[], terms: string[], named: Set<number> 
 export function routeWeights({ visual }: Route, seeing: boolean) {
   const v = seeing ? visual : 0
   const read = 1 - 0.5 * v
-  return { site: 1.5 * read, tags: 0.8 * read, text: read, summary: 1, look: 1 + v }
+  return { site: 1.5 * read, tags: 0.8 * read, text: read, summary: 1, look: 2 * v }
 }

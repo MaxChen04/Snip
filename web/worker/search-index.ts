@@ -1,5 +1,6 @@
 import { fetchTextModel, indexSummaries, reembed, type EmbedEnv } from "./embeddings"
 import { readText } from "./files"
+import { indexLooks, type ModelsEnv } from "./models"
 import { HEADING_LIMITS, htmlMeta, pageTags, storeTags } from "./page-tags"
 
 // The full-text index is derived: rebuilt from pages and page_text whenever it is missing, and dropped before
@@ -177,10 +178,11 @@ let modelRetryAt = 0
 
 /**
  * Background upkeep, safe to call on any request: backfills older pages for a few seconds, indexes what changed, and
- * embeds pages that lack a summary vector from the current text model (fetching the model once, in the background).
+ * embeds pages that lack a summary vector from the current text model (fetching the model once, in the background),
+ * then, where search by look is on, the top-fold screenshots that lack a look vector.
  * At most one pass runs per isolate, and once nothing is left the next check waits a minute.
  */
-export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budgetMs = 4000, env }: { budgetMs?: number; env?: EmbedEnv } = {}): Promise<void> {
+export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budgetMs = 4000, env }: { budgetMs?: number; env?: EmbedEnv & ModelsEnv } = {}): Promise<void> {
   if (passRunning) return passRunning
   if (Date.now() < idleUntil) return Promise.resolve()
   passRunning = (async () => {
@@ -206,7 +208,13 @@ export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budg
       vectors = await indexSummaries(db, embedEnv)
       if (!vectors.more) break
     }
-    if (!more && !vectors.more) idleUntil = Date.now() + 60_000
+    // Screenshots last: each costs the model service tens of milliseconds, so they get whatever budget is left.
+    let looks = { more: false }
+    while (env && Date.now() < until) {
+      looks = await indexLooks(db, files, env, { until })
+      if (!looks.more) break
+    }
+    if (!more && !vectors.more && !looks.more) idleUntil = Date.now() + 60_000
   })()
     .catch((error) => console.error("search upkeep failed", error))
     .finally(() => {
