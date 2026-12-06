@@ -484,3 +484,66 @@ test("zooming out onto the floor from anywhere ends with the whole library centr
   })
   assert.deepEqual(t.consoleErrors, [])
 })
+
+test("another zoom out while the camera centres the library on the floor leaves it to finish", async () => {
+  const t = await overview()
+  const { page } = t
+  const offset = () => worldOf(page).evaluate((el) => { const m = new DOMMatrix((el as HTMLElement).style.transform); return { x: m.e, y: m.f } })
+  const home = await offset()
+  await canvasOf(page).focus()
+  for (let i = 0; i < 3; i++) await page.keyboard.press("=")
+  for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowLeft")
+  while (await page.getByRole("button", { name: "Zoom out" }).isEnabled()) await page.keyboard.press("-")
+  // On the floor (keyboard zoom is instant) the library is off centre; in the first frame the camera moves to centre
+  // it, one more zoom out is pressed.
+  assert.ok(Math.abs((await offset()).x - home.x) > 20, "the library is off centre on arriving at the floor")
+  // The function below has an inner helper, which tsx names with a helper the page lacks.
+  await page.evaluate("globalThis.__name = (f) => f")
+  await canvasOf(page).evaluate((el) => {
+    const world = el.querySelector(":scope > div") as HTMLElement
+    const parked = world.style.transform
+    const watch = () => {
+      if (world.style.transform === parked) return requestAnimationFrame(watch)
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "-", bubbles: true }))
+      el.dataset.pressedMidway = "1"
+    }
+    requestAnimationFrame(watch)
+  })
+  await until("one more zoom out lands while the camera centres", async () => (await canvasOf(page).getAttribute("data-pressed-midway")) === "1")
+  await until("the camera still centres the library", async () => {
+    const now = await offset()
+    return Math.abs(now.x - home.x) < 2 && Math.abs(now.y - home.y) < 2
+  })
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+test("zooming in and straight back out while the camera centres the library on the floor still centres it", async () => {
+  const t = await overview()
+  const { page } = t
+  const offset = () => worldOf(page).evaluate((el) => { const m = new DOMMatrix((el as HTMLElement).style.transform); return { x: m.e, y: m.f } })
+  const home = await offset()
+  await canvasOf(page).focus()
+  for (let i = 0; i < 3; i++) await page.keyboard.press("=")
+  for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowLeft")
+  while (await page.getByRole("button", { name: "Zoom out" }).isEnabled()) await page.keyboard.press("-")
+  assert.ok(Math.abs((await offset()).x - home.x) > 20, "the library is off centre on arriving at the floor")
+  await page.evaluate("globalThis.__name = (f) => f")
+  // In the first frame the camera moves to centre the library, a zoom in takes the camera and a zoom out returns.
+  await canvasOf(page).evaluate((el) => {
+    const world = el.querySelector(":scope > div") as HTMLElement
+    const parked = world.style.transform
+    const watch = () => {
+      if (world.style.transform === parked) return requestAnimationFrame(watch)
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "=", bubbles: true }))
+      el.dispatchEvent(new KeyboardEvent("keydown", { key: "-", bubbles: true }))
+      el.dataset.pressedMidway = "1"
+    }
+    requestAnimationFrame(watch)
+  })
+  await until("in and out land while the camera centres", async () => (await canvasOf(page).getAttribute("data-pressed-midway")) === "1")
+  await until("the camera centres the library again", async () => {
+    const now = await offset()
+    return Math.abs(now.x - home.x) < 2 && Math.abs(now.y - home.y) < 2
+  })
+  assert.deepEqual(t.consoleErrors, [])
+})

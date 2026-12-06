@@ -555,10 +555,12 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     st.floor = f
     if (st.flight && (now > st.flight.until || (Math.abs(k / st.flight.zoom - 1) < 0.002 && Math.hypot(view.x - st.flight.x, view.y - st.flight.y) * k < 1))) st.flight = null
     // Zooming out onto the floor is asking for the whole library: once the zoom rests there, the camera centres it. A
-    // view the camera was sent to (Back restoring a panned overview, F, recenter) stays where it was sent.
+    // view the camera was sent to (Back restoring a panned overview, F, recenter) stays where it was sent. Input that
+    // brings the zoom there took the camera, so any flight it cut short is over.
     const atFloor = k <= f.zoom * 1.002
     if (framed) clearTimeout(st.settle)
-    else if (atFloor && st.atFloor === false && st.disc < 0 && !st.flight) {
+    else if (atFloor && st.atFloor === false && st.disc < 0) {
+      st.flight = null
       clearTimeout(st.settle)
       st.settle = window.setTimeout(() => {
         const now = state.current, v = cam.getView()

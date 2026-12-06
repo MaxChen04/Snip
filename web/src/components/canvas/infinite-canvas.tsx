@@ -295,6 +295,9 @@ export function InfiniteCanvas({
       const v = view.current
       const p = around ? local(around) : { x: v.w / 2, y: v.h / 2 }
       const next = clampZoom(k)
+      // A zoom to where the camera already is or is going (another zoom out at the floor) asks for nothing, so it leaves
+      // the camera's spring running: stopping it would leave a view the camera was sent to (the floor's centring) half done.
+      if (next === (targetK ?? v.k)) return
       framed = false
       // A zoom that retargets the running spring keeps its velocity, so clicks in a row compound smoothly.
       if (opts?.animate && !reducedMotion()) return springTo(0, 0, next, p)
