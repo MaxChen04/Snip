@@ -260,6 +260,8 @@ export async function startApp() {
       ({ method, path }) =>
         method === "GET" && path === "/api/agent" ? { json: { lastSeenAt: NOW, freshness: "recent", activity: "idle" } } : undefined,
       ({ method, path }) => (method === "GET" && path === "/api/references" ? { json: { items: [], nextCursor: null } } : undefined),
+      ({ method, path, query }) =>
+        method === "GET" && path === "/api/search" ? { json: { query: query.get("q") ?? "", terms: [], corrected: {}, site: null, sites: [], pages: [] } } : undefined,
       ({ method, path }) => {
         const m = method === "GET" && path.match(/^\/api\/references\/([^/]+)$/)
         const r = m && state.references[m[1]!]
