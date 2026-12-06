@@ -142,12 +142,12 @@ test("an address that only resembles a saved site puts the add row first, ready 
   assert.match((await options.first().textContent()) ?? "", /Website not found/)
   assert.equal(await options.first().getAttribute("aria-selected"), "true")
   assert.match((await options.nth(1).textContent()) ?? "", /stripe\.com.*Open$/, "the stripe.com site row")
-  await page.getByText("Saves that mention it", { exact: true }).waitFor()
+  await page.getByText("In your library", { exact: true }).waitFor()
   await field.press("Enter")
   await page.getByRole("option", { name: /Scrape the landing page/ }).waitFor()
 })
 
-test("a new exact URL whose word is only in a saved page's text: Add comes first, and the hit is labelled a mention", async () => {
+test("a new exact URL whose word is only in a saved page's text: Add comes first, and the hit is listed under it", async () => {
   const lib = await realLibrary([{ url: "https://stripe.com/", title: "Stripe", pages: [{ path: "/", title: "Stripe", body: "An example of payments for thousands of businesses." }] }])
   try {
     const { page, field } = await home({ lib })
@@ -158,7 +158,7 @@ test("a new exact URL whose word is only in a saved page's text: Add comes first
     const texts = await options.allTextContents()
     assert.match(texts[0]!, /Website not found/, "Add is the first row")
     assert.ok(texts.slice(1).some((x) => /stripe/i.test(x)), "the page mentioning the word is still listed, below")
-    const label = page.getByText("Saves that mention it", { exact: true })
+    const label = page.getByText("In your library", { exact: true })
     assert.ok((await label.boundingBox())!.y > (await options.first().boundingBox())!.y, "the mentions sit under the add row")
     assert.equal(await options.first().getAttribute("aria-selected"), "true")
   } finally {
@@ -185,7 +185,7 @@ test("when nothing matches a new URL, the pill and the filtered canvas both say 
   await field.click()
   await page.getByRole("option", { name: /Website not found/ }).waitFor()
   assert.equal(await page.getByRole("option").count(), 1, "the pill lists nothing else either")
-  assert.equal(await page.getByText("Saves that mention it", { exact: true }).count(), 0)
+  assert.equal(await page.getByText("In your library", { exact: true }).count(), 0)
 })
 
 test("on a board, a capture from search lands on the board", async () => {

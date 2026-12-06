@@ -105,3 +105,18 @@ test("a search result for a page that ended at a sign-in wall says so, as the in
   await t.page.getByRole("dialog").getByText("The site showed a sign-in page instead of this page.").first().waitFor()
   assert.deepEqual(t.consoleErrors, [])
 })
+
+test("the exact-path Open row for a page behind a sign-in wall says so too", async () => {
+  const r = reference({ id: "ref1", url: "https://github.com/settings/profile", domain: "github.com", title: "Sign in to GitHub", pageCount: 1 })
+  const walled = savedPage({ id: "page1", url: "https://github.com/settings/profile", path: "/settings/profile", title: "Sign in to GitHub · GitHub", landing: "sign-in" })
+  const t = await website([walled])
+  t.on("GET", "/api/search", (req) => ({ json: { query: req.query.get("q"), terms: [], corrected: {}, site: { reference: r, exact: true }, sites: [], pages: [] } }))
+  t.on("GET", "/api/pages", (req) => (req.query.get("path") === "/settings/profile" ? { json: { items: [walled], nextCursor: null } } : undefined))
+  await t.goto("/")
+  await t.page.getByRole("combobox", { name: /^Search your saves/ }).fill("github.com/settings/profile")
+  const open = t.page.getByRole("option", { name: /Open \/settings\/profile/ })
+  await open.waitFor()
+  assert.match((await open.textContent())!, /The site showed a sign-in page instead of this page\./)
+  assert.equal(await open.locator("svg").count(), 2, "its file icon and the warning icon")
+  assert.deepEqual(t.consoleErrors, [])
+})

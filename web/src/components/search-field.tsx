@@ -389,15 +389,17 @@ function resultOptions(o: {
     const options: Option[] = []
     if (same) {
       const site = siteOption(same, leave)
-      if (intent.path && match.page === null) options.push({ key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) }, site)
+      const addPage: Option | null = intent.path && match.page === null ? { key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) } : null
+      // While the site is still capturing, its crawl may yet reach this path, so the site stays first.
+      if (addPage) options.push(...(isRunning(same) ? [site, addPage] : [addPage, site]))
       else options.push(site)
-      if (intent.path && match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: hasWarning(match.page) ? warningText(match.page) : pageLabel(match.page, same), trail: "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
+      if (intent.path && match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: hasWarning(match.page) ? warningText(match.page) : pageLabel(match.page, same), trail: hasWarning(match.page) ? <><TriangleAlertIcon aria-hidden className="size-3.5" /> Open</> : "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
       else if (!intent.path && !isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
       options.push(...libraryOptions(match, leave, same.id, match.page?.id))
       return { caption: correctedLine(match), options, preferred: 0 }
     }
     const mentions = libraryOptions(match, leave)
-    if (mentions[0]) mentions[0] = { ...mentions[0], before: "Saves that mention it" }
+    if (mentions[0]) mentions[0] = { ...mentions[0], before: "In your library" }
     options.push(
       {
         key: "new",

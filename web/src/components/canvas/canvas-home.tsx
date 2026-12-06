@@ -762,7 +762,7 @@ export function CanvasHome({ login }: { login: string }) {
                 </button>
                 {" or "}
               </>
-            ) : readQuery(q).kind === "link" ? (
+            ) : feedFilter === "all" && readQuery(q).kind === "link" ? (
               "It isn't saved yet. Add it from the search above, or "
             ) : (
               "Try a different word, or "
