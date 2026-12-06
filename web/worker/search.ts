@@ -4,6 +4,7 @@ import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
 import { embed, modelTag, nearest, peekTextModel, SUMMARY, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
 import { lookText, looksOf, routeQuery, routeWeights, type Route } from "./search-route"
+import { DESIGN_WORD_SET } from "./design-words"
 import { LOOK, lookQueryVector, type ModelsEnv } from "./models"
 
 // One search for the app and for agents. Independent retrievers each rank pages their own way, with a reason:
@@ -393,6 +394,8 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
   const similar = near(summaryHits)
   // CLIP's text-to-image similarities sit in a band about 0.02 wide on any library, so only their order means anything:
   // the first few in that order look the part.
+  // ...unless the word is a look itself or a generic one and only happens to be in a site's name ("The Gradient").
+  const filters = [...named].filter((i) => ![parsed.words[i]!, parsed.terms[i]!].some((w) => DESIGN_WORD_SET.has(w) || GENERIC.has(w)))
   const looksLike = new Map(lookHits.slice(0, LOOK_TOP).map((h, i) => [h.id, i]))
   const candidates = [...fused.keys()]
   if (!candidates.length) return { ...empty, corrected, textWords, sites: found, route }
@@ -444,7 +447,7 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     const lift = new Map<number, number>()
     const best = (i: number) => Math.max(worth.get(i) ?? 0, lift.get(i) ?? 0)
     // A word that names a site or page type is the user's own filter: a look only re-orders the pages that pass it.
-    if (looksLike.has(row.id) && [...named].every((i) => covered.has(i))) {
+    if (looksLike.has(row.id) && filters.every((i) => covered.has(i))) {
       // In a mostly visual query the other words describe the look too ("lots of whitespace"), so the screenshot
       // answers them better than a page that happens to say "lots". Graded by place, so the closest look leads.
       const q = QUALITY.look * (1 - (0.5 * (placed.get(row.id)?.look ?? 0)) / LOOK_TOP)
