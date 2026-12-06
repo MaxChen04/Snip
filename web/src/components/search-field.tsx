@@ -1,16 +1,17 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import { toast } from "sonner"
-import { ArrowRight, FileIcon, GlobeIcon, ImageIcon, PlusIcon, SearchIcon, XIcon } from "@/components/icons"
+import { ArrowRight, FileIcon, GlobeIcon, ImageIcon, PlusIcon, SearchIcon, TriangleAlertIcon, XIcon } from "@/components/icons"
 import { currentBoard, useAddFlow } from "@/components/add-flow"
 import { captureLink, uploadFailureText } from "@/components/canvas/capture-card"
 import { reloadCanvas } from "@/components/canvas/types"
 import { notify } from "@/components/notify"
 import { SiteIcon } from "@/components/site-icon"
 import { Spinner } from "@/components/ui/spinner"
-import { api, type Reference } from "@/lib/api"
+import { api, type Page, type Reference } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
 import { findSites, NO_MATCH, type SiteMatch } from "@/lib/find-sites"
 import { IMAGE_TYPES, uploadImages } from "@/lib/images"
+import { hasWarning, warningText } from "@/lib/page-warnings"
 import { enterSite } from "@/lib/scope"
 import { isRunning, readQuery, type Intent } from "@/lib/search-intent"
 import { CRAWL_LIMITS, extractUrls } from "@/lib/site-url"
@@ -188,7 +189,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
                     <span className="grid size-5 shrink-0 place-items-center text-ink-11 [&_svg]:size-4">{o.icon}</span>
                     <span className="flex min-w-0 flex-col">
                       <span className={o.pill ? undefined : "truncate"}>{o.label}</span>
-                      {o.detail && <span className="truncate text-2xs text-ink-10">{o.detail}</span>}
+                      {o.detail && <span title={typeof o.detail === "string" ? o.detail : undefined} className="truncate text-2xs text-ink-10">{o.detail}</span>}
                     </span>
                     {o.trail && <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-2 text-2xs text-ink-10">{o.trail}</span>}
                   </div>,
@@ -335,6 +336,16 @@ function siteOption(r: Reference, leave: () => void, label?: ReactNode): Option 
 
 const correctedLine = (m: SiteMatch) => (m.corrected ? <>Showing results for <span className="text-ink-12">{m.corrected}</span></> : null)
 
+/**
+ * A page row's subtitle. A page the capture agent flagged (a sign-in wall instead of the page, blank, cut off) says what
+ * the inspector says, in place of why it matched, so the result is as honest as the page it opens.
+ */
+function flagged(page: Page, detail: string, where?: string): Pick<Option, "detail" | "trail"> {
+  if (!hasWarning(page)) return { detail }
+  const text = warningText(page)
+  return { detail: [text, where].filter(Boolean).join(" · "), trail: <TriangleAlertIcon aria-hidden className="size-3.5" /> }
+}
+
 /** Saved sites, then pages with why each matched, leaving out the rows already shown above them. */
 function libraryOptions(m: SiteMatch, leave: () => void, skipSite?: string, skipPage?: string): Option[] {
   const sites = m.sites.filter((s) => s.id !== skipSite).slice(0, 4).map((s) => siteOption(s, leave))
@@ -347,7 +358,7 @@ function libraryOptions(m: SiteMatch, leave: () => void, skipSite?: string, skip
         key: `page-${h.page.id}`,
         icon: <SiteIcon domain={h.reference.domain} icon={h.reference.favicon} />,
         label: pageLabel(h.page, h.reference),
-        detail: [...h.reasons, where].join(" · "),
+        ...flagged(h.page, [...h.reasons, where].join(" · "), where),
         run: () => (leave(), enterSite(h.reference.id, `page:${h.page.id}`)),
       }
     })
@@ -374,27 +385,33 @@ function resultOptions(o: {
     if (match.failed)
       return { caption: "Couldn't check your library, so this site may already be saved.", options: [{ key: "new", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, run: () => o.openCreate({ url: intent.url, again: false }) }], preferred: -1 }
     const same = match.site?.exact ? match.site.reference : undefined
+    // An address that isn't saved is a capture: adding it is the first row, above anything that only mentions it.
     const options: Option[] = []
     if (same) {
-      options.push(siteOption(same, leave))
-      if (intent.path) {
-        if (match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: pageLabel(match.page, same), trail: "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
-        else if (match.page === null) options.push({ key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) })
-      } else if (!isRunning(same)) {
-        options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
-      }
+      const site = siteOption(same, leave)
+      const addPage: Option | null = intent.path && match.page === null ? { key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) } : null
+      // While the site is still capturing, its crawl may yet reach this path, so the site stays first.
+      if (addPage) options.push(...(isRunning(same) ? [site, addPage] : [addPage, site]))
+      else options.push(site)
+      if (intent.path && match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: hasWarning(match.page) ? warningText(match.page) : pageLabel(match.page, same), trail: hasWarning(match.page) ? <><TriangleAlertIcon aria-hidden className="size-3.5" /> Open</> : "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
+      else if (!intent.path && !isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
+      options.push(...libraryOptions(match, leave, same.id, match.page?.id))
+      return { caption: correctedLine(match), options, preferred: 0 }
     }
-    options.push(...libraryOptions(match, leave, same?.id, match.page?.id))
-    if (same) return { caption: correctedLine(match), options, preferred: 0 }
-    options.push({
-      key: "new",
-      pill: true,
-      before: "Do you want to add this new website?",
-      icon: <PlusIcon />,
-      label: "Website not found. Click to scrape it here.",
-      run: () => o.openCreate({ url: intent.url, again: false }),
-    })
-    return { caption: correctedLine(match), options, preferred: options.length - 1 }
+    const mentions = libraryOptions(match, leave)
+    if (mentions[0]) mentions[0] = { ...mentions[0], before: "In your library" }
+    options.push(
+      {
+        key: "new",
+        pill: true,
+        before: "Do you want to add this new website?",
+        icon: <PlusIcon />,
+        label: "Website not found. Click to scrape it here.",
+        run: () => o.openCreate({ url: intent.url, again: false }),
+      },
+      ...mentions,
+    )
+    return { caption: correctedLine(match), options, preferred: 0 }
   }
 
   if (intent.kind === "refused") return { caption: intent.error, options: [] }

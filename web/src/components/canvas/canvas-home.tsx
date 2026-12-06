@@ -33,6 +33,7 @@ import { api, type Filters, type LibraryTypeCounts, type Page, type Paged, type 
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
 import { masonryCols, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
+import { readQuery } from "@/lib/search-intent"
 import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
 import { cn } from "@/lib/utils"
@@ -769,6 +770,8 @@ export function CanvasHome({ login }: { login: string }) {
                 </button>
                 {" or "}
               </>
+            ) : feedFilter === "all" && readQuery(q).kind === "link" ? (
+              "It isn't saved yet. Add it from the search above, or "
             ) : (
               "Try a different word, or "
             )}

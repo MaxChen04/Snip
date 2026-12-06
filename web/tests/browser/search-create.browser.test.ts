@@ -133,16 +133,59 @@ test("nothing saved matches: words say how to add a site", async () => {
   assert.equal(await page.getByRole("option").count(), 0)
 })
 
-test("an address that only resembles a saved site lists it first and keeps the add row last, ready for Enter", async () => {
+test("an address that only resembles a saved site puts the add row first, ready for Enter, above the site it resembles", async () => {
   const { page, field } = await home()
   await field.fill("stripe.dev")
   const add = page.getByRole("option", { name: /Website not found/ })
   await add.waitFor()
   const options = page.getByRole("option")
-  assert.match((await options.first().textContent()) ?? "", /stripe\.com.*Open$/, "the stripe.com site row")
-  assert.equal(await options.last().getAttribute("aria-selected"), "true")
+  assert.match((await options.first().textContent()) ?? "", /Website not found/)
+  assert.equal(await options.first().getAttribute("aria-selected"), "true")
+  assert.match((await options.nth(1).textContent()) ?? "", /stripe\.com.*Open$/, "the stripe.com site row")
+  await page.getByText("In your library", { exact: true }).waitFor()
   await field.press("Enter")
   await page.getByRole("option", { name: /Scrape the landing page/ }).waitFor()
+})
+
+test("a new exact URL whose word is only in a saved page's text: Add comes first, and the hit is listed under it", async () => {
+  const lib = await realLibrary([{ url: "https://stripe.com/", title: "Stripe", pages: [{ path: "/", title: "Stripe", body: "An example of payments for thousands of businesses." }] }])
+  try {
+    const { page, field } = await home({ lib })
+    await field.fill("https://example.org")
+    await page.getByRole("option", { name: /Website not found/ }).waitFor()
+    const options = page.getByRole("option")
+    await until("the add row and the mentions", async () => (await options.count()) >= 2)
+    const texts = await options.allTextContents()
+    assert.match(texts[0]!, /Website not found/, "Add is the first row")
+    assert.ok(texts.slice(1).some((x) => /stripe/i.test(x)), "the page mentioning the word is still listed, below")
+    const label = page.getByText("In your library", { exact: true })
+    assert.ok((await label.boundingBox())!.y > (await options.first().boundingBox())!.y, "the mentions sit under the add row")
+    assert.equal(await options.first().getAttribute("aria-selected"), "true")
+  } finally {
+    await lib.dispose()
+  }
+})
+
+test("an unsaved path on a saved site offers Add first and Enter picks it", async () => {
+  const { page, field } = await home()
+  await field.fill("stripe.com/careers")
+  const options = page.getByRole("option")
+  await page.getByRole("option", { name: /Add stripe\.com\/careers/ }).waitFor()
+  assert.match((await options.first().textContent()) ?? "", /Add stripe\.com\/careers/)
+  assert.match((await options.nth(1).textContent()) ?? "", /stripe\.com.*Open$/)
+  await field.press("Enter")
+  await page.getByRole("option", { name: /Scrape this page/ }).waitFor()
+})
+
+test("when nothing matches a new URL, the pill and the filtered canvas both say so and point at adding it", async () => {
+  const { t, page, field } = await home()
+  await t.goto(`/?q=${encodeURIComponent("https://example.org")}`)
+  await page.getByText("No matches for “https://example.org”").waitFor()
+  await page.getByText(/It isn't saved yet\. Add it from the search above/).waitFor()
+  await field.click()
+  await page.getByRole("option", { name: /Website not found/ }).waitFor()
+  assert.equal(await page.getByRole("option").count(), 1, "the pill lists nothing else either")
+  assert.equal(await page.getByText("In your library", { exact: true }).count(), 0)
 })
 
 test("on a board, a capture from search lands on the board", async () => {
