@@ -231,6 +231,8 @@ export interface ModelsState {
   starting?: boolean
   error?: string | null
   models?: Record<string, ModelStatus>
+  /** Whether the library's search reaches the service; absent when the local Worker couldn't say. */
+  search?: { reachable: boolean }
 }
 
 export interface ModelsReply extends Partial<ModelStatus> {

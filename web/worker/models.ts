@@ -5,6 +5,7 @@ import { quantize } from "./embeddings"
 // cross-encoder for re-ranking, which the Worker can't run itself. It exists only beside a local Worker, when the
 // app passes SNIP_MODELS_URL and SNIP_MODELS_TOKEN; everywhere else these features are simply absent. Every call is
 // short and bounded, and any failure reads as "not available": search never waits long on or fails because of it.
+// A service that is configured but can't be reached is logged and reported (modelServiceReach), not silently absent.
 
 export interface ModelsEnv {
   SNIP_MODELS_URL?: string
@@ -21,20 +22,36 @@ type Status = Record<string, { state: string; version: string; dims?: number }>
 let statusCache: { key: string; at: number; models: Status | null } | null = null
 const STATUS_TTL = 15_000
 
-type Reply<T> = { ok: true; body: T } | { ok: false; status: number }
+type Reply<T> = { ok: true; body: T } | { ok: false; status: number; error?: string }
 
 async function call<T>(env: ModelsEnv, path: string, init: RequestInit & { timeoutMs: number }): Promise<Reply<T>> {
   if (!env.SNIP_MODELS_URL || !env.SNIP_MODELS_TOKEN) return { ok: false, status: 0 }
   try {
     const res = await fetch(new URL(path, env.SNIP_MODELS_URL), {
       ...init,
-      redirect: "error",
+      // The token must never follow a redirect off the service, and workerd accepts only "follow" or "manual" here
+      // (it throws on "error"), so a 3xx comes back as itself and fails like any other non-2xx answer.
+      redirect: "manual",
       headers: { ...init.headers, authorization: `Bearer ${env.SNIP_MODELS_TOKEN}` },
       signal: AbortSignal.timeout(init.timeoutMs),
     })
     return res.ok ? { ok: true, body: (await res.json()) as T } : { ok: false, status: res.status }
-  } catch {
-    return { ok: false, status: 0 }
+  } catch (error) {
+    return { ok: false, status: 0, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+/** Whether the last /status call reached the service, and why not; null until one was made. */
+let reach: { ok: boolean; reason: string | null } | null = null
+
+/** Records a /status result, logging only when it changes, so a dead service is one line per isolate, not one per call. */
+function noteReach(env: ModelsEnv, reason: string | null) {
+  const was = reach
+  reach = { ok: reason === null, reason }
+  if (reason === null) {
+    if (was && !was.ok) console.log("model service reachable again")
+  } else if (!was || was.ok || was.reason !== reason) {
+    console.error(`model service at ${env.SNIP_MODELS_URL} unreachable (${reason}): search by look, model text vectors and re-ranking are off until it answers`)
   }
 }
 
@@ -42,9 +59,21 @@ async function status(env: ModelsEnv) {
   const key = `${env.SNIP_MODELS_URL}|${env.SNIP_MODELS_TOKEN}`
   if (!statusCache || statusCache.key !== key || Date.now() - statusCache.at > STATUS_TTL) {
     const res = await call<{ models: Status }>(env, "/status", { method: "GET", timeoutMs: 1000 })
-    statusCache = { key, at: Date.now(), models: res.ok ? res.body.models : null }
+    const models = res.ok && res.body && typeof res.body.models === "object" ? res.body.models : null
+    noteReach(env, models ? null : res.ok ? "unexpected reply" : res.status ? `HTTP ${res.status}` : (res.error ?? "no reply"))
+    statusCache = { key, at: Date.now(), models }
   }
   return statusCache.models
+}
+
+/**
+ * Whether this Worker can reach the model service it was given: null when it was given none (cloud, tests), else
+ * the answer of a /status call (cached like every other).
+ */
+export async function modelServiceReach(env: ModelsEnv): Promise<{ reachable: boolean } | null> {
+  if (!env.SNIP_MODELS_URL || !env.SNIP_MODELS_TOKEN) return null
+  await status(env)
+  return { reachable: !!reach?.ok }
 }
 
 async function ready(env: ModelsEnv, model: string) {

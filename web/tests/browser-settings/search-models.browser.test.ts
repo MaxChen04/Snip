@@ -60,3 +60,23 @@ test("Cancel during the download turns both off; the opt-in rows keep their own 
     await close()
   }
 })
+
+test("models that are on but out of search's reach say so in one line, and the line is absent when search reaches them", async () => {
+  const line = "Search can’t reach these models right now, so it’s matching page text only."
+  const away = await openSettings(browser, server, { search: "?models=ready&search=unreachable" })
+  try {
+    await away.page.getByRole("alert").filter({ hasText: line }).waitFor()
+    await away.page.getByRole("switch", { name: "Search by look" }).click()
+    await away.page.getByText("Find pages by colour, style and layout. Downloads 155 MB once.").waitFor()
+    assert.equal(await away.page.getByText(line).count(), 1, "it stays while any model is on, through progress updates")
+  } finally {
+    await away.close()
+  }
+  const reached = await openSettings(browser, server, { search: "?models=ready" })
+  try {
+    await reached.page.getByText("On · 155 MB on this Mac").waitFor()
+    assert.equal(await reached.page.getByText(line).count(), 0)
+  } finally {
+    await reached.close()
+  }
+})

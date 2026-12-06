@@ -101,6 +101,30 @@ test("an action restarts a stopped model service before it calls it", async () =
   assert.deepEqual(seen, [["http://127.0.0.1:5999/models/clip-b32/enable", "POST", "Bearer launch-token"]])
 })
 
+test("the state carries whether the local Worker's search reaches the service, and leaves it out when the Worker can't say", async () => {
+  const { EventEmitter } = require("node:events")
+  const service = Object.assign(new EventEmitter(), { url: "http://127.0.0.1:5999", status: "running" })
+  let worker = () => new Response(JSON.stringify({ service: { reachable: false } }))
+  const seen = []
+  const bridge = modelsBridge({
+    service,
+    endpoint: () => models,
+    available: () => true,
+    start: () => {},
+    web: () => "http://localhost:8787",
+    fetch: async url => {
+      seen.push(url)
+      return url.startsWith("http://localhost:8787") ? worker() : new Response(JSON.stringify({ models: { "clip-b32": { state: "ready" } } }))
+    },
+  })
+  assert.deepEqual((await bridge.state()).search, { reachable: false })
+  assert.ok(seen.includes("http://localhost:8787/api/search-models"))
+  worker = () => new Response(JSON.stringify({ service: null }))
+  assert.equal("search" in (await bridge.state()), false, "a Worker without a model service says nothing")
+  worker = () => { throw new Error("Worker down") }
+  assert.deepEqual(await bridge.state(), { available: true, running: true, models: { "clip-b32": { state: "ready" } } })
+})
+
 test("a different library gets a fresh endpoint; the same library keeps its own", async () => {
   const { endpointFor } = require("../models.cjs")
   const first = await endpointFor(null, "/library-a")

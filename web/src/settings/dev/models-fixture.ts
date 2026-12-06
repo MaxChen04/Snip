@@ -2,6 +2,7 @@
 //   ?models=off | downloading | verifying | ready | error | starting | stopped | none   (Search by look)
 //   &theme=off | downloading | verifying | ready | error                      (More accurate theme search)
 //   &defaults=ready | off | downloading | verifying | error                  (Theme search models, both default models)
+//   &search=unreachable                                                       (the library's search can't reach the service)
 // "stopped" is a crashed model service. "none" leaves window.snipModels unset, as in a plain browser. Enable runs a fake download to the end.
 import type { ModelState, ModelStatus, ModelsBridge, ModelsState } from "../types"
 
@@ -23,7 +24,7 @@ export function createModelsFixture(): ModelsBridge | undefined {
   const set = (id: string, state: ModelState, received = models[id].received, error?: string) => Object.assign(models[id], { state, received, error })
   const snapshot = (): ModelsState => crashed
     ? { available: true, running: false, starting: false, error: "The model service stopped (exit code 1)." }
-    : { available: true, running, starting: !running, models: Object.fromEntries(Object.entries(models).map(([id, m]) => [id, { ...m }])) }
+    : { available: true, running, starting: !running, models: Object.fromEntries(Object.entries(models).map(([id, m]) => [id, { ...m }])), ...(params.get("search") === "unreachable" ? { search: { reachable: false } } : {}) }
   const emit = () => listeners.forEach(listener => listener(snapshot()))
   const stop = (id: string) => clearInterval(timers.get(id))
   const download = (id: string) => {
