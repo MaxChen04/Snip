@@ -32,12 +32,20 @@ const page = (ord: number, extra: Partial<PageUpload> = {}): PageUpload => ({
   ...extra,
 })
 
-async function capture(DB: D1Database, url: string, signedIn: boolean) {
+async function capture(DB: D1Database, url: string, signedIn: boolean, { title = "Inbox", body }: { title?: string; body?: string } = {}) {
   const ref = await db.createReference(DB, { url, mode: "single", options: signedIn ? { signedIn: true } : null })
   const job = (await db.claimJob(DB))!
-  const pageId = (await db.addPage(DB, ref.id, job.lease, page(0, { url, path: "/" })))!
-  await db.completeJob(DB, ref.id, job.lease, { title: "Inbox", description: null, favicon: null, coverKey: null, tokens: null })
+  const pageId = (await db.addPage(DB, ref.id, job.lease, page(0, { url, path: "/", ...(body ? { text: { body, headings: [], siteName: null } } : {}) })))!
+  await db.completeJob(DB, ref.id, job.lease, { title, description: null, favicon: null, coverKey: null, tokens: null })
   return { refId: ref.id, pageId }
+}
+
+const fresh = async () => {
+  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', d1Databases: ["DB"], r2Buckets: ["FILES"] }))
+  const DB = (await mf.getD1Database("DB")) as unknown as D1Database
+  const FILES = (await mf.getR2Bucket("FILES")) as unknown as R2Bucket
+  await migrate(DB, () => true)
+  return { mf, DB, FILES }
 }
 
 function harness(DB: D1Database, FILES: R2Bucket) {
@@ -56,7 +64,24 @@ function harness(DB: D1Database, FILES: R2Bucket) {
     return { error: result.isError ? result.content.map((c) => c.text).join(" ") : null, data: result.structuredContent ?? {} }
   }
   const http = (path: string, init?: RequestInit) => app.request(`http://localhost${path}`, init, env, ctx)
-  return { call, http }
+  /** A Tasks-extension request (tasks/get), from a client that declares the extension. */
+  async function task(method: string, taskId: string) {
+    const V = "2026-07-28"
+    const _meta = {
+      "io.modelcontextprotocol/protocolVersion": V,
+      "io.modelcontextprotocol/clientInfo": { name: "test", version: "0" },
+      "io.modelcontextprotocol/clientCapabilities": { extensions: { "io.modelcontextprotocol/tasks": {} } },
+    }
+    const request = new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { host: "localhost", "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": V, "mcp-method": method, "mcp-name": taskId },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { taskId, _meta } }),
+    })
+    const body = await (await mcpApiHandler.fetch(request, env, { waitUntil() {}, props: { ownerId: "max" } } as unknown as ExecutionContext)).text()
+    const line = body.split("\n").find((l) => l.startsWith("data: "))
+    return JSON.parse(line ? line.slice(6) : body) as { result?: Record<string, any>; error?: { code: number; message: string } }
+  }
+  return { call, http, task }
 }
 
 test("older signed-in pages and recordings are marked by a backfill that can run again", async () => {
@@ -74,14 +99,11 @@ test("older signed-in pages and recordings are marked by a backfill that can run
     await row("plain", '{"colorScheme":"dark"}')
     await row("odd", "not json")
     await row("none", null)
-    const signed = { refId: "signed" }
-    const plain = { refId: "plain" }
     await migrate(DB, (f) => f === BACKFILL)
     const marks = async () => (await DB.prepare("SELECT reference_id AS r, signed_in AS s FROM pages UNION ALL SELECT reference_id, signed_in FROM animations ORDER BY 1, 2").all<{ r: string; s: number }>()).results
     const first = await marks()
-    assert.deepEqual(first.filter((m) => m.r === signed.refId).map((m) => m.s), [1, 1], "the signed-in website's page and recording")
-    assert.deepEqual(first.filter((m) => m.r !== signed.refId).map((m) => m.s), [0, 0, 0, 0, 0, 0], "every other one, broken options included")
-    void plain
+    assert.deepEqual(first.filter((m) => m.r === "signed").map((m) => m.s), [1, 1], "the signed-in website's page and recording")
+    assert.deepEqual(first.filter((m) => m.r !== "signed").map((m) => m.s), [0, 0, 0, 0, 0, 0], "every other one, broken options included")
     // Running the backfill statements again changes nothing.
     const sql = (await readFile(new URL(BACKFILL, dir), "utf8")).replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter((s) => s.startsWith("UPDATE"))
     assert.equal(sql.length, 2)
@@ -146,19 +168,33 @@ test("signed-in captures are marked, withheld from MCP and the export until the 
     assert.deepEqual([plan.files.length, plan.withheld], [0, { pages: 1, animations: 1 }])
     assert.equal(plan.metadata.pages.length, 0)
     assert.equal((plan.metadata.reference as { title?: string }).title, undefined, "nor its title")
+    const named = exportPlan({ ...detail.reference, siteName: "Sam's Mail", tokens: { colors: [{ value: "#123456", count: 1 }] } as unknown as Reference["tokens"] }, detail.pages, detail.animations)
+    assert.equal(named.name, "snip-mail-acme-test.zip", "named by its domain, not its title")
+    const kept = named.metadata.reference as { siteName?: string; tokens?: unknown; domain: string }
+    assert.deepEqual([kept.siteName, kept.tokens, kept.domain], [undefined, undefined, "mail.acme.test"])
 
     // The owner allows it for this website: agents and the export read it. Withdrawing it hides it again at once.
     assert.equal((await http(`/api/references/${signed.refId}`, { method: "PATCH", body: JSON.stringify({ shareSignedIn: "yes" }), headers: { "content-type": "application/json" } })).status, 400)
     assert.equal((await http(`/api/references/${signed.refId}`, { method: "PATCH", body: JSON.stringify({ shareSignedIn: true }), headers: { "content-type": "application/json" } })).status, 200)
-    for (const [name, args] of byId) assert.notEqual((await call(name, args)).error, SIGNED_IN_WITHHELD, name)
+    for (const [name, args] of byId) {
+      const res = await call(name, args)
+      assert.equal(res.error, null, name)
+      assert.ok(JSON.stringify(res.data).includes(name === "get_page_styles" ? signed.pageId : signed.refId), name)
+    }
+    assert.equal(((await (await http("/api/cloud-status")).json()) as { signedInPages: number }).signedInPages, 0, "an allowed website's pages are not counted")
     assert.ok(JSON.stringify(await call("search_pages", {})).includes(signed.pageId))
     const allowed = (await (await http(`/api/references/${signed.refId}`)).json()) as { reference: Reference; pages: Page[]; animations: Animation[] }
     assert.equal(allowed.reference.shareSignedIn, true)
     assert.deepEqual(exportPlan(allowed.reference, allowed.pages, allowed.animations).withheld, { pages: 0, animations: 0 })
     assert.equal((await http(`/api/references/${signed.refId}`, { method: "PATCH", body: JSON.stringify({ shareSignedIn: false }), headers: { "content-type": "application/json" } })).status, 200)
     await withheldNow()
-    // Notes still save through the same route.
+    // Notes still save through the same route, alongside the permission when both are sent; a body that isn't an object is refused.
     assert.equal((await http(`/api/references/${signed.refId}`, { method: "PATCH", body: JSON.stringify({ notes: "mine" }), headers: { "content-type": "application/json" } })).status, 200)
+    assert.equal((await http(`/api/references/${signed.refId}`, { method: "PATCH", body: JSON.stringify({ notes: "both", shareSignedIn: true }), headers: { "content-type": "application/json" } })).status, 200)
+    const both = (await db.getReferenceRecord(DB, signed.refId))!
+    assert.deepEqual([both.notes, both.shareSignedIn], ["both", true])
+    assert.equal((await http(`/api/references/${signed.refId}`, { method: "PATCH", body: "null", headers: { "content-type": "application/json" } })).status, 400)
+    await db.setShareSignedIn(DB, signed.refId, false)
 
     // An agent can't ask for a signed-in capture, however it phrases it.
     let queuedByAgent = 0
@@ -173,6 +209,104 @@ test("signed-in captures are marked, withheld from MCP and the export until the 
     assert.equal(queuedByAgent, 3, "the extra arguments are ignored, not refused, and each capture is queued without the sign-in")
     const queued = await DB.prepare("SELECT count(*) AS n FROM refs WHERE (CASE WHEN json_valid(capture_options) THEN json_extract(capture_options, '$.signedIn') END) = 1").first<{ n: number }>()
     assert.equal(queued!.n, 1, "the only signed-in website is the owner's")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("MCP lists page past a withheld website without a short page or a cursor that names it", async () => {
+  const { mf, DB, FILES } = await fresh()
+  try {
+    const { call } = harness(DB, FILES)
+    const alpha = await capture(DB, "https://alpha.test/", false, { title: "Alpha" })
+    const bravo = await capture(DB, "https://bravo.test/", true, { title: "Bravo" })
+    const charlie = await capture(DB, "https://charlie.test/", false, { title: "Charlie" })
+    const decode = (c: string) => new TextDecoder().decode(Uint8Array.from(atob(c), (ch) => ch.charCodeAt(0)))
+    /** Every page of a listing, each page's item count and the decoded cursors that led to the next. */
+    async function walk(name: string, args: Record<string, unknown>) {
+      const sizes: number[] = []
+      const cursors: string[] = []
+      const ids: string[] = []
+      let cursor: string | undefined
+      do {
+        const { error, data } = await call(name, { ...args, ...(cursor ? { cursor } : {}) })
+        assert.equal(error, null)
+        sizes.push(data.items.length)
+        ids.push(...data.items.map((i: { id: string }) => i.id))
+        cursor = data.nextCursor ?? undefined
+        if (cursor) cursors.push(cursor)
+      } while (cursor && sizes.length < 10)
+      return { sizes, ids, cursors, text: cursors.map(decode).join(" ") }
+    }
+    for (const limit of [1, 2]) {
+      const byName = await walk("search_references", { sort: "name", limit })
+      assert.deepEqual(byName.ids, [alpha.refId, charlie.refId], `limit ${limit}`)
+      assert.deepEqual(byName.sizes, limit === 1 ? [1, 1] : [2], `limit ${limit}: no short or empty page`)
+      assert.ok(!byName.text.includes(bravo.refId) && !byName.text.toLowerCase().includes("bravo"), `limit ${limit}: ${byName.text}`)
+    }
+    const ranked = await walk("search_references", { query: "inbox", limit: 1 })
+    assert.deepEqual([ranked.sizes, [...ranked.ids].sort()], [[1, 1], [alpha.refId, charlie.refId].sort()], "ranked search pages past it too")
+    const pages = await walk("search_pages", { limit: 1 })
+    assert.deepEqual([pages.sizes, pages.ids], [[1, 1], [charlie.pageId, alpha.pageId]])
+    assert.ok(!pages.text.includes(bravo.pageId), pages.text)
+    const rankedPages = await walk("search_pages", { query: "inbox", limit: 1 })
+    assert.deepEqual([rankedPages.sizes, [...rankedPages.ids].sort()], [[1, 1], [alpha.pageId, charlie.pageId].sort()])
+    const motion = await walk("search_animations", { limit: 1 })
+    assert.deepEqual(motion.sizes, [1, 1])
+    const bravoMotion = (await DB.prepare("SELECT id FROM animations WHERE reference_id = ?").bind(bravo.refId).first<{ id: string }>())!.id
+    assert.ok(!motion.ids.includes(bravoMotion) && !motion.text.includes(bravoMotion), motion.text)
+    // The app's own lists still show it.
+    assert.equal((await db.listReferences(DB, { sort: "name" })).items.length, 3)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a signed-in capture's progress and error never reach MCP", async () => {
+  const { mf, DB, FILES } = await fresh()
+  try {
+    const { call, task } = harness(DB, FILES)
+    const ref = await db.createReference(DB, { url: "https://mail.acme.test/", mode: "crawl", maxPages: 3, options: { signedIn: true } })
+    const job = (await db.claimJob(DB))!
+    await db.touchPresence(DB, "busy", ref.id)
+    assert.ok(await db.setProgress(DB, ref.id, job.lease, "Capturing 2/3: /u/sam/billing"))
+    const status = await call("get_capture_status", { reference_id: ref.id })
+    assert.equal(status.data.progress, "Capturing page 2 of 3")
+    const waited = await call("wait_for_capture", { reference_id: ref.id, timeout_seconds: 1 })
+    assert.deepEqual([waited.data.done, waited.data.progress], [false, "Capturing page 2 of 3"])
+    const got = (await task("tasks/get", `${ref.id}.1`)).result!
+    assert.equal(got.status, "working")
+    assert.match(got.statusMessage, /^Capturing page 2 of 3\. /)
+    assert.ok(![status, waited, got].some((r) => JSON.stringify(r).includes("/u/sam")), "no crawl path anywhere")
+
+    // A plain capture still reports its path.
+    await db.setShareSignedIn(DB, ref.id, true)
+    assert.equal((await call("get_capture_status", { reference_id: ref.id })).data.progress, "Capturing 2/3: /u/sam/billing")
+    await db.setShareSignedIn(DB, ref.id, false)
+
+    assert.ok(await db.failJob(DB, ref.id, job.lease, "Timed out loading https://mail.acme.test/u/sam/billing"))
+    const failed = await call("wait_for_capture", { reference_id: ref.id, timeout_seconds: 1 })
+    assert.equal(failed.data.state, "failed")
+    assert.ok(failed.error?.startsWith("Capture of https://mail.acme.test/ did not finish."), failed.error ?? "")
+    assert.equal(failed.data.error, null)
+    const failedStatus = await call("get_capture_status", { reference_id: ref.id })
+    assert.match(failedStatus.data.advice, /^Capture failed\. /)
+    const failedTask = (await task("tasks/get", `${ref.id}.1`)).result!
+    assert.ok(![failed, failedStatus, failedTask].some((r) => JSON.stringify(r).includes("/u/sam")), "no error text anywhere")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("search never corrects a word to one found only on a withheld website", async () => {
+  const { mf, DB, FILES } = await fresh()
+  try {
+    const { call } = harness(DB, FILES)
+    await capture(DB, "https://acme.test/", false, { title: "Acme", body: "Pricing plans for teams" })
+    const signed = await capture(DB, "https://mail.acme.test/", true, { title: "Mail", body: "Your marmalade order shipped" })
+    for (const name of ["search_pages", "search_references"]) assert.equal((await call(name, { query: "marmelade" })).data.corrected, undefined, name)
+    await db.setShareSignedIn(DB, signed.refId, true)
+    for (const name of ["search_pages", "search_references"]) assert.deepEqual((await call(name, { query: "marmelade" })).data.corrected, { marmelade: "marmalad" }, `${name} once allowed`)
   } finally {
     await mf.dispose()
   }

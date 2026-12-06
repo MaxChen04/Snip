@@ -4,7 +4,7 @@ import { z } from "zod"
 import { isVideoKey, type Animation, type AnimationMeta, type DesignTokens, type MotionProfile, type Page, type Reference } from "../shared/types"
 import { pageSummary } from "../shared/page-summary"
 import { agentAdvice, agentState } from "../shared/agent-state"
-import { diagnoseCaptureError } from "../shared/capture-errors"
+import { diagnoseCaptureError, WAITING } from "../shared/capture-errors"
 import { currentEpoch, isLocalOrigin, signFileUrl } from "./auth"
 import * as db from "./db"
 import { readStylePart, readText } from "./files"
@@ -123,10 +123,20 @@ function tokenSummary(t: DesignTokens | null, perGroup = 6) {
   return out
 }
 
-/** Ids come from one capture: a recapture replaces them. A copied prompt carries what resolve_selection needs to find them again. */
 /** What an agent is told about a website captured with the owner's sign-in, which it may not read. */
 export const SIGNED_IN_WITHHELD =
   "This website was captured while signed in to it, so Snip keeps its pages from agents: they can show the owner's account. Tell the user; they can allow it in Snip from the website's details (\"Let agents and exports use these pages\")."
+
+const PLAIN_PROGRESS = new Set([WAITING, "Paused", "Starting capture", "Resuming capture"])
+
+/** A withheld website's capture without what can name its pages: the path in its progress ("Capturing 1/3: /billing") and its error. */
+export function withholdProgress(ref: Reference): Reference {
+  const at = ref.progress?.match(/^Capturing (?:page )?(\d+)(?:\/(\d+))?/)
+  const progress = at ? `Capturing page ${at[1]}${at[2] ? ` of ${at[2]}` : ""}` : ref.progress && PLAIN_PROGRESS.has(ref.progress) ? ref.progress : null
+  return { ...ref, progress, error: null }
+}
+
+/** Ids come from one capture: a recapture replaces them. A copied prompt carries what resolve_selection needs to find them again. */
 const GONE_HINT = "If it came from a copied Snip prompt, the website was probably recaptured since: call resolve_selection with the prompt's Selection."
 
 const PAGE_CLIP_PX = 15_990 // capture clips full-page screenshots near 16,000 physical px
@@ -238,6 +248,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
   // hold the owner's account. Read fresh on every call, so allowing or withdrawing it takes effect at once.
   const withheld = () => db.withheldReferenceIds(env.DB)
   const withheldFail = () => fail(SIGNED_IN_WITHHELD)
+  const shown = async (ref: Reference) => ((await withheld()).has(ref.id) ? withholdProgress(ref) : ref)
 
   /**
    * What a capture hands back when it ends: a summary with the gallery link and a few
@@ -321,8 +332,9 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
   const taskParams = { params: z.looseObject({ taskId: z.string() }) }
   server.server.setRequestHandler("tasks/get", taskParams, async ({ taskId }, ctx) => {
     requireTasks(ctx)
-    const { ref, current, run } = await findTask(taskId)
-    if (!current) return supersededTaskFields(ref, run)
+    const found = await findTask(taskId)
+    if (!found.current) return supersededTaskFields(found.ref, found.run)
+    const ref = await shown(found.ref)
     const fields = taskFields(ref, await db.getCaptureStatus(env.DB, ref))
     if (fields.status !== "completed") return fields
     return { ...fields, result: await captureResult(ref) }
@@ -338,7 +350,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     if (!(await db.cancelReference(env.DB, ref.id, run)))
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to cancel task: Task has already ended")
     ctx.waitUntil(db.cleanupRetiredFiles(env.DB, env.FILES))
-    const after = (await db.getReferenceRecord(env.DB, ref.id)) ?? ref
+    const after = await shown((await db.getReferenceRecord(env.DB, ref.id)) ?? ref)
     // A recapture may start as soon as this run ends; the reply still describes the cancelled task.
     return after.captureRun === run ? taskFields(after, await db.getCaptureStatus(env.DB, after)) : supersededTaskFields(after, run)
   })
@@ -368,13 +380,12 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     async (args) => {
       const ranked = !!args.query && (args.sort ?? "relevance") === "relevance" && searchTerms(args.query).length > 0
       if (ranked) {
-        const res = await searchReferences(env.DB, { q: args.query!, collectionId: args.collection_id, domain: args.domain, limit: args.limit ?? 20, cursor: args.cursor }, env)
+        const res = await searchReferences(env.DB, { q: args.query!, collectionId: args.collection_id, domain: args.domain, limit: args.limit ?? 20, cursor: args.cursor, excludeWithheld: true }, env)
         ctx.waitUntil(searchUpkeep(env.DB, env.FILES, { env }))
-        const hidden = await withheld()
         return ok({
           terms: res.terms,
           ...(Object.keys(res.corrected).length ? { corrected: res.corrected } : {}),
-          items: await Promise.all(res.items.filter((h) => !hidden.has(h.reference.id)).map(async (h) => ({ ...(await summarizeRef(h.reference)), match: h.match, reasons: h.reasons, bestPage: h.bestPage }))),
+          items: await Promise.all(res.items.map(async (h) => ({ ...(await summarizeRef(h.reference)), match: h.match, reasons: h.reasons, bestPage: h.bestPage }))),
           nextCursor: res.nextCursor,
           ...(res.items.length ? {} : { hint: "Nothing matched any of these words. Try other words for what the page says or is for, or list_collections to browse." }),
         })
@@ -387,10 +398,10 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
         limit: args.limit ?? 20,
         cursor: args.cursor,
         summary: true,
+        excludeWithheld: true,
       })
-      const hidden = await withheld()
       return ok({
-        items: await Promise.all(res.items.filter((r) => !hidden.has(r.id)).map(summarizeRef)),
+        items: await Promise.all(res.items.map(summarizeRef)),
         nextCursor: res.nextCursor,
         ...(res.items.length ? {} : { hint: "No matches. Try a shorter query, or list_collections to browse." }),
       })
@@ -1099,21 +1110,19 @@ With page_id, that page alone; without it, merged across the reference's pages. 
         ...extra,
       })
       if (args.query && searchTerms(args.query).length) {
-        const res = await searchPages(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor }, env)
+        const res = await searchPages(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor, excludeWithheld: true }, env)
         ctx.waitUntil(searchUpkeep(env.DB, env.FILES, { env }))
-        const hidden = await withheld()
         return ok({
           terms: res.terms,
           ...(Object.keys(res.corrected).length ? { corrected: res.corrected } : {}),
-          items: await Promise.all(res.items.filter((h) => !hidden.has(h.reference.id)).map((h) => summarize({ ...h.page, reference: h.reference }, { match: h.match, reasons: h.reasons, notes: h.notes, section: h.section, excerpt: h.excerpt }))),
+          items: await Promise.all(res.items.map((h) => summarize({ ...h.page, reference: h.reference }, { match: h.match, reasons: h.reasons, notes: h.notes, section: h.section, excerpt: h.excerpt }))),
           nextCursor: res.nextCursor,
           ...(res.items.length ? {} : { hint: "Nothing matched any of these words. Try other words for what the page says or is for." }),
         })
       }
-      const res = await db.listPages(env.DB, await withSearch(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor }, env))
-      const hidden = await withheld()
+      const res = await db.listPages(env.DB, await withSearch(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor, excludeWithheld: true }, env))
       return ok({
-        items: await Promise.all(res.items.filter((p) => !hidden.has(p.referenceId)).map((p) => summarize(p))),
+        items: await Promise.all(res.items.map((p) => summarize(p))),
         nextCursor: res.nextCursor,
         ...(res.items.length ? {} : { hint: args.collection_id ? "This collection has no pages yet." : "No matches. Try a shorter query." }),
       })
@@ -1136,10 +1145,9 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     },
     async (args) => {
       const words = args.query ? db.animationWords(args.query) : []
-      const res = await db.listAnimations(env.DB, { ...(words.length ? { words } : { q: args.query?.trim() || undefined }), collectionId: args.collection_id, limit: args.limit ?? 20, cursor: args.cursor })
-      const hidden = await withheld()
+      const res = await db.listAnimations(env.DB, { ...(words.length ? { words } : { q: args.query?.trim() || undefined }), collectionId: args.collection_id, limit: args.limit ?? 20, cursor: args.cursor, excludeWithheld: true })
       return ok({
-        items: await Promise.all(res.items.filter((a) => !hidden.has(a.referenceId)).map(async (a) => ({ ...(await describeAnimation(a)), reference: a.reference }))),
+        items: await Promise.all(res.items.map(async (a) => ({ ...(await describeAnimation(a)), reference: a.reference }))),
         nextCursor: res.nextCursor,
       })
     },
@@ -1155,8 +1163,9 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       annotations: READ,
     },
     async ({ reference_id }) => {
-      const r = await db.getReferenceRecord(env.DB, reference_id)
-      if (!r) return fail(`No reference with id "${reference_id}". Call search_references to find ids.`)
+      const found = await db.getReferenceRecord(env.DB, reference_id)
+      if (!found) return fail(`No reference with id "${reference_id}". Call search_references to find ids.`)
+      const r = await shown(found)
       return ok({ referenceId: reference_id, ...(await db.getCaptureStatus(env.DB, r)), ...(r.status === "failed" && !r.cancelled ? { diagnosis: diagnoseCaptureError(r.error) } : {}) })
     },
   )
@@ -1176,8 +1185,9 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     async ({ reference_id, timeout_seconds, max_images }) => {
       const deadline = Date.now() + (timeout_seconds ?? WAIT_DEFAULT_SECONDS) * 1000
       for (;;) {
-        const ref = await db.getReferenceRecord(env.DB, reference_id)
-        if (!ref) return fail(`No reference with id "${reference_id}". It may have been deleted. Call search_references to find ids.`)
+        const found = await db.getReferenceRecord(env.DB, reference_id)
+        if (!found) return fail(`No reference with id "${reference_id}". It may have been deleted. Call search_references to find ids.`)
+        const ref = await shown(found)
         const status = await db.getCaptureStatus(env.DB, ref)
         const state = taskStatus(ref, status)
         if (isOver(state)) {

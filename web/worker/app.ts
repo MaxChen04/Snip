@@ -291,14 +291,18 @@ api.post("/references", async (c) => {
 })
 
 api.patch("/references/:id", async (c) => {
-  const body = await c.req.json<{ notes?: unknown; shareSignedIn?: unknown }>().catch(() => ({}) as { notes?: unknown; shareSignedIn?: unknown })
-  if ("shareSignedIn" in body && !("notes" in body)) {
-    if (typeof body.shareSignedIn !== "boolean") return c.json({ error: "shareSignedIn must be true or false" }, 400)
-    return (await db.setShareSignedIn(c.env.DB, c.req.param("id"), body.shareSignedIn)) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404)
-  }
-  if (!("notes" in body)) return c.json({ error: "notes is required" }, 400)
+  type Body = { notes?: unknown; shareSignedIn?: unknown }
+  const body = await c.req.json<Body | null>().catch((): Body => ({}))
+  if (!body || typeof body !== "object") return c.json({ error: "Send a JSON object" }, 400)
+  if (!("notes" in body) && !("shareSignedIn" in body)) return c.json({ error: "notes or shareSignedIn is required" }, 400)
+  if ("shareSignedIn" in body && typeof body.shareSignedIn !== "boolean") return c.json({ error: "shareSignedIn must be true or false" }, 400)
   if (typeof body.notes === "string" && body.notes.length > db.MAX_NOTES) return c.json({ error: `Notes are limited to ${db.MAX_NOTES} characters` }, 400)
-  return (await db.setNotes(c.env.DB, c.req.param("id"), body.notes)) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404)
+  const id = c.req.param("id")
+  const found = await Promise.all([
+    "notes" in body ? db.setNotes(c.env.DB, id, body.notes) : true,
+    typeof body.shareSignedIn === "boolean" ? db.setShareSignedIn(c.env.DB, id, body.shareSignedIn) : true,
+  ])
+  return found.every(Boolean) ? c.json({ ok: true }) : c.json({ error: "not found" }, 404)
 })
 
 api.get("/agent", async (c) => c.json(await db.getPresence(c.env.DB)))

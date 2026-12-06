@@ -261,7 +261,7 @@ export function SiteScopeDetails({ site, onChange }: { site: ReturnType<typeof u
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
-          {r.options?.signedIn && (
+          {(r.options?.signedIn || pages.some((p) => p.signedIn)) && (
             <label className="flex cursor-pointer items-start gap-2.5">
               <input type="checkbox" checked={!!r.shareSignedIn} disabled={working} onChange={(e) => shareSignedIn(e.target.checked)} className="mt-0.5 size-3.5 accent-(--ink-12)" />
               <span className="grid">

@@ -176,6 +176,8 @@ export interface ListFilter {
   cursor?: string | null
   /** What search matched for q (search.ts withSearch); when set, it replaces q's substring filter for websites and pages. */
   match?: { pages: string[]; refs: string[] }
+  /** Leave out websites whose signed-in pages agents may not read (WITHHELD_REFS). MCP sets it; the app does not. */
+  excludeWithheld?: boolean
 }
 
 export const REF_SELECT = `SELECT r.*, (SELECT group_concat(collection_id) FROM reference_collections rc WHERE rc.reference_id = r.id) AS collection_ids,
@@ -219,6 +221,7 @@ export function referenceWhere(f: ListFilter): Where {
     where.push(`r.id = ?`)
     args.push(f.referenceId)
   }
+  if (f.excludeWithheld) where.push(`r.id NOT IN (${WITHHELD_REFS})`)
   if (f.status === "paused") where.push(`r.capture_control = 'paused'`)
   else if (f.status) {
     where.push(`r.status = ? AND coalesce(r.capture_control, '') != 'paused'`)
@@ -485,6 +488,7 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
     where.push(`t.reference_id = ?`)
     args.push(f.referenceId)
   }
+  if (f.excludeWithheld) where.push(`t.reference_id NOT IN (${WITHHELD_REFS})`)
   return { where, args }
 }
 
@@ -942,10 +946,10 @@ const SIGNED_IN_OPTION = `CASE WHEN (CASE WHEN json_valid(capture_options) THEN 
  * Websites whose signed-in captures agents may not read: captured with the saved sign-in (or holding a page marked so) and not
  * allowed by the owner. A capture still running with the option counts before its first page lands.
  */
+export const WITHHELD_REFS = `SELECT id FROM refs WHERE share_signed_in = 0 AND (${SIGNED_IN_OPTION} = 1 OR EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id AND signed_in = 1))`
+
 export async function withheldReferenceIds(db: D1Database): Promise<Set<string>> {
-  const { results } = await db
-    .prepare(`SELECT id FROM refs WHERE share_signed_in = 0 AND (${SIGNED_IN_OPTION} = 1 OR EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id AND signed_in = 1))`)
-    .all<{ id: string }>()
+  const { results } = await db.prepare(WITHHELD_REFS).all<{ id: string }>()
   return new Set(results.map((r) => r.id))
 }
 
@@ -1260,9 +1264,9 @@ export async function getCaptureStatus(db: D1Database, ref: Reference): Promise<
 
 // ---------- Owner and library counts (cloud status and the transfer surface) ----------
 
-/** How many saved pages were captured with the saved sign-in. */
+/** How many saved pages were captured with the saved sign-in on websites whose owner has not let agents read them. */
 export async function signedInPageCount(db: D1Database) {
-  return (await db.prepare(`SELECT count(*) AS n FROM pages WHERE signed_in = 1`).first<{ n: number }>())?.n ?? 0
+  return (await db.prepare(`SELECT count(*) AS n FROM pages p JOIN refs r ON r.id = p.reference_id WHERE p.signed_in = 1 AND r.share_signed_in = 0`).first<{ n: number }>())?.n ?? 0
 }
 
 export type LibraryCounts = { refs: number; pages: number; animations: number; collections: number; images: number }

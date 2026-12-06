@@ -1,6 +1,6 @@
 import type { Reference } from "../shared/types"
 import { checkSiteUrl, FILE_ENDING } from "../shared/site-url"
-import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row, type Where } from "./db"
+import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, WITHHELD_REFS, type ListFilter, type Row, type Where } from "./db"
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
 import { nearest, servingEncoder, summaryLine, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
@@ -283,6 +283,21 @@ async function textList(db: D1Database, fts: string[], open: boolean, scope: Whe
   return [...all.map((r) => ({ id: r.id, score: 1000 - r.s })), ...some.map((r) => ({ id: r.id, score: -r.s }))]
 }
 
+/** Spelling fixes found only in websites withheld from agents would name words from those pages, so they are dropped. */
+async function visibleFixes(db: D1Database, fixes: Map<string, string>) {
+  if (!fixes.size) return fixes
+  const terms = [...new Set(fixes.values())]
+  const res = await db.batch(
+    terms.map((term) =>
+      db
+        .prepare(`SELECT 1 AS hit FROM search_fts JOIN search_docs d ON d.doc = search_fts.rowid JOIN pages t ON t.id = d.page_id WHERE search_fts MATCH ? AND t.reference_id NOT IN (${WITHHELD_REFS}) LIMIT 1`)
+        .bind(quote(term)),
+    ),
+  )
+  const seen = new Set(terms.filter((_, i) => res[i]?.results.length))
+  return new Map([...fixes].filter(([, term]) => seen.has(term)))
+}
+
 /** Which of the given pages contain each word, from the full-text index. */
 async function textCoverage(db: D1Database, fts: string[], open: boolean, pages: string[]) {
   const cover = new Map<string, Set<number>>()
@@ -415,13 +430,19 @@ async function rerankTop(db: D1Database, query: string, pages: (Scored & { ord: 
 }
 
 /** Every page some retriever found, best first. */
-async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, top = false, env, rerank = false }: { bySite?: boolean; top?: boolean; env?: SearchEnv; rerank?: boolean } = {}): Promise<Ranking> {
+async function rank(
+  db: D1Database,
+  query: string,
+  scope: Where,
+  refScope?: Where,
+  { bySite = true, top = false, env, rerank = false, excludeWithheld = false }: { bySite?: boolean; top?: boolean; env?: SearchEnv; rerank?: boolean; excludeWithheld?: boolean } = {},
+): Promise<Ranking> {
   const parsed = parse(query)
   if (env) noteSearch()
   const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [], route: { visual: 0, design: new Set() } }
   if (!parsed.terms.length) return empty
   await ensureSearchIndex(db)
-  const [found, fixes] = await Promise.all([matchSites(db, parsed, refScope), correctWords(db, parsed.words)])
+  const [found, fixes] = await Promise.all([matchSites(db, parsed, refScope), correctWords(db, parsed.words).then((f) => (excludeWithheld ? visibleFixes(db, f) : f))])
   // Inside one website its own name would match every page, so pages are ranked without it.
   const sites = bySite ? found : new Map<string, SiteMatch>()
   const tags = queryTags(parsed)
@@ -611,7 +632,7 @@ export interface SearchResult<T> {
 export async function searchPages(db: D1Database, f: ListFilter & { q: string }, env?: SearchEnv, { debug = false, top = false } = {}): Promise<SearchResult<PageHit> & { route: Route }> {
   const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
   const offset = offsetFrom(f.cursor)
-  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }), undefined, { env, top, rerank: true })
+  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId, excludeWithheld: f.excludeWithheld }), undefined, { env, top, rerank: true, excludeWithheld: f.excludeWithheld })
   const slice = r.pages.slice(offset, offset + limit)
   const rows = slice.length ? await pageDetails(db, slice.map((s) => s.id), r.textWords) : new Map<string, Row>()
   const items = slice.flatMap((s) => {
@@ -623,8 +644,8 @@ export async function searchPages(db: D1Database, f: ListFilter & { q: string },
 }
 
 /** Websites by their best page, plus websites the query names that have no matching page (or no pages yet). */
-async function rankReferences(db: D1Database, q: string, scope: Where, env: SearchEnv | undefined, top: boolean) {
-  const r = await rank(db, q, scope, scope, { env, top, rerank: true })
+async function rankReferences(db: D1Database, q: string, scope: Where, env: SearchEnv | undefined, top: boolean, excludeWithheld?: boolean) {
+  const r = await rank(db, q, scope, scope, { env, top, rerank: true, excludeWithheld })
   const n = r.parsed.terms.length
   const byRef = new Map<string, { score: number; covered: Set<number>; reasons: string[]; best: Scored | null; rerank?: number }>()
   // A website's best page is its first in the results; after a re-rank, websites follow the re-ranked order.
@@ -651,7 +672,7 @@ async function rankReferences(db: D1Database, q: string, scope: Where, env: Sear
 export async function searchReferences(db: D1Database, f: ListFilter & { q: string }, env?: SearchEnv, { top = false } = {}): Promise<SearchResult<ReferenceHit>> {
   const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
   const offset = offsetFrom(f.cursor)
-  const { r, refs } = await rankReferences(db, f.q, referenceWhere({ collectionId: f.collectionId, domain: f.domain, status: f.status }), env, top)
+  const { r, refs } = await rankReferences(db, f.q, referenceWhere({ collectionId: f.collectionId, domain: f.domain, status: f.status, excludeWithheld: f.excludeWithheld }), env, top, f.excludeWithheld)
   const slice = refs.slice(offset, offset + limit)
   if (!slice.length) return { items: [], nextCursor: null, terms: r.parsed.terms, corrected: r.corrected }
   const { results } = await db.prepare(`${REF_SUMMARY_SELECT} WHERE r.id IN (SELECT value FROM json_each(?))`).bind(ids(slice.map(([id]) => id))).all<Row>()
