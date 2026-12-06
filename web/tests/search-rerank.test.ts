@@ -129,6 +129,32 @@ test("the re-ranker is not asked about looks or about a site the query names", a
   }
 })
 
+test("a domain that is not a saved site, or a file-like name, doesn't turn the re-ranker off", async () => {
+  const t = await setup("ready")
+  try {
+    await search(t.database, "stripe.com bread", { env: t.env })
+    await search(t.database, "next.js bread", { env: t.env })
+    assert.equal(t.asked.length, 2)
+  } finally {
+    await t.close()
+  }
+})
+
+test("a website whose name the query matches keeps its lead through the re-rank", async () => {
+  const sites: Site[] = [
+    { url: "https://breadly.test", name: "Breadly", pages: [{ path: "/", title: "Breadly", headings: ["Loaves"] }] },
+    { url: "https://other.test", pages: [{ path: "/", title: "Kitchen", headings: ["Bread recipes every week"] }] },
+  ]
+  const t = await setup("ready", sites)
+  try {
+    const res = await search(t.database, "bread", { env: t.env })
+    assert.equal(res.site?.reference.domain, "breadly.test")
+    assert.equal(res.sites[0]?.reference.domain, "breadly.test")
+  } finally {
+    await t.close()
+  }
+})
+
 test("a word that only resembles a site's name doesn't turn the re-ranker off", async () => {
   const t = await setup("ready", [...LIBRARY, { url: "https://weekly.test", name: "Blog Weekly", pages: [{ path: "/", title: "Blog Weekly", headings: ["News"] }] }])
   try {
