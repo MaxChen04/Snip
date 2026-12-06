@@ -7,12 +7,14 @@ import * as db from "../worker/db"
 import { forgetModelStatus, indexLooks } from "../worker/models"
 import { search } from "../worker/search"
 import { searchUpkeep } from "../worker/search-index"
+import { lookText } from "../worker/search-route"
 
 // A stand-in for the desktop model service: a screenshot's bytes say what it shows, and a query reads as dark when it
-// says dark or moody. Like CLIP's, the similarities sit close together (0.32 for a dark page, 0.30 for a light one),
+// says dark, so slang has to be described before it gets there. Like CLIP's, the similarities sit close together (0.32 for a dark page, 0.30 for a light one),
 // so only their order tells pages apart. "broken" is a screenshot the service refuses.
 function fakeService(state: { clip: string; dims?: number }) {
   const calls: string[] = []
+  const texts: string[] = []
   const text = (dark: boolean) => (dark ? [1, 0, 0, 0] : [0, 1, 0, 0])
   const image = (dark: boolean) => (dark ? [0.32, Math.sqrt(1 - 0.32 ** 2), 0, 0] : [0.3, Math.sqrt(1 - 0.3 ** 2), 0, 0])
   const server = createServer(async (req, res) => {
@@ -25,8 +27,9 @@ function fakeService(state: { clip: string; dims?: number }) {
     if (req.url === "/status") return send(200, { models: { "clip-b32": { state: state.clip, version: "clip-test-1", dims: state.dims ?? 4 } } })
     if (state.clip !== "ready") return send(503, { error: "not ready", state: state.clip })
     if (req.url === "/encode/text") {
-      const { texts } = JSON.parse(body.toString()) as { texts: string[] }
-      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vectors: texts.map((t) => text(/dark|moody/.test(t))) })
+      const { texts: asked } = JSON.parse(body.toString()) as { texts: string[] }
+      texts.push(...asked)
+      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vectors: asked.map((t) => text(/\bdark\b/.test(t))) })
     }
     if (req.url?.startsWith("/encode/image")) {
       if (body.toString() === "broken") return send(400, { error: "Unreadable image" })
@@ -34,7 +37,7 @@ function fakeService(state: { clip: string; dims?: number }) {
     }
     send(404, { error: "unknown" })
   })
-  return { server, calls }
+  return { server, calls, texts }
 }
 
 const listen = (server: Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)))
@@ -48,7 +51,7 @@ const SITES = [
 
 async function setup(clip = "ready", sites = SITES) {
   const state: { clip: string; dims?: number } = { clip }
-  const { server, calls } = fakeService(state)
+  const { server, calls, texts } = fakeService(state)
   const url = await listen(server)
   const { mf, database, files } = await migratedDatabase()
   for (const site of sites) {
@@ -69,7 +72,7 @@ async function setup(clip = "ready", sites = SITES) {
     server.close()
     await mf.dispose()
   }
-  return { database, files, env, state, calls, close }
+  return { database, files, env, state, calls, texts, close }
 }
 
 test("with search by look on, a design query finds the page that looks it, over one that only says it", async () => {
@@ -97,6 +100,7 @@ test("a site the query names keeps its place over pages that only look the part"
     assert.equal(res.pages[0]?.reference.domain, "plain.test")
     assert.ok(res.pages.find((p) => p.reference.domain === "night.test")!.match.matched.every((term) => term !== "plain"))
     assert.ok(res.pages.every((p) => !p.reasons.some((r) => r.startsWith("looks:"))), "pages of other sites are not lifted by their look")
+    assert.ok(t.texts.length > 0 && t.texts.every((x) => !/plain/i.test(x)), `the site's name is not described to the image search: ${t.texts.join(" | ")}`)
   } finally {
     await t.close()
   }
@@ -150,6 +154,21 @@ test("screenshot indexing skips a screenshot it can't read, stops when its time 
   }
 })
 
+test("design slang is described before the image search, and the description is the reason", async () => {
+  assert.equal(lookText(["poppy", "designs"]), "vibrant, saturated, bold colours designs")
+  assert.equal(lookText(["bold", "red"]), "bold red", "words CLIP already reads as looks stay as they are")
+  assert.equal(lookText(["poppy", "dark"], new Set([0])), "dark", "a word that names a site is not described")
+  const t = await setup()
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const res = await search(t.database, "moody sites", { env: t.env })
+    assert.equal(res.pages[0]?.reference.domain, "night.test")
+    assert.ok(res.pages[0]!.reasons.includes("looks: dark, low light, dramatic contrast"), res.pages[0]!.reasons.join(" | "))
+  } finally {
+    await t.close()
+  }
+})
+
 test("screenshot indexing waits while a capture runs", async () => {
   const t = await setup()
   try {
@@ -168,6 +187,31 @@ test("refusals in a row stop indexing without marking those screenshots unreadab
     assert.deepEqual(await indexLooks(t.database, t.files, t.env), { done: 0, more: false })
     const marked = await t.database.prepare("SELECT count(*) AS n FROM search_vectors WHERE model LIKE 'unreadable:%'").first<{ n: number }>()
     assert.equal(marked?.n, 0)
+  } finally {
+    await t.close()
+  }
+})
+
+test("a look reason names each thing once, and a vague look word still gives a reason", async () => {
+  const t = await setup()
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const reason = async (q: string) => (await search(t.database, q, { env: t.env })).pages.find((p) => p.reference.domain === "night.test")!.reasons.find((r) => r.startsWith("looks:"))
+    assert.equal(await reason("moody dark"), "looks: dark, low light, dramatic contrast")
+    assert.equal(await reason("dark vibe"), "looks: dark")
+    assert.equal(await reason("dark vibes only"), "looks: dark")
+  } finally {
+    await t.close()
+  }
+})
+
+test("a query of only a vague look word still says why each result is there", async () => {
+  const t = await setup()
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const res = await search(t.database, "vibe", { env: t.env })
+    assert.ok(res.pages.length > 0)
+    assert.ok(res.pages[0]!.reasons.includes("looks: vibe"), res.pages.map((p) => `${p.reference.domain} ${p.reasons.join("|")}`).join("; "))
   } finally {
     await t.close()
   }

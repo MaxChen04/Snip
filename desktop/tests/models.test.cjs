@@ -48,9 +48,9 @@ test("the model service starts as a Service, answers only with its token, and st
   const dataRoot = fs.mkdtempSync(path.join(os.tmpdir(), "snip-models-svc-"))
   t.after(() => fs.rmSync(dataRoot, { recursive: true, force: true }))
   const endpoint = await modelsEndpoint({ dataRoot })
-  // Keep the default re-ranker off so the test never reaches Hugging Face.
+  // Keep the default models off so the test never reaches Hugging Face.
   fs.mkdirSync(endpoint.dir, { recursive: true })
-  fs.writeFileSync(path.join(endpoint.dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { enabled: false } } }))
+  fs.writeFileSync(path.join(endpoint.dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { enabled: false }, "bge-small": { enabled: false } } }))
   const service = new Service("models")
   const messages = []
   service.on("message", message => messages.push(message.type))
@@ -75,6 +75,8 @@ test("the model service starts as a Service, answers only with its token, and st
   assert.equal(state.models["clip-b32"].state, "off")
   assert.equal(state.models["clip-b32"].total, 154943787)
   assert.equal(state.models["minilm-rerank"].state, "off")
+  assert.deepEqual([state.models["bge-small"].state, state.models["bge-small"].dims], ["off", 384])
+  assert.deepEqual([state.models["gemma2-text"].state, state.models["gemma2-text"].dims, state.models["gemma2-text"].total], ["off", 768, 346390603])
   assert.equal((await bridge.action("clip-b32", "cancel")).state, "off")
   assert.deepEqual(await bridge.action("../etc", "enable"), { error: "Unknown model." })
   assert.deepEqual(await modelsBridge({ service, endpoint: () => endpoint, available: () => false, start: () => {} }).state(), { available: false })

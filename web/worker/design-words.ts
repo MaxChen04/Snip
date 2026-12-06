@@ -1,3 +1,5 @@
+import { DESIGN_SLANG } from "./design-slang"
+
 // Words that describe how a page looks rather than what it is about. A query made of them is routed to the
 // retrievers that see the page (its screenshot) instead of the ones that read it; see search-route.ts.
 // Plain data: add a word to the group it belongs to. Words that are just as often a topic ("design", "type",
@@ -22,4 +24,4 @@ export const DESIGN_WORDS: Record<string, string[]> = {
   layout: ["grid", "cards", "card", "split", "asymmetric", "centered", "centred", "masonry", "bento"],
 }
 
-export const DESIGN_WORD_SET = new Set(Object.values(DESIGN_WORDS).flat())
+export const DESIGN_WORD_SET = new Set([...Object.values(DESIGN_WORDS).flat(), ...Object.keys(DESIGN_SLANG)])

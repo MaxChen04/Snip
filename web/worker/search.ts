@@ -2,11 +2,11 @@ import type { Reference } from "../shared/types"
 import { checkSiteUrl, FILE_ENDING } from "../shared/site-url"
 import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row, type Where } from "./db"
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
-import { embed, modelTag, nearest, peekTextModel, SUMMARY, type EmbedEnv } from "./embeddings"
+import { nearest, servingEncoder, summaryLine, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
-import { routeQuery, routeWeights, type Route } from "./search-route"
+import { lookText, looksOf, routeQuery, routeWeights, type Route } from "./search-route"
 import { DESIGN_WORD_SET } from "./design-words"
-import { LOOK, lookQueryVector, type ModelsEnv } from "./models"
+import { LOOK, lookQueryVector, noteSearch, rerankScores, type ModelsEnv } from "./models"
 
 // One search for the app and for agents. Independent retrievers each rank pages their own way, with a reason:
 //   site   the website's names (og:site_name, domain, title) matched exactly, by prefix or within a typo or two, and its notes
@@ -142,6 +142,10 @@ interface SiteMatch {
   label: string | null
   /** Every query word is in the site's name or domain. */
   whole: boolean
+  /** Terms that are the site's name exactly (a domain, or a whole name token), not by prefix or typo. */
+  exact: Set<number>
+  /** The query spells out this site's domain. */
+  domain: boolean
 }
 
 /** How well a typed word names a site token: exact, a prefix of it, or within the typos its length allows. */
@@ -173,8 +177,9 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
       if (!tokens.has(flat)) tokens.set(flat, n)
       for (const w of l.match(/[\p{L}\p{N}]+/gu) ?? []) if (w.length >= 2 && !tokens.has(w)) tokens.set(w, n)
     }
-    const m: SiteMatch = { score: 0, terms: new Map(), label: null, whole: false }
+    const m: SiteMatch = { score: 0, terms: new Map(), label: null, whole: false, exact: new Set(), domain: false }
     const take = (i: number, how: "name" | "notes" | "about", s: number, label?: string) => {
+      if (how === "name" && s >= 1) m.exact.add(i)
       if (m.terms.has(i) && m.terms.get(i) === "name") return
       if (m.terms.has(i) && how !== "name") return
       m.terms.set(i, how)
@@ -183,6 +188,7 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
     }
     for (const d of p.domains) {
       const exact = host === d.host
+      if (exact) m.domain = true
       if (exact || host.endsWith("." + d.host) || d.host.endsWith("." + host)) for (const i of d.terms) take(i, "name", exact ? 1 : 0.6, r.site_name ?? host)
     }
     p.words.forEach((w, i) => {
@@ -314,6 +320,8 @@ const LOOK_TOP = 10
 const LOOK_SHOWN = 3
 /** Words too generic to say what a page is about in a reason. */
 const GENERIC = new Set(["page", "pages", "site", "sites", "website", "websites", "web"])
+/** Design words that ask for a look without naming one. */
+const LOOK_GENERIC = new Set(["look", "looks", "looking", "feel", "vibe", "vibes", "aesthetic"])
 
 interface Scored {
   id: string
@@ -352,22 +360,64 @@ function ranks(list: Ranked[]) {
   return out
 }
 
-/** Every page some retriever found, best first. */
-/** The summary retriever: pages whose summary line is nearest the query, when the text model is loaded. */
+/** The summary retriever: pages whose summary line is nearest the query, when a text model is ready. */
 async function summaryList(db: D1Database, words: string[], scope: Where, env?: SearchEnv): Promise<Ranked[]> {
-  const l = env ? peekTextModel(env) : null
-  const q = l && embed(l, words.join(" "), "query")
-  return q ? nearest(db, SUMMARY, modelTag(l.model), q, scope, { floor: l.model.minSimilarity }) : []
+  const e = env ? await servingEncoder(db, env) : null
+  const q = e && (await e.query(words.join(" ")))
+  return e && q ? nearest(db, e.kind, e.tag, q, scope, { floor: e.model.minSimilarity }) : []
 }
 
 /** The look retriever: pages whose screenshot is nearest the query as CLIP reads it, when search by look is on. */
-async function lookList(db: D1Database, query: string, scope: Where, env?: SearchEnv): Promise<Ranked[]> {
-  const q = env ? await lookQueryVector(env, query.slice(0, 300)) : null
+async function lookList(db: D1Database, text: string, scope: Where, env?: SearchEnv): Promise<Ranked[]> {
+  const q = env && text ? await lookQueryVector(env, text) : null
   return q ? nearest(db, LOOK, q.version, q.vector, scope) : []
 }
 
-async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, top = false, env }: { bySite?: boolean; top?: boolean; env?: SearchEnv } = {}): Promise<Ranking> {
+/** How many of the fused results the cross-encoder re-orders. */
+const RERANK_TOP = 20
+const rerankMemo = new Map<string, { at: number; scores: Promise<number[] | null> }>()
+
+/**
+ * Re-orders the first RERANK_TOP pages by a cross-encoder's reading of the query against each page's card (site, title,
+ * description, headings), among the leading pages that match as many of the query's words as the first: a page that
+ * matches fewer words stays below, as the ranking promises. Order only: no page is dropped and none below moves, and
+ * there is no score threshold, because a cross-encoder's raw scores mean different things for different queries. Without the re-ranker
+ * (cloud, or the model not downloaded yet) the fused order stands.
+ */
+async function rerankTop(db: D1Database, query: string, pages: (Scored & { ord: number; created: string })[], env: SearchEnv) {
+  const lead = pages[0]?.covered.size ?? 0
+  const tier = pages.findIndex((p) => p.covered.size < lead)
+  const top = pages.slice(0, Math.min(RERANK_TOP, tier < 0 ? pages.length : tier))
+  if (top.length < 2) return pages
+  const { results } = await db
+    .prepare(
+      `SELECT t.id, t.title, r.domain, r.site_name, coalesce(x.description, CASE WHEN t.ord = 0 THEN r.description END) AS description, x.headings
+       FROM pages t JOIN refs r ON r.id = t.reference_id LEFT JOIN page_text x ON x.page_id = t.id WHERE t.id IN (SELECT value FROM json_each(?))`,
+    )
+    .bind(ids(top.map((p) => p.id)))
+    .all<{ id: string; title: string | null; domain: string; site_name: string | null; description: string | null; headings: string | null }>()
+  const cards = new Map(results.map((r) => [r.id, `${r.site_name ?? r.domain}. ${summaryLine(r)}`.slice(0, 1000)]))
+  const docs = top.map((p) => cards.get(p.id) ?? "")
+  // The app asks for websites and pages of one query at once: they share one call.
+  const key = `${query}\u0000${top.map((p) => p.id).join(",")}`
+  const now = Date.now()
+  for (const [k, v] of rerankMemo) if (now - v.at > 30_000) rerankMemo.delete(k)
+  let memo = rerankMemo.get(key)
+  if (!memo) {
+    memo = { at: now, scores: rerankScores(env, query, docs) }
+    rerankMemo.set(key, memo)
+  }
+  const scores = await memo.scores.catch(() => null)
+  if (!scores) return pages
+  const order = top.map((p, i) => ({ p, i, s: scores[i]! })).sort((a, b) => b.s - a.s || a.i - b.i)
+  order.forEach(({ p }, i) => (p.ranks = { ...p.ranks, rerank: i }))
+  return [...order.map(({ p }) => p), ...pages.slice(top.length)]
+}
+
+/** Every page some retriever found, best first. */
+async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, top = false, env, rerank = false }: { bySite?: boolean; top?: boolean; env?: SearchEnv; rerank?: boolean } = {}): Promise<Ranking> {
   const parsed = parse(query)
+  if (env) noteSearch()
   const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [], route: { visual: 0, design: new Set() } }
   if (!parsed.terms.length) return empty
   await ensureSearchIndex(db)
@@ -384,12 +434,14 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     return fix ?? w
   })
   const route = routeQuery(parsed.words, parsed.terms, named)
+  // Of those, the ones that filter: not a look word or a generic one that only happens to be in a site's name ("The Gradient").
+  const filters = [...named].filter((i) => ![parsed.words[i]!, parsed.terms[i]!].some((w) => DESIGN_WORD_SET.has(w) || GENERIC.has(w)))
   const [siteHits, tagHits, textHits, summaryHits, lookHits] = await Promise.all([
     siteList(db, sites, scope, top),
     tagList(db, tags, scope, top),
     textList(db, textWords, parsed.open, scope, top),
     summaryList(db, parsed.words, scope, env),
-    route.visual > 0 ? lookList(db, query, scope, env) : [],
+    route.visual > 0 ? lookList(db, lookText(parsed.words, new Set(filters)), scope, env) : [],
   ])
   const seeing = lookHits.length > 0
   const weight = routeWeights(route, seeing)
@@ -413,8 +465,6 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
   const similar = near(summaryHits)
   // CLIP's text-to-image similarities sit in a band about 0.02 wide on any library, so only their order means anything:
   // the first few in that order look the part.
-  // ...unless the word is a look itself or a generic one and only happens to be in a site's name ("The Gradient").
-  const filters = [...named].filter((i) => ![parsed.words[i]!, parsed.terms[i]!].some((w) => DESIGN_WORD_SET.has(w) || GENERIC.has(w)))
   const looksLike = new Map(lookHits.slice(0, LOOK_TOP).map((h, i) => [h.id, i]))
   const candidates = [...fused.keys()]
   if (!candidates.length) return { ...empty, corrected, textWords, sites: found, route }
@@ -465,7 +515,7 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     // match: it stays out of `covered`, so match.matched and the feeds' filters still mean the words were found.
     const lift = new Map<number, number>()
     const best = (i: number) => Math.max(worth.get(i) ?? 0, lift.get(i) ?? 0)
-    // A word that names a site or page type is the user's own filter: a look only re-orders the pages that pass it.
+    // A word that filters by site or page type: a look only re-orders the pages that pass it.
     if (looksLike.has(row.id) && filters.every((i) => covered.has(i))) {
       // In a mostly visual query the other words describe the look too ("lots of whitespace"), so the screenshot
       // answers them better than a page that happens to say "lots". Graded by place, so the closest look leads.
@@ -473,8 +523,10 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
       const seen = parsed.terms.map((_, i) => i).filter((i) => !named.has(i) && (route.design.has(i) || route.visual >= 0.5) && best(i) < q)
       seen.forEach((i) => lift.set(i, q))
       const shown = seen.filter((i) => route.design.has(i))
-      // The reason is for the few that lead the look list; the rest are lifted only by their place in it.
-      if (shown.length && looksLike.get(row.id)! < LOOK_SHOWN) reasons.push(`looks: ${shown.map((i) => parsed.words[i]).join(", ")}`)
+      const described = [...new Set(shown.filter((i) => !LOOK_GENERIC.has(parsed.words[i]!)).flatMap((i) => looksOf(parsed.words[i]!)))]
+      const looks = described.length ? described : shown.map((i) => parsed.words[i]!)
+      // Only the few that lead the look list claim the look; the rest say they are near it.
+      if (shown.length) reasons.push(looksLike.get(row.id)! < LOOK_SHOWN ? `looks: ${looks.join(", ")}` : "similar look")
     }
     if (similar.has(row.id)) {
       const lacking = parsed.terms.map((_, i) => i).filter((i) => best(i) < QUALITY.similar && !route.design.has(i))
@@ -486,7 +538,13 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     return { id: row.id, referenceId: row.reference_id, score, covered, reasons, ranks: placed.get(row.id) ?? {}, ord: row.ord, created: row.created }
   })
   pages.sort((a, b) => b.score - a.score || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || a.ord - b.ord || (a.id < b.id ? -1 : 1))
-  return { parsed, corrected, textWords, sites: found, pages, route }
+  // The re-ranker reads text, so it helps topic queries and hurts looks (SNIP-29: category top-1 +14 points, visual top-1
+  // -18); a query that names a site already says which pages it means.
+  // A saved site's spelled-out domain counts; otherwise only an exact name counts, and not on a word that is a page type, a look or generic ("blog" in "Blog Weekly").
+  const tagTerms = new Set([...tags.values()].flat())
+  const namesSite = [...sites.values()].some((s) => s.domain || [...s.exact].some((i) => filters.includes(i) && !tagTerms.has(i)))
+  const ordered = rerank && env && route.visual === 0 && !namesSite ? await rerankTop(db, query, pages, env) : pages
+  return { parsed, corrected, textWords, sites: found, pages: ordered, route }
 }
 
 const matchOf = (terms: string[], covered: Set<number>, fields: MatchField[]): SearchMatch => ({
@@ -553,7 +611,7 @@ export interface SearchResult<T> {
 export async function searchPages(db: D1Database, f: ListFilter & { q: string }, env?: SearchEnv, { debug = false, top = false } = {}): Promise<SearchResult<PageHit> & { route: Route }> {
   const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
   const offset = offsetFrom(f.cursor)
-  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }), undefined, { env, top })
+  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }), undefined, { env, top, rerank: true })
   const slice = r.pages.slice(offset, offset + limit)
   const rows = slice.length ? await pageDetails(db, slice.map((s) => s.id), r.textWords) : new Map<string, Row>()
   const items = slice.flatMap((s) => {
@@ -566,10 +624,15 @@ export async function searchPages(db: D1Database, f: ListFilter & { q: string },
 
 /** Websites by their best page, plus websites the query names that have no matching page (or no pages yet). */
 async function rankReferences(db: D1Database, q: string, scope: Where, env: SearchEnv | undefined, top: boolean) {
-  const r = await rank(db, q, scope, scope, { env, top })
+  const r = await rank(db, q, scope, scope, { env, top, rerank: true })
   const n = r.parsed.terms.length
-  const byRef = new Map<string, { score: number; covered: Set<number>; reasons: string[]; best: Scored | null }>()
-  for (const p of r.pages) if (!byRef.has(p.referenceId)) byRef.set(p.referenceId, { score: p.score, covered: p.covered, reasons: p.reasons, best: p })
+  const byRef = new Map<string, { score: number; covered: Set<number>; reasons: string[]; best: Scored | null; rerank?: number }>()
+  // A website's best page is its first in the results; after a re-rank, websites follow the re-ranked order.
+  for (const p of r.pages) {
+    const cur = byRef.get(p.referenceId)
+    if (!cur) byRef.set(p.referenceId, { score: p.score, covered: p.covered, reasons: p.reasons, best: p, rerank: p.ranks.rerank })
+    else if (p.score > cur.score) cur.score = p.score
+  }
   const siteRanks = ranks([...r.sites].map(([id, s]) => ({ id, score: s.score })).sort((a, b) => b.score - a.score))
   for (const [id, s] of r.sites) {
     const own = s.terms.size / n + WEIGHTS.site / (RRF_K + siteRanks.get(id)!)
@@ -577,7 +640,11 @@ async function rankReferences(db: D1Database, q: string, scope: Where, env: Sear
     if (!cur) byRef.set(id, { score: own, covered: new Set(s.terms.keys()), reasons: [s.label ?? "your note"], best: null })
     else if (own > cur.score) cur.score = own
   }
-  const refs = [...byRef].sort((a, b) => b[1].score - a[1].score)
+  const refs = [...byRef].sort((a, b) => (a[1].rerank ?? Infinity) - (b[1].rerank ?? Infinity) || b[1].score - a[1].score)
+  // A website whose name the query matches keeps the lead it has before the re-rank ("bread" for Breadly).
+  const lead = refs.reduce<(typeof refs)[number] | undefined>((a, b) => (!a || b[1].score > a[1].score ? b : a), undefined)
+  const at = lead && [...(r.sites.get(lead[0])?.terms.values() ?? [])].includes("name") ? refs.indexOf(lead) : -1
+  if (at > 0) refs.unshift(...refs.splice(at, 1))
   return { r, refs }
 }
 
