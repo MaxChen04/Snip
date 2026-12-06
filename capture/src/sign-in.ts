@@ -84,11 +84,20 @@ class Pipe {
     input.on("error", close)
     out.on("error", close)
   }
-  send<T = any>(method: string, params: object = {}, sessionId?: string): Promise<T> {
+  /** A Chrome that stops answering (hung, or held by a dialog) fails the call after `timeoutMs`, so a wait never outlives it. */
+  send<T = any>(method: string, params: object = {}, sessionId?: string, timeoutMs = 10_000): Promise<T> {
     if (this.closed) return Promise.reject(new Error("Chrome closed."))
     const id = ++this.next
     return new Promise<T>((resolve, reject) => {
-      this.pending.set(id, { resolve, reject })
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error("Chrome stopped answering."))
+      }, timeoutMs)
+      const settle = <A,>(f: (a: A) => void) => (a: A) => {
+        clearTimeout(timer)
+        f(a)
+      }
+      this.pending.set(id, { resolve: settle(resolve), reject: settle(reject) })
       this.out.write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + "\0")
     })
   }
@@ -186,7 +195,7 @@ export async function signIn({ provider, chrome, dir, signal, onOpen, timeoutMs 
     saveAccount(dir, provider, { cookies, origins: await providerStorage(pipe, provider, await pages().catch(() => [])) })
     return "saved"
   } finally {
-    await pipe?.send("Browser.close").catch(() => {})
+    await pipe?.send("Browser.close", {}, undefined, 5_000).catch(() => {})
     await Promise.race([exited, wait(10_000)])
     // Only this Chrome process, which runs on Snip's own profile, never the user's everyday Chrome.
     if (proc && proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL")
