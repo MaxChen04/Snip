@@ -12,7 +12,7 @@ import {
 } from "../shared/types"
 import type { AppEnv } from "./auth"
 
-// A page's images, icons, videos and animations (migration 0028): what the agent may send, where its files may go, and how
+// A page's images, icons, videos and animations (migration 0031): what the agent may send, where its files may go, and how
 // the app and MCP read them. Files are content-addressed under the capture's own prefix, so they share its lifecycle:
 // deleting or recapturing a website deletes them, and a move to cloud copies them with the rest of refs/.
 
@@ -149,7 +149,19 @@ export function validAssets(assets: unknown, prefix: string): assets is PageAsse
 export function usableAssets(assets: unknown, prefix: string): PageAssetUpload[] | null {
   if (!Array.isArray(assets)) return null
   const kept: PageAssetUpload[] = []
-  for (const a of assets) if (kept.length < ASSET_LIMITS.perPage && validAssets([...kept, a], prefix)) kept.push(a as PageAssetUpload)
+  const keys = new Set<string>()
+  let bytes = 0
+  for (const a of assets) {
+    if (kept.length >= ASSET_LIMITS.perPage) break
+    if (!validAssets([a], prefix)) continue
+    const { key, bytes: size } = a as PageAssetUpload
+    if (key !== null && (keys.has(key) || bytes + size > ASSET_LIMITS.pageBytes)) continue
+    if (key !== null) {
+      keys.add(key)
+      bytes += size
+    }
+    kept.push(a as PageAssetUpload)
+  }
   return kept
 }
 

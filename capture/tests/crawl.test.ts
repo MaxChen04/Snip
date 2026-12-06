@@ -34,6 +34,10 @@ const titles = new Map<string, string | null>([
 test("a page whose canonical page was captured with the same title is a duplicate", () => {
   const home = "Vercel: Build and deploy"
   assert.equal(duplicateOf("https://vercel.com/home", "https://vercel.com/home", "https://vercel.com", home, root, titles), "https://vercel.com/")
+  // An address an earlier page already landed on (both /app and /account redirected to /login) is that page.
+  const landed = new Map([["https://vercel.com/app", "Sign in"], ["https://vercel.com/login", "Sign in"]])
+  assert.equal(duplicateOf("https://vercel.com/login", "https://vercel.com/login", null, "Sign in", root, landed), "https://vercel.com/login")
+  assert.equal(duplicateOf("https://vercel.com/account", "https://vercel.com/login?next=x", null, "Sign in", root, landed), "https://vercel.com/login")
   assert.equal(duplicateOf("https://vercel.com/home", "https://www.vercel.com/home", "https://vercel.com/?ref=x#top", home, root, titles), "https://vercel.com/")
 })
 
