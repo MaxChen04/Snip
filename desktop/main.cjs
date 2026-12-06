@@ -12,7 +12,8 @@ const { channelConfig } = require("./channels.cjs")
 const { SourceUpdates } = require("./source-updates.cjs")
 const { prepareRuntimeLayout, selectExistingLibrary } = require("./runtime-layout.cjs")
 const windowOrigin = require("./window-origin.cjs")
-const { cloudPaths, readCloud, modeServices, modePlan, selectCaptureEnvFile, serviceEnv, keepLocalCaptureEnv } = require("./cloud-state.cjs")
+const { cloudPaths, readCloud, modeServices, runsModels, modePlan, selectCaptureEnvFile, serviceEnv, keepLocalCaptureEnv } = require("./cloud-state.cjs")
+const { modelsEndpoint, modelsBridge } = require("./models.cjs")
 const { engineAvailable, runEngine, setupFlags, retryArgs } = require("./cloud-engine.cjs")
 const { sessionCookie, externalUrl } = require("./cloud-session.cjs")
 const { snapshotFlags } = require("./cloud-confirm.cjs")
@@ -55,8 +56,10 @@ const PORT = Number(process.env.SNIP_DESKTOP_PORT || identity.port)
 const idleSeconds = Number(process.env.SNIP_WINDOW_IDLE_SECONDS ?? 120)
 const idleMs = Number.isFinite(idleSeconds) && idleSeconds >= 0 ? idleSeconds * 1000 : 120000
 // start() still applies the quit, mode and cloud-update guards to a restart.
-const services = { web: new Service("web"), capture: new Service("capture", { restart: () => { if (autoCapture) start("capture") } }) }
-const labels = { web: "Web app", capture: "Capture agent" }
+const services = { web: new Service("web"), capture: new Service("capture", { restart: () => { if (autoCapture) start("capture") } }), models: new Service("models", { restart: () => start("models") }) }
+const labels = { web: "Web app", capture: "Capture agent", models: "Search models" }
+// The model service's port and bearer for this launch; the local Worker gets both, the renderer neither.
+let models = null
 let tray, win, node, idleTimer, readyTimer, layout, updates, sourceUpdates
 let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true
 let startupError = "", lastUrl = null, position = null
@@ -149,7 +152,7 @@ function captureEnvFile() {
 }
 function start(key) {
   if (!node || quitting || shutdown || services[key].proc) return
-  if (!modeServices(mode()).includes(key)) return
+  if (key === "models" ? !runsModels(mode()) || !models : !modeServices(mode()).includes(key)) return
   if (key === "capture" && mode() === "cloud" && cloudUpdatePending) return
   if (key === "capture" && mode() !== "cloud" && services.web.status !== "running") return
   try {
@@ -161,12 +164,15 @@ function start(key) {
         if (!fs.existsSync(path.join(cwd, "dist/snip/wrangler.json"))) throw new Error("Build the web app first: npm run build -w web")
         args = [path.join(__dirname, "local-server.cjs"), ROOT, String(PORT), layout.dataRoot, ...(releaseBuild || nightly ? ["release"] : [])]
       }
+    } else if (key === "models") {
+      cwd = path.join(ROOT, "capture")
+      args = ["--import", fromRepo.resolve("tsx"), path.join(cwd, "src/models/index.ts")]
     } else {
       cwd = path.join(ROOT, "capture")
       // A small young generation keeps the agent's memory near its live data; screenshots churn hundreds of MB.
       args = ["--max-semi-space-size=4", "--import", fromRepo.resolve("tsx"), path.join(cwd, "src/index.ts")]
     }
-    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path })
+    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path, models })
     services[key].start({ executable: node.executable, args, cwd, env, log: makeLog(key) })
     if (key === "web" && services.web.proc) {
       clearTimeout(readyTimer)
@@ -527,6 +533,14 @@ async function applyMode({ resumeCapture = true } = {}) {
   localLibrary = { at: 0, value: null }
   if (plan.recreateWindow) recreateWindow()
   for (const key of plan.start) if (key !== "capture" || resumeCapture) start(key)
+  if (runsModels(mode())) start("models")
+  else await stopModels()
+}
+/** The model service holds no user data in flight: give it a moment, then end it. */
+async function stopModels() {
+  const timer = setTimeout(() => services.models.forceStop(), 5000)
+  timer.unref?.()
+  try { await services.models.stop() } finally { clearTimeout(timer) }
 }
 // runEngine always delivers a result before the exit, so `result` is the whole verdict.
 async function finishCloudRun(run, { code }) {
@@ -741,6 +755,27 @@ function registerCloudIpc() {
 }
 registerCloudIpc()
 
+// ---------- Search models ----------
+
+const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, start: () => start("models") })
+function registerModelsIpc() {
+  const guard = handler => async (event, payload = {}) => {
+    if (!trustedSettingsSender(event)) return { error: "untrusted" }
+    try {
+      return await handler(payload && typeof payload === "object" ? payload : {})
+    } catch (error) {
+      return { error: error?.message ?? "Snip couldn’t complete that." }
+    }
+  }
+  ipcMain.handle("snip:models-state", guard(() => modelsCalls.state()))
+  for (const verb of ["enable", "cancel", "disable"]) ipcMain.handle(`snip:models-${verb}`, guard(({ id }) => modelsCalls.action(id, verb)))
+}
+registerModelsIpc()
+services.models.on("message", message => {
+  if (message?.type === "snip:models-status" && message.models && typeof message.models === "object") sendToSettings("snip:models-progress", { available: true, running: true, models: message.models })
+})
+services.models.on("change", () => void modelsCalls.state().then(state => sendToSettings("snip:models-progress", state)))
+
 async function stopWeb() {
   if (shutdown || quitting) return
   autoCapture = false
@@ -755,6 +790,7 @@ async function forceQuit() {
   try { cloudRun?.child?.kill("SIGKILL") } catch {}
   services.capture.forceStop()
   services.web.forceStop()
+  services.models.forceStop()
   finishedQuit = true
   app.exit(0)
 }
@@ -821,7 +857,7 @@ async function drainForQuit() {
   refresh()
   // The engine is this app's child too: cancel it, and wait out its bounded kill.
   if (cloudRun?.cancel?.()) await cloudRun.exited
-  await (shutdown || stopServices(services.capture, services.web))
+  await Promise.all([shutdown || stopServices(services.capture, services.web), stopModels()])
   await Promise.all([...logs].map(log => log.end()))
   try {
     const saved = JSON.stringify({ values: uiState, position, lastUrl })
@@ -999,6 +1035,7 @@ async function setup() {
     // The mode is read before anything loads a URL: a restart in cloud mode must not
     // open the local library, and a restart in local mode must not wait on cloud.
     loadCloud()
+    models ??= await modelsEndpoint({ dataRoot: layout.dataRoot })
     await applyMode()
   } catch (error) { startupError = error.message; showLoading() }
   finally { resolvingNode = false; refresh() }

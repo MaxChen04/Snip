@@ -42,6 +42,15 @@ try {
   for (const dir of ['web/src', 'web/shared', 'web/worker', 'web/public', 'web/migrations', 'capture/src']) copy(path.join(root, dir), path.join(stage, dir))
   // Install only from the lockfile into fresh staging; never copy checkout dependencies.
   run('npm', ['ci'], { cwd: stage, env: { ...buildEnv, PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } })
+  // onnxruntime-node ships every platform's binaries (~570 MB); Snip.app runs only on macOS arm64.
+  const ortBin = path.join(stage, 'node_modules/onnxruntime-node/bin')
+  for (const napi of fs.existsSync(ortBin) ? fs.readdirSync(ortBin) : []) {
+    for (const platform of fs.readdirSync(path.join(ortBin, napi))) {
+      for (const arch of platform === 'darwin' ? fs.readdirSync(path.join(ortBin, napi, platform)) : ['']) {
+        if (platform !== 'darwin' || arch !== 'arm64') fs.rmSync(path.join(ortBin, napi, platform, arch), { recursive: true, force: true })
+      }
+    }
+  }
   run('npm', ['run', 'build', '-w', 'web'], { cwd: stage, env: { ...buildEnv, WRANGLER_WRITE_LOGS: 'false', WRANGLER_SEND_METRICS: 'false' } })
   const browsers = path.join(stage, 'browsers')
   // For an offline local smoke test only, a preinstalled Playwright cache may seed the browser.

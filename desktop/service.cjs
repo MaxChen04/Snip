@@ -70,7 +70,7 @@ class Service extends EventEmitter {
     child.stderr.on("data", data)
     child.on("message", message => {
       if (ended || this.proc !== child || !message || typeof message !== "object") return
-      if (message.type === "snip:web-ready" && typeof message.url === "string" && !this.stopping) this.ready(message.url)
+      if ((message.type === "snip:web-ready" || message.type === "snip:models-ready") && typeof message.url === "string" && !this.stopping) this.ready(message.url)
       if (message.type === "snip:web-error" && typeof message.message === "string") {
         startupFailure = message.message.slice(0, 2000)
         log.write(`${startupFailure}\n`)
@@ -80,6 +80,7 @@ class Service extends EventEmitter {
         this.detail = typeof message.error === "string" ? message.error.slice(0, 500) : message.state === "busy" ? "Capturing" : ""
         this.changed()
       }
+      this.emit("message", message)
     })
     child.on("error", error => {
       spawnError = error

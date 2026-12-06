@@ -1,0 +1,308 @@
+// ONNX Runtime sessions for the model service. One inference runs at a time behind a short queue, on at most
+// `threads` intra-op threads, so encoding never competes with a capture for the whole CPU.
+import fs from "node:fs/promises"
+import path from "node:path"
+import sharp from "sharp"
+import type { InferenceSession as Session, Tensor as TensorType } from "onnxruntime-node"
+import { MODELS, type ModelId } from "./registry"
+import { ClipTokenizer, WordPieceTokenizer } from "./tokenizers"
+
+const CLIP_SIZE = 224
+const CLIP_MEAN = [0.48145466, 0.4578275, 0.40821073]
+const CLIP_STD = [0.26862954, 0.26130258, 0.27577711]
+
+export class BusyError extends Error {}
+export class InputError extends Error {}
+
+/** Runs jobs one at a time; refuses work once `limit` jobs are waiting. */
+export class SerialQueue {
+  private tail: Promise<unknown> = Promise.resolve()
+  private waiting = 0
+  constructor(readonly limit = 16) {}
+
+  run<T>(job: () => Promise<T>): Promise<T> {
+    if (this.waiting >= this.limit) return Promise.reject(new BusyError("The model service is busy. Try again shortly."))
+    this.waiting++
+    const result = this.tail.then(() => { this.waiting--; return job() }, () => { this.waiting--; return job() })
+    this.tail = result.catch(() => {})
+    return result
+  }
+}
+
+// Python's round(): halves go to the even neighbour, so resized sizes match the reference preprocessing.
+function roundHalfEven(value: number) {
+  const floor = Math.floor(value), diff = value - floor
+  if (Math.abs(diff - 0.5) > 1e-9) return Math.round(value)
+  return floor % 2 === 0 ? floor : floor + 1
+}
+
+const PRECISION_BITS = 22
+
+function bicubic(x: number) {
+  const a = -0.5
+  x = Math.abs(x)
+  if (x < 1) return ((a + 2) * x - (a + 3)) * x * x + 1
+  if (x < 2) return (((x - 5) * x + 8) * x - 4) * a
+  return 0
+}
+
+/**
+ * Pillow's bicubic weights (Image.resize with BICUBIC on an 8-bit image) for output positions `from`..`from+count`:
+ * an antialiased a=-0.5 kernel widened by the downscale factor, normalised, then fixed-point with 22 bits.
+ * The int8 CLIP graph is sensitive enough that libvips' cubic kernel moves embeddings by ~1%, so the
+ * reference resampler is reproduced exactly.
+ */
+function coefficients(inSize: number, outSize: number, from: number, count: number) {
+  const scale = inSize / outSize
+  const filterScale = Math.max(scale, 1)
+  const support = 2 * filterScale
+  const ksize = Math.ceil(support) * 2 + 1
+  const bounds = new Int32Array(count * 2)
+  const weights = new Int32Array(count * ksize)
+  const k = new Float64Array(ksize)
+  for (let i = 0; i < count; i++) {
+    const center = (from + i + 0.5) * scale
+    const xmin = Math.max(Math.trunc(center - support + 0.5), 0)
+    const xmax = Math.min(Math.trunc(center + support + 0.5), inSize) - xmin
+    let sum = 0
+    for (let x = 0; x < xmax; x++) {
+      k[x] = bicubic((x + xmin - center + 0.5) / filterScale)
+      sum += k[x]
+    }
+    for (let x = 0; x < xmax; x++) {
+      const w = sum !== 0 ? k[x] / sum : k[x]
+      weights[i * ksize + x] = w < 0 ? Math.trunc(-0.5 + w * (1 << PRECISION_BITS)) : Math.trunc(0.5 + w * (1 << PRECISION_BITS))
+    }
+    bounds[i * 2] = xmin
+    bounds[i * 2 + 1] = xmax
+  }
+  return { bounds, weights, ksize }
+}
+
+const clip8 = (value: number) => Math.min(255, Math.max(0, Math.floor(value / (1 << PRECISION_BITS))))
+
+/** The centre `size`x`size` crop of an RGB image resized to `width`x`height`, computed only where the crop needs it. */
+function resizeCrop(rgb: Uint8Array, inW: number, inH: number, width: number, height: number, size: number) {
+  const left = Math.floor((width - size) / 2), top = Math.floor((height - size) / 2)
+  const h = coefficients(inW, width, left, size)
+  const v = coefficients(inH, height, top, size)
+  const rowFirst = v.bounds[0]
+  const rowLast = v.bounds[(size - 1) * 2] + v.bounds[(size - 1) * 2 + 1]
+  const temp = new Uint8Array((rowLast - rowFirst) * size * 3)
+  const half = 1 << (PRECISION_BITS - 1)
+  for (let y = rowFirst; y < rowLast; y++) {
+    for (let x = 0; x < size; x++) {
+      const xmin = h.bounds[x * 2], xmax = h.bounds[x * 2 + 1], base = x * h.ksize
+      let r = half, g = half, b = half
+      for (let i = 0; i < xmax; i++) {
+        const w = h.weights[base + i], p = (y * inW + xmin + i) * 3
+        r += rgb[p] * w
+        g += rgb[p + 1] * w
+        b += rgb[p + 2] * w
+      }
+      const o = ((y - rowFirst) * size + x) * 3
+      temp[o] = clip8(r)
+      temp[o + 1] = clip8(g)
+      temp[o + 2] = clip8(b)
+    }
+  }
+  const out = new Uint8Array(size * size * 3)
+  for (let y = 0; y < size; y++) {
+    const ymin = v.bounds[y * 2] - rowFirst, ymax = v.bounds[y * 2 + 1], base = y * v.ksize
+    for (let x = 0; x < size; x++) {
+      let r = half, g = half, b = half
+      for (let i = 0; i < ymax; i++) {
+        const w = v.weights[base + i], p = ((ymin + i) * size + x) * 3
+        r += temp[p] * w
+        g += temp[p + 1] * w
+        b += temp[p + 2] * w
+      }
+      const o = (y * size + x) * 3
+      out[o] = clip8(r)
+      out[o + 1] = clip8(g)
+      out[o + 2] = clip8(b)
+    }
+  }
+  return out
+}
+
+/** CLIP's input: shorter side to 224 (bicubic), centre 224x224 crop, RGB scaled by CLIP's mean and std, CHW. */
+export async function clipPixels(image: Buffer): Promise<Float32Array> {
+  let decoded
+  try {
+    const input = sharp(image, { limitInputPixels: 64_000_000 })
+    const meta = await input.metadata()
+    if (!["jpeg", "png", "webp"].includes(meta.format ?? "")) throw new InputError("Expected a JPEG, PNG or WebP image")
+    decoded = await input.removeAlpha().toColourspace("srgb").raw().toBuffer({ resolveWithObject: true })
+  } catch (error) {
+    throw error instanceof InputError ? error : new InputError("Unreadable image")
+  }
+  const { width: inW, height: inH, channels } = decoded.info
+  if (channels !== 3) throw new InputError("Unsupported image colour format")
+  const scale = CLIP_SIZE / Math.min(inW, inH)
+  const width = Math.max(CLIP_SIZE, roundHalfEven(inW * scale)), height = Math.max(CLIP_SIZE, roundHalfEven(inH * scale))
+  const data = resizeCrop(decoded.data, inW, inH, width, height, CLIP_SIZE)
+  const area = CLIP_SIZE * CLIP_SIZE
+  const out = new Float32Array(3 * area)
+  const mean = CLIP_MEAN.map(Math.fround), std = CLIP_STD.map(Math.fround)
+  // Each step rounds to float32 as the numpy reference does; a one-ulp difference can flip an int8 rounding.
+  for (let i = 0; i < area; i++) {
+    for (let c = 0; c < 3; c++) out[c * area + i] = Math.fround(Math.fround(data[i * 3 + c] / 255) - mean[c]) / std[c]
+  }
+  return out
+}
+
+function normalize(vector: Float32Array): number[] {
+  let sum = 0
+  for (const v of vector) sum += v * v
+  const norm = Math.sqrt(sum) || 1
+  return Array.from(vector, v => v / norm)
+}
+
+type Ort = typeof import("onnxruntime-node")
+
+interface Loaded {
+  clip?: { vision: Session; text: Session; tokenizer: ClipTokenizer }
+  rerank?: { session: Session; tokenizer: WordPieceTokenizer; typeIds: boolean }
+}
+
+export interface RuntimeOptions {
+  /** Directory of a ready model's files. */
+  dirFor: (id: ModelId) => string
+  threads?: number
+  /** Unload a model after this long without a request; 0 keeps it loaded. */
+  idleMs?: number
+  queueLimit?: number
+}
+
+export class ModelRuntime {
+  private ort: Ort | null = null
+  private loaded: Loaded = {}
+  private loading = new Map<ModelId, Promise<void>>()
+  private idle = new Map<ModelId, NodeJS.Timeout>()
+  readonly queue: SerialQueue
+  readonly loadMs = new Map<ModelId, number>()
+
+  constructor(private readonly options: RuntimeOptions) {
+    this.queue = new SerialQueue(options.queueLimit ?? 16)
+  }
+
+  private async session(file: string): Promise<Session> {
+    this.ort ??= await import("onnxruntime-node")
+    return this.ort.InferenceSession.create(file, {
+      intraOpNumThreads: this.options.threads ?? 2,
+      interOpNumThreads: 1,
+      executionMode: "sequential",
+      graphOptimizationLevel: "all",
+    })
+  }
+
+  private tensor(type: "float32" | "int64", data: Float32Array | BigInt64Array, dims: number[]): TensorType {
+    return new this.ort!.Tensor(type, data, dims)
+  }
+
+  private async load(id: ModelId) {
+    if (id === "clip-b32" ? this.loaded.clip : this.loaded.rerank) return
+    let pending = this.loading.get(id)
+    if (!pending) {
+      pending = (async () => {
+        const started = performance.now()
+        const dir = this.options.dirFor(id)
+        const tokenizer = JSON.parse(await fs.readFile(path.join(dir, "tokenizer.json"), "utf8"))
+        if (id === "clip-b32") {
+          const vision = await this.session(path.join(dir, "onnx/vision_model_int8.onnx"))
+          const text = await this.session(path.join(dir, "onnx/text_model_int8.onnx"))
+          this.loaded.clip = { vision, text, tokenizer: new ClipTokenizer(tokenizer, 77) }
+        } else {
+          const session = await this.session(path.join(dir, "onnx/model_int8.onnx"))
+          this.loaded.rerank = { session, tokenizer: new WordPieceTokenizer(tokenizer, 256), typeIds: session.inputNames.includes("token_type_ids") }
+        }
+        this.loadMs.set(id, performance.now() - started)
+      })().finally(() => this.loading.delete(id))
+      this.loading.set(id, pending)
+    }
+    await pending
+  }
+
+  private touch(id: ModelId) {
+    clearTimeout(this.idle.get(id))
+    if (!this.options.idleMs) return
+    const timer = setTimeout(() => void this.queue.run(() => this.unload(id)).catch(() => {}), this.options.idleMs)
+    timer.unref()
+    this.idle.set(id, timer)
+  }
+
+  /** Frees a model's sessions. Safe to call for a model that was never loaded. */
+  async unload(id: ModelId) {
+    clearTimeout(this.idle.get(id))
+    this.idle.delete(id)
+    await this.loading.get(id)?.catch(() => {})
+    if (id === "clip-b32" && this.loaded.clip) {
+      const { vision, text } = this.loaded.clip
+      this.loaded.clip = undefined
+      await Promise.allSettled([vision.release(), text.release()])
+    }
+    if (id === "minilm-rerank" && this.loaded.rerank) {
+      const { session } = this.loaded.rerank
+      this.loaded.rerank = undefined
+      await session.release().catch(() => {})
+    }
+  }
+
+  isLoaded(id: ModelId) {
+    return !!(id === "clip-b32" ? this.loaded.clip : this.loaded.rerank)
+  }
+
+  private job<T>(id: ModelId, work: () => Promise<T>) {
+    return this.queue.run(async () => {
+      await this.load(id)
+      try { return await work() } finally { this.touch(id) }
+    })
+  }
+
+  /**
+   * L2-normalised CLIP text embeddings, one per text. Each text runs as its own batch of one: the int8 graphs
+   * quantise activations per tensor, so padding a batch shifts every row's embedding.
+   */
+  encodeTexts(texts: string[]): Promise<number[][]> {
+    return this.job("clip-b32", async () => {
+      const { text, tokenizer } = this.loaded.clip!
+      const vectors: number[][] = []
+      for (const value of texts) {
+        const row = tokenizer.encode(value)
+        const out = await text.run({ input_ids: this.tensor("int64", BigInt64Array.from(row, BigInt), [1, row.length]) })
+        vectors.push(normalize(out.text_embeds.data as Float32Array))
+      }
+      return vectors
+    })
+  }
+
+  /** L2-normalised CLIP image embedding of a JPEG, PNG or WebP. */
+  async encodeImage(image: Buffer): Promise<number[]> {
+    const pixels = await clipPixels(image)
+    return this.job("clip-b32", async () => {
+      const out = await this.loaded.clip!.vision.run({ pixel_values: this.tensor("float32", pixels, [1, 3, CLIP_SIZE, CLIP_SIZE]) })
+      return normalize(out.image_embeds.data as Float32Array)
+    })
+  }
+
+  /** One relevance logit per document for `query`, each pair as its own batch of one (see encodeTexts). */
+  rerank(query: string, docs: string[]): Promise<number[]> {
+    return this.job("minilm-rerank", async () => {
+      const { session, tokenizer, typeIds } = this.loaded.rerank!
+      const scores: number[] = []
+      for (const doc of docs) {
+        const row = tokenizer.encodePair(query, doc)
+        const dims = [1, row.ids.length]
+        const feeds: Record<string, TensorType> = {
+          input_ids: this.tensor("int64", BigInt64Array.from(row.ids, BigInt), dims),
+          attention_mask: this.tensor("int64", new BigInt64Array(row.ids.length).fill(1n), dims),
+        }
+        if (typeIds) feeds.token_type_ids = this.tensor("int64", BigInt64Array.from(row.typeIds, BigInt), dims)
+        const out = await session.run(feeds)
+        scores.push((out.logits.data as Float32Array)[0])
+      }
+      return scores
+    })
+  }
+}

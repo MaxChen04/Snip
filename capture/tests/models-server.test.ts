@@ -1,0 +1,95 @@
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
+import { once } from "node:events"
+import fs from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
+import type { ModelSpec } from "../src/models/registry"
+import { LIMITS, createModelsServer } from "../src/models/server"
+import { ModelStore } from "../src/models/store"
+
+const token = "t".repeat(43)
+const file = Buffer.from("weights")
+const spec = (id: ModelSpec["id"], dims?: number): ModelSpec => ({
+  id, version: `${id}-test`, repo: "test/model", revision: "0", dims, enabledByDefault: false, totalBytes: file.length,
+  files: [{ path: "model.onnx", url: "http://127.0.0.1:9/never", sha256: createHash("sha256").update(file).digest("hex"), bytes: file.length }],
+})
+
+/** A server whose re-ranker is on disk and ready, and whose CLIP model is off. */
+async function setup(t: { after: (fn: () => Promise<void> | void) => void }) {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-api-"))
+  await fs.mkdir(path.join(dir, "minilm-rerank"))
+  await fs.writeFile(path.join(dir, "minilm-rerank/model.onnx"), file)
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { enabled: true, ready: "minilm-rerank-test" }, "clip-b32": { enabled: false } } }))
+  const store = new ModelStore({ dir, specs: { "clip-b32": spec("clip-b32", 512), "minilm-rerank": spec("minilm-rerank") } })
+  await store.init()
+  const calls: string[] = []
+  const runtime = {
+    encodeTexts: async (texts: string[]) => { calls.push("text"); return texts.map(() => [1, 0]) },
+    encodeImage: async () => { calls.push("image"); return [0, 1] },
+    rerank: async (query: string, docs: string[]) => { calls.push(`rerank:${query}`); return docs.map((_, i) => i) },
+  }
+  const server = createModelsServer({ token, store, runtime })
+  server.listen(0, "127.0.0.1")
+  await once(server, "listening")
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  t.after(async () => {
+    server.close()
+    await store.close()
+    await fs.rm(dir, { recursive: true, force: true })
+  })
+  const call = (pathname: string, init: RequestInit & { auth?: boolean } = {}) =>
+    fetch(base + pathname, { ...init, headers: { ...(init.auth === false ? {} : { authorization: `Bearer ${token}` }), ...(init.body && typeof init.body === "string" ? { "content-type": "application/json" } : {}) } })
+  return { call, calls, dir }
+}
+
+test("every route needs the launch's bearer token", async t => {
+  const { call } = await setup(t)
+  assert.equal((await call("/status", { auth: false })).status, 401)
+  const wrong = await fetch((await call("/status")).url, { headers: { authorization: "Bearer nope" } })
+  assert.equal(wrong.status, 401)
+  assert.equal((await call("/rerank", { method: "POST", auth: false, body: "{}" })).status, 401)
+  const status = await (await call("/status")).json()
+  assert.deepEqual(status.models["clip-b32"], { state: "off", received: 0, total: file.length, version: "clip-b32-test", dims: 512 })
+  assert.equal(status.models["minilm-rerank"].state, "ready")
+})
+
+test("a model that isn't ready answers 503 with its state", async t => {
+  const { call, calls } = await setup(t)
+  const text = await call("/encode/text", { method: "POST", body: JSON.stringify({ model: "clip-b32", texts: ["dark minimal"] }) })
+  assert.equal(text.status, 503)
+  assert.deepEqual(await text.json(), { error: "clip-b32 is not ready", state: "off" })
+  const image = await call("/encode/image?model=clip-b32", { method: "POST", body: new Uint8Array([0xff, 0xd8]) })
+  assert.equal(image.status, 503)
+  assert.deepEqual(calls, [])
+})
+
+test("rerank returns one score per document, with the model's version", async t => {
+  const { call, calls } = await setup(t)
+  const reply = await call("/rerank", { method: "POST", body: JSON.stringify({ model: "minilm-rerank", query: "pricing table", docs: ["a", "b", "c"] }) })
+  assert.equal(reply.status, 200)
+  assert.deepEqual(await reply.json(), { model: "minilm-rerank", version: "minilm-rerank-test", scores: [0, 1, 2] })
+  assert.deepEqual(calls, ["rerank:pricing table"])
+})
+
+test("requests are bounded: batch size, body size, unknown models and wrong capabilities", async t => {
+  const { call } = await setup(t)
+  const tooMany = await call("/rerank", { method: "POST", body: JSON.stringify({ model: "minilm-rerank", query: "q", docs: Array(LIMITS.docs + 1).fill("d") }) })
+  assert.equal(tooMany.status, 413)
+  const huge = await call("/rerank", { method: "POST", body: JSON.stringify({ model: "minilm-rerank", query: "x".repeat(LIMITS.jsonBytes), docs: [] }) })
+  assert.equal(huge.status, 413)
+  assert.equal((await call("/rerank", { method: "POST", body: JSON.stringify({ model: "nope", query: "q", docs: [] }) })).status, 404)
+  assert.equal((await call("/encode/text", { method: "POST", body: JSON.stringify({ model: "minilm-rerank", texts: ["q"] }) })).status, 400)
+  assert.equal((await call("/rerank", { method: "POST", body: "not json" })).status, 400)
+  assert.equal((await call("/models/nope/enable", { method: "POST" })).status, 404)
+})
+
+test("disable over the API turns a model off and deletes its files", async t => {
+  const { call, dir } = await setup(t)
+  const reply = await call("/models/minilm-rerank/disable", { method: "POST" })
+  assert.equal(reply.status, 200)
+  assert.equal((await reply.json()).state, "off")
+  await assert.rejects(fs.access(path.join(dir, "minilm-rerank")))
+  assert.equal((await call("/rerank", { method: "POST", body: JSON.stringify({ model: "minilm-rerank", query: "q", docs: ["d"] }) })).status, 503)
+})
