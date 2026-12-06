@@ -1,6 +1,6 @@
 import { existsSync, readFileSync } from "node:fs"
 import sharp from "sharp"
-import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page as PwPage } from "playwright"
+import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page as PwPage, Response as PwResponse } from "playwright"
 import type { CrawlState, DesignTokens, Job, JobComplete, MotionEntry, PageSection, PageUpload, PageWarning } from "../../web/shared/types"
 import { JobGoneError, SnipUnreachableError, uploadStyleParts, uploadText, type SnipApi } from "./api"
 import { PAGE_STALL_MS, pageDeadline, within } from "./deadline"
@@ -9,6 +9,7 @@ import { imageSize, type Frame } from "./gif"
 import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddressError } from "./network-guard"
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
 import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } from "./sheet"
+import { redirectChain } from "./redirects"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, type Recording } from "./video"
 
@@ -240,10 +241,10 @@ async function screenshot(page: PwPage, options?: Parameters<PwPage["screenshot"
 }
 
 /** Loads the page and returns the HTTP status of the document it landed on, or null if there was no response. */
-async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick) {
-  let status: number | null = null
+async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick): Promise<{ status: number | null; response: PwResponse | null }> {
+  let response: PwResponse | null = null
   try {
-    status = (await page.goto(url, { waitUntil: "load", timeout: 45_000 }))?.status() ?? null
+    response = await page.goto(url, { waitUntil: "load", timeout: 45_000 })
   } catch (error) {
     network?.assertAllowed()
     throw error
@@ -254,7 +255,7 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
   await dismissBanners(page, tick)
   if (await fontsReady(page)) tick() // fonts that never settled are not a step that finished
   await sleep(600)
-  return status
+  return { status: response?.status() ?? null, response }
 }
 
 /** Close cookie banners and popups in the page and its frames. Banners often animate in late, so try twice. */
@@ -1529,7 +1530,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       let failedLoads = 0
       dPage.on("requestfailed", (r) => { if (!r.isNavigationRequest() && r.failure()?.errorText !== "net::ERR_ABORTED" && r.frame() === dPage.mainFrame()) failedLoads++ })
       dPage.on("response", (r) => { if (r.status() >= 400 && !r.request().isNavigationRequest() && r.frame() === dPage.mainFrame()) failedLoads++ })
-      const status = await load(dPage, url, network, tick)
+      const { status, response } = await load(dPage, url, network, tick)
       // An error document is not a successful capture of the requested site. Child links can be skipped, but the
       // starting page fails the whole job instead of silently saving an error page or completing from sitemap links.
       if (status !== null && status >= 400 && (job.mode === "single" || url === start)) throw new InitialPageHttpError(status)
@@ -1540,6 +1541,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         log(`  - ${path} ${skip}, skipped`)
         return
       }
+      // Where the page ended up (and how), read now: later steps scroll and click, and a page can navigate itself again.
+      const chain = await redirectChain(response, dPage.url()).catch(() => null)
       const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; headings?: string[] }>(dPage, META_JS)
       tick()
       const duplicate = duplicateOf(url, dPage.url(), pageMeta.canonical, pageMeta.title, root, titles)
@@ -1773,6 +1776,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         sections: await uploadSections(),
         altScheme: await uploadOtherScheme(),
         ...(warnings.length ? { warnings } : {}),
+        ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
         ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: pageMeta.siteName ?? null, description: pageMeta.description ?? null } } : {}),
         animations,
         // Saved with the page, so a crawl whose agent dies is resumed from its last saved page.
