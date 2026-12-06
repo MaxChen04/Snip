@@ -1,18 +1,22 @@
-// The sign-in window: the user's own Google Chrome, opened on an empty profile that Snip owns, at the provider's sign-in page.
-// Snip notices the sign-in by itself (the provider's sign-in cookie appears), keeps only the provider's cookies and
-// localStorage, closes the window and deletes the profile. Snip never sees, stores or logs a password: the user types it
-// into the provider's own page, and only the cookies the provider set afterwards are kept.
+// The sign-in window: the user's own Google Chrome, on a profile that Snip owns (in the owner-only accounts folder), at the
+// provider's sign-in page. Snip notices the sign-in by itself (a signed-in Google page loads), saves a copy of only the
+// provider's cookies and localStorage for captures, and closes the window. The profile is kept: Chrome may offer to save the
+// password in it, as Chrome does, and fills it in the next time the window opens for "Sign in again". Snip itself never
+// reads, types, stores or logs a password, and never reads Chrome's password store. Removing the account deletes the profile.
+//
+// The quiet refresh (refreshSignIn) reopens the same profile headless for a few seconds so Google can renew the session, and
+// replaces the saved copy only after a confirmed signed-in page.
 //
 // Chrome is driven over a private pipe (--remote-debugging-pipe), not a debugging port, so no other process on the Mac can
-// connect while the window is open. While the user signs in Snip only reads cookies at the browser level; it attaches to the
-// provider's pages once, after the sign-in, to read their localStorage.
+// connect while it runs. While the user signs in Snip only reads cookies and page addresses at the browser level; it attaches
+// to the provider's pages once, after the sign-in, to read their localStorage.
 
 import { spawn, type ChildProcess } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import type { Readable, Writable } from "node:stream"
-import { onlyProvider, saveAccount, signedIn, type Provider, type StorageState } from "./accounts"
+import { onlyProvider, readAccount, saveAccount, signedIn, type Provider, type StorageState } from "./accounts"
 
 /** The installed Google Chrome, or null. Never Snip's own capture browser: the provider sees the browser people use. */
 export function findChrome(platform: NodeJS.Platform = process.platform, exists = existsSync, home = homedir()): string | null {
@@ -31,7 +35,7 @@ export interface SignInOptions {
   provider: Provider
   /** Chrome's executable (see findChrome). */
   chrome: string
-  /** The accounts folder (see accounts.ts). The throwaway profile is made inside it, so it is owner-only too. */
+  /** The accounts folder (see accounts.ts). The provider's Chrome profile lives inside it, so it is owner-only too. */
   dir: string
   /** The user stops waiting (cancels in Snip, quits Snip). */
   signal?: AbortSignal
@@ -39,14 +43,14 @@ export interface SignInOptions {
   onOpen?: () => void
   timeoutMs?: number
   pollMs?: number
-  /** After the sign-in cookie appears, how long the provider gets to finish its redirects and set the rest of its cookies. */
+  /** After the signed-in page appears, how long the provider gets to finish its redirects and set the rest of its cookies. */
   settleMs?: number
   /** For tests: extra Chrome switches (a host resolver rule that sends the provider's site to a local fake). */
   chromeArgs?: string[]
 }
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
-const PROFILE_PREFIX = ".sign-in-"
+const LEGACY_PROFILE_PREFIX = ".sign-in-"
 
 /** Chrome DevTools Protocol over the pipe Chrome opens on fds 3 (commands in) and 4 (replies out), NUL-separated JSON. */
 class Pipe {
@@ -136,29 +140,54 @@ async function providerStorage(pipe: Pipe, provider: Provider, pages: Target[]):
   return [...origins].filter(([, items]) => items.length).map(([origin, localStorage]) => ({ origin, localStorage }))
 }
 
-/** A profile that can't keep a password or turn on sync, whatever the user clicks in it. */
-function makeProfile(dir: string) {
+/** Snip's own Chrome profile for the provider: kept between sign-ins, so Chrome can refresh the session and fill the sign-in page again. */
+export const profileOf = (dir: string, provider: Provider) => join(dir, `${provider.id}-profile`)
+
+/** Opens (or makes) the provider's profile, owner-only, inside the accounts folder. Chrome's own password saving stays on in it. */
+function openProfile(dir: string, provider: Provider) {
   mkdirSync(dir, { recursive: true, mode: 0o700 })
-  // A profile left by a sign-in that was killed (power loss, force quit) still holds that session: it goes first.
-  for (const name of readdirSync(dir)) if (name.startsWith(PROFILE_PREFIX)) rmSync(join(dir, name), { recursive: true, force: true })
-  const profile = mkdtempSync(join(dir, PROFILE_PREFIX))
-  mkdirSync(join(profile, "Default"), { mode: 0o700 })
-  const preferences = { credentials_enable_service: false, profile: { password_manager_enabled: false }, autofill: { profile_enabled: false, credit_card_enabled: false } }
-  writeFileSync(join(profile, "Default", "Preferences"), JSON.stringify(preferences), { mode: 0o600 })
+  // Throwaway profiles from before profiles were kept still hold a session: they go first.
+  for (const name of readdirSync(dir)) if (name.startsWith(LEGACY_PROFILE_PREFIX)) rmSync(join(dir, name), { recursive: true, force: true })
+  const profile = profileOf(dir, provider)
+  mkdirSync(join(profile, "Default"), { recursive: true, mode: 0o700 })
+  chmodSync(profile, 0o700)
+  const preferences = join(profile, "Default", "Preferences")
+  if (!existsSync(preferences)) writeFileSync(preferences, JSON.stringify({ autofill: { profile_enabled: false, credit_card_enabled: false } }), { mode: 0o600 })
   return profile
 }
 
-export async function signIn({ provider, chrome, dir, signal, onOpen, timeoutMs = 15 * 60_000, pollMs = 1000, settleMs = 3000, chromeArgs = [] }: SignInOptions): Promise<SignInResult> {
-  const deadline = Date.now() + timeoutMs
-  let profile: string | undefined
+/** A page Google shows only to a signed-in visitor: on the provider's site, past its sign-in host. */
+function confirmedPage(url: string, provider: Provider) {
+  try {
+    const { protocol, hostname } = new URL(url)
+    return protocol === "https:" && hostname !== new URL(provider.signInUrl).hostname && onlyProvider({ cookies: [], origins: [{ origin: `https://${hostname}`, localStorage: [] }] }, provider).origins.length > 0
+  } catch {
+    return false
+  }
+}
+
+const onSignInPage = (url: string, provider: Provider) => {
+  try {
+    return new URL(url).hostname === new URL(provider.signInUrl).hostname
+  } catch {
+    return false
+  }
+}
+
+interface Chrome {
+  pipe: Pipe
+  pages: () => Promise<Target[]>
+  gone: () => boolean
+}
+
+/** Runs the installed Chrome on the provider's profile at `url` for the length of `run`, then closes it (only this Chrome, on Snip's own profile). */
+async function withChrome<T>(chrome: string, profile: string, url: string, extra: string[], run: (c: Chrome) => Promise<T>): Promise<T> {
   let proc: ChildProcess | undefined
   let pipe: Pipe | undefined
   let failed: Error | undefined
-  const gone = () => !proc || failed !== undefined || proc.exitCode !== null || proc.signalCode !== null || proc.pid === undefined || !!pipe?.closed
   let exited: Promise<void> = Promise.resolve()
   try {
-    profile = makeProfile(dir)
-    const args = ["--no-first-run", "--no-default-browser-check", "--disable-sync", `--user-data-dir=${profile}`, "--remote-debugging-pipe", ...chromeArgs, provider.signInUrl]
+    const args = ["--no-first-run", "--no-default-browser-check", "--disable-sync", `--user-data-dir=${profile}`, "--remote-debugging-pipe", ...extra, url]
     proc = spawn(chrome, args, { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"] })
     const child = proc
     exited = new Promise<void>((resolve) => {
@@ -169,6 +198,7 @@ export async function signIn({ provider, chrome, dir, signal, onOpen, timeoutMs 
       })
     })
     pipe = new Pipe(proc.stdio[3] as Writable, proc.stdio[4] as Readable)
+    const gone = () => failed !== undefined || child.exitCode !== null || child.signalCode !== null || child.pid === undefined || !!pipe?.closed
     const pages = async () => (await pipe!.send<{ targetInfos: Target[] }>("Target.getTargets")).targetInfos.filter((t) => t.type === "page")
     // The first answer means Chrome is up with its window.
     const opened = Date.now() + 30_000
@@ -178,35 +208,78 @@ export async function signIn({ provider, chrome, dir, signal, onOpen, timeoutMs 
       if ((await pages().catch(() => [])).length) break
       await wait(100)
     }
-    onOpen?.()
-    let windowless = 0
-    for (;;) {
-      if (signal?.aborted || gone()) return "cancelled"
-      if (Date.now() > deadline) return "timed-out"
-      // Closing the last window leaves Chrome running on a Mac: that is the user giving up too.
-      windowless = (await pages().catch(() => [])).length ? 0 : windowless + 1
-      if (windowless >= 2) return "cancelled"
-      if (signedIn(await providerCookies(pipe, provider).catch(() => []), provider)) break
-      await wait(pollMs)
-    }
-    await wait(settleMs)
-    const cookies = await providerCookies(pipe, provider)
-    if (!signedIn(cookies, provider)) return "cancelled"
-    saveAccount(dir, provider, { cookies, origins: await providerStorage(pipe, provider, await pages().catch(() => [])) })
-    return "saved"
+    return await run({ pipe, pages, gone })
   } finally {
     await pipe?.send("Browser.close", {}, undefined, 5_000).catch(() => {})
     await Promise.race([exited, wait(10_000)])
-    // Only this Chrome process, which runs on Snip's own profile, never the user's everyday Chrome.
     if (proc && proc.pid !== undefined && proc.exitCode === null && proc.signalCode === null) proc.kill("SIGKILL")
     await Promise.race([exited, wait(5_000)])
-    // Chrome's helpers can still be writing as it exits; the profile goes whatever happens.
-    for (let i = 0; profile && i < 10; i++) {
-      try {
-        rmSync(profile, { recursive: true, force: true })
-        if (!existsSync(profile)) break
-      } catch {}
-      await wait(300)
-    }
   }
+}
+
+/** Saves the provider's cookies and the localStorage of its open pages, once a signed-in page is confirmed. */
+async function save(c: Chrome, provider: Provider, dir: string, settleMs: number) {
+  await wait(settleMs)
+  const cookies = await providerCookies(c.pipe, provider)
+  const pages = await c.pages().catch(() => [])
+  if (!signedIn(cookies, provider) || !pages.some((p) => confirmedPage(p.url, provider))) return false
+  saveAccount(dir, provider, { cookies, origins: await providerStorage(c.pipe, provider, pages) })
+  return true
+}
+
+export async function signIn({ provider, chrome, dir, signal, onOpen, timeoutMs = 15 * 60_000, pollMs = 1000, settleMs = 3000, chromeArgs = [] }: SignInOptions): Promise<SignInResult> {
+  const deadline = Date.now() + timeoutMs
+  return withChrome(chrome, openProfile(dir, provider), provider.signInUrl, chromeArgs, async (c) => {
+    onOpen?.()
+    let windowless = 0
+    for (;;) {
+      if (signal?.aborted || c.gone()) return "cancelled"
+      if (Date.now() > deadline) return "timed-out"
+      const pages = await c.pages().catch(() => [])
+      // Closing the last window leaves Chrome running on a Mac: that is the user giving up too.
+      windowless = pages.length ? 0 : windowless + 1
+      if (windowless >= 2) return "cancelled"
+      // A cookie alone is not a sign-in: a session Google ended keeps its cookie until Google's page clears it. Only a signed-in page counts.
+      if (pages.some((p) => confirmedPage(p.url, provider)) && signedIn(await providerCookies(c.pipe, provider).catch(() => []), provider)) break
+      await wait(pollMs)
+    }
+    return (await save(c, provider, dir, settleMs)) ? "saved" : "cancelled"
+  })
+}
+
+export type RefreshResult = "saved" | "signed-out" | "no-profile" | "timed-out" | "cancelled"
+
+export interface RefreshOptions {
+  provider: Provider
+  chrome: string
+  dir: string
+  signal?: AbortSignal
+  timeoutMs?: number
+  pollMs?: number
+  settleMs?: number
+  chromeArgs?: string[]
+}
+
+/**
+ * The quiet refresh: the provider's profile, headless, on its signed-in page for a few seconds, so Google can rotate the session
+ * there, then a new saved copy. The saved copy is replaced only after a confirmed signed-in page; a session Google ended
+ * leaves it as it was ("signed-out"), and the next capture asks to sign in again.
+ */
+export async function refreshSignIn({ provider, chrome, dir, signal, timeoutMs = 45_000, pollMs = 500, settleMs = 3000, chromeArgs = [] }: RefreshOptions): Promise<RefreshResult> {
+  const profile = profileOf(dir, provider)
+  if (!existsSync(join(profile, "Default")) || !readAccount(dir, provider)) return "no-profile"
+  const deadline = Date.now() + timeoutMs
+  return withChrome(chrome, openProfile(dir, provider), provider.refreshUrl, ["--headless=new", ...chromeArgs], async (c) => {
+    let signInPage = 0
+    for (;;) {
+      if (signal?.aborted || c.gone()) return "cancelled"
+      if (Date.now() > deadline) return "timed-out"
+      const pages = await c.pages().catch(() => [])
+      if (pages.some((p) => confirmedPage(p.url, provider)) && signedIn(await providerCookies(c.pipe, provider).catch(() => []), provider)) break
+      signInPage = pages.some((p) => onSignInPage(p.url, provider)) ? signInPage + 1 : 0
+      if (signInPage >= 2) return "signed-out"
+      await wait(pollMs)
+    }
+    return (await save(c, provider, dir, settleMs)) ? "saved" : "signed-out"
+  })
 }

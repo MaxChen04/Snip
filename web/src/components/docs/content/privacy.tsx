@@ -179,7 +179,7 @@ export const privacy: DocPage = {
             {
               label: "Saved sign-ins",
               title: "Stay on your Mac",
-              text: ["Your Google sign-in stays on this Mac, in a file only your user can read, outside the library. It is never uploaded, exported or copied to the cloud, and agents can't start a capture that uses it. Snip never sees your password. Pages captured with it are marked, and agents and .zip exports skip them unless you allow it in the site's details."],
+              text: ["Your Google sign-in stays on this Mac, outside the library: a copy of Google's cookies in a file only your user can read, and Snip's own Chrome profile beside it. Neither is ever uploaded, exported or copied to the cloud, and agents can't start a capture that uses them. Snip never sees your password; if you let Chrome save it in that profile, Chrome keeps it as it does in your everyday Chrome and fills it in when you sign in again. Removing the account in Settings deletes both. Pages captured with it are marked, and agents and .zip exports skip them unless you allow it in the site's details."],
               paper: "leaf",
             },
             {
