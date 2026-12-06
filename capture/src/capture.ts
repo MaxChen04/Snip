@@ -437,9 +437,10 @@ async function uploadSectionThumb(api: SnipApi, key: string, crop: Buffer) {
 
 const ICON_MAX_BYTES = 256 * 1024
 
-// An SVG file opens with <svg>, after any XML declaration, comments and an svg DOCTYPE (with or without an internal subset, as
-// Illustrator writes it). An HTML DOCTYPE is not one: a soft 404 page that holds inline SVG is not an icon.
-const SVG_START = /^[\s\uFEFF]*(?:(?:<\?xml[^>]*>|<!--[\s\S]*?-->|<!DOCTYPE\s+svg\b[^>[]*(?:\[[\s\S]*?\])?\s*>)\s*)*<svg[\s>]/i
+// An SVG file opens with <svg>, after an XML declaration, comments and an svg DOCTYPE (with or without an internal subset, as
+// Illustrator writes it). An HTML DOCTYPE is not one: a soft 404 page that holds inline SVG is not an icon. No part can run past
+// its own end ("-->", "]"), so the match is linear in the bytes a site sends, never exponential. Case-sensitive, as XML is.
+const SVG_START = /^[\s\uFEFF]*(?:<\?xml[^>]*>\s*)?(?:(?:<!--(?:(?!-->)[\s\S])*-->|<!DOCTYPE\s+svg\b[^>[]*(?:\[[^\]]*\])?\s*>)\s*)*<svg[\s/>]/
 
 /** What a site's icon is, judged by its bytes (the site's Content-Type is not trusted). Null for anything that is not an image. */
 export function iconType(b: Buffer): { ext: string; type: string } | null {
