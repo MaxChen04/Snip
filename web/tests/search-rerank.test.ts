@@ -13,7 +13,7 @@ const bread = (domain: string, heading: string): Site => ({ url: `https://${doma
 const LIBRARY = [bread("a.test", "Our bread blog"), bread("b.test", "Bread recipes every week"), bread("c.test", "Bread news")]
 
 // A stand-in re-ranker that prefers cards mentioning "recipes": enough to see what search does with its order.
-async function setup(rerank: "ready" | "off", sites: Site[] = LIBRARY) {
+async function setup(rerank: "ready" | "off", sites: Site[] = LIBRARY, replies: (() => [number, unknown])[] = []) {
   const asked: string[][] = []
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -23,6 +23,8 @@ async function setup(rerank: "ready" | "off", sites: Site[] = LIBRARY) {
     if (req.url === "/rerank" && rerank === "ready") {
       const { docs } = JSON.parse(Buffer.concat(chunks).toString()) as { docs: string[] }
       asked.push(docs)
+      const reply = replies.shift()
+      if (reply) return send(...reply())
       return send(200, { model: "minilm-rerank", version: "rerank-test-1", scores: docs.map((d) => (/recipes/i.test(d) ? 5 : -5)) })
     }
     send(503, { error: "not ready" })
@@ -134,5 +136,31 @@ test("a word that only resembles a site's name doesn't turn the re-ranker off", 
     assert.equal(t.asked.length, 1)
   } finally {
     await t.close()
+  }
+})
+
+test("an exact page-type word in a site's name doesn't turn the re-ranker off", async () => {
+  const t = await setup("ready", [...LIBRARY, { url: "https://weekly.test", name: "Blog Weekly", pages: [{ path: "/", title: "Blog Weekly", headings: ["News"] }] }])
+  try {
+    await search(t.database, "bread blog", { env: t.env })
+    assert.equal(t.asked.length, 1)
+  } finally {
+    await t.close()
+  }
+})
+
+test("a failing or malformed re-ranker leaves the fused order and is left alone for a while", async () => {
+  const fused = await setup("off")
+  const before = urls((await search(fused.database, "bread blog", { env: fused.env })).pages)
+  await fused.close()
+  for (const reply of [() => [500, { error: "boom" }] as [number, unknown], () => [200, null] as [number, unknown]]) {
+    const t = await setup("ready", LIBRARY, [reply])
+    try {
+      assert.deepEqual(urls((await search(t.database, "bread blog", { env: t.env })).pages), before)
+      await search(t.database, "bread news", { env: t.env })
+      assert.equal(t.asked.length, 1, "no call while backing off")
+    } finally {
+      await t.close()
+    }
   }
 })
