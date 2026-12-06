@@ -118,3 +118,8 @@ test("the standalone local migration is the update's backed-up one, not a second
   assert.match(source, /import \{ migrate \} from '\.\/update\.mjs'/)
   assert.doesNotMatch(source, /wrangler|spawn/, "it runs no migration of its own")
 })
+
+test("every update installs the browser, applies pending migrations and rebuilds the web app, whatever changed", () => {
+  const source = fs.readFileSync(new URL("../../scripts/update.mjs", import.meta.url), "utf8")
+  assert.match(source, /\n  run\("Installing the capture browser"[^\n]*\n  migrate\(\)\n  npm\("Building the web app"/)
+})
