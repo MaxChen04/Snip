@@ -77,8 +77,11 @@ function source(item: CanvasItem): { domain: string; icon: string | null; path?:
 /** A tile's accessible name. */
 export function tileLabel(item: CanvasItem) {
   switch (item.kind) {
-    case "page":
-      return `${pageLabel(item.page, item.page.reference)} · ${siteNameOf(item.page.reference)}`
+    case "page": {
+      const page = pageLabel(item.page, item.page.reference)
+      const site = siteNameOf(item.page.reference)
+      return page === site ? page : `${page} · ${site}`
+    }
     case "section":
       return `${item.section.label} · ${item.section.reference.domain}`
     case "animation":

@@ -23,7 +23,10 @@
       for (const o of Array.isArray(json) ? json : json && Array.isArray(json["@graph"]) ? json["@graph"] : [json]) {
         const types = o && [].concat(o["@type"] || [])
         if (types && types.some((t) => ["Organization", "WebSite", "Corporation", "LocalBusiness"].includes(t)) && typeof o.name === "string" && o.name.trim()) {
-          orgName = o.name.replace(/\s+/g, " ").trim().slice(0, 200)
+          // JSON-LD text often carries HTML entities ("Acme &amp; Co"): decode them as text, never as markup.
+          const decoder = document.createElement("textarea")
+          decoder.innerHTML = o.name
+          orgName = decoder.value.replace(/\s+/g, " ").trim().slice(0, 200)
           break
         }
       }

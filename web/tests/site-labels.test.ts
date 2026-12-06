@@ -39,6 +39,16 @@ test("a website is called by the name it declares when that agrees with its addr
   for (const [input, name, source] of cases) assert.deepEqual(siteLabel(input), { name, source }, JSON.stringify(input))
 })
 
+test("a site on a hosting platform is named for itself, and names keep their ampersands", () => {
+  assert.equal(siteLabel({ url: "https://garymarcus.substack.com", title: "Marcus on AI | Gary Marcus | Substack", siteName: "Marcus on AI" }).name, "Gary Marcus")
+  assert.equal(siteLabel({ url: "https://acme.webflow.io", title: "Acme Rockets | Webflow" }).name, "Acme Rockets")
+  assert.equal(siteLabel({ url: "https://foo.substack.com", title: "Substack" }).name, "foo.substack.com", "the platform's name is not the site's")
+  assert.equal(siteLabel({ url: "https://www.webflow.io", title: "Webflow" }).name, "Webflow", "the platform's own site is still the platform")
+  assert.equal(siteLabel({ url: "https://johnsonandco.com", title: "Johnson & Co" , orgName: "Johnson & Co" }).name, "Johnson & Co")
+  assert.equal(siteLabel({ url: "https://acme.com", title: "Acme Inc." }).name, "Acme")
+  assert.equal(siteLabel({ url: "http://localhost:5173", title: "Vite + React" }).name, "localhost")
+})
+
 test("wall, error and placeholder titles are recognised", () => {
   for (const t of ["Just a moment...", "Access Denied", "404 Not Found", "Page not found", "Bot or Not?", "", "  ", null, "Home", "React App", "Loading…", "Error", "Blocked", "Forbidden", "Blocked - Indeed.com"])
     assert.equal(isPlaceholderTitle(t), true, String(t))
@@ -99,13 +109,24 @@ test("a website is labelled when its capture finishes, and saved websites are re
     const names = await database.prepare("SELECT domain, name FROM refs WHERE domain != 'zoom.us' ORDER BY domain").all<{ domain: string; name: string }>()
     assert.deepEqual(names.results.map((r) => r.name), ["Acme", "cnn.com", "lego.com", "Netflix"])
 
-    // A label is only written over inputs it was computed from: a title that changed mid-pass leaves the row for the next one.
+    // A label is only written over inputs it was computed from: a title, declared name or org name that changes between the pass
+    // reading a row and writing its label leaves the row for the next pass.
     const acme = (await database.prepare("SELECT id FROM refs WHERE domain = 'acme.com'").first<{ id: string }>())!.id
-    await database.prepare("UPDATE refs SET name_version = 0 WHERE id = ?").bind(acme).run()
-    const stale = await database.prepare("SELECT title FROM refs WHERE id = ?").bind(acme).first<{ title: string }>()
-    await database.prepare("UPDATE refs SET title = 'Acme Rockets — Home' WHERE id = ?").bind(acme).run()
-    await database.prepare("UPDATE refs SET name = 'X', name_version = ? WHERE id = ? AND title IS ?").bind(SITE_LABEL_VERSION, acme, stale!.title).run()
-    assert.equal((await database.prepare("SELECT name_version FROM refs WHERE id = ?").bind(acme).first<{ name_version: number }>())!.name_version, 0, "the guarded write did not land")
+    for (const column of ["title", "site_name", "org_name"]) {
+      await database.prepare("UPDATE refs SET name = 'before', name_version = 0 WHERE id = ?").bind(acme).run()
+      const racing = new Proxy(database, {
+        get: (target, key) => key === "batch"
+          ? async (statements: D1PreparedStatement[]) => {
+            await target.prepare(`UPDATE refs SET ${column} = 'Acme Rockets — Home' WHERE id = ?`).bind(acme).run()
+            return target.batch(statements)
+          }
+          : Reflect.get(target, key, target),
+      }) as D1Database
+      await relabelSites(racing, { ids: [acme] })
+      const after = await database.prepare("SELECT name, name_version FROM refs WHERE id = ?").bind(acme).first()
+      assert.deepEqual(after, { name: "before", name_version: 0 }, `a ${column} changed mid-pass is not labelled over`)
+    }
+    await database.prepare("UPDATE refs SET site_name = NULL, org_name = NULL WHERE id = ?").bind(acme).run()
     // Reads never show a stale label, and the website list sorts by it.
     const list = await read<{ items: Reference[] }>(`/api/references?sort=name`)
     assert.equal(list.items.find((r) => r.id === acme)!.name, "Acme Rockets")

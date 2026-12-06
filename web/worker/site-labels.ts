@@ -9,7 +9,7 @@ const labelOf = (r: LabelRow) => siteLabel({ url: r.url, title: r.title, siteNam
  * written with its version in one statement, and only if its inputs haven't changed since they were read, so the pass can be
  * cut off anywhere and simply run again. Returns how many it labelled and whether any are left.
  */
-export async function relabelSites(db: D1Database, { limit = 200, ids }: { limit?: number; ids?: string[] } = {}) {
+export async function relabelSites(db: D1Database, { limit = 50, ids }: { limit?: number; ids?: string[] } = {}) {
   const where = ids ? `id IN (${ids.map(() => "?").join(", ")})` : `name_version < ?`
   const { results } = await db
     .prepare(`SELECT id, url, title, site_name, org_name FROM refs WHERE ${where} ORDER BY created_at, id LIMIT ?`)
