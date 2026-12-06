@@ -1,7 +1,7 @@
 import { createMcpHandler } from "agents/mcp/server"
 import { McpServer, ProtocolError, ProtocolErrorCode, type CallToolResult } from "@modelcontextprotocol/server"
 import { z } from "zod"
-import { isVideoKey, type Animation, type AnimationMeta, type DesignTokens, type MotionProfile, type Page, type Reference } from "../shared/types"
+import { ASSET_ROLES, isVideoKey, type Animation, type AnimationMeta, type DesignTokens, type MotionProfile, type Page, type PageAsset, type Reference } from "../shared/types"
 import { pageSummary } from "../shared/page-summary"
 import { agentAdvice, agentState } from "../shared/agent-state"
 import { diagnoseCaptureError } from "../shared/capture-errors"
@@ -19,6 +19,7 @@ import {
   clientDeclaresTasks, isOver, parseTaskId, supersededTaskFields, taskFields, taskStatus,
 } from "./mcp-tasks"
 import { WORKER_VERSION } from "./version"
+import { getAsset, listPageAssets, listReferenceAssets, referenceAssetStatuses } from "./assets"
 
 // Remote MCP server. Read tools let an agent pull references (screenshots, motion stills,
 // design tokens, computed styles, HTML snapshots); write tools let it add references and
@@ -42,6 +43,17 @@ const LIMITS = {
   /** Page thumbnails inlined in a finished capture's summary, and their combined bytes. */
   summaryImages: 4,
   summaryImageBytes: 1_500_000,
+  /** Serialized bytes of the assets listed by one get_page call. */
+  assetListBytes: 16_000,
+}
+
+/** Asset files a model can be shown as they are. Anything else (SVG above all) is only ever returned as its raster preview. */
+const INLINE_ASSET_MIME = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"])
+const ASSET_USAGE = "Reference only: copyrighted by their sites. For looking at inside the user's library, one at a time."
+const ASSET_STATUS_NOTE: Record<string, string> = {
+  none: "Captured before Snip kept assets: it has none until the website is captured again.",
+  limit: "The library's asset storage limit was reached during this capture, so its assets were not kept. The owner can raise the limit in Snip and capture again.",
+  "signed-in": "Captured with a saved sign-in, so no assets were kept.",
 }
 
 const INSTRUCTIONS = `Snip is the user's library of saved websites for design reference: page screenshots cut into sections, scroll and hover animations, design tokens (colors, type, spacing), computed styles and HTML snapshots. Find things with search_pages (pages and sections) or search_references (whole websites), then open one with get_page, get_reference, get_animation or get_motion_profile. Save a new site with add_reference, then wait_for_capture. Boards in the Snip app are called collections here.
@@ -57,6 +69,8 @@ The recommended parts and detail tools are bounded; the legacy full reference re
 To capture a site for the user ("snip/scrape/gallerize example.com"): add_reference with the URL (mode "crawl" for a whole site). Clients with MCP Tasks get a background task that finishes with screenshots and a gallery link. Otherwise call wait_for_capture(reference_id) until done is true, then show the user the images and galleryUrl.
 
 Results carry appUrl, a link to the reference in Snip. When you mention a reference to the user, link it to its appUrl so they can open it.
+
+Pages also keep the images, icons, logos, backgrounds, animations and videos they used (assets): get_page(page_id, include_assets true) lists a page's (or one section's), get_page(page_id, asset) shows one, get_reference(id, part "assets") lists a website's once per file, and search_pages(asset_role) finds pages with, say, a logo. Assets are reference only, copyrighted by their sites: look at them inside the user's library one at a time. Pages captured before Snip kept assets have none until the website is captured again.
 
 Pages are cut into sections (header, hero, content blocks, footer): get_page lists them, and get_page(page_id, section) shows one section sharply. Prefer that to the full-page screenshot when you need detail. For one section's markup, call get_page(page_id, include_html true, html_find "<its label or a phrase from it>"): it returns the element that contains the text, not the whole document. get_animation's motion lists the transitions and animations the browser ran, with exact timing and easing: use those numbers rather than estimating from frames.
 
@@ -224,6 +238,34 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     representations: representations(a, a.meta?.frames.length ?? 0, hasKeyFrames(a.meta)),
     ...(hasKeyFrames(a.meta) ? { motionTags: a.meta!.keyFrames!.tags } : {}),
   })
+
+  /** One asset as MCP returns it: signed URLs for the file (none for a video, kept as its URL only) and its preview. */
+  const describeAsset = async (a: PageAsset, sections: Page["sections"]) => ({
+    id: a.id,
+    role: a.role,
+    source: a.source,
+    section: a.section,
+    sectionLabel: a.section == null ? null : (sections[a.section]?.label ?? null),
+    mime: a.mime,
+    width: a.width,
+    height: a.height,
+    bytes: a.bytes,
+    alt: a.alt,
+    sourceUrl: a.url,
+    visible: a.visible,
+    uses: a.uses,
+    fileUrl: await url(a.key),
+    previewUrl: await url(a.thumbKey),
+  })
+
+  /** An asset as an image a model can see: its raster preview, else the file itself when it is a plain raster. Never SVG markup. */
+  async function inlineAsset(a: PageAsset): Promise<{ image: Content } | { reason: string }> {
+    const key = a.thumbKey ?? (a.key && INLINE_ASSET_MIME.has(a.mime) ? a.key : null)
+    if (!key) return { reason: a.key ? `${a.mime} files are not returned inline and this one has no preview` : "a video is kept as its URL only, with no preview" }
+    const res = await inlineImage(key)
+    if ("image" in res && !INLINE_ASSET_MIME.has((res.image as { mimeType: string }).mimeType)) return { reason: "the stored file is not a plain raster image" }
+    return res
+  }
 
   const listedAnimation = (a: db.ListedAnimation) => ({ id: a.id, pageId: a.pageId, kind: a.kind, label: a.label, representations: representations(a, a.frameCount, a.hasKeyFrames) })
 
@@ -393,18 +435,20 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
 - part "overview" (recommended first call): summary, capture status, the first pages and animations, and a few values per token group.
 - part "pages" / "animations": paginated lists of ids, paths and labels. Use get_page / get_animation for detail.
 - part "tokens": design tokens merged by the capture across pages, by usage count. Pass token_group (${TOKEN_GROUPS.join(", ")}) to page through one group in full.
+- part "assets": the images, icons, logos, backgrounds, animations and videos the website's pages used, once per file with how many pages used it (pages), optionally one asset_role; statuses counts pages by whether their assets were kept ("none": captured before Snip kept assets). Reference only, copyrighted by their sites. get_page(pageId, asset) shows one.
 - part "full" (default, legacy): every page with signed URLs, every animation and all tokens. Can be very large for crawls; prefer the parts above.
 Signed file URLs expire after 24 hours.`,
       inputSchema: z.object({
         id: z.string().describe("Reference id from search_references"),
-        part: z.enum(["overview", "pages", "animations", "tokens", "full"]).optional(),
+        part: z.enum(["overview", "pages", "animations", "tokens", "assets", "full"]).optional(),
         token_group: z.enum(TOKEN_GROUPS).optional().describe("With part \"tokens\": return this group in full, paginated"),
+        asset_role: z.enum(ASSET_ROLES).optional().describe("With part \"assets\": only assets with this role"),
         limit: z.number().int().min(1).max(200).optional().describe("Max items per list (default 25; 100 for a token group)"),
         cursor: z.string().optional().describe("nextCursor from a previous call with the same part"),
       }),
       annotations: READ,
     },
-    async ({ id, part = "full", token_group, limit: limitArg, cursor }) => {
+    async ({ id, part = "full", token_group, asset_role, limit: limitArg, cursor }) => {
       const limit = limitArg ?? 25
       // Every part but "full" reads the reference row and at most a page of child rows, however large the reference is.
       const ref = part === "full" ? null : await db.getReferenceRecord(env.DB, id)
@@ -425,12 +469,14 @@ Signed file URLs expire after 24 hours.`,
       if (cursor && !cur) return fail("cursor is not valid. Call again without cursor to start from the beginning.")
       if (cur && cur.referenceId !== id) return fail("That cursor belongs to a different reference. Call again without cursor.")
       if (cur && cur.rev !== rev) return fail("This reference was recaptured or changed since that cursor was issued. Call again without cursor.")
-      if (cur && (cur.part !== part || (cur.group ?? null) !== (token_group ?? null)))
-        return fail(`That cursor belongs to part "${cur.part}"${cur.group ? ` group "${cur.group}"` : ""}. Pass the same part and token_group.`)
+      // The cursor's group is the token group, or the asset role for part "assets".
+      const group = part === "assets" ? asset_role : token_group
+      if (cur && (cur.part !== part || (cur.group ?? null) !== (group ?? null)))
+        return fail(`That cursor belongs to part "${cur.part}"${cur.group ? ` group "${cur.group}"` : ""}. Pass the same part and ${cur.part === "assets" ? "asset_role" : "token_group"}.`)
       const keyed = part === "pages" || part === "animations"
       if (cur && keyed && cur.offset > 0 && !cur.key) return fail("That cursor is from an older version of Snip. Call again without cursor.")
       const offset = cur?.offset ?? 0
-      const nextCursor = (n: number | null, key?: (string | number)[]) => (n == null ? null : encodeCursor({ referenceId: id, part, group: token_group, offset: n, rev, ...(key ? { key } : {}) }))
+      const nextCursor = (n: number | null, key?: (string | number)[]) => (n == null ? null : encodeCursor({ referenceId: id, part, group, offset: n, rev, ...(key ? { key } : {}) }))
 
       /** A byte-bounded page of rows read with one row to spare, and where the next page starts. */
       const page = <R extends { key: (string | number)[] }, T>(rows: R[], map: (row: R) => T, total: number) => {
@@ -489,6 +535,33 @@ Signed file URLs expire after 24 hours.`,
         return ok({ referenceId: id, ...res, next: "get_animation(animation_id)" })
       }
 
+      if (part === "assets") {
+        const [list, statuses] = await Promise.all([listReferenceAssets(env.DB, id, { role: asset_role, offset, limit }), referenceAssetStatuses(env.DB, id)])
+        const pageIds = [...new Set(list.items.map((a) => a.pageId))]
+        const { results } = pageIds.length
+          ? await env.DB.prepare(`SELECT id, sections_json FROM pages WHERE id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(pageIds)).all<{ id: string; sections_json: string | null }>()
+          : { results: [] }
+        const sections = new Map(results.map((r) => [r.id, (r.sections_json ? JSON.parse(r.sections_json) : []) as Page["sections"]]))
+        const items = await Promise.all(list.items.map(async (a) => ({ pageId: a.pageId, ...(await describeAsset(a, sections.get(a.pageId) ?? [])), pages: a.pages })))
+        const res = bounded(items, 0, limit, undefined, "use get_page(pageId, asset) for this one", offset)
+        const next = offset + res.items.length
+        const nextOffset = next < list.total ? next : null
+        const notes = Object.keys(statuses).filter((s) => ASSET_STATUS_NOTE[s]).map((s) => `${statuses[s]} page${statuses[s] === 1 ? "" : "s"}: ${ASSET_STATUS_NOTE[s]}`)
+        return ok({
+          referenceId: id,
+          ...(asset_role ? { role: asset_role } : {}),
+          items: res.items,
+          total: list.total,
+          offset,
+          nextOffset,
+          nextCursor: nextCursor(nextOffset),
+          statuses,
+          ...(notes.length ? { notes } : {}),
+          usage: ASSET_USAGE,
+          next: "get_page(pageId, asset id) to see one asset",
+        })
+      }
+
       // tokens
       if (!ref.tokens)
         return ok({
@@ -517,7 +590,7 @@ Signed file URLs expire after 24 hours.`,
     {
       title: "Get a captured page",
       description:
-        "Get one captured page: signed screenshot URLs with coverage, the page's sections, a token summary, and optionally an inline viewport screenshot (desktop by default) and a chunk of the self-contained HTML snapshot. sections lists the desktop page cut into header, hero, content blocks and footer; pass section (an index) to inline that one section at full desktop width, which stays legible where the full-page screenshot would be scaled down. A section with live set moved on its own at capture time (canvas or WebGL backgrounds, marquees, carousels): a short looping WebM of it covers live.height px from live.y (touching sections that move share one clip), for people or tools that play video; it is never inlined. Sections come without file URLs unless include_section_urls is true; the section you inline always carries its own. otherScheme, when set, means the site also has a theme for the other color scheme (e.g. dark): pass scheme to see the desktop screenshot or a section in it. For one section's markup pass include_html with html_find set to the section's label or a phrase from it. When comparing several pages, pass image \"none\" and read sections instead of inlining every screenshot. For computed styles use get_page_styles. If an image can't be inlined, or the page has no HTML, styles or tokens, the result says why under unavailable.",
+        "Get one captured page: signed screenshot URLs with coverage, the page's sections, a token summary, and optionally an inline viewport screenshot (desktop by default) and a chunk of the self-contained HTML snapshot. sections lists the desktop page cut into header, hero, content blocks and footer; pass section (an index) to inline that one section at full desktop width, which stays legible where the full-page screenshot would be scaled down. A section with live set moved on its own at capture time (canvas or WebGL backgrounds, marquees, carousels): a short looping WebM of it covers live.height px from live.y (touching sections that move share one clip), for people or tools that play video; it is never inlined. Sections come without file URLs unless include_section_urls is true; the section you inline always carries its own. otherScheme, when set, means the site also has a theme for the other color scheme (e.g. dark): pass scheme to see the desktop screenshot or a section in it. For one section's markup pass include_html with html_find set to the section's label or a phrase from it. When comparing several pages, pass image \"none\" and read sections instead of inlining every screenshot. For computed styles use get_page_styles. include_assets lists the images, icons, logos, backgrounds, animations and videos the page used (with section, only that section's), with signed file and preview URLs; pass asset (an id from that list) to see one inline as an image (its raster preview, or the file when it is PNG, JPEG, WebP or GIF). Assets are reference only, copyrighted by their sites; assets.status says why a page has none (null: captured before Snip kept assets, so capture again). If an image can't be inlined, or the page has no HTML, styles or tokens, the result says why under unavailable.",
       inputSchema: z.object({
         page_id: z.string().describe("From get_reference or a copied Snip prompt"),
         image: z.enum(["none", "desktop", "mobile"]).optional().describe("Inline a viewport-sized screenshot. Default desktop, or none when section is given."),
@@ -528,10 +601,15 @@ Signed file URLs expire after 24 hours.`,
         include_html: z.boolean().optional().describe("Add the page's HTML snapshot, in chunks. Without html_find, chunks start at the top of the document"),
         html_find: z.string().min(1).optional().describe("With include_html: return only the smallest element (section, article, header, footer, div...) containing this visible text, e.g. a section label like \"Loved by teams\". Case-insensitive; matches across inline tags and entities"),
         html_offset: z.number().int().min(0).optional().describe("Character offset to continue the HTML from (html.nextOffset). With html_find: where to start searching, e.g. html.found.nextSearchFrom for the next match"),
+        include_assets: z.boolean().optional().describe("Add the page's assets (images, icons, logos, videos...); only the section's when section is given. Default false"),
+        asset_role: z.enum(ASSET_ROLES).optional().describe("With include_assets: only assets with this role"),
+        assets_limit: z.number().int().min(1).max(50).optional().describe("With include_assets: max assets listed. Default 20"),
+        assets_offset: z.number().int().min(0).optional().describe("With include_assets: assets.nextOffset from a previous call"),
+        asset: z.string().optional().describe("An asset id from assets.items: return its details and show it inline as an image"),
       }),
       annotations: READ,
     },
-    async ({ page_id, image: imageArg, section, include_section_urls, scheme, include_styles, include_html, html_find, html_offset = 0 }) => {
+    async ({ page_id, image: imageArg, section, include_section_urls, scheme, include_styles, include_html, html_find, html_offset = 0, include_assets, asset_role, assets_limit = 20, assets_offset = 0, asset }) => {
       const p = await db.getPageInCapture(env.DB, page_id)
       if (!p) return fail(`No page with id "${page_id}". ${GONE_HINT} Otherwise use get_reference(id, part "pages") to list page ids.`)
       const data: Record<string, unknown> = {
@@ -551,7 +629,7 @@ Signed file URLs expire after 24 hours.`,
           ? "This page doesn't break into separate sections. Use the full-page screenshot."
           : "This page was captured before sections existed. Recapture the reference in Snip to cut it into sections."
       const images: Content[] = []
-      const image = imageArg ?? (section == null ? "desktop" : "none")
+      const image = imageArg ?? (section == null && asset == null ? "desktop" : "none")
       const other = scheme && p.altScheme?.scheme === scheme ? p.altScheme : null
       const captured = p.altScheme ? (p.altScheme.scheme === "dark" ? "light" : "dark") : null
       if (scheme && !other && scheme !== captured) data.schemeUnavailable = `This page has no ${scheme} version: the site didn't change when its color scheme was flipped, or it was captured before color schemes were. Showing it as captured.`
@@ -565,6 +643,33 @@ Signed file URLs expire after 24 hours.`,
           images.push(res.image)
           data.section = { index: section, label: s.label, included: true, url: await url(key) }
         } else data.section = { index: section, label: s.label, included: false, reason: res.reason, url: await url(key), alternatives: ["section.url, if your environment can fetch URLs"] }
+      }
+      if (asset != null) {
+        const a = await getAsset(env.DB, asset)
+        if (!a || a.pageId !== p.id) return fail(`No asset with id "${asset}" on this page. Call get_page(page_id, include_assets true) to list its assets.`)
+        const res = await inlineAsset(a)
+        if ("image" in res) images.push(res.image)
+        data.asset = {
+          ...(await describeAsset(a, p.sections)),
+          included: "image" in res,
+          ...("reason" in res ? { reason: res.reason, alternatives: ["fileUrl or previewUrl, if your environment can fetch URLs"] } : {}),
+          usage: ASSET_USAGE,
+        }
+      }
+      if (include_assets) {
+        const all = await listPageAssets(env.DB, p.id, { section, role: asset_role })
+        const window = await Promise.all(all.slice(assets_offset, assets_offset + assets_limit).map((a) => describeAsset(a, p.sections)))
+        const res = bounded(window, 0, assets_limit, LIMITS.assetListBytes, "use get_page(page_id, asset) for this one", assets_offset)
+        const next = assets_offset + res.items.length
+        const status = p.assetsStatus ?? null
+        data.assets = {
+          status,
+          total: all.length,
+          items: res.items,
+          nextOffset: next < all.length ? next : null,
+          ...(ASSET_STATUS_NOTE[status ?? "none"] ? { note: ASSET_STATUS_NOTE[status ?? "none"] } : {}),
+          usage: ASSET_USAGE,
+        }
       }
       if (image !== "none") {
         const res = await inlineImage(image === "mobile" ? p.mobileThumbKey : (other?.desktopThumbKey ?? p.desktopThumbKey))
@@ -1060,11 +1165,12 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     {
       title: "Search pages",
       description:
-        "Find captured pages across all references. With query, pages are ranked by how many of its words they match and how strongly: the website's name or domain (typos tolerated), the user's note on the website (why they saved it), the page's type (pricing, careers, blog, docs...), its section labels, headings, title and path, and the text captured on the page; misspelled words are corrected (corrected). Each hit says what matched (match) and why it ranked (reasons), carries the website's notes, the best-matching section (pass section.index to get_page) and a short excerpt. Matching is on words, plus meaning when the library's text model is ready (reason \"about: ...\") and screenshot looks when Search by look is on (\"looks: ...\", \"similar look\"); a hit found only by meaning or look may have no matched words: check the screenshot before relying on a hit. Without query, pages are listed newest first. With collection_id, returns the collection's pages: pages saved to it individually (savedTo \"page\") and pages of websites saved to it whole (savedTo \"website\"). Next: get_page(page_id, section).",
+        "Find captured pages across all references. With query, pages are ranked by how many of its words they match and how strongly: the website's name or domain (typos tolerated), the user's note on the website (why they saved it), the page's type (pricing, careers, blog, docs...), its section labels, headings, title and path, and the text captured on the page; misspelled words are corrected (corrected). Each hit says what matched (match) and why it ranked (reasons), carries the website's notes, the best-matching section (pass section.index to get_page) and a short excerpt. Matching is on words, plus meaning when the library's text model is ready (reason \"about: ...\") and screenshot looks when Search by look is on (\"looks: ...\", \"similar look\"); a hit found only by meaning or look may have no matched words: check the screenshot before relying on a hit. Without query, pages are listed newest first. With collection_id, returns the collection's pages: pages saved to it individually (savedTo \"page\") and pages of websites saved to it whole (savedTo \"website\"). With asset_role, only pages that kept an asset with that role (logo, icon, image, background, animation, video), each with assetCount (all its assets); see them with get_page(page_id, include_assets true). Next: get_page(page_id, section).",
       inputSchema: z.object({
         query: z.string().optional().describe("Words to look for, e.g. \"pricing plans\" or \"customer logos\""),
         collection_id: z.string().optional().describe("From list_collections"),
         reference_id: z.string().optional().describe("Only this website's pages"),
+        asset_role: z.enum(ASSET_ROLES).optional().describe("Only pages that kept at least one asset with this role, e.g. \"logo\"; each result then carries assetCount"),
         limit: z.number().int().min(1).max(50).optional().describe("Default 20"),
         cursor: z.string().optional().describe("nextCursor from a previous call"),
       }),
@@ -1078,10 +1184,11 @@ With page_id, that page alone; without it, merged across the reference's pages. 
         reference: p.reference,
         collectionIds: p.collectionIds,
         ...(args.collection_id ? { savedTo: p.collectionIds.includes(args.collection_id) ? "page" : "website" } : {}),
+        ...(args.asset_role ? { assetCount: p.assetCount ?? 0 } : {}),
         ...extra,
       })
       if (args.query && searchTerms(args.query).length) {
-        const res = await searchPages(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor }, env)
+        const res = await searchPages(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, assetRole: args.asset_role, limit: args.limit ?? 20, cursor: args.cursor }, env)
         ctx.waitUntil(searchUpkeep(env.DB, env.FILES, { env }))
         return ok({
           terms: res.terms,
@@ -1091,7 +1198,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
           ...(res.items.length ? {} : { hint: "Nothing matched any of these words. Try other words for what the page says or is for." }),
         })
       }
-      const res = await db.listPages(env.DB, await withSearch(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor }, env))
+      const res = await db.listPages(env.DB, await withSearch(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, assetRole: args.asset_role, limit: args.limit ?? 20, cursor: args.cursor }, env))
       return ok({
         items: await Promise.all(res.items.map((p) => summarize(p))),
         nextCursor: res.nextCursor,

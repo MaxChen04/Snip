@@ -611,7 +611,7 @@ export interface SearchResult<T> {
 export async function searchPages(db: D1Database, f: ListFilter & { q: string }, env?: SearchEnv, { debug = false, top = false } = {}): Promise<SearchResult<PageHit> & { route: Route }> {
   const limit = Math.min(Math.max(f.limit ?? 20, 1), 100)
   const offset = offsetFrom(f.cursor)
-  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId }), undefined, { env, top, rerank: true })
+  const r = await rank(db, f.q, childWhere("pages", { collectionId: f.collectionId, referenceId: f.referenceId, assetRole: f.assetRole }), undefined, { env, top, rerank: true })
   const slice = r.pages.slice(offset, offset + limit)
   const rows = slice.length ? await pageDetails(db, slice.map((s) => s.id), r.textWords) : new Map<string, Row>()
   const items = slice.flatMap((s) => {

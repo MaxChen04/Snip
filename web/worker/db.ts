@@ -23,6 +23,7 @@ import {
   type PageUpload,
   type PageAssetUpload,
   type AssetsStatus,
+  type AssetRole,
   type Paged,
   type RefSummary,
   type Reference,
@@ -171,6 +172,8 @@ export interface ListFilter {
   path?: string
   domain?: string
   status?: string
+  /** Pages only: those that kept at least one asset with this role (page_assets). */
+  assetRole?: AssetRole
   /** Animations only: search words from animationWords. Motion words and kinds must all match; any one of the rest must. */
   words?: string[]
   sort?: SortOrder
@@ -486,6 +489,10 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
   if (f.referenceId) {
     where.push(`t.reference_id = ?`)
     args.push(f.referenceId)
+  }
+  if (table === "pages" && f.assetRole) {
+    where.push(`EXISTS (SELECT 1 FROM page_assets pa WHERE pa.page_id = t.id AND pa.role = ?)`)
+    args.push(f.assetRole)
   }
   return { where, args }
 }
