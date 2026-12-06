@@ -8,6 +8,7 @@ import { createHash } from "node:crypto"
 import { fetchTextModel, indexSummaries, loadTextModel, TEXT_MODELS, type StaticModel } from "../worker/embeddings"
 import { forgetModelStatus } from "../worker/models"
 import { search } from "../worker/search"
+import { searchUpkeep } from "../worker/search-index"
 
 // A stand-in model service with the two text models. Each reads a text by its topic words, in its own directions (so a
 // query embedded by one model finds nothing in the other's index), on top of a shared component, so unrelated texts
@@ -213,6 +214,31 @@ test("after the update from potion, its index answers until bge-small covers the
     assert.equal(await t.count("summary"), 0)
   } finally {
     TEXT_MODELS["potion-base-8M"] = potion
+    await t.close()
+  }
+})
+
+test("indexing leaves the model service to searches for a moment", async () => {
+  const t = await library(new Set(["bge-small"]))
+  try {
+    await search(t.database, "bakery", { env: t.env })
+    const asked = t.svc.asked.length
+    await searchUpkeep(t.database, t.env.FILES, { env: t.env })
+    assert.equal(t.svc.asked.length, asked, "no embedding right after a search")
+    assert.equal(await t.count("summary:bge-small"), 0)
+  } finally {
+    await t.close()
+  }
+})
+
+test("while searches hold the service, an old index is not retired", async () => {
+  const t = await library(new Set(["bge-small"]))
+  try {
+    const page = (await t.database.prepare("SELECT id FROM pages LIMIT 1").first<{ id: string }>())!.id
+    await t.database.prepare("INSERT INTO search_vectors (page_id, kind, model, dims, scale, vec) VALUES (?, 'summary', 'potion-base-8M@1', 4, 0.01, X'01020304')").bind(page).run()
+    assert.deepEqual(await indexSummaries(t.database, t.env, { service: false }), { done: 0, more: true, ready: true })
+    assert.equal(await t.count("summary"), 1)
+  } finally {
     await t.close()
   }
 })

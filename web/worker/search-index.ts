@@ -208,15 +208,15 @@ export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budg
     }
     // The model service runs one job at a time, so embedding waits until searches pause: a search right after this
     // pass would otherwise queue behind it. The idle agent's poll and the next quiet search pick it up.
-    const quiet = Date.now() - lastSearchAt() >= SEARCH_QUIET_MS
+    const quiet = () => Date.now() - lastSearchAt() >= SEARCH_QUIET_MS
     let vectors = { more: false, done: 0 }
     while (Date.now() < until) {
-      vectors = await indexSummaries(db, embedEnv, { service: quiet })
+      vectors = await indexSummaries(db, embedEnv, { service: quiet() })
       if (!vectors.more || !vectors.done) break
     }
     // Screenshots last: each costs the model service tens of milliseconds, so they get whatever budget is left.
-    let looks = { more: !quiet }
-    while (quiet && env && Date.now() < until) {
+    let looks = { more: !quiet() }
+    while (quiet() && env && Date.now() < until) {
       looks = await indexLooks(db, files, env, { until })
       if (!looks.more) break
     }
