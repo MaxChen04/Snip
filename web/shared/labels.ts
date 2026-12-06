@@ -145,4 +145,4 @@ export const SITE_LABEL_VERSION = 1
 
 /** What the app calls a saved website: the label its Worker sent, else the same label worked out here (a Worker older than labels sends none). */
 export const siteNameOf = (r: { name?: string | null; domain: string; url?: string; title?: string | null; siteName?: string | null }) =>
-  r.name || (r.url ? siteLabel({ url: r.url, title: r.title, siteName: r.siteName }).name : r.domain.replace(/^www\./, ""))
+  r.name || (r.domain ? siteLabel({ url: r.url || `https://${r.domain}/`, title: r.title, siteName: r.siteName }).name : "")

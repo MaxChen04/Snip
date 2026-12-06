@@ -42,7 +42,7 @@ import { useCollections } from "@/lib/collections"
 import { cn } from "@/lib/utils"
 import type { PageView } from "../../../shared/selection"
 import { isVideoKey } from "../../../shared/types"
-import { pageLabel, siteNameOf } from "../../../shared/labels"
+import { siteNameOf } from "../../../shared/labels"
 
 type Detail = Awaited<ReturnType<typeof api.reference>>
 export type PagePrompt = { views: Record<string, PageView>; onView: (pageId: string, view: PageView | null) => void }
@@ -268,7 +268,7 @@ function Body({
 
   // ---- What this item is ----
   const info =
-    item.kind === "page" ? { domain: item.page.reference.domain, icon: item.page.reference.favicon, title: pageLabel(item.page, item.page.reference), path: item.page.path, url: item.page.url, at: item.page.createdAt }
+    item.kind === "page" ? { domain: item.page.reference.domain, icon: item.page.reference.favicon, title: item.page.title || item.page.path, path: item.page.path, url: item.page.url, at: item.page.createdAt }
     : item.kind === "section" ? { domain: item.section.reference.domain, icon: item.section.reference.favicon, title: item.section.label, path: item.section.path, url: item.section.url, at: item.section.createdAt }
     : item.kind === "animation" ? { domain: item.animation.reference.domain, icon: item.animation.reference.favicon, title: motionLabel(item.animation), path: page?.path, url: page?.url ?? detail?.reference.url, at: item.animation.createdAt }
     : item.kind === "website" ? { domain: item.reference.domain, icon: item.reference.favicon, title: siteNameOf(item.reference), path: undefined, url: item.reference.url, at: item.reference.createdAt }

@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils"
 import { isVideoKey, type RefSummary, type SectionItem } from "../../../shared/types"
 import { CUT_FADE_FROM, isCutPage, type CanvasItem } from "@/components/canvas/types"
 import { pageScreensSrc, subscribePageScreens } from "@/components/canvas/page-screens"
-import { pageLabel, siteNameOf } from "../../../shared/labels"
+import { siteNameOf } from "../../../shared/labels"
 
 /** The website an item belongs to. Uploaded images have none. */
 export function siteOf(item: CanvasItem): string | null {
@@ -77,11 +77,8 @@ function source(item: CanvasItem): { domain: string; icon: string | null; path?:
 /** A tile's accessible name. */
 export function tileLabel(item: CanvasItem) {
   switch (item.kind) {
-    case "page": {
-      const page = pageLabel(item.page, item.page.reference)
-      const site = siteNameOf(item.page.reference)
-      return page === site ? page : `${page} · ${site}`
-    }
+    case "page":
+      return item.page.title || `${item.page.reference.domain}${item.page.path}`
     case "section":
       return `${item.section.label} · ${item.section.reference.domain}`
     case "animation":
