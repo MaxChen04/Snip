@@ -113,10 +113,18 @@ async function rehearsal(label, initial) {
   return result;
 }
 
-try {
-  // Each history has its own directory and local D1, so they run side by side.
-  const results = await Promise.all([rehearsal('fresh', null), ...[...histories.values()].map(({ label, shipped }) => rehearsal(`from_${label}`, shipped))]);
-  console.log(JSON.stringify({ engine: 'Wrangler local D1 (not hosted D1)', wrangler: JSON.parse(fs.readFileSync(path.join(root, 'node_modules/wrangler/package.json'))).version, results }, null, 2));
-} finally {
-  fs.rmSync(temporary, { recursive: true, force: true });
-}
+// Each history has its own directory and local D1, so they run side by side, one per core. Every run settles before
+// the temporary directory goes, so a failure is reported as it happened.
+const queue = [['fresh', null], ...[...histories.values()].map(({ label, shipped }) => [`from_${label}`, shipped])];
+const settled = [];
+await Promise.all(Array.from({ length: Math.min(os.availableParallelism(), queue.length) }, async () => {
+  while (queue.length) {
+    const [label, initial] = queue.shift();
+    settled.push(await rehearsal(label, initial).then(value => ({ value }), error => ({ error })));
+  }
+}));
+fs.rmSync(temporary, { recursive: true, force: true, maxRetries: 3 });
+const failed = settled.filter(outcome => 'error' in outcome).map(outcome => outcome.error);
+if (failed.length) throw failed.length === 1 ? failed[0] : new AggregateError(failed, `${failed.length} migration histories failed`);
+const results = settled.map(outcome => outcome.value);
+console.log(JSON.stringify({ engine: 'Wrangler local D1 (not hosted D1)', wrangler: JSON.parse(fs.readFileSync(path.join(root, 'node_modules/wrangler/package.json'))).version, results }, null, 2));
