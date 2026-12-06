@@ -358,8 +358,8 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     async (args) => {
       const ranked = !!args.query && (args.sort ?? "relevance") === "relevance" && searchTerms(args.query).length > 0
       if (ranked) {
-        const res = await searchReferences(env.DB, { q: args.query!, collectionId: args.collection_id, domain: args.domain, limit: args.limit ?? 20, cursor: args.cursor })
-        ctx.waitUntil(searchUpkeep(env.DB, env.FILES))
+        const res = await searchReferences(env.DB, { q: args.query!, collectionId: args.collection_id, domain: args.domain, limit: args.limit ?? 20, cursor: args.cursor }, env)
+        ctx.waitUntil(searchUpkeep(env.DB, env.FILES, { env }))
         return ok({
           terms: res.terms,
           ...(Object.keys(res.corrected).length ? { corrected: res.corrected } : {}),
@@ -369,7 +369,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
         })
       }
       const res = await db.listReferences(env.DB, {
-        ...(await withSearch(env.DB, { q: args.query })),
+        ...(await withSearch(env.DB, { q: args.query }, env)),
         collectionId: args.collection_id,
         domain: args.domain,
         sort: args.sort === "relevance" ? undefined : args.sort,
@@ -1081,8 +1081,8 @@ With page_id, that page alone; without it, merged across the reference's pages. 
         ...extra,
       })
       if (args.query && searchTerms(args.query).length) {
-        const res = await searchPages(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor })
-        ctx.waitUntil(searchUpkeep(env.DB, env.FILES))
+        const res = await searchPages(env.DB, { q: args.query, collectionId: args.collection_id, referenceId: args.reference_id, limit: args.limit ?? 20, cursor: args.cursor }, env)
+        ctx.waitUntil(searchUpkeep(env.DB, env.FILES, { env }))
         return ok({
           terms: res.terms,
           ...(Object.keys(res.corrected).length ? { corrected: res.corrected } : {}),

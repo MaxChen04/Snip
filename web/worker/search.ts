@@ -1,7 +1,7 @@
 import type { Reference } from "../shared/types"
 import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, type ListFilter, type Row, type Where } from "./db"
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
-import { embed, loadTextModel, modelTag, nearest, SUMMARY, type EmbedEnv } from "./embeddings"
+import { embed, modelTag, nearest, peekTextModel, SUMMARY, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
 import { routeQuery, routeWeights, type Route } from "./search-route"
 
@@ -282,6 +282,8 @@ const WEIGHTS = { site: 1.5, tags: 0.8, text: 1 }
 const QUALITY = { name: 1, notes: 1, tag: 1, text: 0.9, about: 0.6, similar: 0.5, designText: 0.45 }
 /** How many of an embedding retriever's nearest pages count as covering the query's terms. */
 const SIMILAR_TOP = 20
+/** ...and whose similarity is at least this share of the nearest page's. */
+const SIMILAR_SHARE = 0.5
 /** Words too generic to say what a page is about in a reason. */
 const GENERIC = new Set(["page", "pages", "site", "sites", "website", "websites", "web"])
 
@@ -324,9 +326,9 @@ function ranks(list: Ranked[]) {
 
 /** Every page some retriever found, best first. */
 /** The summary retriever: pages whose summary line is nearest the query, when the text model is loaded. */
-async function summaryList(db: D1Database, query: string, scope: Where, env?: SearchEnv): Promise<Ranked[]> {
-  const l = env ? await loadTextModel(env).catch(() => null) : null
-  const q = l && embed(l, query, "query")
+async function summaryList(db: D1Database, words: string[], scope: Where, env?: SearchEnv): Promise<Ranked[]> {
+  const l = env ? peekTextModel(env) : null
+  const q = l && embed(l, words.join(" "), "query")
   return q ? nearest(db, SUMMARY, modelTag(l.model), q, scope) : []
 }
 
@@ -354,7 +356,7 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     siteList(db, sites, scope),
     tagList(db, tags, scope),
     textList(db, textWords, parsed.open, scope),
-    summaryList(db, query, scope, env),
+    summaryList(db, parsed.words, scope, env),
   ])
   const retrievers: Retriever[] = [
     { name: "site", weight: weight.site, list: siteHits },
@@ -369,7 +371,10 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
       fused.set(id, (fused.get(id) ?? 0) + r.weight / (RRF_K + n))
       placed.set(id, { ...placed.get(id), [r.name]: n })
     }
-  const similar = new Set(summaryHits.slice(0, SIMILAR_TOP).map((h) => h.id))
+  // The nearest pages, as long as they are about as near as the nearest: in a small library the twentieth neighbour
+  // may have little to do with the query.
+  const nearestScore = summaryHits[0]?.score ?? 0
+  const similar = new Set(summaryHits.slice(0, SIMILAR_TOP).filter((h) => h.score >= nearestScore * SIMILAR_SHARE).map((h) => h.id))
   const candidates = [...fused.keys()]
   if (!candidates.length) return { ...empty, corrected, textWords, sites: found, route }
 
@@ -415,13 +420,16 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
     const inText = [...(text.get(row.id) ?? [])].filter((i) => (worth.get(i) ?? 0) < textWorth(i))
     inText.forEach((i) => credit(i, textWorth(i)))
     if (inText.length) reasons.push(`text: ${inText.map((i) => textWords[i]).join(", ")}`)
+    // Being about the query lifts a page like a weak match of the words it lacks, but is not a match: it stays out of
+    // `covered`, so match.matched and the feeds' filters still mean the words were found.
+    let about = 0
     if (similar.has(row.id)) {
-      const about = parsed.terms.map((_, i) => i).filter((i) => (worth.get(i) ?? 0) < QUALITY.similar && !route.design.has(i))
-      about.forEach((i) => credit(i, QUALITY.similar))
-      const named = about.map((i) => parsed.words[i]!).filter((w) => !GENERIC.has(w))
+      const lacking = parsed.terms.map((_, i) => i).filter((i) => (worth.get(i) ?? 0) < QUALITY.similar && !route.design.has(i))
+      about = lacking.reduce((sum, i) => sum + QUALITY.similar - (worth.get(i) ?? 0), 0)
+      const named = lacking.map((i) => parsed.words[i]!).filter((w) => !GENERIC.has(w))
       if (named.length) reasons.push(`about: ${named.join(" ")}`)
     }
-    const score = [...worth.values()].reduce((a, b) => a + b, 0) / n + fused.get(row.id)! + start
+    const score = ([...worth.values()].reduce((a, b) => a + b, 0) + about) / n + fused.get(row.id)! + start
     return { id: row.id, referenceId: row.reference_id, score, covered, reasons, ranks: placed.get(row.id) ?? {}, ord: row.ord, created: row.created }
   })
   pages.sort((a, b) => b.score - a.score || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || a.ord - b.ord || (a.id < b.id ? -1 : 1))
