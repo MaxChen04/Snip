@@ -535,10 +535,10 @@ export type AssetRole = (typeof ASSET_ROLES)[number]
 export const ASSET_SOURCES = ["img", "css", "svg", "video", "embed", "meta", "network"] as const
 export type AssetSource = (typeof ASSET_SOURCES)[number]
 /**
- * Whether a page's assets were kept: "collected" (all the capture found within the caps), "limit" (the library's asset storage was
- * full), "signed-in" (captured with a saved sign-in, so withheld).
+ * Whether a page's assets were kept: "collected" (all the capture found within the caps) or "limit" (the library's asset storage was
+ * full). A page captured with the saved sign-in keeps its assets, withheld from agents and exports with the page (pages.signed_in).
  */
-export const ASSETS_STATUSES = ["collected", "limit", "signed-in"] as const
+export const ASSETS_STATUSES = ["collected", "limit"] as const
 export type AssetsStatus = (typeof ASSETS_STATUSES)[number]
 /** At most this many bytes per asset file, per page, and assets per page (also enforced by the Worker). */
 export const ASSET_LIMITS = { fileBytes: 4 * 1024 * 1024, pageBytes: 8 * 1024 * 1024, thumbBytes: 256 * 1024, perPage: 400 } as const

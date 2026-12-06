@@ -206,21 +206,19 @@ test("a move to the cloud carries a page's asset rows and files", async () => {
   }
 })
 
-test("a capture made with a saved sign-in keeps no assets, whatever the agent sends", async () => {
-  const { mf, database, files, claim, put, addPage, get } = await setup()
+test("a capture made with the saved sign-in keeps its assets on pages marked signed in, which the owner's app still reads", async () => {
+  const { mf, database, claim, put, addPage, get } = await setup()
   try {
-    const ref = await db.createReference(database, { url: "https://example.com", mode: "crawl", maxPages: 5, options: { signedIn: true } })
+    const ref = await db.createReference(database, { url: "https://example.com", mode: "single", options: { signedIn: true } })
     const job = await claim()
-    assert.equal(job.assetBudget, 0, "the agent is given nothing to spend")
+    assert.equal(job.assetBudget, DEFAULT_ASSET_LIMIT_BYTES)
     const prefix = `refs/${ref.id}/${job.attempt}/`
-    assert.equal((await put(job, `${prefix}assets/${sha(PNG)}.png`, PNG)).status, 403)
-    assert.equal((await files.list({ prefix: `${prefix}assets/` })).objects.length, 0, "no byte seen through the sign-in is stored")
+    assert.equal((await put(job, `${prefix}assets/${sha(PNG)}.png`, PNG)).status, 200)
     assert.equal((await addPage(job, page(0, { assets: [asset(prefix, PNG, "png")], assetsStatus: "collected" }))).status, 200)
-    // An agent that sends nothing about assets still gets the page marked, so the app says why it has none.
-    assert.equal((await addPage(job, page(1))).status, 200)
     const { pages } = await get<{ pages: Page[] }>(`/api/references/${ref.id}`)
-    assert.deepEqual(pages.map((p) => [p.assetsStatus, p.assetCount]), [["signed-in", 0], ["signed-in", 0]])
-    assert.deepEqual((await get<{ status: string; items: unknown[] }>(`/api/pages/${pages[0]!.id}/assets`)), { status: "signed-in", items: [] })
+    // Withheld from agents and exports with the page itself (SNIP-32's marker), not dropped.
+    assert.deepEqual([pages[0]!.signedIn, pages[0]!.assetsStatus, pages[0]!.assetCount], [true, "collected", 1])
+    assert.equal((await get<{ items: PageAsset[] }>(`/api/pages/${pages[0]!.id}/assets`)).items.length, 1)
   } finally {
     await mf.dispose()
   }

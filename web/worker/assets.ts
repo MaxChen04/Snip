@@ -290,16 +290,6 @@ export async function dropUnlisted(db: D1Database, files: R2Bucket, assets: Page
   if (drop.length) await files.delete(drop)
 }
 
-/** Whether a capture used the agent's saved sign-in: its pages keep no assets. */
-export async function capturedSignedIn(db: D1Database, referenceId: string) {
-  const r = await db.prepare(`SELECT capture_options FROM refs WHERE id = ?`).bind(referenceId).first<{ capture_options: string | null }>()
-  try {
-    return !!(r?.capture_options && (JSON.parse(r.capture_options) as { signedIn?: unknown }).signedIn)
-  } catch {
-    return false
-  }
-}
-
 /** Mounted on /api, behind the session: a page's and a website's assets, and the asset storage limit. */
 export const assetsApi = new Hono<AppEnv>()
 
@@ -321,7 +311,7 @@ assetsApi.get("/references/:id/assets", async (c) => {
   if (!(await c.env.DB.prepare(`SELECT 1 FROM refs WHERE id = ?`).bind(id).first())) return c.json({ error: "website not found" }, 404)
   const statuses = await c.env.DB.prepare(`SELECT assets_status AS s, count(*) AS n FROM pages WHERE reference_id = ? GROUP BY assets_status`).bind(id).all<{ s: string | null; n: number }>()
   const list = await listReferenceAssets(c.env.DB, id, { role: roleParam(c.req.query("role")), offset: Number(c.req.query("offset")) || 0, limit: Number(c.req.query("limit")) || 100 })
-  // Pages by why they have what they have: "collected", "limit", "signed-in", or "none" for pages captured before assets were kept.
+  // Pages by why they have what they have: "collected", "limit", or "none" for pages captured before assets were kept.
   return c.json({ ...list, statuses: Object.fromEntries(statuses.results.map((r) => [r.s ?? "none", r.n])) })
 })
 

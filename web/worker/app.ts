@@ -20,7 +20,7 @@ import { search, withSearch } from "./search"
 import { searchUpkeep } from "./search-index"
 import { validStylesSummary } from "../shared/style-parts"
 import { canvas } from "./canvas"
-import { assetFile, assetStorage, assetsApi, capturedSignedIn, checkAssetBody, dropUnlisted, readCapped, usableAssets } from "./assets"
+import { assetFile, assetStorage, assetsApi, checkAssetBody, dropUnlisted, readCapped, usableAssets } from "./assets"
 import { libraryPositions } from "./library-positions"
 import { signInPath } from "../shared/safe-next"
 import { CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, parseProtocol, refusalMessage } from "../shared/capture-protocol"
@@ -452,8 +452,7 @@ agent.post("/jobs/claim", async (c) => {
     ...job,
     recordingFormats: ["gif", "webm"],
     features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets"],
-    // A capture with a saved sign-in keeps no assets, so its agent is given nothing to spend.
-    assetBudget: job.options?.signedIn ? 0 : storage.limitBytes - storage.usedBytes,
+    assetBudget: storage.limitBytes - storage.usedBytes,
   })
 })
 
@@ -504,11 +503,6 @@ agent.put("/files/*", async (c) => {
     if (!file) {
       await db.finishUpload(c.env.DB, upload)
       return c.json({ error: "bad key" }, 400)
-    }
-    // Bytes seen through a saved sign-in may be private to that account, so they are never stored, not just left unlisted.
-    if (await capturedSignedIn(c.env.DB, parts[1]!)) {
-      await db.finishUpload(c.env.DB, upload)
-      return c.json({ error: "assets are not kept for signed-in captures" }, 403)
     }
     // A file over its cap is refused as soon as it shows it, never buffered whole.
     const bytes = await readCapped(c.req.raw, file.kind === "thumb" ? ASSET_LIMITS.thumbBytes : ASSET_LIMITS.fileBytes)
@@ -582,16 +576,14 @@ agent.post("/jobs/:id/pages", async (c) => {
   if (usable && usable.length < page.assets!.length) console.warn(`page assets: kept ${usable.length} of ${page.assets!.length}`)
   if (usable) page.assets = usable
   if (page.assetsStatus !== undefined && !(ASSETS_STATUSES as readonly unknown[]).includes(page.assetsStatus)) return c.json({ error: "bad assets" }, 400)
-  // A page captured with a saved sign-in keeps no assets, whatever the agent sent: they may be private to that account. A full library
-  // keeps none either, however the agent counted its budget: two captures can each have been given what was left. Once one page of a
-  // capture has kept none for that reason the rest keep none too, even if room is made meanwhile: the agent uploads each file once
-  // per capture, and the files that page sent are removed below. (Pages of a website only ever belong to its current capture.)
-  const signedIn = await capturedSignedIn(c.env.DB, id)
-  const full = !signedIn && page.assets?.length
+  // A full library keeps no assets, however the agent counted its budget: two captures can each have been given what was left. Once
+  // one page of a capture has kept none for that reason the rest keep none too, even if room is made meanwhile: the agent uploads each
+  // file once per capture, and the files that page sent are removed below. (Pages of a website only ever belong to its current capture.)
+  // A page captured with the saved sign-in keeps its assets like the rest of it; they are withheld wherever the page is (pages.signed_in).
+  const full = page.assets?.length
     ? (await assetStorage(c.env.DB)).full || !!(await c.env.DB.prepare(`SELECT 1 FROM pages WHERE reference_id = ? AND assets_status = 'limit' LIMIT 1`).bind(id).first())
     : false
-  const assets = signedIn ? { list: [], status: "signed-in" as const }
-    : full ? { list: [], status: "limit" as const }
+  const assets = full ? { list: [], status: "limit" as const }
     : page.assetsStatus ? { list: page.assets ?? [], status: page.assetsStatus } : undefined
   // A summary that doesn't check out is dropped, not refused: the page still has its full styles file.
   const stylesSummary = page.stylesKey && validStylesSummary(page.stylesSummary, prefix) ? page.stylesSummary : null
