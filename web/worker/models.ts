@@ -61,6 +61,7 @@ export async function readyVersion(env: ModelsEnv, model: string): Promise<strin
 /** Forgets the cached status, so the next call asks the service again (tests, and after a failed call). */
 export const forgetModelStatus = () => {
   statusCache = null
+  rerankDownUntil = 0
 }
 
 /** A vector the service returned, if it is one: the right length and all finite. */
@@ -85,15 +86,19 @@ export async function lookQueryVector(env: ModelsEnv, text: string) {
 }
 
 /** Cross-encoder scores for (query, doc) pairs, in order; null when the re-ranker isn't available. */
+let rerankDownUntil = 0
 export async function rerankScores(env: ModelsEnv, query: string, docs: string[]) {
-  if (!docs.length || !(await readyVersion(env, RERANK_MODEL))) return null
-  const res = await call<{ scores: unknown[] }>(env, "/rerank", {
+  if (!docs.length || Date.now() < rerankDownUntil || !(await readyVersion(env, RERANK_MODEL))) return null
+  const res = await call<{ scores: unknown[] } | null>(env, "/rerank", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ model: RERANK_MODEL, query, docs }),
-    timeoutMs: 3000,
+    timeoutMs: 1500,
   })
-  return res.ok && vectorOf(res.body.scores, docs.length) ? (res.body.scores as number[]) : null
+  const scores = res.ok ? vectorOf(res.body?.scores, docs.length) : null
+  // A slow or failing re-ranker would cost every topic query its timeout: leave it alone for a while.
+  if (!scores) rerankDownUntil = Date.now() + 30_000
+  return scores ? Array.from(scores) : null
 }
 
 const upsert = (db: D1Database, pageId: string, model: string, dims: number, scale: number, bytes: Uint8Array) =>

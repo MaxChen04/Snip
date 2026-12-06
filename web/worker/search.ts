@@ -125,6 +125,8 @@ interface SiteMatch {
   label: string | null
   /** Every query word is in the site's name or domain. */
   whole: boolean
+  /** Terms that are the site's name exactly (a domain, or a whole name token), not by prefix or typo. */
+  exact: Set<number>
 }
 
 /** How well a typed word names a site token: exact, a prefix of it, or within the typos its length allows. */
@@ -156,8 +158,9 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
       if (!tokens.has(flat)) tokens.set(flat, n)
       for (const w of l.match(/[\p{L}\p{N}]+/gu) ?? []) if (w.length >= 2 && !tokens.has(w)) tokens.set(w, n)
     }
-    const m: SiteMatch = { score: 0, terms: new Map(), label: null, whole: false }
+    const m: SiteMatch = { score: 0, terms: new Map(), label: null, whole: false, exact: new Set() }
     const take = (i: number, how: "name" | "notes" | "about", s: number, label?: string) => {
+      if (how === "name" && s >= 1) m.exact.add(i)
       if (m.terms.has(i) && m.terms.get(i) === "name") return
       if (m.terms.has(i) && how !== "name") return
       m.terms.set(i, how)
@@ -353,12 +356,15 @@ const rerankMemo = new Map<string, { at: number; scores: Promise<number[] | null
 
 /**
  * Re-orders the first RERANK_TOP pages by a cross-encoder's reading of the query against each page's card (site, title,
- * description, headings). Order only: no page is dropped and none below the top moves, and there is no score
- * threshold, because a cross-encoder's raw scores mean different things for different queries. Without the re-ranker
+ * description, headings), among the leading pages that match as many of the query's words as the first: a page that
+ * matches fewer words stays below, as the ranking promises. Order only: no page is dropped and none below moves, and
+ * there is no score threshold, because a cross-encoder's raw scores mean different things for different queries. Without the re-ranker
  * (cloud, or the model not downloaded yet) the fused order stands.
  */
 async function rerankTop(db: D1Database, query: string, pages: (Scored & { ord: number; created: string })[], env: SearchEnv) {
-  const top = pages.slice(0, RERANK_TOP)
+  const lead = pages[0]?.covered.size ?? 0
+  const tier = pages.findIndex((p) => p.covered.size < lead)
+  const top = pages.slice(0, Math.min(RERANK_TOP, tier < 0 ? pages.length : tier))
   if (top.length < 2) return pages
   const { results } = await db
     .prepare(
@@ -378,11 +384,11 @@ async function rerankTop(db: D1Database, query: string, pages: (Scored & { ord: 
     memo = { at: now, scores: rerankScores(env, query, docs) }
     rerankMemo.set(key, memo)
   }
-  const scores = await memo.scores
+  const scores = await memo.scores.catch(() => null)
   if (!scores) return pages
   const order = top.map((p, i) => ({ p, i, s: scores[i]! })).sort((a, b) => b.s - a.s || a.i - b.i)
   order.forEach(({ p }, i) => (p.ranks = { ...p.ranks, rerank: i }))
-  return [...order.map(({ p }) => p), ...pages.slice(RERANK_TOP)]
+  return [...order.map(({ p }) => p), ...pages.slice(top.length)]
 }
 
 async function rank(db: D1Database, query: string, scope: Where, refScope?: Where, { bySite = true, env, rerank = false }: { bySite?: boolean; env?: SearchEnv; rerank?: boolean } = {}): Promise<Ranking> {
@@ -509,7 +515,9 @@ async function rank(db: D1Database, query: string, scope: Where, refScope?: Wher
   pages.sort((a, b) => b.score - a.score || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || a.ord - b.ord || (a.id < b.id ? -1 : 1))
   // The re-ranker reads text, so it helps topic queries and hurts looks (SNIP-29: category top-1 +14 points, visual top-1
   // -18); a query that names a site already says which pages it means.
-  const namesSite = [...sites.values()].some((s) => [...s.terms.values()].includes("name"))
+  // Only an exact name counts, and not on a word that is a page type, a look or generic ("blog" in "Blog Weekly").
+  const tagTerms = new Set([...tags.values()].flat())
+  const namesSite = [...sites.values()].some((s) => [...s.exact].some((i) => filters.includes(i) && !tagTerms.has(i)))
   const ordered = rerank && env && route.visual === 0 && !namesSite ? await rerankTop(db, query, pages, env) : pages
   return { parsed, corrected, textWords, sites: found, pages: ordered, route }
 }
@@ -593,8 +601,13 @@ export async function searchPages(db: D1Database, f: ListFilter & { q: string },
 async function rankReferences(db: D1Database, q: string, scope: Where, env?: SearchEnv) {
   const r = await rank(db, q, scope, scope, { env, rerank: true })
   const n = r.parsed.terms.length
-  const byRef = new Map<string, { score: number; covered: Set<number>; reasons: string[]; best: Scored | null }>()
-  for (const p of r.pages) if (!byRef.has(p.referenceId)) byRef.set(p.referenceId, { score: p.score, covered: p.covered, reasons: p.reasons, best: p })
+  const byRef = new Map<string, { score: number; covered: Set<number>; reasons: string[]; best: Scored | null; rerank?: number }>()
+  // A website's best page is its first in the results; after a re-rank, websites follow the re-ranked order.
+  for (const p of r.pages) {
+    const cur = byRef.get(p.referenceId)
+    if (!cur) byRef.set(p.referenceId, { score: p.score, covered: p.covered, reasons: p.reasons, best: p, rerank: p.ranks.rerank })
+    else if (p.score > cur.score) cur.score = p.score
+  }
   const siteRanks = ranks([...r.sites].map(([id, s]) => ({ id, score: s.score })).sort((a, b) => b.score - a.score))
   for (const [id, s] of r.sites) {
     const own = s.terms.size / n + WEIGHTS.site / (RRF_K + siteRanks.get(id)!)
@@ -602,7 +615,7 @@ async function rankReferences(db: D1Database, q: string, scope: Where, env?: Sea
     if (!cur) byRef.set(id, { score: own, covered: new Set(s.terms.keys()), reasons: [s.label ?? "your note"], best: null })
     else if (own > cur.score) cur.score = own
   }
-  const refs = [...byRef].sort((a, b) => b[1].score - a[1].score)
+  const refs = [...byRef].sort((a, b) => (a[1].rerank ?? Infinity) - (b[1].rerank ?? Infinity) || b[1].score - a[1].score)
   return { r, refs }
 }
 
