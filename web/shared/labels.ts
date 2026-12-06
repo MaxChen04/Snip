@@ -13,17 +13,23 @@ const PLACEHOLDER = new RegExp(
       "one more step", "checking your browser", "pardon our interruption", "request blocked", "blocked\\W*($| - )", "bot or not", "are you a (robot|human)",
       "robot or human", "security check", "please wait", "you have been blocked", "error page", "service unavailable", "verifying", "not found",
       "page not found", "error\\W*$", "oops", "an error occurred", "something went wrong", "this page (can.?t|could not) be",
-      "home$", "homepage$", "index$", "untitled", "document$", "welcome$", "loading", "react app$", "vite app$", "my app$", "app$", "web app$", "new tab$",
+      "home$", "homepage$", "index$", "untitled", "document$", "welcome$", "loading", "react app$", "vite app$", "vite \\+ react", "vite \\+ react \\+ ts", "my app$", "app$", "web app$", "new tab$",
       "default web site page", "welcome to nginx", "it works!?$", "apache2 .* default page", "index of /",
     ].join("|") +
     ")",
   "i",
 )
 const SIGN_IN_WORDS = /^(?:(?:log ?in|sign[ -]?in|sign[ -]?up)(?: to| for)?\s+)|\s+(?:log ?in|login|sign[ -]?in|sign[ -]?up)$/i
-const COMPANY_SUFFIX = /,?\s+(?:inc|llc|ltd|corp|gmbh|co)\.?$|\s+(?:communications|technologies|technology|holdings|group|corporation|company|international|platforms)$/i
+const COMPANY_SUFFIX = /,?\s+(?:inc|llc|ltd|corp|gmbh)\.?$|(?<!&|\band),?\s+co\.?$|\s+(?:communications|technologies|technology|holdings|group|corporation|company|international|platforms)$/i
 /** Subdomains that say what a host is for rather than whose it is. */
 const ROLE_SUBDOMAIN = /^(www\d?|docs?|developers?|dev|blog|help|support|app|apps|api|learn|status|careers|jobs|news|en|us|shop|store|portal|my|go|get|m)$/i
 const TWO_LEVEL_SUFFIX = /^(co|com|org|net|gov|ac|edu)\.[a-z]{2}$/
+/** Hosting and publishing platforms whose subdomains are other people's sites: on acme.webflow.io the site is "acme", not Webflow. */
+const PLATFORMS = new Set([
+  "substack.com", "webflow.io", "github.io", "gitlab.io", "vercel.app", "netlify.app", "pages.dev", "workers.dev", "wordpress.com", "blogspot.com",
+  "medium.com", "notion.site", "framer.website", "framer.app", "carrd.co", "wixsite.com", "squarespace.com", "ghost.io", "tumblr.com", "herokuapp.com",
+  "myshopify.com", "bubbleapps.io", "super.site", "beehiiv.com", "mailchimpsites.com", "glitch.me", "fly.dev", "onrender.com", "replit.app", "web.app", "firebaseapp.com",
+])
 
 const flat = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]/gu, "")
 const wordCount = (s: string) => s.trim().split(/\s+/).filter(Boolean).length
@@ -38,9 +44,11 @@ export function hostParts(url: string) {
   }
   host = host.replace(/^www\d?\./, "")
   const labels = host.split(".")
-  const take = TWO_LEVEL_SUFFIX.test(labels.slice(-2).join(".")) ? 3 : 2
+  const suffix = labels.slice(-2).join(".")
+  const hosted = PLATFORMS.has(suffix) && labels.length > 2
+  const take = TWO_LEVEL_SUFFIX.test(suffix) || hosted ? 3 : 2
   const cut = Math.max(0, labels.length - take)
-  return { host, brand: labels[cut] ?? host, subdomains: labels.slice(0, cut) }
+  return { host, brand: labels[cut] ?? host, subdomains: labels.slice(0, cut), platform: hosted ? labels[labels.length - 2]! : null }
 }
 
 /** Whether a title is a wall, error page or placeholder rather than anything a person would call the site or page. */
@@ -55,6 +63,7 @@ function cleanName(raw: string | null | undefined, brand: string, keepDomainEndi
     .replace(COMPANY_SUFFIX, "")
     .replace(/\s+(?:home(?: ?page)?|official site)$/i, "")
     .replace(SIGN_IN_WORDS, "")
+    .replace(/[\s&,\u2013\u2014-]+$/u, "")
     .trim()
   const dotCom = /^(.*?)\.com$/i.exec(name)
   if (!keepDomainEnding && dotCom && flat(dotCom[1]!) === flat(brand)) name = dotCom[1]!
@@ -89,7 +98,7 @@ export type SiteLabelSource = "org" | "site-name" | "title" | "address"
 export function siteLabel(input: SiteLabelInput): { name: string; source: SiteLabelSource } {
   const asked = hostParts(input.url)
   const landed = input.finalUrl ? hostParts(input.finalUrl) : asked
-  const telling = asked.subdomains.filter((s) => !ROLE_SUBDOMAIN.test(s) && s.length >= 4)
+  const telling = asked.subdomains.filter((s) => !ROLE_SUBDOMAIN.test(s) && s.length >= 3)
   const ours = (name: string) => agrees(name, asked.brand, telling) || agrees(name, landed.brand, telling)
   const declared = ([["org", cleanName(input.orgName, landed.brand, true)], ["site-name", cleanName(input.siteName, landed.brand)]] as const)
     .filter((c): c is readonly ["org" | "site-name", string] => !!c[1])
@@ -106,7 +115,7 @@ export function siteLabel(input: SiteLabelInput): { name: string; source: SiteLa
   const first = declared[0]
   if (first && title && flat(title).includes(flat(first[1]))) return { name: first[1], source: first[0] }
   const short = segments.length === 1 ? cleanName(title, asked.brand) : null
-  if (short && wordCount(short) <= 3) return { name: short, source: "title" }
+  if (short && wordCount(short) <= 3 && !(asked.platform && agrees(short, asked.platform, []))) return { name: short, source: "title" }
   return { name: asked.host, source: "address" }
 }
 

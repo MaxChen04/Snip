@@ -202,7 +202,8 @@ export function searchUpkeep(db: D1Database, files: R2Bucket | undefined, { budg
     // Websites labelled by an older version, or whose title or declared name changed since, get their label again.
     let labels = { more: true, done: 0 }
     while (labels.more && Date.now() < until) {
-      labels = await relabelSites(db)
+      // A failed batch waits for the next upkeep; it must not keep search and embeddings from their turn.
+      labels = await relabelSites(db).catch((error) => (console.error("site labels", error), { more: false, done: 0 }))
     }
     if (changed) await ensureSearchIndex(db)
     const embedEnv = { ...env, FILES: files }

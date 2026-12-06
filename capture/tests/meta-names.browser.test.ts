@@ -21,6 +21,7 @@ test("meta.js reads the JSON-LD organization's name, whatever shape the JSON-LD 
     assert.equal((await read(ld([{ "@type": "BreadcrumbList", name: "x" }, { "@type": "Corporation", name: "Acme Corp" }]))).orgName, "Acme Corp")
     assert.equal((await read(`<script type="application/ld+json">{not json</script>${ld({ "@type": "LocalBusiness", name: "Cafe" })}`)).orgName, "Cafe", "a broken block is skipped")
     assert.equal((await read(ld({ "@type": "Product", name: "Widget" }))).orgName, null)
+    assert.equal((await read(ld({ "@type": "Organization", name: "Johnson &amp; Co &#039;s <b>x</b>" }))).orgName, "Johnson & Co 's <b>x</b>", "entities decoded, markup kept as text")
     const both = await read(`<meta property="og:site_name" content="Acme">`)
     assert.deepEqual([both.siteName, both.orgName], ["Acme", null])
   } finally {
