@@ -1,30 +1,37 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
-import path from "node:path"
+import { readFileSync } from "node:fs"
+import { fileURLToPath } from "node:url"
 import sharp from "sharp"
+import { MODELS, type ModelId } from "../src/models/registry"
 import { clipPixels } from "../src/models/runtime"
 import { ClipTokenizer, WordPieceTokenizer } from "../src/models/tokenizers"
 
 // Ids from the Python `tokenizers` package (truncation 77 for CLIP, 256 for MiniLM pairs) on the pinned
-// tokenizer.json files. The files themselves are not in git: point SNIP_MODEL_FILES at a directory holding
-// clip-b32/tokenizer.json and minilm-rerank/tokenizer.json (the service's models directory works).
+// tokenizer.json files, which are committed as fixtures (they are not weights) and checked against registry.ts.
 const expected = JSON.parse(readFileSync(new URL("./fixtures/model-tokenizer-ids.json", import.meta.url), "utf8")) as {
   clip: Array<{ text: string; ids: number[] }>
   minilm: Array<{ query: string; doc: string; ids: number[]; typeIds: number[] }>
 }
-const files = process.env.SNIP_MODEL_FILES
-const tokenizerFile = (id: string) => (files ? path.join(files, id, "tokenizer.json") : "")
-const skip = !files || !existsSync(tokenizerFile("clip-b32")) || !existsSync(tokenizerFile("minilm-rerank")) ? "set SNIP_MODEL_FILES to check the pinned tokenizers" : false
+const tokenizerFile = (id: ModelId) => fileURLToPath(new URL(`./fixtures/tokenizers/${id}/tokenizer.json`, import.meta.url))
 
-test("CLIP tokenizer matches Python tokenizers, including 77-token truncation", { skip }, () => {
+test("the tokenizer fixtures are the files the registry pins", () => {
+  for (const id of ["clip-b32", "minilm-rerank"] as const) {
+    const pinned = MODELS[id].files.find(file => file.path === "tokenizer.json")!
+    const data = readFileSync(tokenizerFile(id))
+    assert.equal(data.length, pinned.bytes, id)
+    assert.equal(createHash("sha256").update(data).digest("hex"), pinned.sha256, id)
+  }
+})
+
+test("CLIP tokenizer matches Python tokenizers, including 77-token truncation", () => {
   const tokenizer = new ClipTokenizer(JSON.parse(readFileSync(tokenizerFile("clip-b32"), "utf8")))
   for (const { text, ids } of expected.clip) assert.deepEqual(tokenizer.encode(text), ids, text)
   assert.ok(expected.clip.some(({ ids }) => ids.length === 77))
 })
 
-test("MiniLM tokenizer matches Python tokenizers for pairs, including longest-first truncation", { skip }, () => {
+test("MiniLM tokenizer matches Python tokenizers for pairs, including longest-first truncation", () => {
   const tokenizer = new WordPieceTokenizer(JSON.parse(readFileSync(tokenizerFile("minilm-rerank"), "utf8")))
   for (const { query, doc, ids, typeIds } of expected.minilm) assert.deepEqual(tokenizer.encodePair(query, doc), { ids, typeIds }, query.slice(0, 40))
   assert.ok(expected.minilm.some(({ ids }) => ids.length === 256))
