@@ -12,7 +12,7 @@ import { lookText } from "../worker/search-route"
 // A stand-in for the desktop model service: a screenshot's bytes say what it shows, and a query reads as dark when it
 // says dark, so slang has to be described before it gets there. Like CLIP's, the similarities sit close together (0.32 for a dark page, 0.30 for a light one),
 // so only their order tells pages apart. "broken" is a screenshot the service refuses.
-function fakeService(state: { clip: string }) {
+function fakeService(state: { clip: string; dims?: number }) {
   const calls: string[] = []
   const texts: string[] = []
   const text = (dark: boolean) => (dark ? [1, 0, 0, 0] : [0, 1, 0, 0])
@@ -24,7 +24,7 @@ function fakeService(state: { clip: string }) {
     const send = (status: number, value: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value))
     if (req.headers.authorization !== "Bearer test-token-0123456789") return send(401, { error: "no" })
     calls.push(req.url!.split("?")[0]!)
-    if (req.url === "/status") return send(200, { models: { "clip-b32": { state: state.clip, version: "clip-test-1", dims: 4 } } })
+    if (req.url === "/status") return send(200, { models: { "clip-b32": { state: state.clip, version: "clip-test-1", dims: state.dims ?? 4 } } })
     if (state.clip !== "ready") return send(503, { error: "not ready", state: state.clip })
     if (req.url === "/encode/text") {
       const { texts: asked } = JSON.parse(body.toString()) as { texts: string[] }
@@ -50,7 +50,7 @@ const SITES = [
 ]
 
 async function setup(clip = "ready", sites = SITES) {
-  const state = { clip }
+  const state: { clip: string; dims?: number } = { clip }
   const { server, calls, texts } = fakeService(state)
   const url = await listen(server)
   const { mf, database, files } = await migratedDatabase()
@@ -223,6 +223,25 @@ test("a look word that only happens to be in a site's name doesn't filter the lo
     await indexLooks(t.database, t.files, t.env)
     const res = await search(t.database, "dark minimal", { env: t.env })
     assert.ok(res.pages.find((p) => p.reference.domain === "night.test")!.reasons.some((r) => r.startsWith("looks:")))
+  } finally {
+    await t.close()
+  }
+})
+
+test("vectors of the wrong length are neither stored nor used", async () => {
+  const t = await setup()
+  try {
+    t.state.dims = 3
+    assert.deepEqual(await indexLooks(t.database, t.files, t.env), { done: 0, more: false })
+    const n = await t.database.prepare("SELECT count(*) AS n FROM search_vectors WHERE kind = 'look' AND dims > 0").first<{ n: number }>()
+    assert.equal(n?.n, 0)
+    t.state.dims = undefined
+    forgetModelStatus()
+    await indexLooks(t.database, t.files, t.env)
+    t.state.dims = 3
+    forgetModelStatus()
+    const res = await search(t.database, "dark minimal", { env: t.env, debug: true })
+    assert.ok(res.pages.every((p) => p.ranks?.look === undefined))
   } finally {
     await t.close()
   }
