@@ -119,10 +119,11 @@ export function pageTags(p: { url: string; path: string; title: string | null; h
 export const storeTags = (tags: readonly string[]) => (tags.length ? ` ${tags.join(" ")} ` : null)
 export const readTags = (stored: unknown): PageTag[] => (typeof stored === "string" ? (stored.trim().split(/\s+/).filter(Boolean) as PageTag[]) : [])
 
-/** The names a website goes by: its declared name, the domain and its main label, and the title segment that names the site. */
-export function siteNames(r: { domain: string; title?: string | null; siteName?: string | null }): string[] {
+/** The names a website goes by: its declared name, its label, the domain and its main label, and the title segment that names the site. */
+export function siteNames(r: { domain: string; title?: string | null; siteName?: string | null; name?: string | null }): string[] {
   const names = new Set<string>()
   if (r.siteName?.trim()) names.add(r.siteName.trim())
+  if (r.name?.trim()) names.add(r.name.trim())
   const host = r.domain.toLowerCase().replace(/^www\./, "")
   names.add(host)
   const labels = host.split(".")

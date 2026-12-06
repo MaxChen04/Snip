@@ -1,5 +1,5 @@
-// Evaluated in the captured page: title, description, favicon, canonical URL, same-site links, and for search the
-// name the site declares and its visible h1-h3 headings.
+// Evaluated in the captured page: title, description, favicon, canonical URL, same-site links, and for search and the
+// site's label the names the site declares (og:site_name, the JSON-LD organization) and its visible h1-h3 headings.
 () => {
   const abs = (h) => {
     try {
@@ -15,6 +15,21 @@
     .filter((l) => l.href)
   const canonical = document.querySelector('link[rel~="canonical"]')?.getAttribute("href")
   const siteName = document.querySelector('meta[property="og:site_name"]')?.getAttribute("content")?.trim() || document.querySelector('meta[name="application-name"]')?.getAttribute("content")?.trim() || null
+  // The first JSON-LD Organization, WebSite or business with a name, at the top level or in an @graph.
+  let orgName = null
+  for (const s of document.querySelectorAll('script[type="application/ld+json"]')) {
+    try {
+      const json = JSON.parse(s.textContent || "")
+      for (const o of Array.isArray(json) ? json : json && Array.isArray(json["@graph"]) ? json["@graph"] : [json]) {
+        const types = o && [].concat(o["@type"] || [])
+        if (types && types.some((t) => ["Organization", "WebSite", "Corporation", "LocalBusiness"].includes(t)) && typeof o.name === "string" && o.name.trim()) {
+          orgName = o.name.replace(/\s+/g, " ").trim().slice(0, 200)
+          break
+        }
+      }
+    } catch {}
+    if (orgName) break
+  }
   const headings = []
   for (const h of document.querySelectorAll("h1, h2, h3")) {
     if (h.checkVisibility && !h.checkVisibility()) continue
@@ -29,6 +44,7 @@
     favicon: icon ? abs(icon.getAttribute("href")) : abs("/favicon.ico"),
     links,
     siteName: siteName ? siteName.slice(0, 200) : null,
+    orgName,
     headings,
   }
 }

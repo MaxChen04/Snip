@@ -1540,7 +1540,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         log(`  - ${path} ${skip}, skipped`)
         return
       }
-      const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; headings?: string[] }>(dPage, META_JS)
+      const pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; orgName?: string | null; headings?: string[] }>(dPage, META_JS)
       tick()
       const duplicate = duplicateOf(url, dPage.url(), pageMeta.canonical, pageMeta.title, root, titles)
       if (duplicate) {
@@ -1773,7 +1773,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         sections: await uploadSections(),
         altScheme: await uploadOtherScheme(),
         ...(warnings.length ? { warnings } : {}),
-        ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: pageMeta.siteName ?? null, description: pageMeta.description ?? null } } : {}),
+        ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: pageMeta.siteName ?? null, orgName: pageMeta.orgName ?? null, description: pageMeta.description ?? null } } : {}),
         animations,
         // Saved with the page, so a crawl whose agent dies is resumed from its last saved page.
         state: { ...checkpoint(), captured: captured + 1, tokens: mergeTokens([...allTokens, styles.tokens]) },
