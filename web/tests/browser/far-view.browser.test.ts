@@ -468,7 +468,7 @@ test("L says what it did and the button shows it; typing on after Escape in sear
   await toast("Lens off · L to turn on").waitFor()
   assert.equal(await lensButton(page).getAttribute("aria-pressed"), "false")
   await page.keyboard.press("l")
-  await toast("Lens on").waitFor()
+  await toast("Lens on · L to turn off").waitFor()
   assert.equal(await toast("Lens off · L to turn on").count(), 0, "the latest toggle replaces the last toast")
   assert.equal(await lensButton(page).getAttribute("aria-pressed"), "true")
 

@@ -313,8 +313,8 @@ function CanvasTools({ tool, onToolChange, movable, lens }: {
   /** The fisheye lens's toggle (home only). Unavailable under reduced motion, where the lens is always off. */
   lens?: { on: boolean; available: boolean; onToggle: () => void }
 }) {
-  // On reads as pressed in, a deeper fill with a hairline, so it never passes for the one-step hover.
-  const pressable = cn(cornerButton, "aria-pressed:bg-ink-4 aria-pressed:text-foreground aria-pressed:ring-1 aria-pressed:ring-ink-6 aria-pressed:ring-inset")
+  // On reads as pressed in: a fill two steps above the island with a hairline, so it never passes for the one-step hover.
+  const pressable = cn(cornerButton, "aria-pressed:bg-ink-3 aria-pressed:text-foreground aria-pressed:ring-1 aria-pressed:ring-ink-6 aria-pressed:ring-inset dark:aria-pressed:bg-ink-5 dark:aria-pressed:ring-ink-7")
   return (
     <div role="group" aria-label="Canvas tools" className={cornerIsland}>
       {(["arrow", "hand"] as const).map((name) => (
@@ -695,7 +695,7 @@ export function CanvasHome({ login }: { login: string }) {
       if (key === "l" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && farEnabled && feedFilter && !reducedMotion && !edit.moving.length) {
         setLensPref(!lensPref)
         // A key press is easy to make by accident, so it says what it did; the button shows its own state.
-        notify(lensPref ? "Lens off · L to turn on" : "Lens on", { id: "lens" })
+        notify(lensPref ? "Lens off · L to turn on" : "Lens on · L to turn off", { id: "lens" })
         e.preventDefault()
         return
       }

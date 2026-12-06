@@ -25,23 +25,34 @@ type Option = { key: string; icon: ReactNode; label: ReactNode; detail?: ReactNo
 type Create = { url: URL; again: boolean }
 
 /**
- * The field Escape just left. If the next key is a letter or digit, it goes back to the field and is typed there, so typing
- * on after Escape never lands on a canvas shortcut (L, F, V, H); any other key, a pointer press or a focus move lets go.
- * Listening from import puts this ahead of the canvas's own key listeners, which mount later.
+ * The field Escape just left, and when. A letter or digit typed straight after (as typing runs on) goes back to the field
+ * and is typed there, so it never lands on a canvas shortcut (L, F, V, H); any other key, a pause, a pointer press, a
+ * focus move or the window losing focus lets go. Listening from import puts this ahead of the canvas's own key
+ * listeners, which mount later.
  */
-let resumeTo: HTMLInputElement | null = null
+const RESUME_MS = 1000
+let resumeTo: { field: HTMLInputElement; at: number } | null = null
 if (typeof window !== "undefined") {
-  window.addEventListener("keydown", (e) => {
-    const field = resumeTo
-    if (!field || e.key === "Shift" || e.key === "CapsLock") return
+  const onKey = (e: KeyboardEvent) => {
+    const left = resumeTo
+    if (!left || e.key === "Shift" || e.key === "CapsLock") return
     resumeTo = null
-    if (!/^[\p{L}\p{N}]$/u.test(e.key) || e.metaKey || e.ctrlKey || e.altKey || !field.isConnected || document.activeElement !== document.body) return
-    field.focus()
+    if (performance.now() - left.at > RESUME_MS || !/^[\p{L}\p{N}]$/u.test(e.key) || e.metaKey || e.ctrlKey || e.altKey) return
+    if (!left.field.isConnected || document.activeElement !== document.body) return
+    left.field.focus()
     e.stopImmediatePropagation()
-  }, true)
+  }
   const forget = () => { resumeTo = null }
+  window.addEventListener("keydown", onKey, true)
   window.addEventListener("pointerdown", forget, true)
   window.addEventListener("focusin", forget, true)
+  window.addEventListener("blur", forget)
+  import.meta.hot?.dispose(() => {
+    window.removeEventListener("keydown", onKey, true)
+    window.removeEventListener("pointerdown", forget, true)
+    window.removeEventListener("focusin", forget, true)
+    window.removeEventListener("blur", forget)
+  })
 }
 
 /** The row Enter picks before the arrows move: the add row when the address isn't saved, else the first. */
@@ -144,7 +155,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
       if (create) setCreate(null)
       else {
         e.currentTarget.blur()
-        resumeTo = e.currentTarget
+        resumeTo = { field: e.currentTarget, at: performance.now() }
       }
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && options.length) {
       e.preventDefault()

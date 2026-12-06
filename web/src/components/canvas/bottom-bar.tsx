@@ -6,7 +6,7 @@ export const islandButton =
 /** The corner islands (tools, zoom) sit a size below the dock. */
 export const cornerIsland = "pointer-events-auto flex h-10 shrink-0 items-center gap-0.5 rounded-full bg-control p-1 shadow-menu pointer-coarse:h-12"
 export const cornerButton =
-  "press grid size-8 shrink-0 place-items-center rounded-full text-ink-11 hover:bg-ink-2 hover:text-foreground disabled:opacity-40 pointer-coarse:size-10 [&_svg]:size-4"
+  "press grid size-8 shrink-0 place-items-center rounded-full text-ink-11 hover:bg-control-hover hover:text-foreground disabled:opacity-40 pointer-coarse:size-10 [&_svg]:size-4"
 export const IslandDivider = () => <span aria-hidden className="mx-1 h-5 w-px shrink-0 bg-ink-5" />
 
 /**
