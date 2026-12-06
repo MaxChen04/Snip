@@ -20,7 +20,7 @@ import { search, withSearch } from "./search"
 import { searchUpkeep } from "./search-index"
 import { validStylesSummary } from "../shared/style-parts"
 import { canvas } from "./canvas"
-import { assetFile, assetStorage, assetsApi, capturedSignedIn, checkAssetBody, dropUnlisted, readCapped, validAssets } from "./assets"
+import { assetFile, assetStorage, assetsApi, capturedSignedIn, checkAssetBody, dropUnlisted, readCapped, usableAssets } from "./assets"
 import { libraryPositions } from "./library-positions"
 import { signInPath } from "../shared/safe-next"
 import { CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, parseProtocol, refusalMessage } from "../shared/capture-protocol"
@@ -566,7 +566,10 @@ agent.post("/jobs/:id/pages", async (c) => {
   if (page.warnings !== undefined && !validWarnings(page.warnings)) return c.json({ error: "bad warnings" }, 400)
   const keys = [page.desktopKey, page.desktopThumbKey, page.mobileKey, page.mobileThumbKey, page.snapshotKey, page.stylesKey, ...(page.sections ?? []).flatMap((s) => [s.key, s.thumbKey, s.live?.key]), alt?.desktopKey, alt?.desktopThumbKey, ...(alt?.sectionKeys ?? []), ...page.animations.flatMap((a) => [a.gifKey, a.sheetKey])]
   if (keys.some((key) => key && !key.startsWith(prefix))) return c.json({ error: "bad file key" }, 400)
-  if (page.assets !== undefined && !validAssets(page.assets, prefix)) return c.json({ error: "bad assets" }, 400)
+  const usable = page.assets === undefined ? undefined : usableAssets(page.assets, prefix)
+  if (usable === null) return c.json({ error: "bad assets" }, 400)
+  if (usable && usable.length < page.assets!.length) console.warn(`page assets: kept ${usable.length} of ${page.assets!.length}`)
+  if (usable) page.assets = usable
   if (page.assetsStatus !== undefined && !(ASSETS_STATUSES as readonly unknown[]).includes(page.assetsStatus)) return c.json({ error: "bad assets" }, 400)
   // A page captured with a saved sign-in keeps no assets, whatever the agent sent: they may be private to that account. A full library
   // keeps none either, however the agent counted its budget: two captures can each have been given what was left. Once one page of a
