@@ -161,13 +161,13 @@ const boundary = (text: string, t: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${t
 /** Which websites the query names, by name, domain, notes or description. */
 async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
   const { results } = await db
-    .prepare(`SELECT r.id, r.domain, r.title, r.site_name, r.description, r.notes FROM refs r ${scope?.where.length ? `WHERE ${scope.where.join(" AND ")}` : ""}`)
+    .prepare(`SELECT r.id, r.domain, r.title, r.site_name, r.name, r.description, r.notes FROM refs r ${scope?.where.length ? `WHERE ${scope.where.join(" AND ")}` : ""}`)
     .bind(...(scope?.args ?? []))
-    .all<{ id: string; domain: string; title: string | null; site_name: string | null; description: string | null; notes: string | null }>()
+    .all<{ id: string; domain: string; title: string | null; site_name: string | null; name: string | null; description: string | null; notes: string | null }>()
   const out = new Map<string, SiteMatch>()
   for (const r of results) {
     const host = r.domain.toLowerCase().replace(/^www\./, "")
-    const names = siteNames({ domain: host, title: r.title, siteName: r.site_name })
+    const names = siteNames({ domain: host, title: r.title, siteName: r.site_name, name: r.name })
     const tokens = new Map<string, string>()
     for (const n of names) {
       const l = n.toLowerCase()
@@ -189,7 +189,7 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
     for (const d of p.domains) {
       const exact = host === d.host
       if (exact) m.domain = true
-      if (exact || host.endsWith("." + d.host) || d.host.endsWith("." + host)) for (const i of d.terms) take(i, "name", exact ? 1 : 0.6, r.site_name ?? host)
+      if (exact || host.endsWith("." + d.host) || d.host.endsWith("." + host)) for (const i of d.terms) take(i, "name", exact ? 1 : 0.6, r.name ?? r.site_name ?? host)
     }
     p.words.forEach((w, i) => {
       let best = 0
@@ -595,7 +595,7 @@ async function pageDetails(db: D1Database, pageIds: string[], words: string[]) {
   const list = bind(ids(pageIds))
   const { results } = await db
     .prepare(
-      `SELECT ${PAGE_LIST_COLUMNS}, r.title AS ref_title, r.domain AS ref_domain, r.favicon AS ref_favicon, r.notes AS ref_notes, ${PAGE_COLLECTIONS},
+      `SELECT ${PAGE_LIST_COLUMNS}, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon, r.notes AS ref_notes, ${PAGE_COLLECTIONS},
         ${mask || "0"} AS fields, x.body IS NOT NULL AND (${lower.map((p) => `instr(lower(x.body), ${p}) > 0`).join(" OR ") || "0"}) AS in_text,
         CASE WHEN x.body IS NULL THEN NULL ELSE substr(x.body, max(1, coalesce(${lower.map((p) => `nullif(instr(lower(x.body), ${p}), 0)`).join(", ")}, 1) - 80), 240) END AS excerpt,
         (SELECT k FROM (SELECT l.key AS k, ${sectionScore || "0"} AS sc FROM json_each(coalesce(t.sections_json, '[]')) l
@@ -764,7 +764,7 @@ export async function search(db: D1Database, q: string, { limit = 20, sites: sit
     refs.items.splice(siteLimit)
   } else if (refs.items[0]?.match.in.includes("site")) {
     const top = refs.items[0]
-    const names = siteNames({ domain: top.reference.domain, title: top.reference.title, siteName: top.reference.siteName }).map((n) => n.toLowerCase())
+    const names = siteNames({ domain: top.reference.domain, title: top.reference.title, siteName: top.reference.siteName, name: top.reference.name }).map((n) => n.toLowerCase())
     const typed = q.trim().toLowerCase().replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/.*$/, "")
     site = { reference: top.reference, exact: names.includes(typed) }
   }

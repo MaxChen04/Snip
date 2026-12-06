@@ -10,6 +10,7 @@ import { DESKTOP_WIDTHS } from "../../shared/types"
 import { CRAWL_LIMITS, extractUrls, typedUrls } from "@/lib/site-url"
 import { cn } from "@/lib/utils"
 import { enterSite } from "@/lib/scope"
+import { siteNameOf } from "../../shared/labels"
 
 const MODES: { value: CaptureMode; title: string; description: string; icon: typeof FileIcon }[] = [
   { value: "single", title: "Single page", description: "Just this URL", icon: FileIcon },
@@ -222,7 +223,7 @@ export function AddReferenceDialog({
               {duplicate ? (
                 <div className="mt-2 flex items-center gap-2 rounded-lg bg-ink-2 px-3 py-2 text-xs dark:bg-ink-3">
                   <span className="min-w-0 flex-1 truncate text-ink-11">
-                    Already saved as <span className="font-medium text-foreground">{duplicate.title ?? duplicate.domain}</span>
+                    Already saved as <span className="font-medium text-foreground">{siteNameOf(duplicate)}</span>
                   </span>
                   <button type="button" onClick={() => { onOpenChange(false); enterSite(duplicate.id) }} className="tactile press h-7 rounded-full px-2.75 font-medium">
                     Open
