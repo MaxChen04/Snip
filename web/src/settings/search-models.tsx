@@ -87,6 +87,13 @@ function useModels() {
       stop()
     }
   }, [bridge])
+  // Nothing pushes the moment search reaches the service again, so while it can't, ask again now and then.
+  const away = state?.search?.reachable === false
+  useEffect(() => {
+    if (!bridge || !away) return
+    const timer = window.setInterval(() => void bridge.state().then(setState).catch(() => {}), 15_000)
+    return () => window.clearInterval(timer)
+  }, [bridge, away])
   const act = async (id: string, verb: Verb) => {
     if (!bridge || inFlight.current.has(id)) return
     inFlight.current.add(id)

@@ -6,7 +6,7 @@ import type { AddressInfo } from "node:net"
 import { test } from "node:test"
 import { migratedDatabase } from "../../qa/discovery/load"
 import * as db from "../worker/db"
-import { forgetModelStatus } from "../worker/models"
+import { forgetModelStatus, modelServiceReach, readyVersion } from "../worker/models"
 import { searchPages, type SearchEnv } from "../worker/search"
 
 const SITES = [
@@ -89,5 +89,30 @@ test("with no model service, an unreachable one, or one with nothing ready, keyw
     starting.close()
     forgetModelStatus()
     await mf.dispose()
+  }
+})
+
+test("a model service that comes back reads as reachable at once, though a failed status is cached for the others", async () => {
+  let up = false
+  const server = createServer((req, res) => {
+    if (!up) return res.writeHead(503).end()
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ models: { "clip-b32": { state: "ready", version: "clip-test-1", dims: 4 } } }))
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const env = { SNIP_MODELS_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, SNIP_MODELS_TOKEN: "test-token-0123456789" }
+  const quiet = console.error
+  console.error = () => {}
+  try {
+    forgetModelStatus()
+    assert.equal(await modelServiceReach({}), null, "a Worker given no service has nothing to report")
+    assert.deepEqual(await modelServiceReach(env), { reachable: false })
+    up = true
+    assert.equal(await readyVersion(env, "clip-b32"), null, "search keeps the cached failure for a while")
+    assert.deepEqual(await modelServiceReach(env), { reachable: true })
+    assert.equal(await readyVersion(env, "clip-b32"), "clip-test-1")
+  } finally {
+    console.error = quiet
+    server.close()
+    forgetModelStatus()
   }
 })

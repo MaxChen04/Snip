@@ -41,22 +41,23 @@ async function call<T>(env: ModelsEnv, path: string, init: RequestInit & { timeo
   }
 }
 
-/** Whether the last /status call reached the service, and why not; null until one was made. */
-let reach: { ok: boolean; reason: string | null } | null = null
+/** Why the last /status call failed, null when it answered, undefined before the first: only for logging changes. */
+let lastFailure: string | null | undefined
 
-/** Records a /status result, logging only when it changes, so a dead service is one line per isolate, not one per call. */
-function noteReach(env: ModelsEnv, reason: string | null) {
-  const was = reach
-  reach = { ok: reason === null, reason }
-  if (reason === null) {
-    if (was && !was.ok) console.log("model service reachable again")
-  } else if (!was || was.ok || was.reason !== reason) {
-    console.error(`model service at ${env.SNIP_MODELS_URL} unreachable (${reason}): search by look, model text vectors and re-ranking are off until it answers`)
+/** Logs a /status result only when it changes, so a dead service is one line per isolate, not one per call. */
+function noteReach(env: ModelsEnv, failure: string | null) {
+  if (failure === null) {
+    if (lastFailure) console.log("model service reachable again")
+  } else if (failure !== lastFailure) {
+    console.error(`model service at ${env.SNIP_MODELS_URL} unreachable (${failure}): search by look, model text vectors and re-ranking are off until it answers`)
   }
+  lastFailure = failure
 }
 
+const statusKey = (env: ModelsEnv) => `${env.SNIP_MODELS_URL}|${env.SNIP_MODELS_TOKEN}`
+
 async function status(env: ModelsEnv) {
-  const key = `${env.SNIP_MODELS_URL}|${env.SNIP_MODELS_TOKEN}`
+  const key = statusKey(env)
   if (!statusCache || statusCache.key !== key || Date.now() - statusCache.at > STATUS_TTL) {
     const res = await call<{ models: Status }>(env, "/status", { method: "GET", timeoutMs: 1000 })
     const models = res.ok && res.body && typeof res.body.models === "object" ? res.body.models : null
@@ -67,13 +68,13 @@ async function status(env: ModelsEnv) {
 }
 
 /**
- * Whether this Worker can reach the model service it was given: null when it was given none (cloud, tests), else
- * the answer of a /status call (cached like every other).
+ * Whether this Worker can reach the model service it was given: null when it was given none (cloud, tests), else the
+ * answer of a /status call. A cached failure is asked again, so a service that just came back never reads as away.
  */
 export async function modelServiceReach(env: ModelsEnv): Promise<{ reachable: boolean } | null> {
   if (!env.SNIP_MODELS_URL || !env.SNIP_MODELS_TOKEN) return null
-  await status(env)
-  return { reachable: !!reach?.ok }
+  if (statusCache?.key === statusKey(env) && !statusCache.models) statusCache = null
+  return { reachable: (await status(env)) !== null }
 }
 
 async function ready(env: ModelsEnv, model: string) {

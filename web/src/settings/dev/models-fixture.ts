@@ -24,7 +24,7 @@ export function createModelsFixture(): ModelsBridge | undefined {
   const set = (id: string, state: ModelState, received = models[id].received, error?: string) => Object.assign(models[id], { state, received, error })
   const snapshot = (): ModelsState => crashed
     ? { available: true, running: false, starting: false, error: "The model service stopped (exit code 1)." }
-    : { available: true, running, starting: !running, models: Object.fromEntries(Object.entries(models).map(([id, m]) => [id, { ...m }])), ...(params.get("search") === "unreachable" ? { search: { reachable: false } } : {}) }
+    : { available: true, running, starting: !running, models: Object.fromEntries(Object.entries(models).map(([id, m]) => [id, { ...m }])) }
   const emit = () => listeners.forEach(listener => listener(snapshot()))
   const stop = (id: string) => clearInterval(timers.get(id))
   const download = (id: string) => {
@@ -61,7 +61,8 @@ export function createModelsFixture(): ModelsBridge | undefined {
   }
   if (scenario === "starting") window.setTimeout(() => { running = true; emit() }, 1500)
   return {
-    state: async () => snapshot(),
+    // Like the real bridge: only state() asks the Worker; progress pushes come from the model service and carry no search.
+    state: async () => ({ ...snapshot(), ...(params.get("search") === "unreachable" ? { search: { reachable: false } } : {}) }),
     enable: async id => {
       running = true
       crashed = false
