@@ -33,28 +33,26 @@ const MOTION_JS = script("motion")
 const TEXT_JS = script("text")
 const MAX_SECTIONS = 24
 // Live section clips: a section is recorded only if two stills taken LIVE_PROBE_MS apart differ.
-const LIVE_SECTIONS = process.env.SNIP_LIVE_SECTIONS !== "false"
-const MAX_LIVE = Math.max(0, Number(process.env.SNIP_LIVE_MAX ?? 8))
-const LIVE_MS = Math.min(8000, Math.max(1000, Number(process.env.SNIP_LIVE_MS ?? 3000)))
+const MAX_LIVE = 8
+const LIVE_MS = 3000
 const LIVE_PROBE_MS = 400
 const LIVE_RECHECK_MS = 900 // further watching of a section that kept repainting but had not changed yet (see recordLiveSections)
 const LIVE_BUSY_FRAMES = 4 // frames in the probe window that count as repainting: a one-off repaint (a transition ending) sends two or three
 const LIVE_FRAME_MS = 33 // ~30 fps; the screencast is asked for every second frame of up to ~60
-const LIVE_SETTLE_MS = Math.max(0, Number(process.env.SNIP_LIVE_SETTLE_MS ?? 400)) // longest wait for one-shot animations (scroll reveals) to finish before probing
+const LIVE_SETTLE_MS = 400 // longest wait for one-shot animations (scroll reveals) to finish before probing
 const LIVE_MIN_CHANGED = 0.002 // share of a section's pixels that must change between probe frames (a caret is far less)
 // A moving section up to this many viewports tall is recorded whole, in a viewport grown to fit it; taller ones get a
 // viewport-high clip over a still remainder.
-const LIVE_TALL = Math.max(1, Number(process.env.SNIP_LIVE_TALL ?? 1.5))
+const LIVE_TALL = 1.5
 const LIVE_QUIET_MS = 1000 // no frame for this long before the window ends: the motion stopped, so it doesn't loop
-const LIVE_QUANTIZER = Math.min(63, Math.max(0, Number(process.env.SNIP_LIVE_QUANTIZER ?? 40)))
-const LIVE_CLIP_BYTES = Math.max(100_000, Number(process.env.SNIP_LIVE_CLIP_BYTES ?? 2_500_000))
-const LIVE_PAGE_BYTES = Math.max(100_000, Number(process.env.SNIP_LIVE_PAGE_BYTES ?? 8_000_000))
+const LIVE_QUANTIZER = 40
+const LIVE_CLIP_BYTES = 2_500_000
+const LIVE_PAGE_BYTES = 8_000_000
 const OTHER_SCHEME_CHANGED = 0.15 // share of the viewport that must change when the color scheme flips: the page has a theme for it
 const IN_VIEW_CHANGED = 0.02 // share of a section that must differ in view from the full-page shot to patch it in
 const IN_VIEW_EXTRA = 3 // further frames down a tall section that is patched
-const LIVE_CRAWL_PAGES = Math.max(0, Number(process.env.SNIP_LIVE_PAGES ?? 20)) // pages of a crawl that get clips
+const LIVE_CRAWL_PAGES = 20 // pages of a crawl that get clips
 // Pages without clips (later crawl pages, the mobile shot) still get in-view patches, from one still per section.
-const IN_VIEW_PATCH = process.env.SNIP_INVIEW_PATCH !== "false"
 const DISMISS_POPUPS = process.env.DISMISS_POPUPS !== "false"
 const run = <T>(page: PwPage, source: string, arg?: unknown) => page.evaluate(`(${source})(${JSON.stringify(arg ?? null)})`) as Promise<T>
 
@@ -633,9 +631,9 @@ export async function recordLiveSections(
   tick: Tick = noTick,
 ): Promise<(LiveClip | null)[]> {
   const out: (LiveClip | null)[] = cuts.map(() => null)
-  const live = LIVE_SECTIONS && format === "webm" && MAX_LIVE > 0
+  const live = format === "webm"
   // Without clips, in-view patches still come from one still per section: no probe, no screencast.
-  const patchOnly = !live && !!inView && IN_VIEW_PATCH
+  const patchOnly = !live && !!inView
   if (!cuts.length || (!live && !patchOnly)) return out
   const browser = page.context().browser()!
   const { width: vw, height: vh } = page.viewportSize()!
@@ -1337,7 +1335,7 @@ export const LEASE_CHECK_MS = 2000
  * `signal` asks the crawl to wind down at its next page boundary; `progress` tells the runtime the capture is still moving.
  * A page that finishes no step for `pageStallMs` (see PAGE_STALL_MS) is given up on like any page that fails.
  */
-export async function captureJob(browser: Browser, api: SnipApi, job: Job, signal = new AbortController().signal, progress = () => {}, { pageStallMs = PAGE_STALL_MS, leaseCheckMs = LEASE_CHECK_MS }: { pageStallMs?: number; leaseCheckMs?: number } = {}) {
+export async function captureJob(browser: Browser, api: SnipApi, job: Job, signal = new AbortController().signal, progress = () => {}, { pageStallMs = PAGE_STALL_MS, leaseCheckMs = LEASE_CHECK_MS, liveCrawlPages = LIVE_CRAWL_PAGES }: { pageStallMs?: number; leaseCheckMs?: number; liveCrawlPages?: number } = {}) {
   await assertPublicUrl(job.url)
   const options = job.options ?? {}
   const colorScheme = options.colorScheme === "dark" ? "dark" : "light"
@@ -1407,7 +1405,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
         return api.complete(id, result, cancelled.signal)
       } },
     })
-    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs)
+    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs, liveCrawlPages)
     cancelled.signal.throwIfAborted()
   } catch (error) {
     cancelled.signal.throwIfAborted()
@@ -1421,7 +1419,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
   }
 }
 
-async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number) {
+async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number) {
   const root = new URL(job.url)
   const prefix = `refs/${job.id}/${job.attempt}`
   // Protocol 3 predates video. Missing capabilities mean the Worker still renders recordings as GIF images.
@@ -1664,7 +1662,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         })
         : null
       // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
-      const liveOn = features.has("live") && (job.mode !== "crawl" || captured < LIVE_CRAWL_PAGES)
+      const liveOn = features.has("live") && (job.mode !== "crawl" || captured < liveCrawlPages)
       const inView: InView = { shot: desktopShot.buf, patches: [] }
       const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick)
       // Sections that look different scrolled into view replace their band in the full-page shot, before it is cut.

@@ -5,11 +5,10 @@ import { renderer } from "./sheet"
 import { muxWebm, type ColorSpace } from "./webm"
 
 // Scroll and hover recordings are WebM (VP9), encoded with WebCodecs in the browser the agent already runs:
-// usually several times smaller than the same GIF, at full colour. SNIP_RECORDING_FORMAT=gif keeps GIFs, and
-// a browser that can't encode VP9 falls back to them. Callers must opt in to WebM only when the destination
+// usually several times smaller than the same GIF, at full colour. A browser that
+// can't encode VP9 falls back to GIFs. Callers must opt in to WebM only when the destination
 // Worker advertises support; an older Worker accepts uploads but can only display GIF recordings.
 const ENCODER_JS = readFileSync(new URL("./inpage/video-encoder.js", import.meta.url), "utf8")
-const FORMAT = process.env.SNIP_RECORDING_FORMAT === "gif" ? "gif" : "webm"
 const CODEC = "vp09.00.10.08" // VP9 profile 0, 8-bit 4:2:0
 // Constant quality: 0 is best, 63 smallest. Screen content (text, flat colour) stays sharp well into the 30s.
 const QUANTIZER = Math.min(63, Math.max(0, Number(process.env.SNIP_VIDEO_QUANTIZER ?? 34)))
@@ -121,7 +120,7 @@ type RecordingOptions = { scale?: number; format?: Recording["ext"]; quantizer?:
 /** A writer for one recording. GIF unless the caller requests WebM for a destination that supports it. */
 export async function recordingWriter(browser: Browser, opts: RecordingOptions = {}): Promise<RecordingWriter> {
   const scale = Math.max(1, opts.scale ?? 1)
-  if (opts.format === "webm" && FORMAT === "webm") {
+  if (opts.format === "webm") {
     if (await canEncode(browser)) return webmWriter(browser, scale, opts.quantizer)
     if (!warned) console.log("  this browser can't encode VP9 video; recording GIFs instead")
     warned = true

@@ -190,7 +190,7 @@ export function keyFramesWorker(api: Pick<SnipApi, "keyFramesPending" | "recordi
     nudge() { nextCheck = 0 },
     /** True when it did some work, so the caller can look for more without waiting. */
     async run(browser: () => Promise<Browser>, signal: AbortSignal, itemMs = ITEM_MS): Promise<boolean> {
-      if (process.env.SNIP_KEY_FRAMES === "0" || Date.now() < nextCheck) return false
+      if (Date.now() < nextCheck) return false
       const pending = await api.keyFramesPending(KEY_FRAMES_VERSION, 1 + skipped.size).catch(() => undefined)
       if (pending === undefined) { nextCheck = Date.now() + QUIET_MS; return false }
       if (pending === null) { nextCheck = Date.now() + UNSUPPORTED_MS; return false }
