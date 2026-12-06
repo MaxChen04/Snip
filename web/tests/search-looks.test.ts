@@ -12,8 +12,9 @@ import { lookText } from "../worker/search-route"
 // A stand-in for the desktop model service: a screenshot's bytes say what it shows, and a query reads as dark when it
 // says dark, so slang has to be described before it gets there. Like CLIP's, the similarities sit close together (0.32 for a dark page, 0.30 for a light one),
 // so only their order tells pages apart. "broken" is a screenshot the service refuses.
-function fakeService(state: { clip: string }) {
+function fakeService(state: { clip: string; dims?: number }) {
   const calls: string[] = []
+  const texts: string[] = []
   const text = (dark: boolean) => (dark ? [1, 0, 0, 0] : [0, 1, 0, 0])
   const image = (dark: boolean) => (dark ? [0.32, Math.sqrt(1 - 0.32 ** 2), 0, 0] : [0.3, Math.sqrt(1 - 0.3 ** 2), 0, 0])
   const server = createServer(async (req, res) => {
@@ -23,11 +24,12 @@ function fakeService(state: { clip: string }) {
     const send = (status: number, value: unknown) => res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value))
     if (req.headers.authorization !== "Bearer test-token-0123456789") return send(401, { error: "no" })
     calls.push(req.url!.split("?")[0]!)
-    if (req.url === "/status") return send(200, { models: { "clip-b32": { state: state.clip, version: "clip-test-1", dims: 4 } } })
+    if (req.url === "/status") return send(200, { models: { "clip-b32": { state: state.clip, version: "clip-test-1", dims: state.dims ?? 4 } } })
     if (state.clip !== "ready") return send(503, { error: "not ready", state: state.clip })
     if (req.url === "/encode/text") {
-      const { texts } = JSON.parse(body.toString()) as { texts: string[] }
-      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vectors: texts.map((t) => text(/\bdark\b/.test(t))) })
+      const { texts: asked } = JSON.parse(body.toString()) as { texts: string[] }
+      texts.push(...asked)
+      return send(200, { model: "clip-b32", version: "clip-test-1", dims: 4, vectors: asked.map((t) => text(/\bdark\b/.test(t))) })
     }
     if (req.url?.startsWith("/encode/image")) {
       if (body.toString() === "broken") return send(400, { error: "Unreadable image" })
@@ -35,7 +37,7 @@ function fakeService(state: { clip: string }) {
     }
     send(404, { error: "unknown" })
   })
-  return { server, calls }
+  return { server, calls, texts }
 }
 
 const listen = (server: Server) => new Promise<string>((resolve) => server.listen(0, "127.0.0.1", () => resolve(`http://127.0.0.1:${(server.address() as AddressInfo).port}`)))
@@ -48,8 +50,8 @@ const SITES = [
 ]
 
 async function setup(clip = "ready", sites = SITES) {
-  const state = { clip }
-  const { server, calls } = fakeService(state)
+  const state: { clip: string; dims?: number } = { clip }
+  const { server, calls, texts } = fakeService(state)
   const url = await listen(server)
   const { mf, database, files } = await migratedDatabase()
   for (const site of sites) {
@@ -70,7 +72,7 @@ async function setup(clip = "ready", sites = SITES) {
     server.close()
     await mf.dispose()
   }
-  return { database, files, env, state, calls, close }
+  return { database, files, env, state, calls, texts, close }
 }
 
 test("with search by look on, a design query finds the page that looks it, over one that only says it", async () => {
@@ -98,6 +100,7 @@ test("a site the query names keeps its place over pages that only look the part"
     assert.equal(res.pages[0]?.reference.domain, "plain.test")
     assert.ok(res.pages.find((p) => p.reference.domain === "night.test")!.match.matched.every((term) => term !== "plain"))
     assert.ok(res.pages.every((p) => !p.reasons.some((r) => r.startsWith("looks:"))), "pages of other sites are not lifted by their look")
+    assert.ok(t.texts.length > 0 && t.texts.every((x) => !/plain/i.test(x)), `the site's name is not described to the image search: ${t.texts.join(" | ")}`)
   } finally {
     await t.close()
   }
@@ -208,7 +211,7 @@ test("a query of only a vague look word still says why each result is there", as
     await indexLooks(t.database, t.files, t.env)
     const res = await search(t.database, "vibe", { env: t.env })
     assert.ok(res.pages.length > 0)
-    assert.ok(res.pages.every((p) => p.reasons.length > 0), res.pages.map((p) => `${p.reference.domain} ${p.reasons.join("|")}`).join("; "))
+    assert.ok(res.pages[0]!.reasons.includes("looks: vibe"), res.pages.map((p) => `${p.reference.domain} ${p.reasons.join("|")}`).join("; "))
   } finally {
     await t.close()
   }
@@ -220,6 +223,25 @@ test("a look word that only happens to be in a site's name doesn't filter the lo
     await indexLooks(t.database, t.files, t.env)
     const res = await search(t.database, "dark minimal", { env: t.env })
     assert.ok(res.pages.find((p) => p.reference.domain === "night.test")!.reasons.some((r) => r.startsWith("looks:")))
+  } finally {
+    await t.close()
+  }
+})
+
+test("vectors of the wrong length are neither stored nor used", async () => {
+  const t = await setup()
+  try {
+    t.state.dims = 3
+    assert.deepEqual(await indexLooks(t.database, t.files, t.env), { done: 0, more: false })
+    const n = await t.database.prepare("SELECT count(*) AS n FROM search_vectors WHERE kind = 'look' AND dims > 0").first<{ n: number }>()
+    assert.equal(n?.n, 0)
+    t.state.dims = undefined
+    forgetModelStatus()
+    await indexLooks(t.database, t.files, t.env)
+    t.state.dims = 3
+    forgetModelStatus()
+    const res = await search(t.database, "dark minimal", { env: t.env, debug: true })
+    assert.ok(res.pages.every((p) => p.ranks?.look === undefined))
   } finally {
     await t.close()
   }

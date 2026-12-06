@@ -5,10 +5,15 @@ import { test } from "node:test"
 import { migratedDatabase } from "../../qa/discovery/load"
 import * as db from "../worker/db"
 import { forgetModelStatus } from "../worker/models"
-import { search } from "../worker/search"
+import { search, searchPages } from "../worker/search"
+
+type Site = { url: string; name?: string; pages: { path: string; title: string; headings: string[] }[] }
+
+const bread = (domain: string, heading: string): Site => ({ url: `https://${domain}`, pages: [{ path: "/blog", title: "Bread blog", headings: [heading] }] })
+const LIBRARY = [bread("a.test", "Our bread blog"), bread("b.test", "Bread recipes every week"), bread("c.test", "Bread news")]
 
 // A stand-in re-ranker that prefers cards mentioning "recipes": enough to see what search does with its order.
-async function setup(rerank: "ready" | "off") {
+async function setup(rerank: "ready" | "off", sites: Site[] = LIBRARY) {
   const asked: string[][] = []
   const server = createServer(async (req, res) => {
     const chunks: Buffer[] = []
@@ -24,36 +29,38 @@ async function setup(rerank: "ready" | "off") {
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const { mf, database, files } = await migratedDatabase()
-  const pages: [string, string, string[]][] = [
-    ["https://a.test", "Bread blog", ["Our bread blog"]],
-    ["https://b.test", "Bread blog", ["Bread recipes every week"]],
-    ["https://c.test", "Bread blog", ["Bread news"]],
-  ]
-  for (const [url, title, headings] of pages) {
-    const ref = await db.createReference(database, { url, mode: "single", notes: null })
+  for (const site of sites) {
+    const ref = await db.createReference(database, { url: site.url, mode: "single", notes: null })
     const job = (await db.claimJob(database))!
-    await db.addPage(database, ref.id, job.lease, {
-      url: url + "/blog", path: "/blog", title, ord: 0, desktopKey: null, desktopThumbKey: null, desktopWidth: null, desktopHeight: null,
-      mobileKey: null, mobileThumbKey: null, mobileWidth: null, mobileHeight: null, snapshotKey: null, stylesKey: null, tokens: null, animations: [],
-      text: { body: headings.join(" "), headings, siteName: null },
-    })
-    await db.completeJob(database, ref.id, job.lease, { title, description: null, favicon: null, coverKey: null, tokens: null })
+    for (const [ord, p] of site.pages.entries())
+      await db.addPage(database, ref.id, job.lease, {
+        url: site.url + p.path, path: p.path, title: p.title, ord, desktopKey: null, desktopThumbKey: null, desktopWidth: null, desktopHeight: null,
+        mobileKey: null, mobileThumbKey: null, mobileWidth: null, mobileHeight: null, snapshotKey: null, stylesKey: null, tokens: null, animations: [],
+        text: { body: p.headings.join(" "), headings: p.headings, siteName: site.name ?? null },
+      })
+    await db.completeJob(database, ref.id, job.lease, { title: site.name ?? site.pages[0]!.title, description: null, favicon: null, coverKey: null, tokens: null })
   }
   forgetModelStatus()
   const env = { FILES: files, SNIP_MODELS_URL: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, SNIP_MODELS_TOKEN: "test-token-0123456789" }
   return { database, env, asked, close: async () => { server.close(); await mf.dispose() } }
 }
 
+async function both(sites: Site[], run: (t: Awaited<ReturnType<typeof setup>>) => Promise<string[]>) {
+  const off = await setup("off", sites)
+  const before = await run(off).finally(off.close)
+  const on = await setup("ready", sites)
+  const after = await run(on).finally(on.close)
+  return { before, after, asked: on.asked }
+}
+
+const urls = (pages: { page: { url: string } }[]) => pages.map((p) => p.page.url)
+
 test("the re-ranker re-orders the top results of a topic query and drops none", async () => {
-  const t = await setup("off")
-  const before = (await search(t.database, "bread blog", { env: t.env })).pages.map((p) => p.reference.domain)
-  await t.close()
   const r = await setup("ready")
   try {
     const res = await search(r.database, "bread blog", { env: r.env, debug: true })
-    const after = res.pages.map((p) => p.reference.domain)
-    assert.equal(after[0], "b.test")
-    assert.deepEqual([...after].sort(), [...before].sort(), "same pages, new order")
+    assert.equal(res.pages[0]!.reference.domain, "b.test")
+    assert.equal(res.pages.length, 3)
     assert.equal(res.pages[0]!.ranks?.rerank, 0)
     assert.equal(r.asked.length, 1, "websites and pages of one query share one call")
   } finally {
@@ -61,12 +68,70 @@ test("the re-ranker re-orders the top results of a topic query and drops none", 
   }
 })
 
-test("the re-ranker is not asked about looks or about a site the query names", async () => {
-  const t = await setup("ready")
+test("websites follow the re-ranked order", async () => {
+  const sites: Site[] = [
+    { url: "https://alpha.test", pages: [{ path: "/", title: "Bread blog", headings: ["Bread blog home"] }, { path: "/x", title: "Archive", headings: ["Bread blog recipes"] }] },
+    bread("beta.test", "Bread blog and bread news"),
+  ]
+  const r = await setup("ready", sites)
   try {
-    await search(t.database, "dark minimal", { env: t.env })
+    const res = await search(r.database, "bread blog", { env: r.env })
+    assert.equal(res.pages[0]!.page.url, "https://alpha.test/x")
+    assert.deepEqual(res.sites.map((s) => s.reference.domain), ["alpha.test", "beta.test"])
+  } finally {
+    await r.close()
+  }
+})
+
+test("a page that matches fewer words stays below, however the re-ranker reads it", async () => {
+  const sites = [...LIBRARY, { url: "https://d.test", pages: [{ path: "/", title: "Recipes", headings: ["Bread recipes"] }] }]
+  const r = await setup("ready", sites)
+  try {
+    const res = await search(r.database, "bread blog", { env: r.env })
+    assert.equal(res.pages.at(-1)!.reference.domain, "d.test")
+    assert.equal(res.pages[0]!.reference.domain, "b.test")
+  } finally {
+    await r.close()
+  }
+})
+
+test("pages past the top 20 keep their place and paging still covers every page", async () => {
+  const many = Array.from({ length: 24 }, (_, i) => bread(`s${String(i).padStart(2, "0")}.test`, i === 22 ? "Bread blog recipes" : i === 5 ? "Bread blog recipes too" : "Bread blog post"))
+  const { before, after } = await both(many, async (t) => urls((await search(t.database, "bread blog", { env: t.env, limit: 50 })).pages))
+  assert.equal(after.length, 24)
+  assert.deepEqual(after.slice(20), before.slice(20))
+  assert.notDeepEqual(after.slice(0, 20), before.slice(0, 20))
+  const on = await setup("ready", many)
+  try {
+    const seen: string[] = []
+    let cursor: string | undefined
+    do {
+      const res = await searchPages(on.database, { q: "bread blog", limit: 7, cursor }, on.env)
+      seen.push(...res.items.map((h) => h.page.url))
+      cursor = res.nextCursor ?? undefined
+    } while (cursor)
+    assert.deepEqual(seen, after)
+  } finally {
+    await on.close()
+  }
+})
+
+test("the re-ranker is not asked about looks or about a site the query names", async () => {
+  const t = await setup("ready", [...LIBRARY, bread("night.test", "Dark minimal bread blog"), bread("dusk.test", "Dark minimal recipes")])
+  try {
+    assert.ok((await search(t.database, "dark minimal", { env: t.env })).pages.length > 0)
     await search(t.database, "a.test blog", { env: t.env })
     assert.equal(t.asked.length, 0)
+  } finally {
+    await t.close()
+  }
+})
+
+test("a word that only resembles a site's name doesn't turn the re-ranker off", async () => {
+  const t = await setup("ready", [...LIBRARY, { url: "https://weekly.test", name: "Blog Weekly", pages: [{ path: "/", title: "Blog Weekly", headings: ["News"] }] }])
+  try {
+    await search(t.database, "bread blogs", { env: t.env })
+    assert.equal(t.asked.length, 1)
   } finally {
     await t.close()
   }
