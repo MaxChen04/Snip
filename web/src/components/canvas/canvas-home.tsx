@@ -8,7 +8,7 @@ import { useDesktopState } from "@/hooks/use-desktop-state"
 import { SavePagesButton } from "@/components/save-pages"
 import { TokensPanel } from "@/components/tokens-panel"
 import { TopBar } from "@/components/top-bar"
-import { CaptureCard } from "@/components/canvas/capture-card"
+import { CaptureLanding, CaptureStatus, FirstRunPrompt } from "@/components/canvas/capture-card"
 import { DropOverlay } from "@/components/canvas/drop-overlay"
 import { BottomBar, cornerButton, cornerIsland, IslandDivider } from "@/components/canvas/bottom-bar"
 import { countOf, FilterDock } from "@/components/canvas/filter-dock"
@@ -292,7 +292,7 @@ const Field = memo(function Field({
 // Slots around the plaza: skeletons while loading, dashed placeholders when there's nothing to show yet.
 const GHOST_ITEMS = [1.6, 0.8, 1.3, 1, 1.6, 0.75, 1.45, 1.6, 1.1, 0.9, 1.6, 1.25, 1.6, 0.8].map((aspect, i) => ({ key: `ghost${i}`, aspect }))
 const Ghosts = memo(function Ghosts({ loading, plaza }: { loading: boolean; plaza: Plaza }) {
-  // Laid out around the same measured plaza as the field, so they never cover the capture card.
+  // Laid out around the same measured plaza as the field, so they never cover what it holds.
   const ghosts = useMemo(() => layoutHome(GHOST_ITEMS, plaza).tiles, [plaza])
   return ghosts.map((t) =>
     loading ? (
@@ -393,7 +393,7 @@ export function useCanvasRoute(title: string) {
 }
 
 /**
- * Home: an infinite canvas around the capture card, scoped to All saves or to one website (?site=). Every place is a URL
+ * Home: an infinite canvas around the plaza, scoped to All saves or to one website (?site=). Every place is a URL
  * plus the canvas position kept in its history entry, so leaving a site lands exactly where it was entered from.
  */
 export function CanvasHome({ login }: { login: string }) {
@@ -471,9 +471,17 @@ export function CanvasHome({ login }: { login: string }) {
   )
   const tileOpen = picking ? pick : onOpen
 
-  // The plaza hugs what it holds (a running capture, a message, the first-run prompt): its measured height, in 40-px
+  // The plaza hugs what it holds (the pages a capture is landing, a message, the first-run prompt): its measured height, in 40-px
   // steps so small text changes don't relayout the field. Holding nothing, it closes and the tiles meet in the middle.
   const [libraryPlazaH, setLibraryPlazaH] = useState<number | null>(null)
+  // Where the pinned status (a running capture, the agent banner) ends, so the Grid starts below it rather than under it.
+  const [statusBottom, setStatusBottom] = useState(0)
+  const measureStatus = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return
+    const ro = new ResizeObserver(() => setStatusBottom(el.offsetHeight ? el.offsetTop + el.offsetHeight : 0))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
   const [sitePlazaH, setSitePlazaH] = useState(0)
   const measurePlaza = useCallback((el: HTMLDivElement | null) => {
     if (!el) return
@@ -599,7 +607,7 @@ export function CanvasHome({ login }: { login: string }) {
     : undefined
 
   // What a pan must keep on the screen: the tiles (saved and still capturing), and the plaza while it holds something
-  // (the capture card, a welcome, no results, a retry). Nothing while the feed first loads, so a saved view isn't moved
+  // (landing pages, a welcome, no results, a retry). Nothing while the feed first loads, so a saved view isn't moved
   // before its tiles are there.
   const content = useMemo(() => {
     if ((!items && !error) || !showingTiles) return undefined
@@ -780,7 +788,8 @@ export function CanvasHome({ login }: { login: string }) {
   const plaza = useMemo(
     () => (
       <div ref={measurePlaza} className={cn("absolute top-0 left-0 flex w-max -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-4", free && "z-10")}>
-        {!site && <CaptureCard firstRun={firstRun} compact={!firstRun} />}
+        {!site && firstRun && <FirstRunPrompt />}
+        {!site && <CaptureLanding />}
         {messages}
       </div>
     ),
@@ -821,7 +830,7 @@ export function CanvasHome({ login }: { login: string }) {
     if (toggle || edit.gallery.tool === "arrow") edit.select(key, toggle)
   }, [edit.gallery.tool, edit.select])
   const renderWorld = useCallback(
-    // The plaza comes first so the capture card is the first stop when tabbing into the canvas.
+    // The plaza comes first so the first-run prompt is the first stop when tabbing into the canvas.
     (rect: WorldRect) => (
       <>
         {plaza}
@@ -924,7 +933,9 @@ export function CanvasHome({ login }: { login: string }) {
           ) : undefined
         }
       />
-      <div className="pointer-events-none absolute inset-x-0 top-16 z-50 flex flex-col items-center gap-2 px-4 max-sm:top-28">
+      {/* Under the top bar (z-40, below its z-50) so search results open over a running capture's status. */}
+      <div ref={measureStatus} className="pointer-events-none absolute inset-x-0 top-16 z-40 flex flex-col items-center gap-2 px-4 max-sm:top-28">
+        {!site && <CaptureStatus className="pointer-events-auto" />}
         {reference && reference.status !== "ready" && (
           <div className="pointer-events-auto max-w-full">
             <CapturePill r={reference} onChange={() => void siteData.reload()} />
@@ -1019,12 +1030,17 @@ export function CanvasHome({ login }: { login: string }) {
           </section>
         </div>
       ) : view === "grid" ? (
-        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-20 pb-28 sm:px-6">
-          {firstRun || (items?.length === 0 && !q && !site) ? (
-            <CaptureCard firstRun={firstRun} className="mt-[12vh]" />
+        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-20 pb-28 sm:px-6" style={statusBottom ? { paddingTop: Math.max(80, statusBottom + 16) } : undefined}>
+          {firstRun ? (
+            <div className="mt-[12vh] flex flex-col items-center gap-3">
+              <FirstRunPrompt />
+              <CaptureLanding />
+            </div>
+          ) : items?.length === 0 && !q && !site ? (
+            <div className="flex justify-center"><CaptureLanding /></div>
           ) : (
             <div className="flex flex-col gap-4">
-              {!site && <CaptureCard compact />}
+              {!site && <div className="flex justify-center empty:hidden"><CaptureLanding /></div>}
               {(messages || caption) && <div className="flex flex-col items-center gap-2 text-2xs text-ink-10">{messages ?? caption}</div>}
               {!items ? (
                 <div className={cn(masonryCols[gridSize], "gap-4 [&>*]:mb-4")}>
