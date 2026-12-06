@@ -11,6 +11,11 @@ test("a site's icon is recognised by its bytes, not by what the site called it",
   assert.equal(iconType(Buffer.from("RIFF\0\0\0\0WEBPVP8 "))?.ext, "webp")
   assert.equal(iconType(Buffer.from('<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg"/>'))?.type, "image/svg+xml")
   assert.equal(iconType(Buffer.from("<svg viewBox='0 0 1 1'/>"))?.ext, "svg")
+  // An SVG DOCTYPE before the root, as Flask's icon and SVG 1.1 exports have it, with or without an internal subset.
+  const svg11 = '<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">\n<svg width="100%" viewBox="0 0 500 500" xmlns="http://www.w3.org/2000/svg"/>'
+  assert.equal(iconType(Buffer.from(svg11))?.ext, "svg")
+  assert.equal(iconType(Buffer.from('<?xml version="1.0"?>\n<!-- Generator: Adobe Illustrator -->\n<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "x.dtd" [\n<!ENTITY ns_svg "http://www.w3.org/2000/svg">\n]>\n<svg xmlns="&ns_svg;"/>'))?.ext, "svg")
+  assert.equal(iconType(Buffer.from("<!DOCTYPE html>\n<svg></svg>")), null)
   // A soft 404 served for the icon URL is a page, not an icon, even when it contains inline SVG.
   assert.equal(iconType(Buffer.from("<!doctype html><html><body><svg></svg>Not found</body></html>")), null)
   assert.equal(iconType(Buffer.from("")), null)
