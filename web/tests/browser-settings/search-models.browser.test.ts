@@ -60,3 +60,25 @@ test("Cancel during the download turns both off; the opt-in rows keep their own 
     await close()
   }
 })
+
+test("models that are on but out of search's reach say so in one line, and the line is absent when search reaches them", async () => {
+  const line = "Search can’t reach these models right now, so it’s matching page text only."
+  // A download in progress pushes updates from the model service, which never say whether search reaches it.
+  const away = await openSettings(browser, server, { search: "?models=ready&theme=downloading&search=unreachable" })
+  try {
+    await away.page.getByRole("alert").filter({ hasText: line }).waitFor()
+    const progress = away.page.getByRole("progressbar", { name: "Downloading More accurate theme search" })
+    const before = await progress.getAttribute("aria-valuenow")
+    await away.page.waitForFunction(([name, was]) => document.querySelector(`[role=progressbar][aria-label="${name}"]`)?.getAttribute("aria-valuenow") !== was, ["Downloading More accurate theme search", before] as const)
+    assert.equal(await away.page.getByText(line).count(), 1, "it stays through progress updates")
+  } finally {
+    await away.close()
+  }
+  const reached = await openSettings(browser, server, { search: "?models=ready" })
+  try {
+    await reached.page.getByText("On · 155 MB on this Mac").waitFor()
+    assert.equal(await reached.page.getByText(line).count(), 0)
+  } finally {
+    await reached.close()
+  }
+})
