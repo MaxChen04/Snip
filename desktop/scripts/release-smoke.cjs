@@ -6,6 +6,7 @@ const path = require('node:path')
 const http = require('node:http')
 const { _electron } = require('playwright')
 const { prepareRuntimeLayout } = require('../runtime-layout.cjs')
+const { closeApp } = require('./bounded.cjs')
 const { execFile } = require('node:child_process')
 const run = require('node:util').promisify(execFile)
 
@@ -92,12 +93,20 @@ async function main() {
     console.log('PASS bundled Node/Chromium captures into custom external storage; moving/restarting the bundle preserves library, identities, credentials and the website route')
     console.log(`Evidence profile: ${profile}`)
   } catch (error) {
-    if (application) for (const page of application.windows()) console.error('WINDOW', page.url(), await page.locator('body').innerText().catch(() => 'unavailable'))
+    // The reason first: the diagnosis and the cleanup below can stall on the same fault.
+    console.error(error)
+    if (application) {
+      for (const page of application.windows()) {
+        const state = await page.evaluate(() => ({ readyState: document.readyState, visibility: document.visibilityState }), undefined, { timeout: 5000 }).catch(() => 'not answering')
+        console.error('WINDOW', page.url(), JSON.stringify(state), await page.locator('body').innerText({ timeout: 5000 }).catch(() => 'unavailable'))
+      }
+    }
     for (const name of ['web', 'capture']) console.error(await fs.readFile(path.join(profile, 'logs', `${name}.log`), 'utf8').catch(() => ''))
     throw error
   } finally {
-    if (application) await application.close().catch(() => {})
+    if (application) await closeApp(application).catch(error => { process.exitCode = 1; console.error(error.message) })
     if (moved) await fs.rename(movedBundle, bundle)
+    fixture.closeAllConnections()
     await new Promise(resolve => fixture.close(resolve))
     await run('codesign', ['--verify', '--deep', '--strict', bundle])
   }

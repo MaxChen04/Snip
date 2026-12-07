@@ -8,6 +8,7 @@ const http = require("node:http")
 const { execFile } = require("node:child_process")
 const { promisify } = require("node:util")
 const { _electron } = require("playwright")
+const { within, processTree, closeApp } = require("./bounded.cjs")
 const run = promisify(execFile)
 const ROOT = path.resolve(__dirname, "../..")
 const desktop = path.join(ROOT, "desktop")
@@ -20,19 +21,6 @@ async function until(check, message, timeout = 45000) {
 async function listen(server) {
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve) })
   return server.address().port
-}
-async function processTree(pid) {
-  const { stdout } = await run("ps", ["-axo", "pid=,ppid=,rss=,time="])
-  const rows = stdout.trim().split("\n").map(line => {
-    const [id, parent, rss, time] = line.trim().split(/\s+/)
-    return { pid: +id, parent: +parent, rssKiB: +rss, time }
-  })
-  const ids = new Set([pid])
-  for (let changed = true; changed;) {
-    changed = false
-    for (const row of rows) if (ids.has(row.parent) && !ids.has(row.pid)) { ids.add(row.pid); changed = true }
-  }
-  return rows.filter(row => ids.has(row.pid))
 }
 
 async function main() {
@@ -178,7 +166,10 @@ async function main() {
     assert.equal(appProcess.exitCode, null, "quit exited during an in-flight capture")
     assert.equal(appProcess.signalCode, null, "quit killed an in-flight capture with a signal")
     releaseSlowPage()
-    await closing
+    await within(closing, 60000, "quit did not finish once the slow page was released").catch(async error => {
+      console.error("STILL RUNNING", JSON.stringify(await processTree(appProcess.pid).catch(() => [])))
+      throw error
+    })
     application = null
     assert.ok(Date.now() - quitStart >= 5500)
     await until(() => tracked.every(({ pid }) => { try { process.kill(pid, 0); return false } catch { return true } }), "child processes survived quit", 10000)
@@ -201,6 +192,8 @@ async function main() {
     await fs.writeFile(path.join(temp, "evidence.json"), JSON.stringify(evidence, null, 2))
     console.log(`Evidence: ${temp}/evidence.json`)
   } catch (error) {
+    // The reason first: the diagnosis and the cleanup below can stall on the same fault.
+    console.error(error)
     console.error(`Fixture retained for diagnosis: ${temp}`)
     await fs.writeFile(path.join(temp, "evidence.json"), JSON.stringify(evidence, null, 2))
     if (application) {
@@ -213,8 +206,8 @@ async function main() {
     throw error
   } finally {
     releaseSlowPage()
-    if (application) await application.close().catch(() => {})
-    if (fixture) await new Promise(resolve => fixture.close(resolve))
+    if (application) await closeApp(application).catch(error => { process.exitCode = 1; console.error(error.message) })
+    if (fixture) { fixture.closeAllConnections(); await new Promise(resolve => fixture.close(resolve)) }
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })
