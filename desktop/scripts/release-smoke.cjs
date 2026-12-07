@@ -6,7 +6,7 @@ const path = require('node:path')
 const http = require('node:http')
 const { _electron } = require('playwright')
 const { prepareRuntimeLayout } = require('../runtime-layout.cjs')
-const { within, closeApp } = require('./bounded.cjs')
+const { within, closeApp, watchdog } = require('./bounded.cjs')
 const { execFile } = require('node:child_process')
 const run = require('node:util').promisify(execFile)
 
@@ -48,6 +48,8 @@ async function main() {
   const fixture = http.createServer((_req, res) => { res.setHeader('content-type', 'text/html'); res.end('<html><head><title>Release capture fixture</title></head><body style="height:1800px;background:linear-gradient(#fce8bb,#617cde)"><h1>Portable Snip runtime</h1></body></html>') })
   const fixturePort = await listen(fixture)
   let application, moved = false
+  // A healthy run takes about three minutes; the job allows 35 for every channel's build and smoke.
+  const cancelWatchdog = watchdog('release-smoke', 10 * 60000, () => application)
   const movedBundle = path.join(temp, 'Updated Snip.app')
   const origin = `http://localhost:${port}`
   const launch = location => _electron.launch({ executablePath: path.join(location, `Contents/MacOS/${name}`), env: { ...process.env, SNIP_DESKTOP_PROFILE: profile, SNIP_DESKTOP_PORT: String(port), WRANGLER_SEND_METRICS: 'false', WRANGLER_WRITE_LOGS: 'false' }, timeout: 30000 })
@@ -109,6 +111,7 @@ async function main() {
     fixture.closeAllConnections()
     await new Promise(resolve => fixture.close(resolve))
     await run('codesign', ['--verify', '--deep', '--strict', bundle])
+    cancelWatchdog()
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

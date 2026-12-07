@@ -8,7 +8,7 @@ const http = require("node:http")
 const { execFile } = require("node:child_process")
 const { promisify } = require("node:util")
 const { _electron } = require("playwright")
-const { within, processTree, killTree, closeApp } = require("./bounded.cjs")
+const { within, processTree, killTree, closeApp, watchdog } = require("./bounded.cjs")
 const run = promisify(execFile)
 const ROOT = path.resolve(__dirname, "../..")
 const desktop = path.join(ROOT, "desktop")
@@ -29,6 +29,8 @@ async function main() {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "snip-desktop-smoke-"))
   const root = path.join(temp, "repo"), appDir = path.join(root, "desktop")
   let application, fixture
+  // A healthy run takes about four minutes; the job allows 35 for every channel's build and smoke.
+  const cancelWatchdog = watchdog("desktop smoke", 12 * 60000, () => application)
   const slowResponses = new Set()
   let releaseSlow = false
   const releaseSlowPage = () => {
@@ -209,6 +211,7 @@ async function main() {
     releaseSlowPage()
     if (application) await closeApp(application).catch(error => { process.exitCode = 1; console.error(error.message) })
     if (fixture) { fixture.closeAllConnections(); await new Promise(resolve => fixture.close(resolve)) }
+    cancelWatchdog()
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

@@ -48,4 +48,18 @@ async function closeApp(application, ms = 60000) {
   }
 }
 
-module.exports = { within, processTree, killTree, closeApp }
+/**
+ * The whole smoke's bound, for the steps no other bound covers (Playwright's evaluate takes no timeout). When it fires
+ * it says so, kills the app `current()` returns with everything it started, and exits non-zero. Returns its cancel.
+ */
+function watchdog(name, ms, current) {
+  const timer = setTimeout(async () => {
+    console.error(`${name} did not finish in ${Math.round(ms / 60000)} min: the step after the last line above never returned`)
+    const app = current()
+    if (app) console.error("killed:", JSON.stringify(await killTree(app.process().pid)))
+    process.exit(1)
+  }, ms)
+  return () => clearTimeout(timer)
+}
+
+module.exports = { within, processTree, killTree, closeApp, watchdog }
