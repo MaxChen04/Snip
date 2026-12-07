@@ -421,15 +421,18 @@ test("an old link to a site's tab and page opens that page, even on Animations o
 test("a site's note saved in the inspector shows in Site details, and the other way round", async () => {
   const t = await open("/?site=judgment")
   const { page } = t
+  // How many times the site had loaded when each save arrived.
+  const getsAtSave: number[] = []
   t.on("PATCH", "/api/references/judgment", (req) => {
+    getsAtSave.push(t.count("GET", "/api/references/judgment"))
     t.lib.references.find((r) => r.id === "judgment")!.notes = req.body.notes
     return { json: { ok: true } }
   })
   const inspectorNote = () => page.getByRole("dialog").getByPlaceholder("What to borrow from it")
-  // A save is done once the site has reloaded after it.
+  // A save is done once the site has loaded again after it. Counted from the save itself, not from when this check
+  // starts: the save and its reload can both land before the step that blurs the field returns.
   const saved = async (n: number) => {
-    const gets = t.count("GET", "/api/references/judgment")
-    await until(`note save #${n}`, () => t.count("PATCH", "/api/references/judgment") === n && t.count("GET", "/api/references/judgment") > gets)
+    await until(`note save #${n}`, () => getsAtSave.length === n && t.count("GET", "/api/references/judgment") > getsAtSave[n - 1]!)
   }
 
   // The inspector's copy of the site is loaded first, then the note changes in Site details.

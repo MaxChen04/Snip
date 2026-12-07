@@ -8,6 +8,7 @@ const http = require("node:http")
 const { execFile } = require("node:child_process")
 const { promisify } = require("node:util")
 const { _electron } = require("playwright")
+const { within, processTree, killTree, closeApp, watchdog } = require("./bounded.cjs")
 const run = promisify(execFile)
 const ROOT = path.resolve(__dirname, "../..")
 const desktop = path.join(ROOT, "desktop")
@@ -21,19 +22,6 @@ async function listen(server) {
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve) })
   return server.address().port
 }
-async function processTree(pid) {
-  const { stdout } = await run("ps", ["-axo", "pid=,ppid=,rss=,time="])
-  const rows = stdout.trim().split("\n").map(line => {
-    const [id, parent, rss, time] = line.trim().split(/\s+/)
-    return { pid: +id, parent: +parent, rssKiB: +rss, time }
-  })
-  const ids = new Set([pid])
-  for (let changed = true; changed;) {
-    changed = false
-    for (const row of rows) if (ids.has(row.parent) && !ids.has(row.pid)) { ids.add(row.pid); changed = true }
-  }
-  return rows.filter(row => ids.has(row.pid))
-}
 
 async function main() {
   assert.equal(process.platform, "darwin", "desktop smoke requires macOS")
@@ -41,6 +29,8 @@ async function main() {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), "snip-desktop-smoke-"))
   const root = path.join(temp, "repo"), appDir = path.join(root, "desktop")
   let application, fixture
+  // A healthy run takes about four minutes; the job allows 35 for every channel's build and smoke.
+  const cancelWatchdog = watchdog("desktop smoke", 12 * 60000, () => application)
   const slowResponses = new Set()
   let releaseSlow = false
   const releaseSlowPage = () => {
@@ -178,7 +168,11 @@ async function main() {
     assert.equal(appProcess.exitCode, null, "quit exited during an in-flight capture")
     assert.equal(appProcess.signalCode, null, "quit killed an in-flight capture with a signal")
     releaseSlowPage()
-    await closing
+    await within(closing, 60000, "quit did not finish once the slow page was released").catch(async error => {
+      console.error("KILLED, STILL RUNNING", JSON.stringify(await killTree(appProcess.pid)))
+      application = null
+      throw error
+    })
     application = null
     assert.ok(Date.now() - quitStart >= 5500)
     await until(() => tracked.every(({ pid }) => { try { process.kill(pid, 0); return false } catch { return true } }), "child processes survived quit", 10000)
@@ -201,20 +195,23 @@ async function main() {
     await fs.writeFile(path.join(temp, "evidence.json"), JSON.stringify(evidence, null, 2))
     console.log(`Evidence: ${temp}/evidence.json`)
   } catch (error) {
+    // The reason first: the diagnosis and the cleanup below can stall on the same fault.
+    console.error(error)
     console.error(`Fixture retained for diagnosis: ${temp}`)
     await fs.writeFile(path.join(temp, "evidence.json"), JSON.stringify(evidence, null, 2))
     if (application) {
-      console.error("NATIVE WINDOWS", await application.evaluate(({ app, BrowserWindow }) => ({ hidden: app.isHidden(), windows: BrowserWindow.getAllWindows().map(window => ({ visible: window.isVisible(), minimized: window.isMinimized(), focused: window.isFocused() })) })).catch(() => "unavailable"))
+      console.error("NATIVE WINDOWS", await within(application.evaluate(({ app, BrowserWindow }) => ({ hidden: app.isHidden(), windows: BrowserWindow.getAllWindows().map(window => ({ visible: window.isVisible(), minimized: window.isMinimized(), focused: window.isFocused() })) })), 5000, "app").catch(() => "unavailable"))
       for (const page of application.windows()) {
-        console.error("WINDOW", page.url(), await page.evaluate(() => ({ visibility: document.visibilityState, focused: document.hasFocus() })).catch(() => "unavailable"), await page.locator("body").innerText().catch(() => "unavailable"))
+        console.error("WINDOW", page.url(), await within(page.evaluate(() => ({ visibility: document.visibilityState, focused: document.hasFocus() })), 5000, "window").catch(() => "unavailable"), await page.locator("body").innerText({ timeout: 5000 }).catch(() => "unavailable"))
       }
     }
     for (const name of ["web", "capture"]) console.error(await fs.readFile(path.join(temp, "logs", `${name}.log`), "utf8").catch(() => ""))
     throw error
   } finally {
     releaseSlowPage()
-    if (application) await application.close().catch(() => {})
-    if (fixture) await new Promise(resolve => fixture.close(resolve))
+    if (application) await closeApp(application).catch(error => { process.exitCode = 1; console.error(error.message) })
+    if (fixture) { fixture.closeAllConnections(); await new Promise(resolve => fixture.close(resolve)) }
+    cancelWatchdog()
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

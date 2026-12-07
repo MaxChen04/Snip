@@ -6,6 +6,7 @@ const path = require('node:path')
 const http = require('node:http')
 const { _electron } = require('playwright')
 const { prepareRuntimeLayout } = require('../runtime-layout.cjs')
+const { within, closeApp, watchdog } = require('./bounded.cjs')
 const { execFile } = require('node:child_process')
 const run = require('node:util').promisify(execFile)
 
@@ -47,6 +48,8 @@ async function main() {
   const fixture = http.createServer((_req, res) => { res.setHeader('content-type', 'text/html'); res.end('<html><head><title>Release capture fixture</title></head><body style="height:1800px;background:linear-gradient(#fce8bb,#617cde)"><h1>Portable Snip runtime</h1></body></html>') })
   const fixturePort = await listen(fixture)
   let application, moved = false
+  // A healthy run takes about three minutes; the job allows 35 for every channel's build and smoke.
+  const cancelWatchdog = watchdog('release-smoke', 10 * 60000, () => application)
   const movedBundle = path.join(temp, 'Updated Snip.app')
   const origin = `http://localhost:${port}`
   const launch = location => _electron.launch({ executablePath: path.join(location, `Contents/MacOS/${name}`), env: { ...process.env, SNIP_DESKTOP_PROFILE: profile, SNIP_DESKTOP_PORT: String(port), WRANGLER_SEND_METRICS: 'false', WRANGLER_WRITE_LOGS: 'false' }, timeout: 30000 })
@@ -65,7 +68,7 @@ async function main() {
     let detail
     const deadline = Date.now() + 90000
     while (Date.now() < deadline) {
-      detail = await page.evaluate(id => fetch(`/api/references/${id}`).then(r => r.json()), ref.id)
+      detail = await within(page.evaluate(id => fetch(`/api/references/${id}`).then(r => r.json()), ref.id), 30000, 'the window did not answer a status check')
       if (detail.reference.status === 'ready') break
       assert.notEqual(detail.reference.status, 'failed', detail.reference.error)
       await new Promise(resolve => setTimeout(resolve, 300))
@@ -75,7 +78,7 @@ async function main() {
     assert.equal(await page.evaluate(key => fetch(`/files/${key}`).then(r => r.status), key), 200)
     await page.goto(`${origin}/?site=${ref.id}`)
     const closed = application.waitForEvent('close')
-    await application.evaluate(({ app }) => app.quit())
+    await within(application.evaluate(({ app }) => app.quit()), 30000, 'the app did not take the quit request')
     await closed
     application = null
     await fs.rm(libraryConfig) // A release must no longer need the old source config.
@@ -92,14 +95,23 @@ async function main() {
     console.log('PASS bundled Node/Chromium captures into custom external storage; moving/restarting the bundle preserves library, identities, credentials and the website route')
     console.log(`Evidence profile: ${profile}`)
   } catch (error) {
-    if (application) for (const page of application.windows()) console.error('WINDOW', page.url(), await page.locator('body').innerText().catch(() => 'unavailable'))
+    // The reason first: the diagnosis and the cleanup below can stall on the same fault.
+    console.error(error)
+    if (application) {
+      for (const page of application.windows()) {
+        const state = await within(page.evaluate(() => ({ readyState: document.readyState, visibility: document.visibilityState })), 5000, 'window').catch(() => 'not answering')
+        console.error('WINDOW', page.url(), JSON.stringify(state), await page.locator('body').innerText({ timeout: 5000 }).catch(() => 'unavailable'))
+      }
+    }
     for (const name of ['web', 'capture']) console.error(await fs.readFile(path.join(profile, 'logs', `${name}.log`), 'utf8').catch(() => ''))
     throw error
   } finally {
-    if (application) await application.close().catch(() => {})
+    if (application) await closeApp(application).catch(error => { process.exitCode = 1; console.error(error.message) })
     if (moved) await fs.rename(movedBundle, bundle)
+    fixture.closeAllConnections()
     await new Promise(resolve => fixture.close(resolve))
     await run('codesign', ['--verify', '--deep', '--strict', bundle])
+    cancelWatchdog()
   }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

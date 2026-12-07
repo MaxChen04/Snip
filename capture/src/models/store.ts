@@ -3,7 +3,7 @@
 // restart and a model the user turned off stays off. An enabled model that fails retries with backoff.
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
-import { createReadStream, createWriteStream } from "node:fs"
+import { createReadStream } from "node:fs"
 import fs from "node:fs/promises"
 import path from "node:path"
 import { Readable } from "node:stream"
@@ -320,19 +320,27 @@ export class ModelStore extends EventEmitter {
       let written = have
       const store = this
       try {
+        // A chunk counts as received once it is in the partial file, so progress never runs ahead of what a resume
+        // (or a cancel's cleanup) finds on disk.
         await pipeline(
           Readable.fromWeb(response.body as import("node:stream/web").ReadableStream),
-          async function* (source: AsyncIterable<Buffer>) {
-            for await (const chunk of source) {
-              arm()
-              written += chunk.length
-              if (written > file.bytes) throw new Error(`${file.path} is larger than expected.`)
-              entry.received += chunk.length
-              store.changed(false)
-              yield chunk
+          async function (source: AsyncIterable<Buffer>) {
+            const out = await fs.open(part, have ? "a" : "w")
+            try {
+              for await (const chunk of source) {
+                arm()
+                written += chunk.length
+                if (written > file.bytes) throw new Error(`${file.path} is larger than expected.`)
+                for (let at = 0; at < chunk.length;) at += (await out.write(chunk, at)).bytesWritten
+                // A cancel during the write has already reset the progress; it must not count this chunk.
+                both.throwIfAborted()
+                entry.received += chunk.length
+                store.changed(false)
+              }
+            } finally {
+              await out.close()
             }
           },
-          createWriteStream(part, { flags: have ? "a" : "w" }),
           { signal: both },
         )
       } catch (error) {
