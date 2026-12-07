@@ -97,3 +97,13 @@ test('runtime repairs staging links and rejects forbidden files and escaping lin
     }
   } finally { fs.rmSync(tmp, { recursive: true, force: true }) }
 })
+
+test('the release bundle includes every page and preload the launcher loads from its own folder', () => {
+  const desktop = path.join(path.dirname(new URL(import.meta.url).pathname), '..')
+  for (const file of ['main.cjs', ...APP_FILES.filter(name => name.endsWith('.cjs'))]) {
+    const source = fs.readFileSync(path.join(desktop, file), 'utf8')
+    for (const [, local] of source.matchAll(/path\.join\(__dirname, ["']([\w.-]+\.html|preload[\w.-]*\.cjs)["']\)/g)) {
+      assert.ok(APP_FILES.includes(local), `${file} loads ${local}, which APP_FILES omits`)
+    }
+  }
+})
