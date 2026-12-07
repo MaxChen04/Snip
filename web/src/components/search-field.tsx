@@ -17,6 +17,7 @@ import { isRunning, readQuery, type Intent } from "@/lib/search-intent"
 import { CRAWL_LIMITS, extractUrls } from "@/lib/site-url"
 import { cn } from "@/lib/utils"
 import { pageLabel, siteNameOf } from "../../shared/labels"
+import { signsInByDefault, useAccounts } from "@/lib/accounts"
 
 /** The website the canvas is scoped to: a removable chip at the front of search. */
 export type SearchScope = { domain: string; icon: string | null; details?: ReactNode; onLeave: () => void }
@@ -79,6 +80,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const [active, setActive] = useState(-1)
   const [maxPages, setMaxPages] = useState(25)
   const [busy, setBusy] = useState(false)
+  const accounts = useAccounts()
   const [error, setError] = useState<string | null>(null)
   /** The query Enter was pressed on before its lookup answered; the preferred row runs once it does. */
   const [pending, setPending] = useState<string | null>(null)
@@ -142,7 +144,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
 
   const match = found?.query === query ? found.match : null
   const { caption, options, preferred = 0 } = create
-    ? createOptions(create, maxPages, capture)
+    ? createOptions(create, maxPages, capture, signsInByDefault(create.url, accounts))
     : resultOptions({ intent, scope, match, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })
   const open = focused && (!!caption || options.length > 0 || !!create)
   const at = active === AUTO ? (options.length ? preferred : -1) : Math.min(active, options.length - 1)
@@ -485,10 +487,10 @@ function resultOptions(o: {
   }
 }
 
-function createOptions(c: Create, maxPages: number, capture: (url: URL, mode: "single" | "crawl") => void): { caption: ReactNode; options: Option[]; preferred?: number } {
+function createOptions(c: Create, maxPages: number, capture: (url: URL, mode: "single" | "crawl") => void, signedIn: boolean): { caption: ReactNode; options: Option[]; preferred?: number } {
   const landing = new URL("/", c.url)
   const options: Option[] = [{ key: "landing", icon: <FileIcon />, label: "Scrape the landing page", detail: shortUrl(landing), run: () => capture(landing, "single") }]
   if (c.url.href !== landing.href) options.push({ key: "page", icon: <FileIcon />, label: "Scrape this page", detail: shortUrl(c.url), run: () => capture(c.url, "single") })
   options.push({ key: "crawl", icon: <GlobeIcon />, label: "Crawl the site", detail: `Follows its links and saves up to ${maxPages} pages`, run: () => capture(landing, "crawl") })
-  return { caption: null, options }
+  return { caption: signedIn ? "Captured signed in with your Google account" : null, options }
 }

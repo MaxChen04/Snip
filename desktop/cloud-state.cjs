@@ -235,7 +235,8 @@ function portOverrides({ port, mode }) {
 // The env file never replaces a variable the child already has, so a queue identity inherited from the
 // launching shell (another Snip's dev session, say) would send this agent to the wrong queue.
 // The model endpoint is minted per launch, so one from the shell would point the Worker at another app's service.
-const inheritedQueue = ["SNIP_URL", "CAPTURE_TOKEN", "SNIP_PUBLIC_URL", "SNIP_MODELS_URL", "SNIP_MODELS_TOKEN", "SNIP_MODELS_DIR", "SNIP_MODELS_PORT"]
+// Saved sign-ins belong to this app (Snip and Snip Dev keep their own), never to whatever launched it.
+const inheritedQueue = ["SNIP_URL", "CAPTURE_TOKEN", "SNIP_PUBLIC_URL", "SNIP_MODELS_URL", "SNIP_MODELS_TOKEN", "SNIP_MODELS_DIR", "SNIP_MODELS_PORT", "SNIP_ACCOUNTS_DIR"]
 
 /**
  * What the model endpoint `models` ({ url, token, port, dir }) adds: the local Worker gets its URL and token, the
@@ -249,10 +250,18 @@ function modelsOverrides({ key, mode, models }) {
 }
 
 /** The environment for the `web`, `capture` or `models` child, from the app's own environment `base`. */
-function serviceEnv({ key, base, port, mode, captureEnvFile, models }) {
+function serviceEnv({ key, base, port, mode, captureEnvFile, models, accountsDir }) {
   const env = { ...base }
   for (const name of inheritedQueue) delete env[name]
-  return { ...env, ...(key === "capture" && captureEnvFile ? { SNIP_CAPTURE_ENV_FILE: captureEnvFile } : {}), ...portOverrides({ port, mode })[key], ...modelsOverrides({ key, mode, models }) }
+  return {
+    ...env,
+    ...(key === "capture" && captureEnvFile ? { SNIP_CAPTURE_ENV_FILE: captureEnvFile } : {}),
+    // This app's saved sign-ins (desktop/accounts.cjs), in local mode only: in cloud mode any signed-in device could queue a
+    // capture, so the agent is never handed them there.
+    ...(key === "capture" && accountsDir && mode !== "cloud" ? { SNIP_ACCOUNTS_DIR: accountsDir } : {}),
+    ...portOverrides({ port, mode })[key],
+    ...modelsOverrides({ key, mode, models }),
+  }
 }
 
 /** Copy the live capture env to `.env.local` before the cloud file takes over. */

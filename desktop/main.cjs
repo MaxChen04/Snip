@@ -20,6 +20,7 @@ const { snapshotFlags } = require("./cloud-confirm.cjs")
 const { ownerLinkFrom, LINK_NOTE, LINK_TTL_MS } = require("./cloud-link.cjs")
 const { resolveSettingsAsset, contentType, settingsCsp, settingsUrl, SETTINGS_ORIGIN } = require("./settings-assets.cjs")
 const { mainWindowChrome, installWindowChrome } = require("./window-chrome.cjs")
+const { accountsDir, accountsBridge, sweepProfiles } = require("./accounts.cjs")
 
 // Settings is a static bundle served from the app, so it works while the local Worker is stopped or in cloud
 // mode. Standard+secure makes ES modules, CSS and navigator.clipboard behave as they do over HTTP.
@@ -172,7 +173,7 @@ function start(key) {
       // A small young generation keeps the agent's memory near its live data; screenshots churn hundreds of MB.
       args = ["--max-semi-space-size=4", "--import", fromRepo.resolve("tsx"), path.join(cwd, "src/index.ts")]
     }
-    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path, models })
+    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path, models, accountsDir: ACCOUNTS_DIR })
     services[key].start({ executable: node.executable, args, cwd, env, log: makeLog(key) })
     if (key === "web" && services.web.proc) {
       clearTimeout(readyTimer)
@@ -783,6 +784,58 @@ services.models.on("message", message => {
 })
 services.models.on("change", () => void modelsCalls.state().then(sendModelsProgress))
 
+// ---------- Accounts (saved Google sign-in) ----------
+
+// Per app, beside its other settings, never in the library: a library can sit in a synced folder, and the cloud move copies it.
+const ACCOUNTS_DIR = accountsDir(app.getPath("userData"))
+function spawnSignIn(provider, mode) {
+  if (!node) throw new Error("Snip is still starting. Try again in a moment.")
+  const cwd = path.join(ROOT, "capture")
+  const child = require("node:child_process").spawn(node.executable, ["--import", fromRepo.resolve("tsx"), path.join(cwd, "src/sign-in-main.ts"), provider, ACCOUNTS_DIR, ...(mode ? [mode] : [])], { cwd, env: node.env, stdio: ["ignore", "ignore", "pipe", "ipc"] })
+  // Snip's own messages only (Chrome didn't start...): the child never prints a cookie or a page.
+  const log = makeLog("sign-in")
+  child.stderr.on("data", chunk => log.write(chunk))
+  child.on("close", () => void log.end())
+  return child
+}
+function sendAccountsProgress(progress) {
+  sendToSettings("snip:accounts-progress", progress)
+  const pin = win && !win.isDestroyed() ? pins.get(win) : null
+  if (pin?.role === "local" && pin.origin === services.web.url && isGallery(win.webContents.getURL())) win.webContents.send("snip:accounts-progress", progress)
+  // The sign-in window has closed: Snip comes back to the front where the user started.
+  if (["saved", "no-chrome"].includes(progress.status)) {
+    const target = settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible() ? settingsWin : win
+    if (target && !target.isDestroyed()) { target.show(); target.focus() }
+  }
+}
+const accounts = accountsBridge({ dir: ACCOUNTS_DIR, spawn: spawnSignIn, notify: sendAccountsProgress })
+function registerAccountsIpc() {
+  const either = event => trustedSettingsSender(event) || trustedSender(event)
+  const guard = (handler, trusted = either) => async (event, payload = {}) => {
+    if (!trusted(event)) return { error: "untrusted" }
+    try {
+      return await handler(payload && typeof payload === "object" ? payload : {})
+    } catch (error) {
+      return { error: error?.message ?? "Snip couldn’t complete that." }
+    }
+  }
+  // The gallery can list and add (its "Sign in again" and Add page); only Settings removes.
+  // Local mode only: the capture agent gets the accounts folder only then (serviceEnv), so the windows offer nothing in cloud mode.
+  const local = handler => payload => (mode() === "cloud" ? { error: "local-only" } : handler(payload))
+  ipcMain.handle("snip:accounts-list", guard(local(() => accounts.list())))
+  ipcMain.handle("snip:accounts-add", guard(local(({ provider }) => accounts.add(provider))))
+  ipcMain.handle("snip:accounts-cancel", guard(() => accounts.cancel()))
+  ipcMain.handle("snip:accounts-remove", guard(({ provider }) => accounts.remove(provider), trustedSettingsSender))
+}
+registerAccountsIpc()
+// The quiet refresh: while the app runs, in local mode only (the only mode whose captures use the account), a saved copy
+// 6 hours old is replayed on a signed-in Google page by the capture browser and saved back if it is still signed in.
+const ACCOUNT_REFRESH_MS = 6 * 60 * 60 * 1000
+function refreshAccounts() {
+  if (!node || mode() === "cloud") return
+  void accounts.refreshIfDue("google", ACCOUNT_REFRESH_MS)
+}
+
 async function stopWeb() {
   if (shutdown || quitting) return
   autoCapture = false
@@ -956,6 +1009,7 @@ app.on("activate", () => { if (app.isReady()) showApp() })
 app.on("window-all-closed", () => {})
 app.on("will-quit", () => { updates?.dispose(); sourceUpdates?.dispose() })
 app.on("before-quit", event => {
+  accounts.stopAll()
   if (finishedQuit) return
   event.preventDefault()
   if (quitting) return
@@ -1036,6 +1090,15 @@ app.whenReady().then(async () => {
     app.exit(1)
     return
   }
+  // Only the instance holding the single-instance lock gets here, before any window can start a sign-in.
+  sweepProfiles(ACCOUNTS_DIR)
+  // The saved sign-in stays out of Time Machine backups.
+  try {
+    fs.mkdirSync(ACCOUNTS_DIR, { recursive: true, mode: 0o700 })
+    require("node:child_process").execFile("/usr/bin/tmutil", ["addexclusion", ACCOUNTS_DIR], () => {})
+  } catch {}
+  setTimeout(refreshAccounts, 60_000)
+  setInterval(refreshAccounts, 30 * 60_000)
   serveSettings()
   if (nightly && !releaseBuild) app.dock.setIcon(path.join(ROOT, "desktop/assets/Snip-dev.png"))
   const icon = nativeImage.createFromPath(path.join(ROOT, "web/public/favicon-32.png")).resize({ width: 18, height: 18 })

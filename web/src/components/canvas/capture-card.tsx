@@ -15,6 +15,7 @@ import { hasWarning, warningText } from "@/lib/page-warnings"
 import { WAITING } from "../../../shared/capture-errors"
 import { enterSite } from "@/lib/scope"
 import { siteNameOf } from "../../../shared/labels"
+import { addGoogleAccount, cancelSignIn, signsInByDefault, useAccounts } from "@/lib/accounts"
 
 // ---------- Captures the card follows (one shows at a time; a dropped link joins them) ----------
 
@@ -69,6 +70,8 @@ export async function captureLink(url: URL, opts: CaptureOpts): Promise<Referenc
       maxPages: opts.mode === "crawl" ? (opts.maxPages ?? 25) : 1,
       collectionIds: opts.boardId ? [opts.boardId] : undefined,
       allowDuplicate: opts.allowDuplicate,
+      // A Google page is captured with the Google account once one is added (the Add dialog can untick it).
+      ...(signsInByDefault(url) ? { options: { signedIn: true } } : {}),
     })
     track(ref.id)
     reloadCanvas()
@@ -133,6 +136,39 @@ export function FirstRunPrompt({ className }: { className?: string }) {
             </button>
           ))}
         </div>
+      )}
+      <GoogleAccountOffer />
+    </div>
+  )
+}
+
+/** First run in the Mac app: the optional step that adds a Google account, so Google pages are captured signed in. */
+function GoogleAccountOffer() {
+  const { available, google, signingIn, problem } = useAccounts()
+  if (!available) return null
+  return (
+    <div className="flex min-h-7 flex-wrap items-center justify-center gap-x-2 gap-y-1 text-2xs text-ink-10">
+      {signingIn ? (
+        <>
+          <Spinner aria-hidden className="size-3" />
+          <span>Sign in in the Chrome window that opened. Snip continues by itself.</span>
+          <button type="button" onClick={cancelSignIn} className="press h-7 rounded-full px-2 font-medium text-ink-11 hover:text-foreground">
+            Cancel
+          </button>
+        </>
+      ) : google ? (
+        <>
+          <CheckIcon className="size-3.5 text-ink-11" />
+          <span>Google account added. Google pages you save are captured signed in.</span>
+        </>
+      ) : (
+        <>
+          <span>Saving Google pages you’re signed in to?</span>
+          <button type="button" onClick={() => void addGoogleAccount()} className="tactile press h-7 rounded-full px-3 text-2xs font-medium text-foreground">
+            Add Google account
+          </button>
+          {problem ? <span role="alert" className="basis-full text-center text-(--red-11)">{problem}</span> : null}
+        </>
       )}
     </div>
   )
