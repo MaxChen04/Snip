@@ -306,7 +306,7 @@ test("search never corrects a word to one found only on a withheld website", asy
     const signed = await capture(DB, "https://mail.acme.test/", true, { title: "Mail", body: "Your marmalade order shipped" })
     for (const name of ["search_pages", "search_references"]) assert.equal((await call(name, { query: "marmelade" })).data.corrected, undefined, name)
     await db.setShareSignedIn(DB, signed.refId, true)
-    for (const name of ["search_pages", "search_references"]) assert.deepEqual((await call(name, { query: "marmelade" })).data.corrected, { marmelade: "marmalad" }, `${name} once allowed`)
+    for (const name of ["search_pages", "search_references"]) assert.deepEqual((await call(name, { query: "marmelade" })).data.corrected, { marmelade: "marmalade" }, `${name} once allowed`)
   } finally {
     await mf.dispose()
   }

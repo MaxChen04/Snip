@@ -47,6 +47,8 @@ interface Parsed {
   domains: { host: string; terms: number[] }[]
   /** Whether the last word may still be being typed (no space or punctuation after it). */
   open: boolean
+  /** Words typed in quotes: searched as typed, never corrected. */
+  quoted: Set<string>
 }
 
 const bytes = new TextEncoder()
@@ -89,7 +91,8 @@ function parse(query: string): Parsed {
     host: m[0].replace(/^www\./, ""),
     terms: (m[0].match(/[a-z0-9]+/g) ?? []).map((w) => terms.indexOf(stem(w))).filter((i) => i >= 0),
   }))
-  return { terms, words, domains, open: /[\p{L}\p{N}]$/u.test(query) }
+  const quoted = new Set((lower.match(/"[^"]*"/g) ?? []).flatMap((q) => (q.match(/[\p{L}\p{N}]+/gu) ?? []).map(fit)))
+  return { terms, words, domains, open: /[\p{L}\p{N}]$/u.test(query), quoted }
 }
 
 /** The terms a query is matched by: words of two or more letters or digits, without stop words, at most eight. */
@@ -283,19 +286,44 @@ async function textList(db: D1Database, fts: string[], open: boolean, scope: Whe
   return [...all.map((r) => ({ id: r.id, score: 1000 - r.s })), ...some.map((r) => ({ id: r.id, score: -r.s }))]
 }
 
-/** Spelling fixes found only in websites withheld from agents would name words from those pages, so they are dropped. */
-async function visibleFixes(db: D1Database, fixes: Map<string, string>) {
-  if (!fixes.size) return fixes
-  const terms = [...new Set(fixes.values())]
+/**
+ * How each fix reads to the user: the index holds stems ("websit", "deliveri"), so a fix is spelled as the word on a
+ * page that has it, the one nearest what was typed ("webiste" reads "website"). A fix no page in reach has is dropped:
+ * one found only in websites withheld from agents would name words from those pages.
+ */
+async function spellFixes(db: D1Database, fixes: Map<string, string>, excludeWithheld: boolean) {
+  const out = new Map<string, { term: string; word: string }>()
+  if (!fixes.size) return out
+  const typed = [...fixes.keys()]
+  const roots = typed.map((w) => fixes.get(w)!.replace(/i$/, ""))
+  // A short window of each page's text from where the stem first appears is enough to read the word it belongs to.
   const res = await db.batch(
-    terms.map((term) =>
+    typed.map((w, i) =>
       db
-        .prepare(`SELECT 1 AS hit FROM search_fts JOIN search_docs d ON d.doc = search_fts.rowid JOIN pages t ON t.id = d.page_id WHERE search_fts MATCH ? AND t.reference_id NOT IN (${WITHHELD_REFS}) LIMIT 1`)
-        .bind(quote(term)),
+        .prepare(
+          `SELECT substr(text, max(instr(text, ?) - 1, 1), 48) AS text FROM (
+            SELECT lower(coalesce(t.title, '') || ' ' || coalesce(x.headings, '') || ' ' || coalesce(x.sections, '') || ' ' || coalesce(x.body, '') || ' ' || replace(t.path, '-', ' ') || ' ' || coalesce(t.tags, '')) AS text
+            FROM search_fts JOIN search_docs d ON d.doc = search_fts.rowid JOIN pages t ON t.id = d.page_id LEFT JOIN page_text x ON x.page_id = t.id
+            WHERE search_fts MATCH ?${excludeWithheld ? ` AND t.reference_id NOT IN (${WITHHELD_REFS})` : ""} LIMIT 3)`,
+        )
+        .bind(roots[i], quote(fixes.get(w)!)),
     ),
   )
-  const seen = new Set(terms.filter((_, i) => res[i]?.results.length))
-  return new Map([...fixes].filter(([, term]) => seen.has(term)))
+  typed.forEach((w, i) => {
+    const rows = (res[i]?.results ?? []) as { text: string }[]
+    if (!rows.length) return
+    const term = fixes.get(w)!
+    const root = roots[i]!
+    let word = term
+    let best = Infinity
+    for (const v of new Set(rows.flatMap((r) => r.text.match(/[\p{L}\p{N}]+/gu) ?? []))) {
+      if (!v.startsWith(root)) continue
+      const d = editDistance(w, v)
+      if (d < best || (d === best && v.length < word.length)) [word, best] = [v, d]
+    }
+    out.set(w, { term, word })
+  })
+  return out
 }
 
 /** Which of the given pages contain each word, from the full-text index. */
@@ -442,17 +470,19 @@ async function rank(
   const empty: Ranking = { parsed, corrected: {}, textWords: [], sites: new Map(), pages: [], route: { visual: 0, design: new Set() } }
   if (!parsed.terms.length) return empty
   await ensureSearchIndex(db)
-  const [found, fixes] = await Promise.all([matchSites(db, parsed, refScope), correctWords(db, parsed.words).then((f) => (excludeWithheld ? visibleFixes(db, f) : f))])
+  const [found, fixes] = await Promise.all([matchSites(db, parsed, refScope), correctWords(db, parsed.words.filter((w) => !parsed.quoted.has(w))).then((f) => spellFixes(db, f, excludeWithheld))])
   // Inside one website its own name would match every page, so pages are ranked without it.
   const sites = bySite ? found : new Map<string, SiteMatch>()
   const tags = queryTags(parsed)
-  // A word that names a site or a page type is not a typo for some other word.
-  const named = new Set<number>([...[...sites.values()].flatMap((s) => [...s.terms].filter(([, how]) => how === "name").map(([i]) => i)), ...[...tags.values()].flat()])
+  // A word that names a site is not a typo for some other word.
+  const siteNames = [...sites.values()].flatMap((s) => [...s.terms].filter(([, how]) => how === "name").map(([i]) => i))
+  const named = new Set<number>([...siteNames, ...[...tags.values()].flat()])
   const corrected: Record<string, string> = {}
   const textWords = parsed.words.map((w, i) => {
-    const fix = named.has(i) ? undefined : fixes.get(w)
-    if (fix && fix !== w) corrected[w] = fix
-    return fix ?? w
+    const fix = siteNames.includes(i) ? undefined : fixes.get(w)
+    if (!fix || fix.term === w) return w
+    corrected[w] = fix.word
+    return fix.term
   })
   const route = routeQuery(parsed.words, parsed.terms, named)
   // Of those, the ones that filter: not a look word or a generic one that only happens to be in a site's name ("The Gradient").
@@ -531,7 +561,7 @@ async function rank(
     const textWorth = (i: number) => (seeing && route.design.has(i) ? QUALITY.designText : QUALITY.text)
     const inText = [...(text.get(row.id) ?? [])].filter((i) => (worth.get(i) ?? 0) < textWorth(i))
     inText.forEach((i) => credit(i, textWorth(i)))
-    if (inText.length) reasons.push(`text: ${inText.map((i) => textWords[i]).join(", ")}`)
+    if (inText.length) reasons.push(`text: ${inText.map((i) => corrected[parsed.words[i]!] ?? textWords[i]).join(", ")}`)
     // Looking like the query or being about it lifts a page like a weak match of the words it lacks, but is not a
     // match: it stays out of `covered`, so match.matched and the feeds' filters still mean the words were found.
     const lift = new Map<number, number>()
