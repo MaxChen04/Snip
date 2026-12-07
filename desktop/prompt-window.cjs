@@ -11,11 +11,14 @@ function promptWindows({ BrowserWindow, ipcMain, app, title, background }) {
   const owner = event => open.get(event.sender.id)
   ipcMain.on("snip:prompt-answer", (event, index) => {
     const prompt = owner(event)
-    if (prompt && Number.isInteger(index) && index >= 0 && index < prompt.count) prompt.settle(index)
+    if (prompt && Number.isInteger(index) && ((index >= 0 && index < prompt.count) || index === prompt.cancelId)) prompt.settle(index)
   })
   ipcMain.on("snip:prompt-size", (event, height) => {
     const prompt = owner(event)
-    if (prompt && Number.isFinite(height) && !prompt.window.isDestroyed()) prompt.window.setContentSize(WIDTH, Math.min(Math.max(Math.ceil(height), 120), 600))
+    if (!prompt || !Number.isFinite(height) || prompt.window.isDestroyed()) return
+    prompt.window.setContentSize(WIDTH, Math.min(Math.max(Math.ceil(height), 120), 600))
+    if (!prompt.shown) prompt.window.center()
+    prompt.show()
   })
   return function openPrompt({ message, detail, buttons, defaultId, cancelId }) {
     const window = new BrowserWindow({
@@ -35,13 +38,17 @@ function promptWindows({ BrowserWindow, ipcMain, app, title, background }) {
         if (!window.isDestroyed()) window.destroy()
       }
     })
-    open.set(id, { window, settle, count: buttons.length })
-    window.on("closed", () => settle(cancelId))
-    window.once("ready-to-show", () => {
-      app.dock?.show()
+    // Brought forward without showing the dock: the main window's close hides it, and a prompt must not undo that.
+    const prompt = { window, settle, count: buttons.length, cancelId, shown: false, show: () => {
+      if (prompt.shown || window.isDestroyed()) return
+      prompt.shown = true
+      app.focus({ steal: true })
       window.show()
       window.focus()
-    })
+    } }
+    open.set(id, prompt)
+    window.on("closed", () => settle(cancelId))
+    window.once("ready-to-show", () => setTimeout(prompt.show, 100))
     const query = { message, detail, buttons: JSON.stringify(buttons), defaultId: String(defaultId), cancelId: String(cancelId) }
     void window.loadFile(path.join(__dirname, "prompt.html"), { query }).catch(() => settle(cancelId))
     return { result, close: () => settle(cancelId), focus: () => { if (!window.isDestroyed()) { window.show(); window.focus() } } }

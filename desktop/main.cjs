@@ -1058,9 +1058,11 @@ async function setup() {
     if (!fs.existsSync(path.join(ROOT, "node_modules"))) throw new Error(`Install Snip's dependencies with npm ci in ${ROOT}`)
     const options = { root: ROOT, resourcesPath: process.resourcesPath, userData: app.getPath("userData"), release: releaseBuild, isolated: nightly, port: PORT }
     if (releaseBuild && !nightly && !fs.existsSync(path.join(options.userData, "library-location.json"))) {
-      const { response } = await dialogs.messageBox({ type: "question", buttons: ["Use an existing library", "Start a new library", "Quit"], defaultId: 0, cancelId: 2,
+      // Closing the prompt (or Esc) leaves setup cancelled with Retry setup in the menu; only the Quit button quits.
+      const { response } = await dialogs.messageBox({ type: "question", buttons: ["Use an existing library", "Start a new library", "Quit"], defaultId: 0, cancelId: -1,
         message: "Set up your Snip library", detail: "If you’ve used a local build before, select its Snip project folder to keep your saved references and settings." })
       if (response === 2) { app.quit(); return }
+      if (response !== 0 && response !== 1) { startupError = "Library setup was cancelled. Choose Retry setup from the menu bar."; showLoading(); return }
       if (response === 0) {
         const folder = await chooseFolder("Choose your existing Snip project folder")
         if (!folder) { startupError = "Library setup was cancelled. Choose Retry setup from the menu bar."; showLoading(); return }

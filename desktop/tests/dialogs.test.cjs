@@ -65,7 +65,7 @@ test("a box with no buttons gets OK, and the same box asked twice focuses the op
   const dialogs = createDialogs({ dialog: macDialog(), openPrompt })
   void dialogs.messageBox({ message: "Snip is up to date" })
   assert.deepEqual(prompts[0].options.buttons, ["OK"])
-  assert.deepEqual(await dialogs.messageBox({ message: "Snip is up to date", cancelId: 0 }), { response: 0 })
+  assert.deepEqual(await dialogs.messageBox({ message: "Snip is up to date", buttons: ["Update now", "Later"], defaultId: 0, cancelId: 1 }), { response: 1 })
   assert.equal(prompts.length, 1)
   assert.equal(prompts[0].focused, 1)
 })
@@ -123,16 +123,18 @@ function promptHarness() {
       this.options = options
       this.destroyed = false
       this.size = null
+      this.centered = 0
       this.webContents = Object.assign(new EventEmitter(), { id: 100 + windows.length, setWindowOpenHandler: handler => (this.openHandler = handler) })
       windows.push(this)
     }
     isDestroyed() { return this.destroyed }
     destroy() { this.destroyed = true; this.emit("closed") }
     setContentSize(width, height) { this.size = [width, height] }
-    show() {} focus() {}
+    center() { this.centered++ }
+    show() { this.shown = true } focus() {}
     loadFile(file, options) { this.loaded = { file, options }; return Promise.resolve() }
   }
-  const openPrompt = promptWindows({ BrowserWindow: FakeWindow, ipcMain: ipc, app: {}, title: () => "Snip", background: () => "#fff" })
+  const openPrompt = promptWindows({ BrowserWindow: FakeWindow, ipcMain: ipc, app: { focus: () => {} }, title: () => "Snip", background: () => "#fff" })
   const send = (channel, window, value) => ipc.emit(channel, { sender: { id: window ? window.webContents.id : 999 } }, value)
   return { windows, openPrompt, send }
 }
@@ -149,14 +151,18 @@ test("a prompt window is sandboxed, loads prompt.html, and only its own window c
   assert.equal(path.basename(window.loaded.file), "prompt.html")
   assert.deepEqual(JSON.parse(window.loaded.options.query.buttons), ["Update now", "Later"])
   assert.deepEqual(window.openHandler(), { action: "deny" })
+  let prevented = false
+  window.webContents.emit("will-navigate", { preventDefault: () => { prevented = true } }, "https://example.com")
+  assert.equal(prevented, true, "a prompt never navigates")
   send("snip:prompt-answer", null, 0)
   send("snip:prompt-answer", window, 2)
   send("snip:prompt-answer", window, "0")
   assert.equal(await within(prompt.result, 50), "still open")
   send("snip:prompt-size", window, 151.2)
   assert.deepEqual(window.size, [420, 152])
+  assert.deepEqual([window.centered, window.shown], [1, true], "sized, centred, then shown")
   send("snip:prompt-answer", window, 0)
-  assert.equal(await prompt.result, 0)
+  assert.equal(await within(prompt.result), 0)
   assert.equal(window.destroyed, true)
 })
 
@@ -164,7 +170,24 @@ test("closing a prompt window answers with cancelId", async () => {
   const { windows, openPrompt } = promptHarness()
   const prompt = openPrompt({ message: "Interrupt?", detail: "", buttons: ["Keep finishing", "Force quit"], defaultId: 0, cancelId: 0 })
   windows[0].destroy()
-  assert.equal(await prompt.result, 0)
+  assert.equal(await within(prompt.result), 0)
+})
+
+test("a prompt whose cancelId is no button (setup: close is not Quit) can be answered with it, by Escape", async () => {
+  const { windows, openPrompt, send } = promptHarness()
+  const prompt = openPrompt({ message: "Set up", detail: "", buttons: ["Use", "New", "Quit"], defaultId: 0, cancelId: -1 })
+  send("snip:prompt-answer", windows[0], -2)
+  assert.equal(await within(prompt.result, 50), "still open")
+  send("snip:prompt-answer", windows[0], -1)
+  assert.equal(await within(prompt.result), -1)
+})
+
+test("prompt.html renders text only as text, under a CSP that loads nothing", () => {
+  const html = fs.readFileSync(path.join(DESKTOP, "prompt.html"), "utf8")
+  assert.match(html, /http-equiv="Content-Security-Policy" content="default-src 'none';/)
+  assert.doesNotMatch(html, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/)
+  assert.match(html, /getElementById\("message"\)\.textContent = /)
+  assert.match(html, /getElementById\("detail"\)\.textContent = /)
 })
 
 // The app's own code, lifted from main.cjs, run against the macOS model above.
@@ -180,6 +203,7 @@ function app({ dialog = macDialog() } = {}) {
     lift(source, /^async function chooseFolder\(title\) \{\n[\s\S]*?\n\}/m, "chooseFolder"),
     lift(source, /^async function sourceUpdateDialog\(check = false\) \{\n[\s\S]*?\n\}/m, "sourceUpdateDialog"),
     lift(source, /^async function forceQuit\(\) \{\n[\s\S]*?\n\}/m, "forceQuit"),
+    lift(source, /^function forceQuitItem\(id\) \{\n[\s\S]*?\n\}/m, "forceQuitItem"),
     lift(source, /^async function drainForQuit\(\) \{\n[\s\S]*?\n\}/m, "drainForQuit"),
     lift(source, /^function beforeQuit\(event\) \{\n[\s\S]*?\n\}/m, "beforeQuit"),
   ]
@@ -267,4 +291,24 @@ test("Force quit in its confirmation stops everything and exits", async () => {
   await within(confirm)
   assert.deepEqual(target.forced.sort(), ["capture", "models", "web"])
   assert.equal(target.electronApp.done, true)
+})
+
+test("a library folder panel opened after quit began is cancelled too", async () => {
+  const target = app()
+  target.context.quitting = true
+  const chosen = target.context.chooseFolder("Locate your Snip library")
+  target.dialog.endPanel()
+  assert.equal(await chosen, null)
+})
+
+test("the Force quit item is always in both menus by id, shown only while a quit or stop is finishing", () => {
+  const source = fs.readFileSync(path.join(DESKTOP, "main.cjs"), "utf8")
+  assert.match(source, /forceQuitItem\("snip-force-quit"\)/)
+  assert.match(source, /forceQuitItem\("snip-force-quit-tray"\)/)
+  const target = app()
+  target.context.services.capture.stopping = false
+  const idle = target.context.forceQuitItem("snip-force-quit")
+  assert.deepEqual([idle.id, idle.visible], ["snip-force-quit", false])
+  target.context.quitting = true
+  assert.equal(target.context.forceQuitItem("snip-force-quit").visible, true)
 })

@@ -14,6 +14,7 @@
         --primary-hover: color-mix(in oklab, var(--primary-bg) 90%, var(--primary-fg));
         --sh-primary: 0 0 0 1px var(--surface);
         --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+        --focus-ring: #7a7a74;
       }
       @media (prefers-color-scheme: dark) {
         :root {
@@ -22,18 +23,19 @@
           --sh-button: 0 0 0 0.5px #494844, 0 1px 2px 0 rgb(0 0 0 / 0.5);
           --primary-fg: #111110;
           --sh-primary: 0 0 0 0.5px var(--primary-bg), 0 1px 2px 0 rgb(0 0 0 / 0.5);
+          --focus-ring: #8a8982;
         }
       }
       * { box-sizing: border-box; }
       html, body { margin: 0; background: var(--surface); color: var(--ink-12); }
-      body { font: 13px/1.45 "Inter Variable", Inter, -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
+      body { font: 13px/20px "Inter Variable", Inter, -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
       main { padding: 20px; display: grid; gap: 8px; }
-      h1 { margin: 0; font-size: 15px; line-height: 1.35; font-weight: 500; }
+      h1 { margin: 0; font-size: 16px; line-height: 24px; font-weight: 500; }
       p { margin: 0; color: var(--ink-11); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow-y: auto; -webkit-user-select: text; user-select: text; }
       p:empty { display: none; }
       footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
       button {
-        font: inherit; font-weight: 500; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; cursor: default;
+        font: inherit; font-weight: 500; height: 32px; padding: 0 12px; border: 0; border-radius: 6px; letter-spacing: -0.01em; cursor: default;
         background: var(--control); color: var(--ink-12); box-shadow: var(--sh-button);
         transition-property: scale, background-color; transition-duration: 150ms; transition-timing-function: var(--ease-out);
       }
@@ -42,7 +44,7 @@
       button.primary:hover { background: var(--primary-hover); }
       button:active { scale: 0.97; }
       button:focus { outline: none; }
-      .keyboard button:focus-visible { outline: 2px solid color-mix(in oklab, var(--ink-12) 40%, transparent); outline-offset: 2px; }
+      .keyboard button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
       @media (prefers-reduced-motion: reduce) { button { transition: none; } }
     </style>
   </head>
@@ -73,6 +75,7 @@
       }
       addEventListener("keydown", event => {
         if (event.key === "Escape") window.snipPrompt.answer(cancelId)
+        if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) window.snipPrompt.answer(defaultId)
         if (event.key === "Tab") document.body.classList.add("keyboard")
       })
       footer.querySelector(`[data-index="${defaultId}"]`)?.focus()
