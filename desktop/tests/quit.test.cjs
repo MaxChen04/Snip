@@ -75,8 +75,28 @@ test("quit reaches its end when the capture agent never stops and stopping the m
   const web = { stop: async () => {}, forceStop: async () => { forced.push("web") } }
   const d = drainForQuit({ services: { capture, web, models: { forceStop: async () => {} } }, stopModels: async () => { throw new Error("models service gone") } })
   await d.run()
-  assert.equal(d.context.quitting, true)
   assert.deepEqual(forced, ["capture", "web"])
   assert.ok(d.lines.includes("quit: search models failed (models service gone); going on"), d.lines.join("\n"))
   assert.deepEqual(d.written, ["/profile/window.json.tmp", "/profile/window.json"], "the window state is still saved")
+})
+
+test("before-quit always ends with the app quitting, even when draining throws", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8")
+  const handler = source.match(/^app\.on\("before-quit", (event => \{\n[\s\S]*?\n\})\)$/m)
+  assert.ok(handler, "main.cjs has a before-quit handler")
+  let quits = 0, settle
+  const quitted = new Promise(resolve => (settle = resolve))
+  const context = vm.createContext({
+    accounts: { stopAll: () => {} }, finishedQuit: false, quitting: false, console: { error: () => {} },
+    drainForQuit: async () => { throw new Error("state write failed") },
+    app: { quit: () => { quits++; settle() } },
+  })
+  const beforeQuit = vm.runInContext(`(${handler[1]})`, context)
+  let prevented = 0
+  beforeQuit({ preventDefault: () => prevented++ })
+  assert.equal(context.quitting, true, "quitting is set before draining starts")
+  await quitted
+  assert.deepEqual([prevented, quits, context.finishedQuit], [1, 1, true])
+  beforeQuit({ preventDefault: () => prevented++ })
+  assert.equal(prevented, 1, "the quit that follows the drain goes through")
 })

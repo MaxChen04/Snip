@@ -902,10 +902,10 @@ function updateItems() {
   return [{ id: "snip-update", label, enabled: !quitting && phase !== "checking", click: () => void updateDialog(phase !== "available") }]
 }
 /**
- * How long quit lets the capture agent wind down: the agent's own hang watchdog (STALL_MS in capture/src/runtime.ts) gives up
- * on a capture after this much silence, so a healthy wind-down is over well before it.
+ * How long quit lets the capture agent wind down: past its own hang watchdog (STALL_MS in capture/src/runtime.ts, 180 s of
+ * silence) and the job failure it then reports, so a stop only forces an agent that has stopped answering altogether.
  */
-const CAPTURE_DRAIN_MS = 180_000
+const CAPTURE_DRAIN_MS = 210_000
 /** Everything quit does, in order; each stage is bounded and logged to quit.log, and a failed one does not stop the rest. */
 async function drainForQuit() {
   const quitLog = createLog(path.join(app.getPath("logs"), "quit.log"), { onError: () => {} })
@@ -914,7 +914,7 @@ async function drainForQuit() {
     quitLog.write(`${new Date().toISOString()} ${line}\n`)
   }
   await runQuit([
-    { name: "mark quitting", ms: 1000, run: () => { quitting = true; clearTimeout(idleTimer); clearTimeout(readyTimer); refresh() } },
+    { name: "stop timers", ms: 1000, run: () => { clearTimeout(idleTimer); clearTimeout(readyTimer); refresh() } },
     // The engine is this app's child too: cancel it, and wait out its bounded kill.
     { name: "cloud engine", ms: CANCELLATION_GRACE_MS + 5000, run: async () => { if (cloudRun?.cancel?.()) await cloudRun.exited }, force: () => cloudRun?.child?.kill("SIGKILL") },
     { name: "capture and web", ms: CAPTURE_DRAIN_MS, run: () => shutdown || stopServices(services.capture, services.web), force: () => Promise.all([services.capture.forceStop(), services.web.forceStop()]) },
@@ -1024,6 +1024,7 @@ app.on("before-quit", event => {
   if (finishedQuit) return
   event.preventDefault()
   if (quitting) return
+  quitting = true
   void (async () => {
     // Whatever happened while draining, the quit ends: otherwise `quitting` stays set and every later quit is refused above.
     try { await drainForQuit() } catch (error) { console.error("quit:", error) } finally {
