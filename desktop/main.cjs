@@ -22,6 +22,7 @@ const { ownerLinkFrom, LINK_NOTE, LINK_TTL_MS } = require("./cloud-link.cjs")
 const { resolveSettingsAsset, contentType, settingsCsp, settingsUrl, SETTINGS_ORIGIN } = require("./settings-assets.cjs")
 const { mainWindowChrome, installWindowChrome } = require("./window-chrome.cjs")
 const { accountsDir, accountsBridge, sweepProfiles } = require("./accounts.cjs")
+const { createDialogs } = require("./dialogs.cjs")
 
 // Settings is a static bundle served from the app, so it works while the local Worker is stopped or in cloud
 // mode. Standard+secure makes ES modules, CSS and navigator.clipboard behave as they do over HTTP.
@@ -299,6 +300,7 @@ function createWindow() {
       if (win !== current || current.isDestroyed() || !isBackground()) return
       // Keep a dialog's unfinished input intact. Check only on idle transition,
       // not with a background polling timer.
+      if (dialogs.open) return
       const editing = await current.webContents.executeJavaScript("!!document.querySelector('[role=dialog] input, [role=dialog] textarea')").catch(() => true)
       if (!editing && win === current && !current.isDestroyed() && isBackground()) current.destroy()
     }, idleMs)
@@ -341,13 +343,19 @@ function recreateWindow() {
 }
 function showApp() {
   if (quitting) return
+  frontWindow()
+}
+/** The main window, created if needed and brought to the front; dialogs attach to it as sheets, during quit too. */
+function frontWindow() {
   clearTimeout(idleTimer)
   if (!win || win.isDestroyed()) createWindow()
   if (win.isMinimized()) win.restore()
   app.dock?.show()
   win.show()
   win.focus()
+  return win
 }
+const dialogs = createDialogs({ dialog, parent: frontWindow })
 
 // ---------- Settings window ----------
 
@@ -367,7 +375,7 @@ function serveSettings() {
 }
 function createSettingsWindow() {
   if (!fs.existsSync(path.join(SETTINGS_DIR, "index.html"))) {
-    void dialog.showMessageBox({ type: "warning", message: "Settings isn’t built", detail: "Run npm run build -w web to build the Settings window, then try again." })
+    void dialogs.messageBox({ type: "warning", message: "Settings isn’t built", detail: "Run npm run build -w web to build the Settings window, then try again." })
     return null
   }
   settingsWin = new BrowserWindow({
@@ -845,7 +853,7 @@ async function stopWeb() {
   try { await shutdown } finally { shutdown = null; refresh() }
 }
 async function forceQuit() {
-  const { response } = await dialog.showMessageBox({ type: "warning", buttons: ["Keep finishing", "Force quit"], defaultId: 0, cancelId: 0, message: "Interrupt the current capture?", detail: "An unfinished capture may need to be retried when Snip starts again." })
+  const { response } = await dialogs.messageBox({ type: "warning", buttons: ["Keep finishing", "Force quit"], defaultId: 0, cancelId: 0, message: "Interrupt the current capture?", detail: "An unfinished capture may need to be retried when Snip starts again." })
   if (response !== 1) return
   quitting = true
   try { cloudRun?.child?.kill("SIGKILL") } catch {}
@@ -864,12 +872,12 @@ async function sourceUpdateDialog(check = false) {
   if (phase === "available") {
     const list = commits.map(line => `• ${line}`).join("\n")
     const more = behind > commits.length ? `\n…and ${behind - commits.length} more` : ""
-    const { response } = await dialog.showMessageBox({ type: "info", buttons: ["Update now", "Later"], defaultId: 0, cancelId: 1,
+    const { response } = await dialogs.messageBox({ type: "info", buttons: ["Update now", "Later"], defaultId: 0, cancelId: 1,
       message: sourceUpdates.target === "main" ? `${behind} new Snip ${behind === 1 ? "change" : "changes"} on GitHub` : `Snip ${sourceUpdates.target} is available`,
       detail: `${list}${more}\n\nTerminal will open and run the update. Snip finishes any active capture, quits, updates, and reopens. Your library and settings stay in place.` })
     if (response === 0) await sourceUpdates.launch({ directory: path.join(app.getPath("userData"), "updates"), node: node?.executable, open: file => shell.openPath(file) })
   } else if (phase !== "checking") {
-    await dialog.showMessageBox({ type: phase === "current" ? "info" : "warning",
+    await dialogs.messageBox({ type: phase === "current" ? "info" : "warning",
       message: phase === "current" ? "Snip is up to date" : "Couldn’t check for updates",
       detail: phase === "current" ? sourceUpdates.summary : sourceUpdates.error || "Try again later, or run npm run update in Terminal." })
   }
@@ -881,12 +889,12 @@ async function updateDialog(check = false) {
   if (quitting) return
   const phase = updates.phase
   if (phase === "available") {
-    const { response } = await dialog.showMessageBox({ type: "info", buttons: ["Download Snip Dev", "Later"], defaultId: 0, cancelId: 1,
+    const { response } = await dialogs.messageBox({ type: "info", buttons: ["Download Snip Dev", "Later"], defaultId: 0, cancelId: 1,
       message: `Snip Dev ${updates.release.version} is available`,
       detail: "This nightly uses manual installation. Download and unzip it, quit Snip Dev, then replace Snip Dev.app in Applications. Your test library stays in place. macOS may require you to allow the app in Privacy & Security because it is not signed with an Apple Developer ID." })
     if (response === 0) await shell.openExternal(updates.release.url)
   } else if (phase !== "checking") {
-    await dialog.showMessageBox({ type: phase === "error" ? "warning" : "info", message: phase === "error" ? "Couldn’t check for updates" : `${identity.name} is up to date`,
+    await dialogs.messageBox({ type: phase === "error" ? "warning" : "info", message: phase === "error" ? "Couldn’t check for updates" : `${identity.name} is up to date`,
       detail: updates.error || `You’re running ${identity.name} ${app.getVersion()}.` })
   }
 }
@@ -1019,8 +1027,10 @@ app.on("second-instance", showApp)
 app.on("activate", () => { if (app.isReady()) showApp() })
 app.on("window-all-closed", () => {})
 app.on("will-quit", () => { updates?.dispose(); sourceUpdates?.dispose() })
-app.on("before-quit", event => {
+function beforeQuit(event) {
   accounts.stopAll()
+  // An open message box answers as cancelled, so it never holds the quit.
+  dialogs.closeAll()
   if (finishedQuit) return
   event.preventDefault()
   if (quitting) return
@@ -1032,7 +1042,9 @@ app.on("before-quit", event => {
       app.quit()
     }
   })()
-})
+}
+app.on("before-quit", beforeQuit)
+process.on("SIGTERM", () => app.quit())
 async function setup() {
   if (resolvingNode || quitting) return
   resolvingNode = true
@@ -1043,11 +1055,11 @@ async function setup() {
     if (!fs.existsSync(path.join(ROOT, "node_modules"))) throw new Error(`Install Snip's dependencies with npm ci in ${ROOT}`)
     const options = { root: ROOT, resourcesPath: process.resourcesPath, userData: app.getPath("userData"), release: releaseBuild, isolated: nightly, port: PORT }
     if (releaseBuild && !nightly && !fs.existsSync(path.join(options.userData, "library-location.json"))) {
-      const { response } = await dialog.showMessageBox({ type: "question", buttons: ["Use an existing library", "Start a new library", "Quit"], defaultId: 0, cancelId: 2,
+      const { response } = await dialogs.messageBox({ type: "question", buttons: ["Use an existing library", "Start a new library", "Quit"], defaultId: 0, cancelId: 2,
         message: "Set up your Snip library", detail: "If you’ve used a local build before, select its Snip project folder to keep your saved references and settings." })
       if (response === 2) { app.quit(); return }
       if (response === 0) {
-        const choice = await dialog.showOpenDialog({ title: "Choose your existing Snip project folder", properties: ["openDirectory"] })
+        const choice = await dialogs.openDialog({ title: "Choose your existing Snip project folder", properties: ["openDirectory"] })
         if (choice.canceled) { startupError = "Library setup was cancelled. Choose Retry setup from the menu bar."; showLoading(); return }
         selectExistingLibrary(options, choice.filePaths[0])
       }
@@ -1055,10 +1067,10 @@ async function setup() {
     try { layout = prepareRuntimeLayout(options) }
     catch (error) {
       if (nightly || !releaseBuild || error.code !== "SNIP_LIBRARY_LOCATION") throw error
-      const { response } = await dialog.showMessageBox({ type: "warning", buttons: ["Locate existing library", "Cancel"], defaultId: 0, cancelId: 1,
+      const { response } = await dialogs.messageBox({ type: "warning", buttons: ["Locate existing library", "Cancel"], defaultId: 0, cancelId: 1,
         message: "Snip couldn’t open its saved library", detail: `${error.message}\nChoose its current project folder. The old location will be preserved until a valid replacement is selected.` })
       if (response !== 0) throw error
-      const choice = await dialog.showOpenDialog({ title: "Locate your Snip library", properties: ["openDirectory"] })
+      const choice = await dialogs.openDialog({ title: "Locate your Snip library", properties: ["openDirectory"] })
       if (choice.canceled) throw error
       selectExistingLibrary(options, choice.filePaths[0], { replace: true })
       layout = prepareRuntimeLayout(options)
@@ -1075,7 +1087,7 @@ async function setup() {
       let confirmedLibrary
       try { confirmedLibrary = fs.readFileSync(acknowledged, "utf8").trim() } catch {}
       if (layout.dataRoot !== path.join(options.userData, "library") && confirmedLibrary !== canonicalLibrary) {
-        const { response } = await dialog.showMessageBox({ type: "warning", buttons: ["Use this library", "Cancel"], defaultId: 1, cancelId: 1,
+        const { response } = await dialogs.messageBox({ type: "warning", buttons: ["Use this library", "Cancel"], defaultId: 1, cancelId: 1,
           message: "Finish other Snip sessions first", detail: "Stop any separate Snip development server or capture agent before continuing. This app will upgrade and use your existing library; don’t run another local Snip server against it at the same time." })
         if (response !== 0) { startupError = "Library setup was cancelled. Stop other Snip sessions and choose Retry setup."; showLoading(); return }
         fs.writeFileSync(acknowledged, `${canonicalLibrary}\n`, { mode: 0o600 })
@@ -1101,7 +1113,8 @@ async function setup() {
 app.whenReady().then(async () => {
   app.setName(identity.name)
   if (process.platform !== "darwin" || process.arch !== "arm64" || Number(os.release().split(".")[0]) < 23) {
-    dialog.showErrorBox("Snip", "Snip requires Apple Silicon and macOS 14 or later. Intel and Rosetta are not supported.")
+    await dialogs.messageBox({ type: "error", message: "Snip can’t run on this Mac", detail: "Snip requires Apple Silicon and macOS 14 or later. Intel and Rosetta are not supported." },
+      new BrowserWindow({ width: 480, height: 200, title: "Snip" }))
     app.exit(1)
     return
   }

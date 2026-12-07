@@ -82,16 +82,17 @@ test("quit reaches its end when the capture agent never stops and stopping the m
 
 test("before-quit always ends with the app quitting, even when draining throws", async () => {
   const source = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8")
-  const handler = source.match(/^app\.on\("before-quit", (event => \{\n[\s\S]*?\n\})\)$/m)
+  const handler = source.match(/^function beforeQuit\(event\) \{\n[\s\S]*?\n\}$/m)
   assert.ok(handler, "main.cjs has a before-quit handler")
+  assert.match(source, /^app\.on\("before-quit", beforeQuit\)$/m)
   let quits = 0, settle
   const quitted = new Promise(resolve => (settle = resolve))
   const context = vm.createContext({
-    accounts: { stopAll: () => {} }, finishedQuit: false, quitting: false, console: { error: () => {} },
+    accounts: { stopAll: () => {} }, dialogs: { closeAll: () => {} }, finishedQuit: false, quitting: false, console: { error: () => {} },
     drainForQuit: async () => { throw new Error("state write failed") },
     app: { quit: () => { quits++; settle() } },
   })
-  const beforeQuit = vm.runInContext(`(${handler[1]})`, context)
+  const beforeQuit = vm.runInContext(`(${handler[0]})`, context)
   let prevented = 0
   beforeQuit({ preventDefault: () => prevented++ })
   assert.equal(context.quitting, true, "quitting is set before draining starts")
