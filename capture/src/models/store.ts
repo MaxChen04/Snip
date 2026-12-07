@@ -331,7 +331,9 @@ export class ModelStore extends EventEmitter {
                 arm()
                 written += chunk.length
                 if (written > file.bytes) throw new Error(`${file.path} is larger than expected.`)
-                await out.write(chunk)
+                for (let at = 0; at < chunk.length;) at += (await out.write(chunk, at)).bytesWritten
+                // A cancel during the write has already reset the progress; it must not count this chunk.
+                both.throwIfAborted()
                 entry.received += chunk.length
                 store.changed(false)
               }
