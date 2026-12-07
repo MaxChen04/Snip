@@ -6,7 +6,7 @@ const path = require('node:path')
 const http = require('node:http')
 const { _electron } = require('playwright')
 const { prepareRuntimeLayout } = require('../runtime-layout.cjs')
-const { closeApp } = require('./bounded.cjs')
+const { within, closeApp } = require('./bounded.cjs')
 const { execFile } = require('node:child_process')
 const run = require('node:util').promisify(execFile)
 
@@ -66,7 +66,7 @@ async function main() {
     let detail
     const deadline = Date.now() + 90000
     while (Date.now() < deadline) {
-      detail = await page.evaluate(id => fetch(`/api/references/${id}`).then(r => r.json()), ref.id)
+      detail = await within(page.evaluate(id => fetch(`/api/references/${id}`).then(r => r.json()), ref.id), 30000, 'the window did not answer a status check')
       if (detail.reference.status === 'ready') break
       assert.notEqual(detail.reference.status, 'failed', detail.reference.error)
       await new Promise(resolve => setTimeout(resolve, 300))
@@ -76,7 +76,7 @@ async function main() {
     assert.equal(await page.evaluate(key => fetch(`/files/${key}`).then(r => r.status), key), 200)
     await page.goto(`${origin}/?site=${ref.id}`)
     const closed = application.waitForEvent('close')
-    await application.evaluate(({ app }) => app.quit())
+    await within(application.evaluate(({ app }) => app.quit()), 30000, 'the app did not take the quit request')
     await closed
     application = null
     await fs.rm(libraryConfig) // A release must no longer need the old source config.
@@ -97,7 +97,7 @@ async function main() {
     console.error(error)
     if (application) {
       for (const page of application.windows()) {
-        const state = await page.evaluate(() => ({ readyState: document.readyState, visibility: document.visibilityState }), undefined, { timeout: 5000 }).catch(() => 'not answering')
+        const state = await within(page.evaluate(() => ({ readyState: document.readyState, visibility: document.visibilityState })), 5000, 'window').catch(() => 'not answering')
         console.error('WINDOW', page.url(), JSON.stringify(state), await page.locator('body').innerText({ timeout: 5000 }).catch(() => 'unavailable'))
       }
     }

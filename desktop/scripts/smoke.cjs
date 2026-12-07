@@ -8,7 +8,7 @@ const http = require("node:http")
 const { execFile } = require("node:child_process")
 const { promisify } = require("node:util")
 const { _electron } = require("playwright")
-const { within, processTree, closeApp } = require("./bounded.cjs")
+const { within, processTree, killTree, closeApp } = require("./bounded.cjs")
 const run = promisify(execFile)
 const ROOT = path.resolve(__dirname, "../..")
 const desktop = path.join(ROOT, "desktop")
@@ -167,7 +167,8 @@ async function main() {
     assert.equal(appProcess.signalCode, null, "quit killed an in-flight capture with a signal")
     releaseSlowPage()
     await within(closing, 60000, "quit did not finish once the slow page was released").catch(async error => {
-      console.error("STILL RUNNING", JSON.stringify(await processTree(appProcess.pid).catch(() => [])))
+      console.error("KILLED, STILL RUNNING", JSON.stringify(await killTree(appProcess.pid)))
+      application = null
       throw error
     })
     application = null
@@ -197,9 +198,9 @@ async function main() {
     console.error(`Fixture retained for diagnosis: ${temp}`)
     await fs.writeFile(path.join(temp, "evidence.json"), JSON.stringify(evidence, null, 2))
     if (application) {
-      console.error("NATIVE WINDOWS", await application.evaluate(({ app, BrowserWindow }) => ({ hidden: app.isHidden(), windows: BrowserWindow.getAllWindows().map(window => ({ visible: window.isVisible(), minimized: window.isMinimized(), focused: window.isFocused() })) })).catch(() => "unavailable"))
+      console.error("NATIVE WINDOWS", await within(application.evaluate(({ app, BrowserWindow }) => ({ hidden: app.isHidden(), windows: BrowserWindow.getAllWindows().map(window => ({ visible: window.isVisible(), minimized: window.isMinimized(), focused: window.isFocused() })) })), 5000, "app").catch(() => "unavailable"))
       for (const page of application.windows()) {
-        console.error("WINDOW", page.url(), await page.evaluate(() => ({ visibility: document.visibilityState, focused: document.hasFocus() })).catch(() => "unavailable"), await page.locator("body").innerText().catch(() => "unavailable"))
+        console.error("WINDOW", page.url(), await within(page.evaluate(() => ({ visibility: document.visibilityState, focused: document.hasFocus() })), 5000, "window").catch(() => "unavailable"), await page.locator("body").innerText({ timeout: 5000 }).catch(() => "unavailable"))
       }
     }
     for (const name of ["web", "capture"]) console.error(await fs.readFile(path.join(temp, "logs", `${name}.log`), "utf8").catch(() => ""))

@@ -25,6 +25,14 @@ async function processTree(pid) {
   return rows.filter(row => ids.has(row.pid))
 }
 
+/** Kills `pid` and every process below it; returns what was still running. */
+async function killTree(pid) {
+  const tree = await processTree(pid).catch(() => [])
+  for (const p of tree) try { process.kill(p.pid, "SIGKILL") } catch {}
+  try { process.kill(pid, "SIGKILL") } catch {}
+  return tree
+}
+
 /**
  * Closes the app. One still running after `ms` is reported with the processes it left, then killed with all of them,
  * so a hung quit fails the step instead of hanging it.
@@ -34,11 +42,10 @@ async function closeApp(application, ms = 60000) {
   try {
     await within(application.close(), ms, "the app did not quit")
   } catch (error) {
-    const tree = await processTree(pid).catch(() => [])
-    console.error(`${error.message}; still running:\n${tree.map(p => `  ${p.pid} ${p.command}`).join("\n")}`)
-    for (const p of tree) try { process.kill(p.pid, "SIGKILL") } catch {}
+    const tree = await killTree(pid)
+    console.error(`${error.message}; killed what was still running:\n${tree.map(p => `  ${p.pid} ${p.command}`).join("\n")}`)
     throw error
   }
 }
 
-module.exports = { within, processTree, closeApp }
+module.exports = { within, processTree, killTree, closeApp }
