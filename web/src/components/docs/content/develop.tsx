@@ -197,7 +197,6 @@ export const develop: DocPage = {
             ["HEADLESS", "true", "Set false to see the browser while it captures."],
             ["DISMISS_POPUPS", "true", "Set false to keep cookie banners and popups in captures."],
             ["ALLOW_PRIVATE_URLS", "false", "Set true to capture localhost and private-network sites."],
-            ["STORAGE_STATE", "none", ["A Playwright sign-in file for ", { b: "Use my saved sign-in" }, "."]],
             ["CHROMIUM_PATH", "Playwright", "Use your own Chrome in place of the Playwright Chromium."],
             ["BROWSER_IDLE_SECONDS", "120", "Seconds that Chromium stays open after the last capture."],
           ],
