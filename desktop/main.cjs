@@ -6,6 +6,7 @@ const os = require("node:os")
 const { createRequire } = require("node:module")
 const { resolveNode } = require("./node-runtime.cjs")
 const { createLog } = require("./rotating-log.cjs")
+const { runQuit, bounded } = require("./quit.cjs")
 const { Service, stopServices } = require("./service.cjs")
 const { Updates } = require("./updates.cjs")
 const { channelConfig } = require("./channels.cjs")
@@ -14,7 +15,7 @@ const { prepareRuntimeLayout, selectExistingLibrary } = require("./runtime-layou
 const windowOrigin = require("./window-origin.cjs")
 const { cloudPaths, readCloud, modeServices, runsModels, modePlan, selectCaptureEnvFile, serviceEnv, keepLocalCaptureEnv } = require("./cloud-state.cjs")
 const { endpointFor, modelsBridge } = require("./models.cjs")
-const { engineAvailable, runEngine, setupFlags, retryArgs } = require("./cloud-engine.cjs")
+const { engineAvailable, runEngine, setupFlags, retryArgs, CANCELLATION_GRACE_MS } = require("./cloud-engine.cjs")
 const { sessionCookie, externalUrl } = require("./cloud-session.cjs")
 const { snapshotFlags } = require("./cloud-confirm.cjs")
 const { ownerLinkFrom, LINK_NOTE, LINK_TTL_MS } = require("./cloud-link.cjs")
@@ -900,24 +901,34 @@ function updateItems() {
   const label = phase === "available" ? `Download ${identity.name} ${updates.release.version}…` : phase === "checking" ? "Checking for updates…" : "Check for updates…"
   return [{ id: "snip-update", label, enabled: !quitting && phase !== "checking", click: () => void updateDialog(phase !== "available") }]
 }
+/**
+ * How long quit lets the capture agent wind down: past its own hang watchdog (STALL_MS in capture/src/runtime.ts, 180 s of
+ * silence) and the job failure it then reports, so a stop only forces an agent that has stopped answering altogether.
+ */
+const CAPTURE_DRAIN_MS = 210_000
+/** Everything quit does, in order; each stage is bounded and logged to quit.log, and a failed one does not stop the rest. */
 async function drainForQuit() {
-  quitting = true
-  clearTimeout(idleTimer)
-  clearTimeout(readyTimer)
-  refresh()
-  // The engine is this app's child too: cancel it, and wait out its bounded kill.
-  if (cloudRun?.cancel?.()) await cloudRun.exited
-  await Promise.all([shutdown || stopServices(services.capture, services.web), stopModels()])
-  await Promise.all([...logs].map(log => log.end()))
-  try {
-    const saved = JSON.stringify({ values: uiState, position, lastUrl })
-    if (Buffer.byteLength(saved) <= 64000) {
+  const quitLog = createLog(path.join(app.getPath("logs"), "quit.log"), { onError: () => {} })
+  const log = line => {
+    console.log(line)
+    quitLog.write(`${new Date().toISOString()} ${line}\n`)
+  }
+  await runQuit([
+    { name: "stop timers", ms: 1000, run: () => { clearTimeout(idleTimer); clearTimeout(readyTimer); refresh() } },
+    // The engine is this app's child too: cancel it, and wait out its bounded kill.
+    { name: "cloud engine", ms: CANCELLATION_GRACE_MS + 5000, run: async () => { if (cloudRun?.cancel?.()) await cloudRun.exited }, force: () => cloudRun?.child?.kill("SIGKILL") },
+    { name: "capture and web", ms: CAPTURE_DRAIN_MS, run: () => shutdown || stopServices(services.capture, services.web), force: () => Promise.all([services.capture.forceStop(), services.web.forceStop()]) },
+    { name: "search models", ms: 10_000, run: stopModels, force: () => services.models.forceStop() },
+    { name: "service logs", ms: 5000, run: () => Promise.all([...logs].map(entry => entry.end())) },
+    { name: "window state", ms: 5000, run: async () => {
+      const saved = JSON.stringify({ values: uiState, position, lastUrl })
+      if (Buffer.byteLength(saved) > 64000) return
       await fs.promises.mkdir(path.dirname(windowStateFile), { recursive: true, mode: 0o700 })
       await fs.promises.writeFile(`${windowStateFile}.tmp`, saved, { mode: 0o600 })
       await fs.promises.rename(`${windowStateFile}.tmp`, windowStateFile)
-    }
-  } catch {}
-  finishedQuit = true
+    } },
+  ], log)
+  await bounded(() => quitLog.end(), 5000).catch(() => {})
 }
 // Local builds run the git checkout in place, so they update from main instead of releases.
 function configureSourceUpdates() {
@@ -1013,9 +1024,13 @@ app.on("before-quit", event => {
   if (finishedQuit) return
   event.preventDefault()
   if (quitting) return
+  quitting = true
   void (async () => {
-    await drainForQuit()
-    app.quit()
+    // Whatever happened while draining, the quit ends: otherwise `quitting` stays set and every later quit is refused above.
+    try { await drainForQuit() } catch (error) { console.error("quit:", error) } finally {
+      finishedQuit = true
+      app.quit()
+    }
   })()
 })
 async function setup() {

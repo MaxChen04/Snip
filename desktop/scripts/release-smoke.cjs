@@ -53,10 +53,13 @@ async function main() {
   const movedBundle = path.join(temp, 'Updated Snip.app')
   const origin = `http://localhost:${port}`
   const launch = location => _electron.launch({ executablePath: path.join(location, `Contents/MacOS/${name}`), env: { ...process.env, SNIP_DESKTOP_PROFILE: profile, SNIP_DESKTOP_PORT: String(port), WRANGLER_SEND_METRICS: 'false', WRANGLER_WRITE_LOGS: 'false' }, timeout: 30000 })
+  // Native macOS runners may leave a launched app behind another window, where Chromium throttles it, as smoke.cjs notes.
+  const foreground = () => within(application.evaluate(({ app }) => { app.emit('activate'); app.focus({ steal: true }) }), 30000, 'the app did not come to the front')
   try {
     application = await launch(bundle)
     assert.equal(await application.evaluate(({ app }) => app.getName()), name)
     assert.equal(await application.evaluate(({ app }) => app.getVersion()), manifest.version)
+    await foreground()
     let page = await application.firstWindow()
     await page.waitForURL(`${origin}/`, { timeout: 120000 })
     assert.equal((await page.evaluate(() => fetch('/api/me').then(r => r.json()))).login, 'local')
@@ -76,6 +79,7 @@ async function main() {
     assert.equal(detail.reference.status, 'ready')
     const key = detail.pages[0].desktopKey
     assert.equal(await page.evaluate(key => fetch(`/files/${key}`).then(r => r.status), key), 200)
+    await foreground()
     await page.goto(`${origin}/?site=${ref.id}`)
     const closed = application.waitForEvent('close')
     await within(application.evaluate(({ app }) => app.quit()), 30000, 'the app did not take the quit request')
@@ -85,6 +89,7 @@ async function main() {
     // A replacement bundle location must use the same external library/settings.
     await fs.rename(bundle, movedBundle); moved = true
     application = await launch(movedBundle)
+    await foreground()
     page = await application.firstWindow()
     await page.waitForURL(`${origin}/?site=${ref.id}`, { timeout: 120000 })
     assert.equal((await page.evaluate(id => fetch(`/api/references/${id}`).then(r => r.json()), ref.id)).pages[0].desktopKey, key)

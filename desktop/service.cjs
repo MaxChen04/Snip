@@ -148,8 +148,8 @@ class Service extends EventEmitter {
   }
 }
 
-// Capture drains while its API remains reachable. Only web cleanup has an
-// automatic deadline; abandoning a capture is an explicit user action.
+// Capture drains while its API remains reachable, with no deadline here; the
+// app's quit bounds it (CAPTURE_DRAIN_MS in main.cjs). Web cleanup gets 5 s.
 async function stopServices(capture, web, { webTimeoutMs = 5000 } = {}) {
   await capture.stop()
   const timer = setTimeout(() => web.forceStop(), webTimeoutMs)
