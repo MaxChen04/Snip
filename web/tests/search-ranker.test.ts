@@ -260,6 +260,23 @@ test("pages tagged by older rules are re-tagged, with the stored site name for t
   }
 })
 
+test("a page re-tagged by upkeep stays in the index the whole time, so a search meanwhile still finds it", async () => {
+  const { mf, database, files } = await migratedDatabase()
+  try {
+    await capture(database, SITES)
+    assert.equal(where((await searchPages(database, { q: "sourdough" })).items)[0], "bakery.test/")
+    await database.prepare("UPDATE pages SET search_meta = ?").bind(SEARCH_META_VERSION - 1).run()
+    // One batch of the pass; the rest of the pass (and its catch-up) has not run yet.
+    await backfillSearchMeta(database, files, { limit: 1 })
+    const indexed = await database
+      .prepare("SELECT (SELECT count(*) FROM search_docs d JOIN search_fts_docsize z ON z.id = d.doc) AS indexed, (SELECT count(*) FROM pages) AS pages")
+      .first<{ indexed: number; pages: number }>()
+    assert.equal(indexed?.indexed, indexed?.pages)
+  } finally {
+    await mf.dispose()
+  }
+})
+
 test("the app's feeds keep what search matched", async () => {
   const { mf, database } = await migratedDatabase()
   try {

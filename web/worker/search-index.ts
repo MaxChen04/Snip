@@ -60,8 +60,15 @@ export async function ensureSearchIndex(db: D1Database) {
   return { rebuilt: !exists }
 }
 
-/** Takes pages out of the index so the next catch-up reads them again. */
-const reindex = (db: D1Database, pageId: string) => db.prepare("DELETE FROM search_docs WHERE page_id = ?").bind(pageId)
+/**
+ * Reads one page into the index again. The delete and the re-insert go in the same batch, so the page is never missing
+ * from the index: a search running while upkeep re-tags pages still finds every one of them.
+ */
+const reindex = (db: D1Database, pageId: string) => [
+  db.prepare("DELETE FROM search_docs WHERE page_id = ?").bind(pageId),
+  db.prepare("INSERT INTO search_docs (page_id) SELECT id FROM pages WHERE id = ?").bind(pageId),
+  db.prepare(`${CATCH_UP[1]} AND d.page_id = ?`).bind(pageId),
+]
 
 /** Edits allowed for a word of this length: none under 4 letters, then 1, then 2 from 7. */
 export const maxEdits = (n: number) => (n < 4 ? 0 : n < 7 ? 1 : 2)
@@ -160,7 +167,7 @@ export async function backfillSearchMeta(db: D1Database, files: R2Bucket | undef
           .bind(p.id, p.reference_id, headings.join("\n"), p.id),
       )
     if (siteName) stmts.push(db.prepare("UPDATE refs SET site_name = ?, name_version = 0 WHERE id = ? AND site_name IS NULL").bind(siteName, p.reference_id))
-    if (indexed) stmts.push(reindex(db, p.id))
+    if (indexed) stmts.push(...reindex(db, p.id))
     if (headings?.length && p.headings == null) stmts.push(reembed(db, p.id))
     await db.batch(stmts)
   }

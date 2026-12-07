@@ -87,11 +87,13 @@ async function setup() {
     page(3),
   ]) ids.push(((await (await agent(`jobs/${job.id}/pages`, job.lease, JSON.stringify(p), "application/json")).json()) as { id: string }).id)
   await db.completeJob(database, ref.id, job.lease, { title: "Orbitly", description: null, favicon: null, coverKey: null, tokens: null })
-  return { mf, database, rpc, result, call, settle, agent, agentHeaders, env, ctx, refId: ref.id, ids, page, asset }
+  // Background work still running against the database would hit a disposed Miniflare, so it finishes first.
+  const close = async () => { await settle(); await mf.dispose() }
+  return { close, database, rpc, result, call, settle, agent, agentHeaders, env, ctx, refId: ref.id, ids, page, asset }
 }
 
 test("without the new arguments get_page, search_pages and get_reference answer as before", async () => {
-  const { mf, rpc, call, ids, refId } = await setup()
+  const { close, rpc, call, ids, refId } = await setup()
   try {
     const init = await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "t", version: "0" } })
     assert.match(init.instructions, /get_reference part "assets"/)
@@ -118,12 +120,12 @@ test("without the new arguments get_page, search_pages and get_reference answer 
     const overview = await call("get_reference", { id: refId, part: "overview" })
     assert.ok(!("assets" in overview))
   } finally {
-    await mf.dispose()
+    await close()
   }
 })
 
 test("get_page include_assets lists a page's assets with signed URLs, bounded and filtered by section and role", async () => {
-  const { mf, result, call, ids } = await setup()
+  const { close, result, call, ids } = await setup()
   try {
     const all = await call("get_page", { page_id: ids[0], image: "none", include_assets: true })
     assert.equal(all.assets.status, "collected")
@@ -162,12 +164,12 @@ test("get_page include_assets lists a page's assets with signed URLs, bounded an
     assert.deepEqual([old.assets.status, old.assets.items], [null, []])
     assert.match(old.assets.note, /captured again/)
   } finally {
-    await mf.dispose()
+    await close()
   }
 })
 
 test("get_page asset shows one asset inline as a raster, never as SVG markup, and nothing for a video without a preview", async () => {
-  const { mf, result, call, ids } = await setup()
+  const { close, result, call, ids } = await setup()
   try {
     const items = (await call("get_page", { page_id: ids[0], image: "none", include_assets: true })).assets.items as { id: string; role: string }[]
     const byRole = (role: string) => items.find((a) => a.role === role)!.id
@@ -201,12 +203,12 @@ test("get_page asset shows one asset inline as a raster, never as SVG markup, an
     assert.ok((await result("get_page", { page_id: ids[1], asset: byRole("logo") })).isError)
     assert.ok((await result("get_page", { page_id: ids[0], asset: "nope" })).isError)
   } finally {
-    await mf.dispose()
+    await close()
   }
 })
 
 test("search_pages asset_role keeps pages with an asset of that role and adds assetCount", async () => {
-  const { mf, call, settle, refId, ids } = await setup()
+  const { close, call, settle, refId, ids } = await setup()
   try {
     const roles = async (role: string, extra: Record<string, unknown> = {}) =>
       ((await call("search_pages", { asset_role: role, ...extra })).items as { id: string; assetCount: number }[]).map((p) => [p.id, p.assetCount])
@@ -224,12 +226,12 @@ test("search_pages asset_role keeps pages with an asset of that role and adds as
     assert.deepEqual(await roles("video", { query: "pricing" }), [[ids[0], 4]])
     assert.deepEqual(await roles("animation", { query: "pricing" }), [])
   } finally {
-    await mf.dispose()
+    await close()
   }
 })
 
 test("get_reference part assets lists a website's assets once per file, paged, with statuses", async () => {
-  const { mf, result, call, refId, ids } = await setup()
+  const { close, result, call, refId, ids } = await setup()
   try {
     const site = await call("get_reference", { id: refId, part: "assets" })
     assert.deepEqual(site.items.map((a: { role: string; pages: number; pageId: string }) => [a.role, a.pages, a.pageId]), [
@@ -255,12 +257,12 @@ test("get_reference part assets lists a website's assets once per file, paged, w
     assert.equal(logoPage.nextCursor, null)
     assert.ok((await result("get_reference", { id: refId, part: "assets", asset_role: "icon", cursor: first.nextCursor })).isError, "a cursor keeps its role")
   } finally {
-    await mf.dispose()
+    await close()
   }
 })
 
 test("a page with many assets lists only what fits in get_page's byte budget and says where to continue", async () => {
-  const { mf, database, call, page, asset } = await setup()
+  const { close, database, call, page, asset } = await setup()
   try {
     const ref = await db.createReference(database, { url: "https://busy.test", mode: "single" })
     const job = (await db.claimJob(database))!
@@ -275,12 +277,12 @@ test("a page with many assets lists only what fits in get_page's byte budget and
     const next = await call("get_page", { page_id: pageId, image: "none", include_assets: true, assets_limit: 50, assets_offset: n })
     assert.ok(next.assets.items.length > 0)
   } finally {
-    await mf.dispose()
+    await close()
   }
 })
 
 test("a capture made with the saved sign-in keeps its assets out of every tool until the owner shares that website", async () => {
-  const { mf, database, result, call, agent, agentHeaders, env, ctx, page, ids } = await setup()
+  const { close, database, result, call, agent, agentHeaders, env, ctx, page, ids } = await setup()
   try {
     const ref = await db.createReference(database, { url: "https://private.test", mode: "single", options: { signedIn: true } })
     const job = (await (await app.request("https://snip.test/agent/jobs/claim", { method: "POST", headers: agentHeaders("") }, env, ctx)).json()) as Job
@@ -306,6 +308,6 @@ test("a capture made with the saved sign-in keeps its assets out of every tool u
     assert.equal((await call("get_reference", { id: ref.id, part: "assets" })).items.length, 1)
     assert.deepEqual(((await call("search_pages", { asset_role: "logo" })).items as { id: string }[]).map((p) => p.id).sort(), [ids[0], pageId].sort())
   } finally {
-    await mf.dispose()
+    await close()
   }
 })
