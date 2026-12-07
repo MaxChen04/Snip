@@ -1,0 +1,84 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'" />
+    <title>Snip</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        --ink-3: #f1f0ef; --ink-11: #63635e; --ink-12: #21201c; --surface: #ffffff;
+        --control: #ffffff; --control-hover: #f9f9f8;
+        --sh-button: 0 1px 2px 0 rgb(33 32 28 / 0.12), 0 0 0 1px rgb(33 32 28 / 0.08);
+        --primary-bg: var(--ink-12); --primary-fg: #fdfdfc;
+        --primary-hover: color-mix(in oklab, var(--primary-bg) 90%, var(--primary-fg));
+        --sh-primary: 0 0 0 1px var(--surface);
+        --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --ink-3: #222221; --ink-11: #b5b3ad; --ink-12: #eeeeec; --surface: #191918;
+          --control: #2a2a28; --control-hover: #31312e;
+          --sh-button: 0 0 0 0.5px #494844, 0 1px 2px 0 rgb(0 0 0 / 0.5);
+          --primary-fg: #111110;
+          --sh-primary: 0 0 0 0.5px var(--primary-bg), 0 1px 2px 0 rgb(0 0 0 / 0.5);
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { margin: 0; background: var(--surface); color: var(--ink-12); }
+      body { font: 13px/1.45 "Inter Variable", Inter, -apple-system, system-ui, sans-serif; -webkit-font-smoothing: antialiased; -webkit-user-select: none; user-select: none; }
+      main { padding: 20px; display: grid; gap: 8px; }
+      h1 { margin: 0; font-size: 15px; line-height: 1.35; font-weight: 500; }
+      p { margin: 0; color: var(--ink-11); white-space: pre-wrap; overflow-wrap: anywhere; max-height: 340px; overflow-y: auto; -webkit-user-select: text; user-select: text; }
+      p:empty { display: none; }
+      footer { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+      button {
+        font: inherit; font-weight: 500; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; cursor: default;
+        background: var(--control); color: var(--ink-12); box-shadow: var(--sh-button);
+        transition-property: scale, background-color; transition-duration: 150ms; transition-timing-function: var(--ease-out);
+      }
+      button:hover { background: var(--control-hover); }
+      button.primary { background: var(--primary-bg); color: var(--primary-fg); box-shadow: var(--sh-primary); }
+      button.primary:hover { background: var(--primary-hover); }
+      button:active { scale: 0.97; }
+      button:focus { outline: none; }
+      .keyboard button:focus-visible { outline: 2px solid color-mix(in oklab, var(--ink-12) 40%, transparent); outline-offset: 2px; }
+      @media (prefers-reduced-motion: reduce) { button { transition: none; } }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1 id="message"></h1>
+      <p id="detail"></p>
+      <footer id="buttons"></footer>
+    </main>
+    <script>
+      const q = new URLSearchParams(location.search)
+      const labels = JSON.parse(q.get("buttons") || '["OK"]')
+      const defaultId = Number(q.get("defaultId") || 0), cancelId = Number(q.get("cancelId") || 0)
+      document.getElementById("message").textContent = q.get("message") || ""
+      document.getElementById("detail").textContent = q.get("detail") || ""
+      document.title = q.get("message") || "Snip"
+      // macOS order: the cancel button first, the default (the one primary) last, on the right.
+      const order = labels.map((_, index) => index).sort((a, b) => (a === defaultId) - (b === defaultId) || (b === cancelId) - (a === cancelId) || a - b)
+      const footer = document.getElementById("buttons")
+      for (const index of order) {
+        const button = document.createElement("button")
+        button.type = "button"
+        button.textContent = labels[index]
+        button.dataset.index = String(index)
+        if (index === defaultId) button.className = "primary"
+        button.addEventListener("click", () => window.snipPrompt.answer(index))
+        footer.append(button)
+      }
+      addEventListener("keydown", event => {
+        if (event.key === "Escape") window.snipPrompt.answer(cancelId)
+        if (event.key === "Tab") document.body.classList.add("keyboard")
+      })
+      footer.querySelector(`[data-index="${defaultId}"]`)?.focus()
+      const report = () => window.snipPrompt.size(document.querySelector("main").getBoundingClientRect().height)
+      report()
+      document.fonts?.ready.then(report)
+    </script>
+  </body>
+</html>

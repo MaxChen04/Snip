@@ -23,6 +23,7 @@ const { resolveSettingsAsset, contentType, settingsCsp, settingsUrl, SETTINGS_OR
 const { mainWindowChrome, installWindowChrome } = require("./window-chrome.cjs")
 const { accountsDir, accountsBridge, sweepProfiles } = require("./accounts.cjs")
 const { createDialogs } = require("./dialogs.cjs")
+const { promptWindows } = require("./prompt-window.cjs")
 
 // Settings is a static bundle served from the app, so it works while the local Worker is stopped or in cloud
 // mode. Standard+secure makes ES modules, CSS and navigator.clipboard behave as they do over HTTP.
@@ -300,7 +301,6 @@ function createWindow() {
       if (win !== current || current.isDestroyed() || !isBackground()) return
       // Keep a dialog's unfinished input intact. Check only on idle transition,
       // not with a background polling timer.
-      if (dialogs.open) return
       const editing = await current.webContents.executeJavaScript("!!document.querySelector('[role=dialog] input, [role=dialog] textarea')").catch(() => true)
       if (!editing && win === current && !current.isDestroyed() && isBackground()) current.destroy()
     }, idleMs)
@@ -337,27 +337,25 @@ function recreateWindow() {
   if (win && !win.isDestroyed()) {
     const old = win
     win = null
-    // destroy() does not end an attached sheet; its box answers as cancelled instead of waiting forever.
-    dialogs.closeAll()
     old.destroy()
   }
   createWindow()
 }
 function showApp() {
   if (quitting) return
-  frontWindow()
-}
-/** The main window, created if needed and brought to the front; dialogs attach to it as sheets, during quit too. */
-function frontWindow() {
   clearTimeout(idleTimer)
   if (!win || win.isDestroyed()) createWindow()
   if (win.isMinimized()) win.restore()
   app.dock?.show()
   win.show()
   win.focus()
-  return win
 }
-const dialogs = createDialogs({ dialog, parent: frontWindow })
+const dialogs = createDialogs({ dialog, openPrompt: promptWindows({ BrowserWindow, ipcMain, app, title: () => identity.name, background: () => (nativeTheme.shouldUseDarkColors ? "#191918" : "#ffffff") }) })
+/** The folder the user picked, or null: a panel cancelled, or ended because Snip is quitting, never names a library. */
+async function chooseFolder(title) {
+  const choice = await dialogs.openDialog({ title, properties: ["openDirectory"] })
+  return quitting || choice.canceled ? null : choice.filePaths[0]
+}
 
 // ---------- Settings window ----------
 
@@ -1000,10 +998,14 @@ function goHistory(direction) {
   step < 0 ? history.goBack() : history.goForward()
 }
 
+/** Shown while a quit or stop is finishing a capture; always present by id, so a harness can open its confirmation. */
+function forceQuitItem(id) {
+  return { id, label: "Force quit Snip…", visible: !!(quitting || shutdown || services.capture.stopping), click: () => void forceQuit() }
+}
 function refresh() {
   if (!tray) return
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: identity.name, submenu: [{ role: "about" }, { id: "snip-settings", label: "Settings…", accelerator: "Cmd+,", enabled: !quitting, click: openSettings }, ...updateItems(), { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, { label: `Quit ${identity.name}`, enabled: !quitting, accelerator: "Cmd+Q", click: () => app.quit() }] },
+    { label: identity.name, submenu: [{ role: "about" }, { id: "snip-settings", label: "Settings…", accelerator: "Cmd+,", enabled: !quitting, click: openSettings }, ...updateItems(), { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, forceQuitItem("snip-force-quit"), { label: `Quit ${identity.name}`, enabled: !quitting, accelerator: "Cmd+Q", click: () => app.quit() }] },
     { role: "editMenu" },
     // Back and Forward through the gallery's places (a site scope, a filter, an open item). Trackpad swipes stay off: the canvas pans with them.
     { label: "Go", submenu: [
@@ -1021,7 +1023,7 @@ function refresh() {
     ...modeServices(mode()).flatMap(key => [...serviceItems(key), { type: "separator" }]),
     ...updateItems(), { type: "separator" },
     { label: "Show logs", click: () => shell.openPath(app.getPath("logs")) },
-    ...(quitting || shutdown || services.capture.stopping ? [{ label: "Force quit Snip…", click: () => void forceQuit() }] : []),
+    forceQuitItem("snip-force-quit-tray"),
     { label: quitting ? "Finishing capture before quitting…" : `Quit ${identity.name}`, enabled: !quitting, accelerator: "Cmd+Q", click: () => app.quit() },
   ]))
 }
@@ -1060,9 +1062,9 @@ async function setup() {
         message: "Set up your Snip library", detail: "If you’ve used a local build before, select its Snip project folder to keep your saved references and settings." })
       if (response === 2) { app.quit(); return }
       if (response === 0) {
-        const choice = await dialogs.openDialog({ title: "Choose your existing Snip project folder", properties: ["openDirectory"] })
-        if (choice.canceled) { startupError = "Library setup was cancelled. Choose Retry setup from the menu bar."; showLoading(); return }
-        selectExistingLibrary(options, choice.filePaths[0])
+        const folder = await chooseFolder("Choose your existing Snip project folder")
+        if (!folder) { startupError = "Library setup was cancelled. Choose Retry setup from the menu bar."; showLoading(); return }
+        selectExistingLibrary(options, folder)
       }
     }
     try { layout = prepareRuntimeLayout(options) }
@@ -1071,9 +1073,9 @@ async function setup() {
       const { response } = await dialogs.messageBox({ type: "warning", buttons: ["Locate existing library", "Cancel"], defaultId: 0, cancelId: 1,
         message: "Snip couldn’t open its saved library", detail: `${error.message}\nChoose its current project folder. The old location will be preserved until a valid replacement is selected.` })
       if (response !== 0) throw error
-      const choice = await dialogs.openDialog({ title: "Locate your Snip library", properties: ["openDirectory"] })
-      if (choice.canceled) throw error
-      selectExistingLibrary(options, choice.filePaths[0], { replace: true })
+      const folder = await chooseFolder("Locate your Snip library")
+      if (!folder) throw error
+      selectExistingLibrary(options, folder, { replace: true })
       layout = prepareRuntimeLayout(options)
     }
     if (releaseBuild || nightly) {
@@ -1114,8 +1116,7 @@ async function setup() {
 app.whenReady().then(async () => {
   app.setName(identity.name)
   if (process.platform !== "darwin" || process.arch !== "arm64" || Number(os.release().split(".")[0]) < 23) {
-    await bounded(() => dialogs.messageBox({ type: "error", message: "Snip can’t run on this Mac", detail: "Snip requires Apple Silicon and macOS 14 or later. Intel and Rosetta are not supported." },
-      new BrowserWindow({ width: 480, height: 200, title: "Snip" })), 60_000)
+    await bounded(() => dialogs.messageBox({ type: "error", message: "Snip can’t run on this Mac", detail: "Snip requires Apple Silicon and macOS 14 or later. Intel and Rosetta are not supported." }), 60_000)
     app.exit(1)
     return
   }
