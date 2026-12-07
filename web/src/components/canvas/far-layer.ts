@@ -569,8 +569,11 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     if (framed || !atFloor || st.disc >= 0) {
       clearTimeout(st.settle)
       st.arriving = false
-    } else if (panned) st.flight = null
-    else if (st.atFloor === false || st.flight || (st.arriving && zoomed)) {
+    } else if (panned) {
+      clearTimeout(st.settle)
+      st.flight = null
+      st.arriving = false
+    } else if (st.atFloor === false || st.flight || (st.arriving && zoomed)) {
       st.flight = null
       st.arriving = true
       clearTimeout(st.settle)
