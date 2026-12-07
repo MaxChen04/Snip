@@ -59,6 +59,8 @@ function watchdog(name, ms, current) {
     if (app) console.error("killed:", JSON.stringify(await killTree(app.process().pid)))
     process.exit(1)
   }, ms)
+  // A run that already failed exits once nothing else is pending; a hung step holds Playwright's pipe open, so it still fires.
+  timer.unref()
   return () => clearTimeout(timer)
 }
 
