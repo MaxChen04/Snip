@@ -332,6 +332,10 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     /** Whether the zoom was on the floor last frame (null before the first frame). */
     atFloor: null as boolean | null,
     settle: 0,
+    /** Arrived on the floor by input, its centring still to come. */
+    arriving: false,
+    /** The view the last frame drew. */
+    seen: null as { x: number; y: number; zoom: number } | null,
   })
   const s = state.current
   s.thumbs ??= new Thumbnails(() => canvas.current?.requestFrame())
@@ -555,17 +559,33 @@ export function useFarView({ enabled, canvas, field, tiles, imageOf, siteOf, pla
     st.floor = f
     if (st.flight && (now > st.flight.until || (Math.abs(k / st.flight.zoom - 1) < 0.002 && Math.hypot(view.x - st.flight.x, view.y - st.flight.y) * k < 1))) st.flight = null
     // Zooming out onto the floor is asking for the whole library: once the zoom rests there, the camera centres it. A
-    // view the camera was sent to (Back restoring a panned overview, F, recenter) stays where it was sent.
+    // view the camera was sent to (Back restoring a panned overview, F, recenter) stays where it was sent, and a pan at
+    // the floor keeps its place. Zoom input there (arriving, zooming on past the floor, or cutting the centring short with
+    // another zoom out) restarts the wait, so the centring comes once that input stops.
     const atFloor = k <= f.zoom * 1.002
-    if (framed) clearTimeout(st.settle)
-    else if (atFloor && st.atFloor === false && st.disc < 0 && !st.flight) {
+    const zoomed = !st.seen || st.seen.zoom !== view.zoom
+    const panned = !zoomed && (st.seen!.x !== view.x || st.seen!.y !== view.y)
+    st.seen = { x: view.x, y: view.y, zoom: view.zoom }
+    if (framed || !atFloor || st.disc >= 0) {
+      clearTimeout(st.settle)
+      st.arriving = false
+    } else if (panned) {
+      clearTimeout(st.settle)
+      st.flight = null
+      st.arriving = false
+    } else if (st.atFloor === false || st.flight || (st.arriving && zoomed)) {
+      st.flight = null
+      st.arriving = true
       clearTimeout(st.settle)
       st.settle = window.setTimeout(() => {
         const now = state.current, v = cam.getView()
+        now.arriving = false
         if (v.zoom > now.floor.zoom * 1.002 || now.disc >= 0 || now.flight) return
         const animate = !matchMedia("(prefers-reduced-motion: reduce)").matches
-        now.flight = animate ? { ...now.floor.centre, zoom: now.floor.zoom, until: performance.now() + 1400 } : null
-        cam.setView({ ...now.floor.centre, zoom: now.floor.zoom }, { animate, spring: CAMERA_SPRING })
+        // At the zoom the camera came to rest at, so a further zoom out (clamped there) asks for nothing new.
+        const zoom = Math.min(now.floor.zoom, v.zoom)
+        now.flight = animate ? { ...now.floor.centre, zoom, until: performance.now() + 1400 } : null
+        cam.setView({ ...now.floor.centre, zoom }, { animate, spring: CAMERA_SPRING })
       }, 200)
     }
     st.atFloor = atFloor
