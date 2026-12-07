@@ -3,7 +3,6 @@
 // and drive the "engine" through window.__sim (see `sim()` below).
 import { spawn, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
-import net from "node:net"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { chromium, type Browser, type Page } from "playwright"
@@ -19,43 +18,46 @@ export interface Server {
   stop(): Promise<void>
 }
 
-async function freePort(start: number): Promise<number> {
-  for (let attempt = 0; attempt < 200; attempt++) {
-    const port = start + Math.floor(Math.random() * 500) + attempt
-    const ok = await new Promise<boolean>(resolve => {
-      const server = net.createServer()
-      server.once("error", () => resolve(false))
-      server.listen(port, "127.0.0.1", () => server.close(() => resolve(true)))
-    })
-    if (ok) return port
-  }
-  throw new Error("no free port")
-}
-
 export async function startVite(): Promise<Server> {
-  const port = await freePort(5400 + Math.floor(Math.random() * 3000))
-  const child: ChildProcess = spawn(viteBin, ["--config", "vite.settings.config.ts", "--port", String(port), "--strictPort", "--host", "127.0.0.1", "--logLevel", "info"], {
+  // Port 0: the OS picks a free port and Vite prints the one it bound. A port picked here instead could be taken by the
+  // time Vite binds it, or be one fetch and Chromium refuse to open (6566, 6665-6669, 6697: "bad port").
+  const child: ChildProcess = spawn(viteBin, ["--config", "vite.settings.config.ts", "--port", "0", "--strictPort", "--host", "127.0.0.1", "--logLevel", "info"], {
     cwd: webRoot,
+    env: { ...process.env, FORCE_COLOR: "0" },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   })
   let output = ""
-  child.stdout?.on("data", chunk => (output += chunk))
-  child.stderr?.on("data", chunk => (output += chunk))
-  const url = `http://127.0.0.1:${port}`
-  const deadline = Date.now() + 60_000
-  for (;;) {
-    if (child.exitCode !== null) throw new Error(`vite exited early:\n${output}`)
-    try {
-      const response = await fetch(`${url}/settings.html`)
-      if (response.ok) break
-    } catch {}
-    if (Date.now() > deadline) {
-      // A detached child left running keeps the test process alive long after the failure.
-      try { process.kill(-child.pid!, "SIGKILL") } catch {}
-      throw new Error(`vite did not start:\n${output}`)
+  const kill = () => {
+    // A detached child left running keeps the test process alive long after the failure.
+    try { process.kill(-child.pid!, "SIGKILL") } catch {}
+  }
+  const url = await new Promise<string>((resolve, reject) => {
+    const timer = setTimeout(() => fail("printed no address in 60 s"), 60_000)
+    const fail = (why: string) => {
+      clearTimeout(timer)
+      kill()
+      reject(new Error(`vite did not start: ${why}\n${output}`))
     }
-    await new Promise(resolve => setTimeout(resolve, 200))
+    const read = (chunk: Buffer) => {
+      output += chunk
+      const local = output.match(/Local:\s+(http:\/\/127\.0\.0\.1:\d+)\//)
+      if (local) {
+        clearTimeout(timer)
+        child.off("exit", exited)
+        resolve(local[1]!)
+      }
+    }
+    const exited = (code: number | null) => fail(`exited with code ${code}`)
+    child.stdout?.on("data", read)
+    child.stderr?.on("data", read)
+    child.once("exit", exited)
+  })
+  // Vite prints its address once it is listening, so one request answers whether the page is served.
+  const response = await fetch(`${url}/settings.html`).catch((error: Error) => error)
+  if (!(response instanceof Response) || !response.ok) {
+    kill()
+    throw new Error(`vite did not serve settings.html at ${url}: ${response instanceof Response ? `HTTP ${response.status}` : `${response.message} (${String(response.cause)})`}\n${output}`)
   }
   return {
     url,
