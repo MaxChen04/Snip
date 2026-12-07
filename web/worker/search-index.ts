@@ -31,7 +31,7 @@ const CREATE = [
   "CREATE VIRTUAL TABLE search_vocab USING fts5vocab(search_fts, 'row')",
   "CREATE TRIGGER search_docs_gone AFTER DELETE ON search_docs BEGIN DELETE FROM search_fts WHERE rowid = old.doc; END",
 ]
-// Adds pages the index doesn't have yet: new captures, and pages whose entry was dropped to be re-read.
+// Adds pages the index doesn't have yet: new captures, and every page when the index was just built.
 const CATCH_UP = [
   "INSERT INTO search_docs (page_id) SELECT id FROM pages WHERE id NOT IN (SELECT page_id FROM search_docs)",
   `INSERT INTO search_fts (rowid, title, path, headings, body, tags)
