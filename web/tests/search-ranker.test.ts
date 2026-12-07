@@ -168,7 +168,7 @@ test("misspelled words in a remembered phrase are corrected from the index", asy
     await capture(database, SITES)
     const res = await searchPages(database, { q: "tens of thousnds of engineerd featres" })
     assert.equal(where(res.items)[0], "judgmentlabs.test/blogs/evals-as-indexes")
-    assert.equal(res.corrected.thousnds, "thousand")
+    assert.equal(res.corrected.thousnds, "thousands", "read as the word on the page")
     assert.match(res.items[0]!.excerpt!, /engineered features/)
   } finally {
     await mf.dispose()

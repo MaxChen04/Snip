@@ -13,7 +13,7 @@
 
 import { execFileSync, spawn, type ChildProcess } from "node:child_process"
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs"
-import { homedir, hostname } from "node:os"
+import { homedir } from "node:os"
 import { join } from "node:path"
 import type { Readable, Writable } from "node:stream"
 import { onlyProvider, readAccount, saveAccount, signedIn, type Provider, type StorageState } from "./accounts"
@@ -146,10 +146,27 @@ export const profileOf = (dir: string, provider: Provider) => join(dir, `${provi
 
 const SINGLETON = ["SingletonLock", "SingletonSocket", "SingletonCookie"]
 
+/** Whether `pid` is a Chrome running on exactly this profile (Snip's own, left by a Snip that was force-quit). */
+function runsProfile(pid: number, profile: string) {
+  try {
+    process.kill(pid, 0)
+  } catch {
+    return false
+  }
+  let command = ""
+  try {
+    // -ww: without a terminal, macOS ps cuts the line at about 80 columns, before the profile switch.
+    command = execFileSync("ps", ["-ww", "-o", "command=", "-p", String(pid)], { encoding: "utf8" }).trimEnd()
+  } catch {}
+  const arg = `--user-data-dir=${profile}`
+  const at = command.indexOf(arg)
+  return at > 0 && command[at - 1] === " " && (at + arg.length === command.length || command[at + arg.length] === " ")
+}
+
 /**
- * Chrome's lock on the profile ("<host>-<pid>"). One left by a Chrome that was killed, or made under another host name, would
- * stop the window from opening (or show "profile in use"): it is cleared. A Chrome still running on this profile is Snip's own,
- * left by a Snip that was force-quit: it is stopped first, so the window doesn't open inside it.
+ * Chrome's lock on the profile ("<host>-<pid>"). A Chrome still running on this profile is Snip's own, left by a Snip that was
+ * force-quit: it is stopped, so the window doesn't open inside it. Any other lock (its Chrome was killed, its pid now belongs to
+ * another program, the Mac's name changed) is stale and would stop the window from opening: it is cleared.
  */
 async function releaseProfile(profile: string) {
   let target: string
@@ -158,23 +175,8 @@ async function releaseProfile(profile: string) {
   } catch {
     return
   }
-  const match = /^(.*)-(\d+)$/.exec(target)
-  const pid = match ? Number(match[2]) : 0
-  const alive = (() => {
-    if (!pid || match![1] !== hostname()) return false
-    try {
-      process.kill(pid, 0)
-      return true
-    } catch {
-      return false
-    }
-  })()
-  if (alive) {
-    let command = ""
-    try {
-      command = execFileSync("ps", ["-o", "command=", "-p", String(pid)], { encoding: "utf8" })
-    } catch {}
-    if (!command.includes(`--user-data-dir=${profile}`)) throw new Error("Snip's Chrome profile is in use.")
+  const pid = Number(/-(\d+)$/.exec(target)?.[1] ?? 0)
+  if (pid > 0 && runsProfile(pid, profile)) {
     try {
       process.kill(pid, "SIGKILL")
     } catch {}
@@ -233,7 +235,8 @@ export async function deleteProfile(dir: string, provider: Provider) {
 function onRefreshPage(url: string, provider: Provider) {
   try {
     const page = new URL(url)
-    return page.protocol === "https:" && page.hostname === new URL(provider.refreshUrl).hostname
+    // Google's landing page for signed-out visitors lives on the same host.
+    return page.protocol === "https:" && page.hostname === new URL(provider.refreshUrl).hostname && !/^\/intro(\/|$)/.test(page.pathname)
   } catch {
     return false
   }
@@ -293,11 +296,15 @@ async function save(c: Chrome, provider: Provider, dir: string, settleMs: number
 }
 
 export async function signIn(options: SignInOptions): Promise<SignInResult> {
-  const result = await openWindow(options)
-  // A first sign-in that didn't finish: Chrome may already have saved the password (it offers when the form is sent, before
-  // any 2-step check), and Settings has no account to Remove. The profile goes with it.
-  if (result !== "saved" && !readAccount(options.dir, options.provider)) await deleteProfile(options.dir, options.provider)
-  return result
+  let result: SignInResult | undefined
+  try {
+    result = await openWindow(options)
+    return result
+  } finally {
+    // A first sign-in that didn't finish (or failed): Chrome may already have saved the password (it offers when the form is
+    // sent, before any 2-step check), and Settings has no account to Remove. The profile goes with it.
+    if (result !== "saved" && !existsSync(join(options.dir, `${options.provider.id}.json`))) await deleteProfile(options.dir, options.provider)
+  }
 }
 
 async function openWindow({ provider, chrome, dir, signal, onOpen, timeoutMs = 15 * 60_000, pollMs = 1000, settleMs = 3000, chromeArgs = [] }: SignInOptions): Promise<SignInResult> {

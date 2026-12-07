@@ -3,7 +3,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import https from "node:https"
-import { tmpdir } from "node:os"
+import { hostname, tmpdir } from "node:os"
 import { join } from "node:path"
 import { chromium } from "playwright"
 import type { Job, JobComplete, PageUpload } from "../../web/shared/types"
@@ -23,6 +23,7 @@ let loggedOut = 0
 // Google ending every session on its side; the cookies stay in the browser until a page clears them.
 let endedByGoogle = false
 let rotations = 0
+let policiesOpened = 0
 
 function certificate(dir: string) {
   execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "1", "-subj", "/CN=snip-test"], { stdio: "ignore" })
@@ -65,7 +66,7 @@ async function withFakeGoogle(run: (rules: string) => Promise<void>) {
     if (host === "tracker.example" && path === "/landing") return html(`<title>Elsewhere</title><p>${prose}</p>`)
     if (host === "tracker.example") return redirect(query.get("next") ?? "/", [`track=1; ${year}`])
     // A Google page anyone can open, signed in or not (Privacy, from the sign-in page's footer).
-    if (host === "policies.google.com") return html(`<title>Privacy Policy</title><p>${prose}</p>`)
+    if (host === "policies.google.com" && ++policiesOpened) return html(`<title>Privacy Policy</title><p>${prose}</p>`)
     if (host === "myaccount.google.com" && path === "/logo.svg") {
       res.writeHead(200, { "content-type": "image/svg+xml" })
       return res.end(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 80"><rect width="240" height="80" fill="#4285f4"/><path d="M20 20h200v40H20z" fill="#fff"/></svg>`)
@@ -83,6 +84,9 @@ async function withFakeGoogle(run: (rules: string) => Promise<void>) {
       if (path === "/out") return redirect("https://tracker.example/landing")
       // Google signing the account out part way through a crawl.
       if (path === "/personal-info" && sid === "crawl-revoke") return html(`<title>Personal info</title><p>${prose}</p>`, { "set-cookie": "SID=; Domain=google.com; Max-Age=0; Path=/; Secure" })
+      // Google's landing page for signed-out visitors, on the same host; the old cookie stays.
+      if (path.startsWith("/intro")) return html(`<title>Google Account</title><p>Sign in to see your account</p>`)
+      if (sid === "intro") return redirect("/intro/?continue=https://myaccount.google.com/")
       if (!sid || sid === "stale" || endedByGoogle) return redirect("https://accounts.google.com/ServiceLogin?continue=https://myaccount.google.com/")
       // Google taking a sign-in back: the cookie is cleared, the page itself still loads.
       // Like Google, a signed-in visit renews a rotating cookie.
@@ -134,9 +138,10 @@ test("the sign-in window notices the sign-in, saves only Google's state, and kee
       // A throwaway profile from before profiles were kept still holds a session: the next sign-in deletes it.
       mkdirSync(join(dir, ".sign-in-killed", "Default"), { recursive: true })
       writeFileSync(join(dir, ".sign-in-killed", "Default", "Cookies"), "old session")
-      // Chrome's lock left by a Chrome that was killed under another host name would stop the window from opening.
+      // Chrome's lock left by a Chrome that was killed, whose pid now belongs to another program (this test): it would stop the
+      // window from opening. It is cleared, and that program is left alone.
       mkdirSync(profileOf(dir, GOOGLE), { recursive: true })
-      symlinkSync("another-mac-424242", join(profileOf(dir, GOOGLE), "SingletonLock"))
+      symlinkSync(`${hostname()}-${process.pid}`, join(profileOf(dir, GOOGLE), "SingletonLock"))
       let opened = false
       const result = await signIn({ provider: fakeGoogle("auto"), chrome, dir, chromeArgs: [...chromeArgs(rules), "--disable-popup-blocking"], pollMs: 200, settleMs: 1500, onOpen: () => (opened = true) })
       assert.equal(result, "saved")
@@ -216,6 +221,11 @@ test("the quiet refresh saves only after a signed-in page, and a session Google 
       const revoked = readFileSync(file, "utf8")
       assert.equal(await refreshSignIn({ provider: GOOGLE, dir, chromeArgs: replay }), "signed-out")
       assert.equal(readFileSync(file, "utf8"), revoked)
+      // Google's signed-out landing page on myaccount itself, with the old cookie still there: nothing is saved.
+      saveAccount(dir, GOOGLE, { cookies: [sid("intro")], origins: [] })
+      const intro = readFileSync(file, "utf8")
+      assert.equal(await refreshSignIn({ provider: GOOGLE, dir, chromeArgs: replay }), "signed-out")
+      assert.equal(readFileSync(file, "utf8"), intro)
       writeFileSync(file, kept, { mode: 0o600 })
 
       endedByGoogle = true
@@ -224,7 +234,9 @@ test("the quiet refresh saves only after a signed-in page, and a session Google 
         assert.equal(readFileSync(file, "utf8"), kept, "a refresh that lands on the sign-in page leaves the saved copy alone")
         // Sign in again: the old cookie is still in the profile, and a Google page anyone can open (Privacy) opens beside the
         // sign-in page. Neither is a sign-in: the window waits for the person.
+        const opened = policiesOpened
         assert.equal(await signIn({ provider: fakeGoogle("policies"), chrome, dir, chromeArgs: [...args, "--disable-popup-blocking"], pollMs: 200, timeoutMs: 4000 }), "timed-out")
+        assert.ok(policiesOpened > opened, "the Privacy tab did open")
         assert.equal(readFileSync(file, "utf8"), kept)
         assert.ok(existsSync(profile), "Sign in again keeps the profile, so Chrome can fill the page next time")
       } finally {
