@@ -37,7 +37,7 @@ function macDialog() {
     },
   }
 }
-const fakeWindow = () => ({ destroyed: false, isDestroyed() { return this.destroyed }, isMinimized: () => false, restore() {}, show() {}, focus() {} })
+const fakeWindow = () => Object.assign(new EventEmitter(), { destroyed: false, isDestroyed() { return this.destroyed }, isMinimized: () => false, restore() {}, show() {}, focus() {} })
 
 test("a message box is a sheet on the window it is given, and closeAll answers it as cancelled", async () => {
   const dialog = macDialog()
@@ -50,6 +50,19 @@ test("a message box is a sheet on the window it is given, and closeAll answers i
   assert.deepEqual(await answer, { response: 1, checkboxChecked: false })
   assert.equal(dialogs.open, 0)
   assert.equal(dialog.state.appModal, false)
+})
+
+test("a box whose window is destroyed under it answers as cancelled rather than waiting forever", async () => {
+  const dialog = macDialog()
+  const window = fakeWindow()
+  const dialogs = createDialogs({ dialog, parent: () => window })
+  const answer = dialogs.messageBox({ buttons: ["Keep finishing", "Force quit"], cancelId: 0, message: "Interrupt?" })
+  window.destroyed = true
+  window.emit("closed")
+  const settled = await Promise.race([answer, new Promise(resolve => setTimeout(resolve, 1000, "still open"))])
+  assert.deepEqual(settled, { response: 0, checkboxChecked: false })
+  assert.equal(dialogs.open, 0)
+  assert.equal(window.listenerCount("closed"), 0)
 })
 
 test("an open-folder dialog is a sheet too, and counts as open while it is up", () => {
@@ -106,12 +119,11 @@ function app() {
     lift(source, /^async function sourceUpdateDialog\(check = false\) \{\n[\s\S]*?\n\}/m, "sourceUpdateDialog"),
     lift(source, /^async function drainForQuit\(\) \{\n[\s\S]*?\n\}/m, "drainForQuit"),
     lift(source, /^function beforeQuit\(event\) \{\n[\s\S]*?\n\}/m, "beforeQuit"),
-    lift(source, /^process\.on\("SIGTERM".*$/m, "a SIGTERM handler"),
+    lift(source, /^async function forceQuit\(\) \{\n[\s\S]*?\n\}/m, "forceQuit"),
   ]
   const logs = fs.mkdtempSync(path.join(os.tmpdir(), "snip-dialogs-"))
   const dialog = macDialog()
   const window = fakeWindow()
-  const proc = new EventEmitter()
   const service = () => ({ stop: async () => {}, forceStop: async () => {} })
   const electronApp = {
     quits: 0, refused: 0, done: false,
@@ -128,7 +140,7 @@ function app() {
   const context = vm.createContext({
     createDialogs, runQuit, bounded, stopServices, createLog, path, Buffer, JSON, Promise, fs, setTimeout, clearTimeout,
     console: { log: () => {}, error: () => {} },
-    process: proc, dialog, app: electronApp, win: window, createWindow: () => { throw new Error("the window exists") },
+    dialog, app: electronApp, win: window, createWindow: () => { throw new Error("the window exists") },
     accounts: { stopAll: () => {} },
     sourceUpdates: { phase: "available", behind: 2, commits: ["Fix a", "Fix b"], target: "main", check: async () => {}, launch: async () => { throw new Error("launched") } },
     node: null, shell: { openPath: async () => {} },
@@ -141,11 +153,13 @@ function app() {
   const finished = async () => {
     for (let i = 0; i < 100 && !electronApp.done; i++) await new Promise(resolve => setTimeout(resolve, 10))
   }
-  return { context, dialog, window, electronApp, proc, finished, quitLog: () => fs.readFileSync(path.join(logs, "quit.log"), "utf8") }
+  return { context, dialog, window, electronApp, finished, quitLog: () => fs.readFileSync(path.join(logs, "quit.log"), "utf8") }
 }
 
-for (const [how, request] of [["a quit request", target => target.electronApp.quit()], ["SIGTERM", target => target.proc.emit("SIGTERM")]]) {
-  test(`with the update dialog open, ${how} completes and quit.log is written`, async () => {
+// SIGTERM needs no handler of Snip's: Electron's own signal handler calls Browser::Quit, the same before-quit as app.quit.
+{
+  const request = target => target.electronApp.quit()
+  test("with the update dialog open, a quit request (Cmd+Q, AppleScript quit or SIGTERM) completes and quit.log is written", async () => {
     const target = app()
     const offered = target.context.sourceUpdateDialog()
     assert.equal(target.dialog.calls.length, 1)
@@ -158,3 +172,16 @@ for (const [how, request] of [["a quit request", target => target.electronApp.qu
     assert.match(target.quitLog(), /quit: window state done in \d+ ms/)
   })
 }
+
+test("a Force quit confirmation closed by quit keeps the capture running instead of killing it", async () => {
+  const target = app()
+  const forced = []
+  for (const key of ["capture", "web", "models"]) target.context.services[key].forceStop = () => forced.push(key)
+  target.context.quitting = true
+  const confirm = target.context.forceQuit()
+  assert.equal(target.dialog.calls[0].window, target.window)
+  vm.runInContext("dialogs.closeAll()", target.context)
+  await confirm
+  assert.deepEqual(forced, [])
+  assert.equal(target.context.finishedQuit, false)
+})

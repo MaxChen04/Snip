@@ -337,6 +337,8 @@ function recreateWindow() {
   if (win && !win.isDestroyed()) {
     const old = win
     win = null
+    // destroy() does not end an attached sheet; its box answers as cancelled instead of waiting forever.
+    dialogs.closeAll()
     old.destroy()
   }
   createWindow()
@@ -1044,7 +1046,6 @@ function beforeQuit(event) {
   })()
 }
 app.on("before-quit", beforeQuit)
-process.on("SIGTERM", () => app.quit())
 async function setup() {
   if (resolvingNode || quitting) return
   resolvingNode = true
@@ -1113,8 +1114,8 @@ async function setup() {
 app.whenReady().then(async () => {
   app.setName(identity.name)
   if (process.platform !== "darwin" || process.arch !== "arm64" || Number(os.release().split(".")[0]) < 23) {
-    await dialogs.messageBox({ type: "error", message: "Snip can’t run on this Mac", detail: "Snip requires Apple Silicon and macOS 14 or later. Intel and Rosetta are not supported." },
-      new BrowserWindow({ width: 480, height: 200, title: "Snip" }))
+    await bounded(() => dialogs.messageBox({ type: "error", message: "Snip can’t run on this Mac", detail: "Snip requires Apple Silicon and macOS 14 or later. Intel and Rosetta are not supported." },
+      new BrowserWindow({ width: 480, height: 200, title: "Snip" })), 60_000)
     app.exit(1)
     return
   }

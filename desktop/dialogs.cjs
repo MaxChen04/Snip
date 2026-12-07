@@ -14,8 +14,10 @@ function createDialogs({ dialog, parent }) {
     const entry = { abort: new AbortController() }
     const sheet = attach(window)
     open.add(entry)
+    const cancel = () => entry.abort.abort()
+    sheet.once("closed", cancel)
     try { return await dialog.showMessageBox(sheet, { ...options, signal: entry.abort.signal }) }
-    finally { open.delete(entry) }
+    finally { open.delete(entry); sheet.removeListener("closed", cancel) }
   }
   async function openDialog(options, window = parent()) {
     const entry = {}
