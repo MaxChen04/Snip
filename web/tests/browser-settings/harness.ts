@@ -52,6 +52,7 @@ export async function startVite(): Promise<Server> {
     child.stdout?.on("data", read)
     child.stderr?.on("data", read)
     child.once("exit", exited)
+    child.once("error", error => fail(`could not be spawned: ${error.message}`))
   })
   // Vite prints its address once it is listening, so one request answers whether the page is served.
   const response = await fetch(`${url}/settings.html`).catch((error: Error) => error)
