@@ -5,6 +5,7 @@ import { spawn, type ChildProcess } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { stripVTControlCharacters } from "node:util"
 import { chromium, type Browser, type Page } from "playwright"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -23,7 +24,6 @@ export async function startVite(): Promise<Server> {
   // time Vite binds it, or be one fetch and Chromium refuse to open (6566, 6665-6669, 6697: "bad port").
   const child: ChildProcess = spawn(viteBin, ["--config", "vite.settings.config.ts", "--port", "0", "--strictPort", "--host", "127.0.0.1", "--logLevel", "info"], {
     cwd: webRoot,
-    env: { ...process.env, FORCE_COLOR: "0" },
     stdio: ["ignore", "pipe", "pipe"],
     detached: true,
   })
@@ -41,7 +41,8 @@ export async function startVite(): Promise<Server> {
     }
     const read = (chunk: Buffer) => {
       output += chunk
-      const local = output.match(/Local:\s+(http:\/\/127\.0\.0\.1:\d+)\//)
+      // Vite colours the address on CI (picocolors reads CI), splitting it with escape codes.
+      const local = stripVTControlCharacters(output).match(/Local:\s+(http:\/\/127\.0\.0\.1:\d+)\//)
       if (local) {
         clearTimeout(timer)
         child.off("exit", exited)
