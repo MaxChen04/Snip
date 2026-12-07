@@ -14,7 +14,7 @@ export function AccountsPanel() {
     ? "Sign in in the Chrome window that opened. Snip continues by itself. Saving your password in Chrome is up to you."
     : !google
       ? "Sign in once in Chrome, and Snip captures Google pages as you see them. Snip never sees your password."
-      : google.expired
+      : google.expired || google.signedOut
         ? "Google signed you out. Sign in again to keep capturing Google pages signed in."
         : `Google pages you capture use it. Last renewed ${shortDate(google.savedAt) ?? "earlier"}.`
   const remove = async () => {

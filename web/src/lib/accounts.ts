@@ -3,7 +3,7 @@
 import { useSyncExternalStore } from "react"
 
 /** `domains`: the sites it signs in to, with their subdomains, as the capture agent saved it (capture/src/accounts.ts). */
-export type AccountSummary = { provider: string; name: string; domains: string[]; savedAt: string; expired: boolean }
+export type AccountSummary = { provider: string; name: string; domains: string[]; savedAt: string; expired: boolean; signedOut?: boolean }
 export type SignInStatus = "opening" | "waiting" | "saved" | "cancelled" | "timed-out" | "signed-out" | "no-account" | "failed" | "no-chrome" | "removed" | "refreshed"
 type Progress = { provider: string; status: SignInStatus; error?: string }
 

@@ -63,7 +63,9 @@ function sweepProfiles(dir) {
     return 0
   }
   // Also a half-written save (accounts.ts writes a temp file, then renames it).
-  const stale = names.filter(name => name.startsWith(".sign-in-") || (name.startsWith(".") && name.endsWith(".tmp")))
+  // And a kept profile with no saved copy beside it: a first sign-in that was killed, which may hold a saved password.
+  const orphan = name => name.endsWith("-profile") && PROVIDER_ID.test(name.slice(0, -8)) && !names.includes(`${name.slice(0, -8)}.json`)
+  const stale = names.filter(name => name.startsWith(".sign-in-") || (name.startsWith(".") && name.endsWith(".tmp")) || orphan(name))
   let removed = 0
   for (const name of stale) {
     // A Chrome still exiting can hold files a moment longer: never let that stop the app from starting.
@@ -83,6 +85,8 @@ function sweepProfiles(dir) {
  */
 function accountsBridge({ dir, spawn, notify = () => {} }) {
   let running = null
+  // While Remove runs, nothing may start: a refresh would save the copy again, a sign-in would lose its profile underneath it.
+  let removing = null
   const stop = () => {
     if (!running) return null
     const { child, result } = running
@@ -93,7 +97,7 @@ function accountsBridge({ dir, spawn, notify = () => {} }) {
     }
     return result
   }
-  const run = (provider, mode) => {
+  const run = (provider, mode, onSignedOut) => {
     const quiet = mode === "refresh"
     let child
     try {
@@ -107,9 +111,10 @@ function accountsBridge({ dir, spawn, notify = () => {} }) {
         if (final) return
         final = outcome
         if (running?.child === child) running = null
+        if (quiet && outcome.status === "signed-out") onSignedOut?.()
         // A refresh tells the windows only that a newer copy was saved; it never shows a problem or a waiting state.
         if (!quiet) notify({ provider, ...outcome })
-        else if (outcome.status === "saved") notify({ provider, status: "refreshed" })
+        else if (outcome.status === "saved" || outcome.status === "signed-out") notify({ provider, status: "refreshed" })
         resolve(outcome)
       }
       child.on("message", message => {
@@ -128,15 +133,16 @@ function accountsBridge({ dir, spawn, notify = () => {} }) {
   }
   const add = async provider => {
     if (typeof provider !== "string" || !PROVIDER_ID.test(provider)) return { status: "failed", error: "Unknown account type." }
+    if (removing) await removing
     if (running && running.mode !== "refresh") return running.result
     if (running) await stop()
     if (running) return running.result
     return run(provider)
   }
   /** The quiet refresh, unless a sign-in or another refresh is running. Resolves null when it did not start. */
-  const refresh = provider => {
-    if (typeof provider !== "string" || !PROVIDER_ID.test(provider) || running) return Promise.resolve(null)
-    return run(provider, "refresh")
+  const refresh = (provider, onSignedOut = () => {}) => {
+    if (typeof provider !== "string" || !PROVIDER_ID.test(provider) || running || removing) return Promise.resolve(null)
+    return run(provider, "refresh", onSignedOut)
   }
   // Per provider: the last refresh this run, and whether it found the session ended (then nothing more until a new sign-in).
   const attempts = new Map()
@@ -149,10 +155,7 @@ function accountsBridge({ dir, spawn, notify = () => {} }) {
     if (last && (last.savedAt === account.savedAt ? last.signedOut || now - last.at < everyMs : now - last.at < everyMs)) return Promise.resolve(null)
     const attempt = { at: now, savedAt: account.savedAt, signedOut: false }
     attempts.set(provider, attempt)
-    return refresh(provider).then(outcome => {
-      if (outcome?.status === "signed-out") attempt.signedOut = true
-      return outcome
-    })
+    return refresh(provider, () => { attempt.signedOut = true })
   }
   const cancel = () => {
     if (!running || running.mode === "refresh") return { cancelled: false }
@@ -163,16 +166,22 @@ function accountsBridge({ dir, spawn, notify = () => {} }) {
    * Deletes the saved copy and Snip's Chrome profile for the provider, with anything Chrome saved in it, after its Chrome has
    * closed. `removed` only when nothing of it is left: Chrome's helpers can still write as it exits, so the delete is rechecked.
    */
-  const remove = async provider => {
-    if (typeof provider !== "string" || !PROVIDER_ID.test(provider)) return { removed: false }
+  const remove = provider => {
+    if (typeof provider !== "string" || !PROVIDER_ID.test(provider)) return Promise.resolve({ removed: false })
+    if (removing) return removing
+    removing = removeNow(provider).finally(() => { removing = null })
+    return removing
+  }
+  const removeNow = async provider => {
     const file = path.join(dir, `${provider}.json`)
     const profile = path.join(dir, `${provider}-profile`)
     let left = true
     try {
       while (running) await stop()
       for (let i = 0; i < 10; i++) {
-        await fs.promises.rm(file, { force: true })
+        // The profile first: a leftover then keeps the account row, and its Remove, on screen.
         await fs.promises.rm(profile, { recursive: true, force: true }).catch(() => {})
+        if (!fs.existsSync(profile)) await fs.promises.rm(file, { force: true })
         left = fs.existsSync(file) || fs.existsSync(profile)
         if (!left) break
         await new Promise(resolve => setTimeout(resolve, 300))
@@ -182,7 +191,11 @@ function accountsBridge({ dir, spawn, notify = () => {} }) {
     return left ? { removed: false, error: "Snip couldn’t delete everything. Try again." } : { removed: true }
   }
   return {
-    list: () => ({ accounts: listAccounts(dir), adding: running && running.mode !== "refresh" ? running.provider : null }),
+    // signedOut: the last refresh found that Google ended this saved session; Settings asks to sign in again.
+    list: () => ({
+      accounts: listAccounts(dir).map(a => (attempts.get(a.provider)?.signedOut && attempts.get(a.provider).savedAt === a.savedAt ? { ...a, signedOut: true } : a)),
+      adding: running && running.mode !== "refresh" ? running.provider : null,
+    }),
     add,
     refresh,
     refreshIfDue,

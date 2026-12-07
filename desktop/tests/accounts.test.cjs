@@ -117,7 +117,9 @@ test("an old throwaway sign-in profile is deleted when the app starts, and nothi
   fs.mkdirSync(path.join(dir, ".sign-in-old", "Default"), { recursive: true })
   write(path.join(dir, ".sign-in-old", "Default"), "Cookies", "old session")
   write(dir, ".google-0123.tmp", "{")
-  assert.equal(sweepProfiles(dir), 2)
+  // A first sign-in that was killed leaves a profile with no saved copy: it goes too.
+  fs.mkdirSync(path.join(dir, "other-profile", "Default"), { recursive: true })
+  assert.equal(sweepProfiles(dir), 3)
   assert.deepEqual(fs.readdirSync(dir).sort(), ["google-profile", "google.json"])
   assert.equal(sweepProfiles(path.join(dir, "missing")), 0)
 })
@@ -157,7 +159,7 @@ test("Remove waits for a running sign-in or refresh to close its Chrome before d
   assert.deepEqual(fs.readdirSync(dir), [])
 })
 
-test("the quiet refresh never shows a waiting state or a problem, tells the windows only of a newer copy, and yields to Add", async t => {
+test("the quiet refresh never shows a waiting state or a problem, tells the windows only of a newer copy or an ended session, and yields to Add", async t => {
   const dir = folder(t)
   const children = []
   const notes = []
@@ -177,7 +179,7 @@ test("the quiet refresh never shows a waiting state or a problem, tells the wind
   const third = bridge.refresh("google")
   children[2].emit("message", { type: "snip:sign-in", status: "signed-out" })
   assert.deepEqual(await third, { status: "signed-out" })
-  assert.deepEqual(notes, ["refreshed"], "a failed or signed-out refresh changes nothing on screen")
+  assert.deepEqual(notes, ["refreshed", "refreshed"], "a failed refresh changes nothing on screen; a signed-out one reloads the list")
 
   void bridge.refresh("google")
   const adding = bridge.add("google")
@@ -191,7 +193,7 @@ test("the quiet refresh never shows a waiting state or a problem, tells the wind
   children[4].emit("message", { type: "snip:sign-in", status: "saved" })
   assert.deepEqual(await adding, { status: "saved" })
   assert.deepEqual(modes, ["refresh", "refresh", "refresh", "refresh", undefined])
-  assert.deepEqual(notes, ["refreshed", "opening", "saved"])
+  assert.deepEqual(notes, ["refreshed", "refreshed", "opening", "saved"])
 })
 
 test("a saved copy is refreshed once it is 6 hours old, at most every 6 hours, and not again after Google ended the session", async t => {
@@ -233,7 +235,53 @@ test("Remove reports what it could not delete, and still tells the windows", asy
     fs.promises.rm = rm
   }
   assert.deepEqual(notes, ["removed"])
+  assert.equal(bridge.list().accounts.length, 1, "the account, and its Remove, stay on screen while anything is left")
   assert.deepEqual(await bridge.remove("google"), { removed: true })
+})
+
+test("nothing starts while Remove runs: a refresh would save the copy again, a sign-in would lose its profile", async t => {
+  const dir = folder(t)
+  write(dir, "google.json", google())
+  fs.mkdirSync(path.join(dir, "google-profile"))
+  const children = []
+  const bridge = accountsBridge({ dir, spawn: () => { const c = fakeChild(); children.push(c); return c } })
+  const rm = fs.promises.rm
+  let release
+  const held = new Promise(resolve => (release = resolve))
+  fs.promises.rm = async (target, options) => { await held; return rm(target, options) }
+  let removed
+  try {
+    removed = bridge.remove("google")
+    assert.equal(await bridge.refresh("google"), null)
+    assert.equal(await bridge.refreshIfDue("google", 1, Date.now() + 1e12), null)
+    const adding = bridge.add("google")
+    await new Promise(r => setImmediate(r))
+    assert.equal(children.length, 0, "Add waits for Remove")
+    release()
+    assert.deepEqual(await removed, { removed: true })
+    await new Promise(r => setImmediate(r))
+    assert.equal(children.length, 1, "then the window opens")
+    children[0].emit("message", { type: "snip:sign-in", status: "cancelled" })
+    await adding
+  } finally {
+    release()
+    fs.promises.rm = rm
+  }
+})
+
+test("a refresh that finds the session ended shows it in Settings until the next sign-in", async t => {
+  const dir = folder(t)
+  write(dir, "google.json", google())
+  const notes = []
+  let child
+  const bridge = accountsBridge({ dir, spawn: () => (child = fakeChild()), notify: p => notes.push(p.status) })
+  const refreshing = bridge.refreshIfDue("google", 1, Date.now())
+  child.emit("message", { type: "snip:sign-in", status: "signed-out" })
+  await refreshing
+  assert.deepEqual(notes, ["refreshed"], "the windows reload the list")
+  assert.equal(bridge.list().accounts[0].signedOut, true)
+  write(dir, "google.json", { ...google(), savedAt: new Date().toISOString() })
+  assert.equal(bridge.list().accounts[0].signedOut, undefined, "a new sign-in clears it")
 })
 
 test("the real sign-in child answers over IPC the way the bridge reads it", async t => {
