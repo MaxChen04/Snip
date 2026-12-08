@@ -5,6 +5,7 @@ import { captureLabel } from "@/components/capture-controls"
 import { SiteIcon } from "@/components/site-icon"
 import { fileUrl } from "@/lib/api"
 import { enterSite, siteHref } from "@/lib/scope"
+import { useLanded } from "@/lib/landed"
 import { cn } from "@/lib/utils"
 import { isVideoKey, type RefSummary, type SectionItem } from "../../../shared/types"
 import { CUT_FADE_FROM, isCutPage, type CanvasItem } from "@/components/canvas/types"
@@ -210,6 +211,7 @@ export const CanvasTile = memo(function CanvasTile({
   const name = tileLabel(item)
   // A page the capture agent flagged (blank, cut off) says so on its tile.
   const warning = item.kind === "page" && hasWarning(item.page) ? warningText(item.page) : ""
+  const fresh = useLanded(`${item.kind}:${item.id}`) && checked === undefined
   // ink-3, not surface-top: a quiet placeholder until the image loads, and letterboxing that stays dark in dark mode.
   const face = "relative block size-full cursor-pointer overflow-hidden rounded-md bg-ink-3 shadow-card transition-[scale,opacity,box-shadow] duration-150 ease-out active:scale-[0.99] motion-reduce:active:scale-100"
   const inner = (
@@ -226,9 +228,10 @@ export const CanvasTile = memo(function CanvasTile({
       onFocus={() => setLive(true)}
       onBlur={() => setLive(false)}
     >
-      <button type="button" aria-label={name} aria-description={warning || undefined} aria-pressed={checked} tabIndex={tabIndex} onClick={() => onOpen(item)} className={cn(face, "text-left", checked && "ring-2 ring-ink-12 ring-offset-2 ring-offset-background")} style={faceStyle}>
+      <button type="button" aria-label={name} aria-description={[fresh && "Just saved", warning].filter(Boolean).join(". ") || undefined} aria-pressed={checked} tabIndex={tabIndex} onClick={() => onOpen(item)} className={cn(face, "text-left", checked && "ring-2 ring-ink-12 ring-offset-2 ring-offset-background")} style={faceStyle}>
         {inner}
         {checked !== undefined && <SelectBadge on={checked} />}
+        {fresh && <NewBadge />}
         {warning && <WarningBadge text={warning} />}
       </button>
       {/* Mounted only while hovered or focused, so hundreds of tiles don't each carry a hidden chip and favicon. */}
@@ -280,6 +283,14 @@ function SourceChip({ src, scoped, ref, onLeave }: { src: NonNullable<ReturnType
 const WarningBadge = ({ text }: { text: string }) => (
   <span title={text} className="absolute top-2 right-2 z-10 grid size-6 place-items-center rounded-full bg-control/90 text-ink-11 shadow-button in-data-far:hidden">
     <TriangleAlertIcon className="size-3.5" />
+  </span>
+)
+
+/** A save a capture just landed, until it is opened: the same check chip it carried in the landing row. */
+const NewBadge = () => (
+  <span aria-hidden data-new-save className="tactile pointer-events-none absolute top-2 left-2 z-10 flex h-6 items-center gap-1 rounded-full pr-2 pl-1.5 text-2xs in-data-far:hidden">
+    <CheckIcon className="size-3 shrink-0" />
+    New
   </span>
 )
 
@@ -350,6 +361,7 @@ export const HomeTile = memo(function HomeTile({
   const chip = useRef<HTMLAnchorElement>(null)
   const name = tileLabel(item)
   const warning = item.kind === "page" && hasWarning(item.page) ? warningText(item.page) : ""
+  const fresh = useLanded(`${item.kind}:${item.id}`) && checked === undefined && !dim
   // Pointer or focus moving between the tile and its chip (a sibling element) keeps the chip.
   const leave = (e: PointerEvent | FocusEvent) => {
     const to = e.relatedTarget
@@ -357,7 +369,7 @@ export const HomeTile = memo(function HomeTile({
   }
   const shared = {
     "aria-label": name,
-    "aria-description": warning || undefined,
+    "aria-description": [fresh && "Just saved", warning].filter(Boolean).join(". ") || undefined,
     style: { left: x, top: y, width: w, height: h, cursor: galleryKey ? "inherit" : undefined, maskImage: isCutPage(item) ? CUT_FADE : undefined },
     className: cn(
       HOME_FACE,
@@ -406,6 +418,7 @@ export const HomeTile = memo(function HomeTile({
         />
       )}
       {checked !== undefined && <SelectBadge on={checked} />}
+      {fresh && <NewBadge />}
       {warning && <WarningBadge text={warning} />}
       {galleryKey && live && (
         <span aria-hidden className="pointer-events-none absolute inset-x-2 top-2 hidden w-fit max-w-[calc(100%-1rem)] truncate rounded-full bg-control px-2 py-0.5 text-2xs text-foreground underline decoration-double underline-offset-2 group-focus-visible:block">{name}</span>

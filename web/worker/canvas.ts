@@ -439,7 +439,8 @@ canvas.put("/boards/:id/items", async (c) => {
 const noteText = (v: unknown): v is string => typeof v === "string" && v.length <= db.MAX_NOTES
 
 canvas.post("/boards/:id/notes", async (c) => {
-  const { text, x, y, z, w = null, groupId: g = null } = await jsonBody(c)
+  const { id: given, text, x, y, z, w = null, groupId: g = null } = await jsonBody(c)
+  if (given !== undefined && !(typeof given === "string" && /^[0-9a-f]{16}$/.test(given))) return bad(c, "id must be a note id")
   if (!noteText(text)) return bad(c, `text is required, at most ${db.MAX_NOTES} characters`)
   if (!coord(x) || !coord(y)) return bad(c, "x and y must be numbers within 1,000,000 of the origin")
   if (z !== undefined && !stacking(z)) return bad(c, "z must be a whole number")
@@ -451,12 +452,15 @@ canvas.post("/boards/:id/notes", async (c) => {
     .first<{ board: number; grp: number }>()
   if (!found?.board) return missing(c)
   if (g && !found.grp) return bad(c, "groupId is not a group on this board")
-  const id = db.newId()
+  const id = given ?? db.newId()
   // A new note goes on top of everything placed, unless it brings its own z (a copy keeps its place in the stack).
+  // A note brought back by Undo brings its old id, so the board's other undo steps still find it.
   const made = await c.env.DB.prepare(`INSERT INTO board_items (collection_id, kind, item_id, x, y, w, group_id, text, updated_at, z)
-      SELECT ?1, 'note', ?2, ?3, ?4, ?5, ?6, ?7, ?8, coalesce(?9, coalesce(max(z), -1) + 1) FROM board_items WHERE collection_id = ?1 RETURNING z`)
+      SELECT ?1, 'note', ?2, ?3, ?4, ?5, ?6, ?7, ?8, coalesce(?9, coalesce(max(z), -1) + 1) FROM board_items WHERE collection_id = ?1
+      ON CONFLICT DO NOTHING RETURNING z`)
     .bind(boardId, id, x, y, w, g, text, db.now(), z ?? null)
     .first<{ z: number }>()
+  if (!made) return c.json({ error: "a note with this id is already on this board" }, 409)
   return c.json({ kind: "note", id, x, y, z: made!.z, w, groupId: g, text } satisfies BoardItem, 201)
 })
 
