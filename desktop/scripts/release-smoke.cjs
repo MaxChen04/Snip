@@ -108,7 +108,7 @@ async function main() {
         console.error('WINDOW', page.url(), JSON.stringify(state), await page.locator('body').innerText({ timeout: 5000 }).catch(() => 'unavailable'))
       }
     }
-    for (const name of ['web', 'capture']) console.error(await fs.readFile(path.join(profile, 'logs', `${name}.log`), 'utf8').catch(() => ''))
+    for (const name of ['quit', 'web', 'capture']) console.error(await fs.readFile(path.join(profile, 'logs', `${name}.log`), 'utf8').catch(() => ''))
     throw error
   } finally {
     if (application) await closeApp(application).catch(error => { process.exitCode = 1; console.error(error.message) })
