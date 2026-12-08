@@ -131,6 +131,9 @@ test("sites are found by name, misspelled name and domain, start page first", as
     await capture(database, SITES)
     for (const q of ["stripe", "stirpe", "stripe.test", "Stripe"]) assert.equal(where((await searchPages(database, { q })).items)[0], "stripe.test/", q)
     assert.equal(where((await searchPages(database, { q: "judgement labs" })).items)[0], "judgmentlabs.test/")
+    assert.deepEqual((await search(database, "judgemnt labs")).corrected, { judgemnt: "judgment" }, "a name read through a typo says so")
+    assert.deepEqual((await search(database, "judgement labs")).corrected, {}, "a real word is meant as typed, not read as the name")
+    assert.deepEqual((await search(database, "judgment labs")).corrected, {}, "and the name as typed says nothing")
     const all = await search(database, "stripe.test")
     assert.equal(all.site?.reference.domain, "stripe.test")
     assert.equal(all.site?.exact, true, "exact domain")
@@ -287,7 +290,7 @@ test("the app's feeds keep what search matched", async () => {
     assert.ok(kept.includes("stripe.test/pricing"))
     assert.ok(kept.every((k) => k.startsWith("stripe.test/")), "pages that cover both words: Stripe's, with pricing in them")
     assert.equal(m.refs.length, 1)
-    const refs = await db.listReferences(database, await withSearch(database, { q: "judgement" }))
+    const refs = await db.listReferences(database, await withSearch(database, { q: "judgemnt" }))
     assert.deepEqual(refs.items.map((r) => r.domain), ["judgmentlabs.test"])
     assert.equal(await searchMatches(database, "a the"), null, "no searchable words: the feed keeps its plain filter")
   } finally {

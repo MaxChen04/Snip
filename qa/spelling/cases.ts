@@ -3,7 +3,9 @@ import * as db from "../../web/worker/db"
 // The spelling evaluation: does search correct a misspelled word, and leave a real word alone?
 // The library below is written so that every real word in REAL is missing from it while a word one or two edits away
 // is there (black/back, warm/worm), which is what a small real library looks like to the corrector. TYPOS are
-// misspellings of words the library does have. run.ts prints the score; web/tests/search-spelling.test.ts asserts it.
+// misspellings of words the library does have, NAME_TYPOS of its sites' names. A misspelling counts as handled only
+// when search says what it read it as, so the user can see the correction and search as typed instead.
+// run.ts prints the score; web/tests/search-spelling.test.ts asserts it.
 
 interface Site { url: string; title: string; pages: { path: string; title: string; headings: string[]; body: string }[] }
 
@@ -50,6 +52,16 @@ export const LIBRARY: Site[] = [
         body: "Signup takes a minute. Onboarding walks you through your first project. Paste your team's emails and we invite them. Here is what we need from you." },
       { path: "/tech", title: "Tech at Tempo", headings: ["How we build", "Our stack"],
         body: "Our tech stack, our tools and how we cram a lot into a small team. We care about the mind of the person reading the code. Coal-fired servers are a joke, not a plan." },
+    ],
+  },
+  {
+    url: "https://folk.test", title: "Folk — type foundry",
+    pages: [
+      { path: "/", title: "Folk type foundry", headings: ["Typefaces drawn by hand"],
+        body: "Folk draws typefaces by hand and ships them as variable fonts, with italics and small caps." },
+      // "manifesto" is only in this page's path.
+      { path: "/manifesto", title: "Why we draw letters", headings: ["Slow letters"],
+        body: "Letters drawn slowly read well for a long time. We would rather ship one family a year." },
     ],
   },
 ]
@@ -107,6 +119,7 @@ export const REAL: { word: string; near: string; kind: string }[] = [
   { word: "framer", near: "frame", kind: "brand" },
   { word: "spline", near: "spine", kind: "brand" },
   { word: "rive", near: "river", kind: "brand" },
+  { word: "fork", near: "folk", kind: "site name" },
 ]
 
 /** Misspellings of words the library has, with the word meant. */
@@ -139,6 +152,15 @@ export const TYPOS: { typo: string; meant: string }[] = [
   { typo: "compsot", meant: "compost" },
   { typo: "garedn", meant: "garden" },
   { typo: "delivry", meant: "delivery" },
+  { typo: "manifsto", meant: "manifesto" },
+]
+
+/** Misspellings of the library's site names, with the name meant. */
+export const NAME_TYPOS: { typo: string; meant: string }[] = [
+  { typo: "kilm", meant: "kiln" },
+  { typo: "tmpo", meant: "tempo" },
+  { typo: "ledgr", meant: "ledger" },
+  { typo: "orchrd", meant: "orchard" },
 ]
 
 /** Captures LIBRARY the way the capture agent would. */
