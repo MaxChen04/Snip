@@ -23,7 +23,7 @@ import { signsInByDefault, useAccounts } from "@/lib/accounts"
 /** The website the canvas is scoped to: a removable chip at the front of search. */
 export type SearchScope = { domain: string; icon: string | null; details?: ReactNode; onLeave: () => void }
 
-type Option = { key: string; icon: ReactNode; label: ReactNode; detail?: ReactNode; trail?: ReactNode; pill?: boolean; before?: ReactNode; run: () => void }
+type Option = { key: string; icon: ReactNode; label: ReactNode; detail?: ReactNode; trail?: ReactNode; pill?: boolean; before?: ReactNode; running?: boolean; run: () => void }
 type Create = { url: URL; again: boolean }
 
 /**
@@ -58,7 +58,7 @@ if (typeof window !== "undefined") {
 }
 
 /** The row Enter picks before the arrows move: the add row when the address isn't saved, else the first. */
-const AUTO = -2
+const AUTO = "auto"
 const pill = "flex h-10 items-center rounded-full bg-control/90 shadow-button backdrop-blur-md"
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 const shortUrl = (u: URL) => `${u.hostname.replace(/^www\./, "")}${u.pathname === "/" ? "" : u.pathname}${u.search}`
@@ -78,7 +78,8 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const [recent, setRecent] = useState<Reference[] | null>(null)
   const [found, setFound] = useState<{ query: string; match: SiteMatch } | null>(null)
   const [create, setCreate] = useState<Create | null>(null)
-  const [active, setActive] = useState(-1)
+  /** The chosen row by its key, so a reread that reorders the rows keeps the same row chosen; null is none. */
+  const [active, setActive] = useState<string | null>(null)
   const [maxPages, setMaxPages] = useState(25)
   const [busy, setBusy] = useState(false)
   const accounts = useAccounts()
@@ -95,27 +96,42 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     setCreate(null)
     setError(null)
     setPending(null)
-    setActive(intent.kind === "link" || intent.kind === "links" ? AUTO : -1)
+    setActive(intent.kind === "link" || intent.kind === "links" ? AUTO : null)
   }, [query, intent.kind])
 
-  // The library as the rows last read it. A change to it (a capture landing, a rename, another writer) reads them again
-  // in place, keeping the query, focus and the chosen row.
-  const [revision, setRevision] = useState(0)
+  const searches = intent.kind === "link" || (intent.kind === "words" && !scope)
   useEffect(() => {
-    const changed = () => setRevision((n) => n + 1)
-    window.addEventListener(RELOAD_EVENT, changed)
-    return () => window.removeEventListener(RELOAD_EVENT, changed)
-  }, [])
-
-  useEffect(() => {
-    if (intent.kind !== "link" && (intent.kind !== "words" || scope)) return
+    if (!searches) return
     const ctl = new AbortController()
     const t = setTimeout(() => findSites(intent, query, ctl.signal).catch(() => NO_MATCH).then((match) => !ctl.signal.aborted && setFound({ query, match })), 120)
     return () => {
       clearTimeout(t)
       ctl.abort()
     }
-  }, [query, intent, scope, revision])
+  }, [query, intent, scope])
+
+  // The rows as last read. A change to the library (a capture landing, a rename, another writer) reads them again in
+  // place, keeping the query, focus and the chosen row; a reread that fails keeps the rows it had. While search is
+  // closed the rows are only marked stale and read again on focus.
+  const latest = useRef({ query, intent, searches })
+  latest.current = { query, intent, searches }
+  const rereading = useRef<Promise<void> | null>(null)
+  const stale = useRef(false)
+  const reread = () => {
+    const { query: q, intent: i, searches: on } = latest.current
+    if (!on) return Promise.resolve()
+    rereading.current ??= findSites(i, q)
+      .then((m) => void (!m.failed && latest.current.query === q && setFound({ query: q, match: m })), () => {})
+      .finally(() => (rereading.current = null))
+    return rereading.current
+  }
+  const focusedRef = useRef(focused)
+  focusedRef.current = focused
+  useEffect(() => {
+    const changed = () => (focusedRef.current ? void reread() : (stale.current = true))
+    window.addEventListener(RELOAD_EVENT, changed)
+    return () => window.removeEventListener(RELOAD_EVENT, changed)
+  }, [])
 
   const loadRecent = () =>
     void api.references({ status: "ready" }, null, 8).then((p) => setRecent(p.items.filter((r, i, a) => a.findIndex((x) => x.domain === r.domain) === i).slice(0, 5)), () => setRecent([]))
@@ -153,14 +169,13 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   }
 
   const match = found?.query === query ? found.match : null
-  // A row that says a capture is running is only true until it finishes, so it is read again while it is shown.
-  const showsRunning = !!match && [...(match.site ? [match.site.reference] : []), ...match.sites].some(isRunning)
-  usePoll(() => setRevision((n) => n + 1), focused && showsRunning, LIVE_POLL)
   const { caption, options, preferred = 0 } = create
     ? createOptions(create, maxPages, capture, signsInByDefault(create.url, accounts))
-    : resultOptions({ intent, scope, match, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })
+    : resultOptions({ intent, scope, match, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? "page" : "landing")), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })
   const open = focused && (!!caption || options.length > 0 || !!create)
-  const at = active === AUTO ? (options.length ? preferred : -1) : Math.min(active, options.length - 1)
+  const at = active === AUTO ? (options.length ? preferred : -1) : active === null ? -1 : options.findIndex((o) => o.key === active)
+  // A row that says a capture is running is only true until it finishes, so it is read again while it is shown.
+  usePoll(reread, focused && options.some((o) => o.running), LIVE_POLL)
   const crawlAt = create ? options.findIndex((o) => o.key === "crawl") : -1
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
@@ -175,7 +190,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && options.length) {
       e.preventDefault()
       const step = e.key === "ArrowDown" ? 1 : -1
-      setActive(at < 0 ? (step > 0 ? 0 : options.length - 1) : (at + step + options.length) % options.length)
+      setActive(options[at < 0 ? (step > 0 ? 0 : options.length - 1) : (at + step + options.length) % options.length]!.key)
     } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && create && at === crawlAt) {
       e.preventDefault()
       const i = CRAWL_LIMITS.indexOf(maxPages) + (e.key === "ArrowRight" ? 1 : -1)
@@ -227,7 +242,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
                     id={`${listId}-${i}`}
                     role="option"
                     aria-selected={i === at}
-                    onMouseEnter={() => setActive(i)}
+                    onMouseEnter={() => setActive(o.key)}
                     onClick={o.run}
                     className={cn(
                       "flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[14px] px-2.5 py-1.5 text-xs text-ink-12",
@@ -312,6 +327,10 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
             onFocus={() => {
               setFocused(true)
               if (!scope) loadRecent()
+              if (stale.current) {
+                stale.current = false
+                void reread()
+              }
             }}
             onBlur={() => {
               setFocused(false)
@@ -366,6 +385,7 @@ function siteOption(r: Reference, leave: () => void, label?: ReactNode): Option 
     key: `site-${r.id}`,
     icon: <SiteIcon domain={r.domain} icon={r.favicon} />,
     label: label ?? r.domain,
+    running: r.status === "queued" || r.status === "capturing",
     detail: siteNameOf(r) !== r.domain.replace(/^www\./, "") ? siteNameOf(r) : undefined,
     trail: isRunning(r) ? (
       <>

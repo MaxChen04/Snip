@@ -18,11 +18,11 @@ after(async () => {
 })
 
 /** Home, with a real library behind search: by default stripe.com saved with its start page and /pricing. */
-async function home(o: { board?: boolean; lib?: typeof library } = {}) {
+async function home(o: { board?: boolean; lib?: typeof library; references?: () => unknown[] } = {}) {
   const lib = o.lib ?? library
   const references = Object.fromEntries(lib.references.map((r) => [r.id, r]))
   const t = await app.session({ state: { references, boards: { board1: boardOf() } } })
-  t.on("GET", "/api/references", () => ({ json: { items: lib.references, nextCursor: null } }))
+  t.on("GET", "/api/references", () => ({ json: { items: o.references?.() ?? lib.references, nextCursor: null } }))
   lib.serve(t)
   await t.goto(o.board ? "/b/board1" : "/")
   const field = searchField(t.page)
@@ -316,14 +316,31 @@ test("an open lookup row follows the library: a capture that finishes and is ren
     await field.fill("northstar.test")
     const row = page.getByRole("option", { name: /northstar\.test/ }).first()
     await page.getByRole("option", { name: /northstar\.test.*Capturing/ }).waitFor()
+    // Choose the page row under the site; the rows reorder when the capture finishes.
     await page.keyboard.press("ArrowDown")
-    const chosen = await field.getAttribute("aria-activedescendant")
+    const chosen = page.getByRole("option", { selected: true })
+    assert.doesNotMatch((await chosen.textContent()) ?? "", /Capturing|again/, "the page row is chosen")
     await lib.finish("https://northstar.test/", "Northstar Ledger")
     await until("the row says the capture is done", async () => /Open$/.test((await row.textContent()) ?? ""), 8000)
     await until("the row shows the new name", async () => /Northstar Ledger/.test((await row.textContent()) ?? ""), 8000)
     assert.equal(await field.inputValue(), "northstar.test", "the query is untouched")
     assert.ok(await field.evaluate((el) => el === document.activeElement), "focus stays in search")
-    assert.equal(await field.getAttribute("aria-activedescendant"), chosen, "the chosen row stays chosen")
+    assert.doesNotMatch((await chosen.textContent()) ?? "", /Open$|again/, "the same page row stays chosen, not whatever row took its place")
+  } finally {
+    await lib.dispose()
+  }
+})
+
+test("a capture nothing else on screen follows (started elsewhere) still stops saying Capturing in an open lookup", async () => {
+  const lib = await realLibrary([{ url: "https://northstar.test/", title: "Northstar", status: "capturing", pages: [{ path: "/", title: "Northstar" }] }])
+  try {
+    // The capture card never adopts it, so no library reload comes from there: only the open row's own rereads.
+    const { page, field } = await home({ lib, references: () => [] })
+    await field.fill("northstar.test")
+    const row = page.getByRole("option", { name: /northstar\.test/ }).first()
+    await page.getByRole("option", { name: /northstar\.test.*Capturing/ }).waitFor()
+    await lib.finish("https://northstar.test/", "Northstar Ledger")
+    await until("the row says the capture is done", async () => /Northstar Ledger.*Open$/.test((await row.textContent()) ?? ""), 10000)
   } finally {
     await lib.dispose()
   }
