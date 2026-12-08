@@ -957,7 +957,7 @@ export function CanvasHome({ login }: { login: string }) {
         note={chrome && view === "canvas" ? capped : undefined}
         dock={
           site ? (
-            <FilterDock<SiteFilter> value={siteFilter} onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })} counts={counts ?? null} site={domain ?? "this site"} />
+            <FilterDock<SiteFilter> value={siteFilter} onChange={(f) => setParams({ filter: f === "pages" ? null : f, open: null })} counts={counts ?? null} site />
           ) : (
             <FilterDock<CanvasFilter> value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} />
           )
