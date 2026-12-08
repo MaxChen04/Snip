@@ -4,6 +4,7 @@ import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, re
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
 import { nearest, servingEncoder, summaryLine, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
+import { isKnownWord } from "./known-words"
 import { lookText, looksOf, routeQuery, routeWeights, type Route } from "./search-route"
 import { DESIGN_WORD_SET } from "./design-words"
 import { LOOK, lookQueryVector, noteSearch, rerankScores, type ModelsEnv } from "./models"
@@ -149,14 +150,21 @@ interface SiteMatch {
   exact: Set<number>
   /** The query spells out this site's domain. */
   domain: boolean
+  /** Terms that named the site only within a typo: term index -> the name's word it was read as. */
+  read: Map<number, string>
 }
 
-/** How well a typed word names a site token: exact, a prefix of it, or within the typos its length allows. */
-function nameScore(w: string, token: string) {
+const TYPO = 0.7
+
+/**
+ * How well a typed word names a site token: exact, a prefix of it, or within the typos its length allows. A real word
+ * or one in quotes is never a typo for a name ("black" is not "Block").
+ */
+function nameScore(w: string, token: string, asTyped = false) {
   if (w === token) return 1
   if (w.length >= 3 && token.startsWith(w)) return 0.8
   const max = maxEdits(w.length)
-  return max && editDistance(w, token, max) <= max ? 0.7 : 0
+  return max && !asTyped && !isKnownWord(w) && editDistance(w, token, max) <= max ? TYPO : 0
 }
 
 const boundary = (text: string, t: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "u").test(text)
@@ -180,7 +188,7 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
       if (!tokens.has(flat)) tokens.set(flat, n)
       for (const w of l.match(/[\p{L}\p{N}]+/gu) ?? []) if (w.length >= 2 && !tokens.has(w)) tokens.set(w, n)
     }
-    const m: SiteMatch = { score: 0, terms: new Map(), label: null, whole: false, exact: new Set(), domain: false }
+    const m: SiteMatch = { score: 0, terms: new Map(), label: null, whole: false, exact: new Set(), domain: false, read: new Map() }
     const take = (i: number, how: "name" | "notes" | "about", s: number, label?: string) => {
       if (how === "name" && s >= 1) m.exact.add(i)
       if (m.terms.has(i) && m.terms.get(i) === "name") return
@@ -197,21 +205,30 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
     p.words.forEach((w, i) => {
       let best = 0
       let label = ""
+      let read = ""
+      let joined = false
       for (const [token, name] of tokens) {
-        const s = nameScore(w, token)
-        if (s > best) [best, label] = [s, name]
+        const s = nameScore(w, token, p.quoted.has(w))
+        if (s > best) [best, label, read] = [s, name, token]
       }
       // Two words that spell one name: "judgement labs" for "Judgment Labs".
       const next = p.words[i + 1]
       if (next && best < 1)
         for (const [token, name] of tokens) {
-          const s = nameScore(w + next, token)
-          if (s >= 0.7 && s > best) {
+          const s = nameScore(w + next, token, p.quoted.has(w) || p.quoted.has(next))
+          if (s >= TYPO && s > best) {
             take(i + 1, "name", s, name)
-            ;[best, label] = [s, name]
+            ;[best, label, read, joined] = [s, name, token, true]
           }
         }
       if (best) take(i, "name", best, label)
+      if (best === TYPO) {
+        const spelled = label.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+        if (joined && next && spelled.length === 2) {
+          if (spelled[0] !== w) m.read.set(i, spelled[0]!)
+          if (spelled[1] !== next) m.read.set(i + 1, spelled[1]!)
+        } else m.read.set(i, read)
+      }
       else if (r.notes && boundary(r.notes.toLowerCase(), p.terms[i]!)) take(i, "notes", 0.5)
       else if (boundary(`${r.title ?? ""} ${r.description ?? ""}`.toLowerCase(), p.terms[i]!)) take(i, "about", 0.25)
     })
@@ -236,16 +253,26 @@ async function siteList(db: D1Database, sites: Map<string, SiteMatch>, scope: Wh
   return results.map((t) => ({ id: t.id, score: sites.get(t.reference_id)!.score + (t.ord === 0 || t.path === "/" ? 0.5 : 0) }))
 }
 
-/** Page types the query names, and the terms that name them; misspellings of a type word count from five letters. */
+/**
+ * Page types the query names, and the terms that name them; misspellings of a type word count from five letters, and
+ * say which type word they were read as. A real word or one in quotes is never a misspelling.
+ */
 function queryTags(p: Parsed) {
-  const out = new Map<PageTag, number[]>()
+  const tags = new Map<PageTag, number[]>()
+  const read = new Map<number, string>()
   p.words.forEach((w, i) => {
     let tag = TAG_WORDS[w] ?? TAG_WORDS[p.terms[i]!]
-    if (!tag && w.length >= 5)
-      for (const [word, t] of Object.entries(TAG_WORDS)) if (Math.abs(word.length - w.length) <= 1 && editDistance(w, word, 1) <= 1) tag = t
-    if (tag) out.set(tag, [...(out.get(tag) ?? []), i])
+    // The word still being typed names the type it starts.
+    if (!tag && w.length >= 5 && p.open && i === p.words.length - 1) tag = Object.entries(TAG_WORDS).find(([word]) => word.startsWith(w))?.[1]
+    if (!tag && w.length >= 5 && !p.quoted.has(w) && !isKnownWord(w))
+      for (const [word, t] of Object.entries(TAG_WORDS))
+        if (Math.abs(word.length - w.length) <= 1 && editDistance(w, word, 1) <= 1) {
+          tag = t
+          read.set(i, word)
+        }
+    if (tag) tags.set(tag, [...(tags.get(tag) ?? []), i])
   })
-  return out
+  return { tags, read }
 }
 
 async function tagList(db: D1Database, tags: Map<PageTag, number[]>, scope: Where, top: boolean): Promise<Ranked[]> {
@@ -473,17 +500,26 @@ async function rank(
   const [found, fixes] = await Promise.all([matchSites(db, parsed, refScope), correctWords(db, parsed.words.filter((w) => !parsed.quoted.has(w))).then((f) => spellFixes(db, f, excludeWithheld))])
   // Inside one website its own name would match every page, so pages are ranked without it.
   const sites = bySite ? found : new Map<string, SiteMatch>()
-  const tags = queryTags(parsed)
+  const { tags, read: tagRead } = queryTags(parsed)
   // A word that names a site is not a typo for some other word.
   const siteNames = [...sites.values()].flatMap((s) => [...s.terms].filter(([, how]) => how === "name").map(([i]) => i))
   const named = new Set<number>([...siteNames, ...[...tags.values()].flat()])
+  // Every word results were found by instead of the one typed is a correction the user sees and can undo: a misspelling
+  // read as a word in the index, a site's name or a page type. A word some site has as typed is not corrected.
   const corrected: Record<string, string> = {}
+  const strongest = [...sites.values()].sort((a, b) => b.score - a.score)
+  for (const i of new Set(siteNames)) {
+    if (strongest.some((s) => s.terms.get(i) === "name" && !s.read.has(i))) continue
+    const read = strongest.find((s) => s.read.has(i))?.read.get(i)
+    if (read) corrected[parsed.words[i]!] = read
+  }
   const textWords = parsed.words.map((w, i) => {
     const fix = siteNames.includes(i) ? undefined : fixes.get(w)
     if (!fix || fix.term === w) return w
     corrected[w] = fix.word
     return fix.term
   })
+  for (const [i, word] of tagRead) corrected[parsed.words[i]!] ??= word
   const route = routeQuery(parsed.words, parsed.terms, named)
   // Of those, the ones that filter: not a look word or a generic one that only happens to be in a site's name ("The Gradient").
   const filters = [...named].filter((i) => ![parsed.words[i]!, parsed.terms[i]!].some((w) => DESIGN_WORD_SET.has(w) || GENERIC.has(w)))

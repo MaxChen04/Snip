@@ -52,3 +52,50 @@ test("a correction reads as the word on the page, and a word in quotes is kept a
     await mf.dispose()
   }
 })
+
+test("a site's name, a page type or a path word read through a typo says so, and in quotes is searched as typed", async () => {
+  const { mf, database } = await migratedDatabase()
+  try {
+    await loadSpellingLibrary(database)
+    const name = await search(database, "kilm")
+    assert.deepEqual(name.corrected, { kilm: "kiln" })
+    assert.equal(name.site?.reference.domain, "kiln.test")
+    const asTyped = await search(database, '"kilm"')
+    assert.deepEqual(asTyped.corrected, {})
+    assert.equal(asTyped.site, null, "a quoted word is not read as a site's name")
+    assert.deepEqual((await search(database, "judgemnt tmpo")).corrected.tmpo, "tempo", "a misspelt name among other words")
+
+    const type = await search(database, "pricng")
+    assert.deepEqual(type.corrected, { pricng: "pricing" })
+    assert.equal(type.pages[0]?.page.path, "/pricing")
+    const typeAsTyped = await search(database, '"pricng"')
+    assert.deepEqual(typeAsTyped.corrected, {})
+    assert.deepEqual(typeAsTyped.pages, [], "a quoted word is not read as a page type")
+
+    const path = await search(database, "manifsto")
+    assert.deepEqual(path.corrected, { manifsto: "manifesto" })
+    assert.equal(path.pages[0]?.page.path, "/manifesto")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a word matched as typed shows no correction: a name or page type it starts, or a real word near a name", async () => {
+  const { mf, database } = await migratedDatabase()
+  try {
+    await loadSpellingLibrary(database)
+    for (const [q, domain] of [["kil", "kiln.test"], ["kiln", "kiln.test"], ["folk", "folk.test"]] as const) {
+      const res = await search(database, q)
+      assert.deepEqual(res.corrected, {}, q)
+      assert.equal(res.site?.reference.domain, domain, q)
+    }
+    const typing = await search(database, "pricin")
+    assert.deepEqual(typing.corrected, {}, "a page type still being typed")
+    assert.equal(typing.pages[0]?.page.path, "/pricing")
+    const real = await search(database, "fork")
+    assert.deepEqual(real.corrected, {})
+    assert.equal(real.site, null, "fork is a word, not a typo for Folk")
+  } finally {
+    await mf.dispose()
+  }
+})
