@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
+import { useSearch } from "wouter"
 import { toast } from "sonner"
 import { ArrowRight, FileIcon, GlobeIcon, ImageIcon, PlusIcon, SearchIcon, TriangleAlertIcon, XIcon } from "@/components/icons"
 import { currentBoard, useAddFlow } from "@/components/add-flow"
@@ -88,6 +89,9 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const intent = useMemo(() => readQuery(query), [query])
   const board = currentBoard()
   const boardName = board ? collections.find((c) => c.id === board)?.name : undefined
+  // The gallery's type filter (home only: a site scope has its own) narrows the word results the same way.
+  const search = new URLSearchParams(useSearch())
+  const filter = (!scope && !board && (search.get("filter") as ResultFilter | null)) || "all"
 
   // Typing goes back to the results, with the first one ready for Enter when the query is an address.
   useEffect(() => {
@@ -100,12 +104,12 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   useEffect(() => {
     if (intent.kind !== "link" && (intent.kind !== "words" || scope)) return
     const ctl = new AbortController()
-    const t = setTimeout(() => findSites(intent, query, ctl.signal).catch(() => NO_MATCH).then((match) => !ctl.signal.aborted && setFound({ query, match })), 120)
+    const t = setTimeout(() => findSites(intent, query, ctl.signal, board).catch(() => NO_MATCH).then((match) => !ctl.signal.aborted && setFound({ query, match })), 120)
     return () => {
       clearTimeout(t)
       ctl.abort()
     }
-  }, [query, intent, scope])
+  }, [query, intent, scope, board])
 
   const loadRecent = () =>
     void api.references({ status: "ready" }, null, 8).then((p) => setRecent(p.items.filter((r, i, a) => a.findIndex((x) => x.domain === r.domain) === i).slice(0, 5)), () => setRecent([]))
@@ -145,7 +149,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const match = found?.query === query ? found.match : null
   const { caption, options, preferred = 0 } = create
     ? createOptions(create, maxPages, capture, signsInByDefault(create.url, accounts))
-    : resultOptions({ intent, scope, match, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })
+    : resultOptions({ intent, scope, match, board: boardName, filter, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })
   const open = focused && (!!caption || options.length > 0 || !!create)
   const at = active === AUTO ? (options.length ? preferred : -1) : Math.min(active, options.length - 1)
   const crawlAt = create ? options.findIndex((o) => o.key === "crawl") : -1
@@ -413,9 +417,14 @@ function libraryOptions(m: SiteMatch, leave: () => void, skipSite?: string, skip
   return [...sites, ...pages]
 }
 
+/** The gallery type filters word results follow; the rest (all, sections, animations) keep both lists. */
+type ResultFilter = "all" | "websites" | "pages" | "sections" | "animations" | "images"
+
 function resultOptions(o: {
   intent: Intent
   scope?: SearchScope
+  board?: string
+  filter: ResultFilter
   match: SiteMatch | null
   recent: Reference[] | null
   uploading: { done: number; total: number } | null
@@ -479,8 +488,12 @@ function resultOptions(o: {
   if (intent.kind === "words") {
     if (!match) return { caption: null, options: [] }
     if (match.failed) return { caption: "Couldn't search your library. Try again in a moment.", options: [] }
-    const options = libraryOptions(match, leave)
-    return { caption: options.length ? correctedLine(match, o.searchInstead) : "Nothing saved matches. To save a new site, type its address, like stripe.com.", options }
+    if (o.filter === "images") return { caption: "Images match by their title: the gallery shows them. Choose All to search websites and pages.", options: [] }
+    const sites = o.filter === "pages" ? { ...match, sites: [] } : match
+    const options = libraryOptions(o.filter === "websites" ? { ...sites, pages: [] } : sites, leave)
+    if (options[0] && (o.board || o.filter === "websites" || o.filter === "pages")) options[0] = { ...options[0], before: o.board ? `On ${o.board}` : o.filter === "websites" ? "Websites" : "Pages" }
+    const none = o.board ? `Nothing on ${o.board} matches.` : "Nothing saved matches. To save a new site, type its address, like stripe.com."
+    return { caption: options.length ? correctedLine(match, o.searchInstead) : none, options }
   }
 
   const upload: Option = {

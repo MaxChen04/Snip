@@ -8,8 +8,8 @@ export type { PageHit, ReferenceHit, SearchAll } from "../../shared/search-types
  * `exact` when the query is that site's name or domain), the best websites and the best pages, ranked the same way
  * the MCP search tools rank them. Pass an AbortSignal to drop a stale query while the user types.
  */
-export async function searchLibrary(q: string, { limit = 20, signal }: { limit?: number; signal?: AbortSignal } = {}): Promise<SearchAll> {
-  const res = await fetch(`/api/search?${new URLSearchParams({ q, limit: String(limit) })}`, { signal })
+export async function searchLibrary(q: string, { limit = 20, signal, board }: { limit?: number; signal?: AbortSignal; board?: string } = {}): Promise<SearchAll> {
+  const res = await fetch(`/api/search?${new URLSearchParams({ q, limit: String(limit), ...(board ? { board } : {}) })}`, { signal })
   if (res.status === 401) {
     window.dispatchEvent(new Event(SIGNED_OUT))
     throw new UnauthorizedError("Not signed in")

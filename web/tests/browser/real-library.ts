@@ -39,6 +39,11 @@ export async function realLibrary(sites: LibrarySite[]) {
     site: (url: string): Reference => references.find((r) => r.url.replace(/\/$/, "") === url.replace(/\/$/, ""))!,
     /** The id of the page saved at this URL. */
     page: (url: string) => pages.get(url)!,
+    /** Puts the website saved at this URL on a board with this id (made if new), as the app would. */
+    pin: async (boardId: string, url: string) => {
+      await database.prepare("INSERT OR IGNORE INTO collections (id, name, created_at) VALUES (?, ?, '2026-01-01')").bind(boardId, boardId).run()
+      await db.setReferenceCollection(database, references.find((r) => r.url.replace(/\/$/, "") === url.replace(/\/$/, ""))!.id, boardId, true)
+    },
     /** Answers the pill's lookups from this library. */
     serve(t: { on(method: string, path: string | RegExp, h: (req: Req) => Promise<Reply | undefined>): void }) {
       t.on("GET", "/api/search", ask)

@@ -814,17 +814,18 @@ const bare = (domain: string) => domain.replace(/^www\./, "")
 
 /**
  * The search the app's search field calls: the closest saved site, the best websites and the best pages for a query,
- * from the same ranking agents get. GET /api/search?q=...&limit=...; with debug (?debug=1, used by the workerd search test),
+ * from the same ranking agents get. GET /api/search?q=...&limit=...; with board, only what is on that board is ranked (a
+ * website on it brings its pages), while a domain the query names is still found wherever it is saved; with debug (?debug=1, used by the workerd search test),
  * each page also says where each retriever placed it, and the response how the query was routed.
  */
-export async function search(db: D1Database, q: string, { limit = 20, sites: siteLimit = 5, env, debug = false }: { limit?: number; sites?: number; env?: SearchEnv; debug?: boolean } = {}): Promise<SearchAll> {
+export async function search(db: D1Database, q: string, { limit = 20, sites: siteLimit = 5, env, debug = false, collectionId }: { limit?: number; sites?: number; env?: SearchEnv; debug?: boolean; collectionId?: string } = {}): Promise<SearchAll> {
   const parsed = parse(q)
   // An address the parser has no domain for (localhost:3000, 127.0.0.1, münchen.de) still names its host.
   const link = checkSiteUrl(q)
   const hosts = [...("url" in link ? [bare(link.url.hostname)] : []), ...parsed.domains.map((d) => d.host)]
   const [refs, pages, saved, known] = await Promise.all([
-    searchReferences(db, { q, limit: siteLimit }, env, { top: true }),
-    searchPages(db, { q, limit }, env, { debug, top: true }),
+    searchReferences(db, { q, limit: siteLimit, collectionId }, env, { top: true }),
+    searchPages(db, { q, limit, collectionId }, env, { debug, top: true }),
     sitesByHost(db, hosts),
     "url" in link ? findSaved(db, q) : null,
   ])
