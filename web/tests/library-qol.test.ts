@@ -12,7 +12,7 @@ async function setup() {
   const dir = new URL("../migrations/", import.meta.url)
   for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL(migration, dir), "utf8")
-    const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
+    const statements = sql.replace(/^--.*$/gm, "").split(/;(?!\s*END\b)/).map((s) => s.trim()).filter(Boolean)
     await database.batch(statements.map((statement) => database.prepare(statement)))
   }
   const env = { DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max" } as unknown as Env
@@ -102,4 +102,72 @@ test("agents on an older protocol cannot claim optioned jobs or mutate capture s
     assert.deepEqual((await claimed.json() as {options:unknown}).options,{colorScheme:'dark',desktopWidth:1920,signedIn:true})
     await Promise.all(pending)
   } finally { await mf.dispose() }
+})
+
+test("a note saved from the app never silently overwrites a newer one: the stale save is refused with the newer text", async () => {
+  const { mf, database, call } = await setup()
+  try {
+    const ref = await (await call("/api/references", "POST", { url: "https://stripe.com", mode: "single" })).json() as { id: string }
+    // The designer opened the note empty; meanwhile an agent saved one (MCP set_reference_notes writes through setNotes).
+    await db.setNotes(database, ref.id, "Agent: approved blue palette")
+    const stale = await call(`/api/references/${ref.id}`, "PATCH", { notes: "Designer: borrow the heading", notesBase: null })
+    assert.equal(stale.status, 409)
+    assert.deepEqual(await stale.json(), { error: "This note changed since you opened it", notes: "Agent: approved blue palette" })
+    assert.equal((await db.getReferenceRecord(database, ref.id))!.notes, "Agent: approved blue palette", "the agent's note is kept")
+    // Saving on top of the note as it now reads goes through.
+    assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "Designer: borrow the heading", notesBase: "Agent: approved blue palette" })).status, 200)
+    assert.equal((await db.getReferenceRecord(database, ref.id))!.notes, "Designer: borrow the heading")
+    // The app sends the note as it read it: "" for none, the stored (trimmed) text otherwise.
+    assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "", notesBase: "Designer: borrow the heading" })).status, 200)
+    assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "  spaced  ", notesBase: "" })).status, 200)
+    assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "next", notesBase: "spaced" })).status, 200)
+    // A client that sends no base (older apps, scripts) still writes as before.
+    assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "plain" })).status, 200)
+    assert.equal((await call(`/api/references/missing`, "PATCH", { notes: "x", notesBase: "" })).status, 404)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("the library revision moves when another writer changes what the app shows, not while a capture only reports progress", async () => {
+  const { mf, database, call } = await setup()
+  try {
+    const revision = async () => ((await (await call("/api/library/revision")).json()) as { revision: string }).revision
+    const r0 = await revision()
+    const ref = await db.createReference(database, { url: "https://iana.org", mode: "crawl" })
+    const r1 = await revision()
+    assert.notEqual(r1, r0, "a capture an agent queued")
+    const job = (await db.claimJob(database))!
+    const r2 = await revision()
+    await db.setProgress(database, ref.id, job.lease, "Capturing / (1 of 25)")
+    assert.equal(await revision(), r2, "progress alone")
+    const coll = await db.createCollection(database, "Agent board")
+    const r3 = await revision()
+    assert.notEqual(r3, r2, "a board an agent created")
+    await db.updateCollection(database, coll, "Renamed board")
+    assert.notEqual(await revision(), r3, "a renamed board")
+    const r4 = await revision()
+    await db.setNotes(database, ref.id, "agent note")
+    const r5 = await revision()
+    assert.notEqual(r5, r4, "a note")
+    await db.setNotes(database, ref.id, "agent mote")
+    assert.notEqual(await revision(), r5, "a one-letter change in the middle of a note")
+    const r6 = await revision()
+    await database.prepare("INSERT INTO reference_collections (reference_id, collection_id, added_at) VALUES (?, ?, ?)").bind(ref.id, coll, "2026-01-01").run()
+    const r7 = await revision()
+    assert.notEqual(r7, r6, "a website put on a board")
+    await database.prepare("DELETE FROM reference_collections WHERE reference_id = ?").bind(ref.id).run()
+    const r8 = await revision()
+    assert.notEqual(r8, r7, "and taken off it")
+    const image = (id: string) => database.prepare("INSERT INTO images (id, title, file_key, thumb_key, width, height, mime, created_at) VALUES (?, 'Moodboard', 'f', 't', 1, 1, 'image/png', '2026-01-01')").bind(id).run()
+    await image("img1")
+    const r9 = await revision()
+    assert.notEqual(r9, r8, "an uploaded image")
+    // The newest image deleted and another uploaded takes its row id: still a change.
+    await database.prepare("DELETE FROM images WHERE id = 'img1'").run()
+    await image("img2")
+    assert.notEqual(await revision(), r9, "an image swapped for another")
+  } finally {
+    await mf.dispose()
+  }
 })
