@@ -13,7 +13,7 @@ test("the window is titled with the app's name and the open page, never a librar
   assert.equal(windowTitle("Snipping tools", "Snip Dev"), "Snipping tools")
   assert.equal(windowTitle("Mini-Snip", "Snip Dev"), "Mini-Snip")
   const main = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8")
-  assert.match(main, /win\.setTitle\(windowTitle\(/, "every channel's window is titled through windowTitle")
+  assert.match(main, /titled\.setTitle\(windowTitle\(/, "every channel's window is titled through windowTitle")
   assert.doesNotMatch(main, /Test library/, "no fixed title")
 })
 

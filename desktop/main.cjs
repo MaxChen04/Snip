@@ -290,7 +290,8 @@ function createWindow() {
   if (!cloud) Object.assign(webPreferences, { preload: path.join(__dirname, "preload.cjs"), additionalArguments: [`--snip-ui-state=${restore}`] })
   win = new BrowserWindow({ width: 1280, height: 860, minWidth: 720, minHeight: 480, title: identity.name, backgroundColor: "#f6f5f2", ...mainWindowChrome(), webPreferences })
   installWindowChrome(win)
-  win.on("page-title-updated", (event, pageTitle, explicitSet) => { event.preventDefault(); win.setTitle(windowTitle(explicitSet ? pageTitle : "", identity.name)) })
+  const titled = win
+  titled.on("page-title-updated", (event, pageTitle, explicitSet) => { event.preventDefault(); titled.setTitle(windowTitle(explicitSet ? pageTitle : "", identity.name)) })
   pinWindow(win, pin)
   configureLinks(win)
   const current = win
