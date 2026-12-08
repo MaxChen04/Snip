@@ -223,6 +223,9 @@ test("one saved check: search and the write check agree on a page saved under an
     assert.equal(dup.status, 409)
     assert.equal(dup.body.existing?.id, home.ref.id)
     assert.equal((dup.body as { page?: { id: string } }).page?.id, home.ids[1], "the 409 names the saved page")
+    // A crawl from a saved page asks for its linked pages too, so only a crawl started there refuses it.
+    assert.equal((await add("https://w3.org/about", { mode: "crawl" })).status, 201)
+    assert.equal((await add("https://w3.org/about", { mode: "crawl" })).status, 409)
     // An unsaved path is unsaved for both.
     assert.equal((await search("w3.org/careers")).saved, null)
     assert.equal((await add("https://w3.org/careers")).status, 201)

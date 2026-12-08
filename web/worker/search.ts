@@ -826,7 +826,7 @@ export async function search(db: D1Database, q: string, { limit = 20, sites: sit
     searchReferences(db, { q, limit: siteLimit }, env, { top: true }),
     searchPages(db, { q, limit }, env, { debug, top: true }),
     sitesByHost(db, hosts),
-    "url" in link ? findSaved(db, q).catch(() => null) : null,
+    "url" in link ? findSaved(db, q) : null,
   ])
   let site: SearchAll["site"] = null
   // A domain the query spells out is that saved site whatever the ranking: the copy still capturing, else the record
