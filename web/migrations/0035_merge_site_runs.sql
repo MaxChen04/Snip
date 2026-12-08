@@ -4,8 +4,10 @@
 -- Files are not touched: a merged page keeps its files under its old prefix, which the sweep (cleanupRetiredFiles) reads from
 -- the stored keys, and deleting the website also clears its aliases' prefixes (db.deleteReference).
 --
--- The website kept is the site's one capture still running or waiting, when it has exactly one, else its first saved. Any other
--- capture still running or waiting is asked for again on the kept website (refs.pending_json), keeping the pages it saved.
+-- The website kept is the site's one capture still running or waiting (not paused), when it has exactly one, else its first saved that holds
+-- pages, else its first saved. Any other capture still running or waiting is asked for again on the kept website
+-- (refs.pending_json), keeping the pages it saved; a paused one keeps its pages and isn't started again. When the same path was
+-- saved by two captures, both pages are kept and a board tile of that path shows the newest (db.NEWEST_AT_PATH).
 -- When both had a tile on the same board, or a position in the library, the kept website's wins. Notes are joined with a blank
 -- line. Agents may read signed-in pages only if every merged capture holding some allowed it.
 --
@@ -25,7 +27,9 @@ DELETE FROM site_merge;
 INSERT INTO site_merge (id, survivor)
   SELECT r.id, (
     SELECT k.id FROM refs k WHERE k.domain = r.domain
-    ORDER BY CASE WHEN k.status IN ('queued', 'capturing') AND (SELECT count(*) FROM refs a WHERE a.domain = r.domain AND a.status IN ('queued', 'capturing')) = 1 THEN 0 ELSE 1 END,
+    ORDER BY CASE WHEN k.status IN ('queued', 'capturing') AND coalesce(k.capture_control, '') != 'paused'
+        AND (SELECT count(*) FROM refs a WHERE a.domain = r.domain AND a.status IN ('queued', 'capturing') AND coalesce(a.capture_control, '') != 'paused') = 1 THEN 0 ELSE 1 END,
+      CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.reference_id = k.id) THEN 0 ELSE 1 END,
       k.created_at, k.id
     LIMIT 1)
   FROM refs r WHERE r.domain IN (SELECT domain FROM refs GROUP BY domain HAVING count(*) > 1);
@@ -64,12 +68,19 @@ UPDATE refs SET pending_json = (
         'mode', coalesce(json_extract(d.run_json, '$.mode'), d.mode),
         'maxPages', coalesce(json_extract(d.run_json, '$.maxPages'), d.max_pages),
         'options', CASE WHEN d.run_json IS NOT NULL THEN json_extract(d.run_json, '$.options') WHEN json_valid(d.capture_options) THEN json(d.capture_options) END,
-        'run', coalesce(json_extract(refs.pending_json, '$[#-1].run'), refs.capture_run)
-          + (SELECT count(*) FROM refs d2 JOIN site_merge m2 ON m2.id = d2.id WHERE m2.survivor = refs.id AND d2.status IN ('queued', 'capturing') AND (d2.created_at < d.created_at OR (d2.created_at = d.created_at AND d2.id <= d.id)))),
+        'run', max(refs.capture_run, coalesce(json_extract(refs.pending_json, '$[#-1].run'), 0), coalesce((SELECT max(json_extract(value, '$.run')) FROM json_each(coalesce(refs.runs_json, '[]'))), 0))
+          + (SELECT count(*) FROM refs d2 JOIN site_merge m2 ON m2.id = d2.id WHERE m2.survivor = refs.id AND d2.status IN ('queued', 'capturing') AND coalesce(d2.capture_control, '') != 'paused'
+            AND (d2.created_at < d.created_at OR (d2.created_at = d.created_at AND d2.id <= d.id)))),
       1, d.created_at || d.id
-    FROM refs d JOIN site_merge m ON m.id = d.id WHERE m.survivor = refs.id AND d.status IN ('queued', 'capturing')
+    FROM refs d JOIN site_merge m ON m.id = d.id WHERE m.survivor = refs.id AND d.status IN ('queued', 'capturing') AND coalesce(d.capture_control, '') != 'paused'
     ORDER BY o, at))
-  WHERE id IN (SELECT m.survivor FROM site_merge m JOIN refs d ON d.id = m.id WHERE d.status IN ('queued', 'capturing'));
+  WHERE id IN (SELECT m.survivor FROM site_merge m JOIN refs d ON d.id = m.id WHERE d.status IN ('queued', 'capturing') AND coalesce(d.capture_control, '') != 'paused');
+
+-- What a merged capture still running or paused had uploaded but not yet saved as a page is cleared like any ended attempt's
+-- (the sweep keeps every file a saved page still uses).
+INSERT OR IGNORE INTO capture_cleanup (prefix)
+  SELECT 'refs/' || d.id || '/' || d.capture_attempt || '/' FROM refs d JOIN site_merge m ON m.id = d.id
+  WHERE d.status IN ('queued', 'capturing') AND d.capture_attempt IS NOT NULL;
 
 -- The rows of each merged capture follow the kept website. Where the kept website already holds the same board tile, board
 -- membership or library position, it keeps its own and the merged one goes with the merged row below.
@@ -86,6 +97,12 @@ UPDATE OR IGNORE board_items SET item_id = (SELECT survivor FROM site_merge WHER
 DELETE FROM board_items WHERE kind IN ('reference', 'page') AND item_id IN (SELECT id FROM site_merge);
 UPDATE OR IGNORE library_positions SET id = (SELECT survivor FROM site_merge WHERE id = library_positions.id) WHERE kind = 'website' AND id IN (SELECT id FROM site_merge);
 DELETE FROM library_positions WHERE kind = 'website' AND id IN (SELECT id FROM site_merge);
+UPDATE OR IGNORE library_positions_before_discs SET id = (SELECT survivor FROM site_merge WHERE id = library_positions_before_discs.id) WHERE kind = 'website' AND id IN (SELECT id FROM site_merge);
+DELETE FROM library_positions_before_discs WHERE kind = 'website' AND id IN (SELECT id FROM site_merge);
+UPDATE OR IGNORE library_positions_before_tall SET id = (SELECT survivor FROM site_merge WHERE id = library_positions_before_tall.id) WHERE kind = 'website' AND id IN (SELECT id FROM site_merge);
+DELETE FROM library_positions_before_tall WHERE kind = 'website' AND id IN (SELECT id FROM site_merge);
+UPDATE OR IGNORE library_positions_tall_added SET id = (SELECT survivor FROM site_merge WHERE id = library_positions_tall_added.id) WHERE kind = 'website' AND id IN (SELECT id FROM site_merge);
+DELETE FROM library_positions_tall_added WHERE kind = 'website' AND id IN (SELECT id FROM site_merge);
 UPDATE library_position_version SET version = version + 1 WHERE EXISTS (SELECT 1 FROM site_merge);
 UPDATE images SET source_json = json_set(source_json, '$.referenceId', (SELECT survivor FROM site_merge WHERE id = json_extract(images.source_json, '$.referenceId')))
   WHERE json_valid(source_json) AND json_extract(source_json, '$.referenceId') IN (SELECT id FROM site_merge);
@@ -93,7 +110,8 @@ UPDATE images SET source_json = json_set(source_json, '$.referenceId', (SELECT s
 -- The kept website's counts, and its status once it holds pages a merged capture saved.
 UPDATE refs SET page_count = (SELECT count(*) FROM pages WHERE reference_id = refs.id),
   animation_count = (SELECT count(*) FROM animations WHERE reference_id = refs.id),
-  status = CASE WHEN status = 'failed' AND EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id) THEN 'ready' ELSE status END
+  status = CASE WHEN status = 'failed' AND EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id) THEN 'ready' ELSE status END,
+  error = CASE WHEN status = 'failed' AND EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id) THEN NULL ELSE error END
   WHERE id IN (SELECT survivor FROM site_merge);
 
 -- The merged ids resolve to the kept website, aliases of merged ids included.

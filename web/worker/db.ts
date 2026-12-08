@@ -143,6 +143,12 @@ export const PAGE_LIST_COLUMNS = `t.id, t.reference_id, t.url, t.path, t.title, 
   t.final_url, t.redirects_json, t.landing, t.signed_in, t.assets_status, t.asset_count, t.saved_run`
 
 /** Selects a page row plus the collections it was saved to individually. Alias the pages table as `t`. */
+/**
+ * The page a (website, path) names, for what is keyed by path (board tiles, pages saved to a board): the newest page saved at
+ * that path. A website holds two pages of one path only when merged from two captures that both saved it (migration 0035).
+ */
+export const NEWEST_AT_PATH = (t: string) =>
+  `${t}.id = (SELECT n.id FROM pages n WHERE n.reference_id = ${t}.reference_id AND n.path = ${t}.path ORDER BY n.created_at DESC, n.id DESC LIMIT 1)`
 export const PAGE_COLLECTIONS = `(SELECT group_concat(pc.collection_id) FROM page_collections pc WHERE pc.reference_id = t.reference_id AND pc.page_path = t.path) AS collection_ids`
 
 function toAnimation(r: Row): Animation {
@@ -507,8 +513,8 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
     // (and, for animations, the motion captured on those pages).
     const pinned =
       table === "pages"
-        ? `EXISTS (SELECT 1 FROM page_collections pc WHERE pc.reference_id = t.reference_id AND pc.page_path = t.path AND pc.collection_id = ?)`
-        : `EXISTS (SELECT 1 FROM pages p JOIN page_collections pc ON pc.reference_id = p.reference_id AND pc.page_path = p.path WHERE p.id = t.page_id AND pc.collection_id = ?)`
+        ? `(EXISTS (SELECT 1 FROM page_collections pc WHERE pc.reference_id = t.reference_id AND pc.page_path = t.path AND pc.collection_id = ?) AND ${NEWEST_AT_PATH("t")})`
+        : `EXISTS (SELECT 1 FROM pages p JOIN page_collections pc ON pc.reference_id = p.reference_id AND pc.page_path = p.path WHERE p.id = t.page_id AND pc.collection_id = ? AND ${NEWEST_AT_PATH("p")})`
     where.push(`(EXISTS (SELECT 1 FROM reference_collections rc WHERE rc.reference_id = t.reference_id AND rc.collection_id = ?) OR ${pinned})`)
     args.push(f.collectionId, f.collectionId)
   }

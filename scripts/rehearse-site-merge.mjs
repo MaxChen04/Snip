@@ -110,7 +110,11 @@ function main(argv) {
 
   const countsBefore = counts(db)
   const before = seen(db)
-  const refsBefore = new Map(rows(db, "SELECT id, domain, url, title, name, status, page_count, created_at FROM refs").map((r) => [r.id, r]))
+  const refsBefore = new Map(rows(db, "SELECT id, domain, url, title, name, status, capture_control, page_count, created_at FROM refs").map((r) => [r.id, r]))
+  // Which page each board page tile shows: the newest saved at its website and path (db.NEWEST_AT_PATH).
+  const TILE_PAGES = `SELECT b.collection_id, b.item_id, b.page_path, (SELECT n.id FROM pages n WHERE n.reference_id = b.item_id AND n.path = b.page_path ORDER BY n.created_at DESC, n.id DESC LIMIT 1) AS page_id
+    FROM board_items b WHERE b.kind = 'page'`
+  const tilePagesBefore = rows(db, TILE_PAGES)
   const keyed = (sql) => rows(db, sql)
   const tilesBefore = keyed("SELECT collection_id, kind, item_id, page_path, x, y FROM board_items WHERE kind IN ('reference', 'page')")
   const boardsBefore = keyed("SELECT collection_id, reference_id FROM reference_collections")
@@ -136,7 +140,7 @@ function main(argv) {
   const survivorOf = new Map(merged.map((a) => [a.id, a.reference_id]))
   const groups = new Map()
   for (const { id, reference_id } of merged) groups.set(reference_id, [...(groups.get(reference_id) ?? []), id])
-  const describe = (r) => `${r.id}  ${r.name ?? r.title ?? r.domain}  ${r.url}  ${r.status}, ${r.page_count} page(s), saved ${r.created_at}`
+  const describe = (r) => `${r.id}  ${r.name ?? r.title ?? r.domain}  ${r.url}  ${r.capture_control === "paused" ? "paused (its pages move; a merged one is not started again)" : r.status}, ${r.page_count} page(s), saved ${r.created_at}`
 
   console.log(`\nWebsites merged: ${groups.size} site(s), ${merged.length} capture(s) folded in`)
   for (const [survivor, ids] of groups) {
@@ -169,9 +173,17 @@ function main(argv) {
   for (const line of collapsed) console.log(`  ${line}`)
 
   const kept = [...new Set(survivorOf.values())]
-  const twice = kept.flatMap((id) => rows(db, "SELECT reference_id, path, count(*) AS n FROM pages WHERE reference_id = ? GROUP BY path HAVING count(*) > 1 ORDER BY path", id))
-  console.log(`\nPages now saved more than once in one website (all kept): ${twice.length}`)
-  for (const t of twice) console.log(`  ${t.reference_id} ${t.path} x${t.n}`)
+  // The same page by addPage's rule: a trailing slash doesn't make another page.
+  const twice = kept.flatMap((id) => rows(db, "SELECT reference_id, coalesce(nullif(rtrim(path, '/'), ''), '/') AS path, count(*) AS n, group_concat(path, ' ') AS paths FROM pages WHERE reference_id = ? GROUP BY 2 HAVING count(*) > 1 ORDER BY 2", id))
+  console.log(`\nPages now saved more than once in one website (all kept; board tiles show the newest): ${twice.length}`)
+  for (const t of twice) console.log(`  ${t.reference_id} ${t.path} x${t.n} (${t.paths})`)
+
+  const tilesNow = new Map(rows(db, TILE_PAGES).map((t) => [`${t.collection_id} ${t.item_id} ${t.page_path}`, t.page_id]))
+  const reshown = tilePagesBefore
+    .map((t) => ({ ...t, into: survivorOf.get(t.item_id) ?? t.item_id }))
+    .filter((t) => tilesNow.has(`${t.collection_id} ${t.into} ${t.page_path}`) && tilesNow.get(`${t.collection_id} ${t.into} ${t.page_path}`) !== t.page_id)
+  console.log(`\nBoard page tiles now showing another save of their page: ${reshown.length}`)
+  for (const t of reshown) console.log(`  board ${t.collection_id}: ${t.page_path} of ${t.item_id} showed page ${t.page_id}, now ${tilesNow.get(`${t.collection_id} ${t.into} ${t.page_path}`)}`)
 
   const countsAfter = counts(db)
   console.log("\nCounts            before    after")

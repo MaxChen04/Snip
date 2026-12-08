@@ -326,7 +326,7 @@ async function getBoard(database: D1Database, id: string): Promise<BoardCanvas |
     // Saved pages point at (website, path); resolve them to the current page rows.
     database.prepare(`SELECT t.*, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon, ${db.PAGE_COLLECTIONS} FROM page_collections pc
       JOIN pages t ON t.reference_id = pc.reference_id AND t.path = pc.page_path JOIN refs r ON r.id = t.reference_id
-      WHERE pc.collection_id = ? ORDER BY pc.added_at DESC, t.id`).bind(id),
+      WHERE pc.collection_id = ? AND ${db.NEWEST_AT_PATH("t")} ORDER BY pc.added_at DESC, t.id`).bind(id),
     database.prepare(`${IMAGE_SELECT} WHERE i.id IN (SELECT image_id FROM image_collections WHERE collection_id = ?) ORDER BY i.created_at DESC, i.id DESC`).bind(id),
     database.prepare(`SELECT id, name, x, y, w, h FROM board_groups WHERE collection_id = ? ORDER BY created_at, id`).bind(id),
   ])

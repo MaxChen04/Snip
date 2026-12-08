@@ -12,6 +12,17 @@ import type { JobComplete, PageAssetUpload, PageUpload } from "../shared/types"
 // merged ids keep answering for that website.
 
 const MERGE = "0035_merge_site_runs.sql"
+const env = (database: D1Database, files?: R2Bucket) => ({ DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max" }) as unknown as Env
+const ctx = { waitUntil() {}, passThroughOnException() {}, props: { ownerId: "max" } } as unknown as ExecutionContext
+
+/** One MCP tool call, the way an agent makes it; its result. */
+async function callTool(database: D1Database, name: string, args: Record<string, unknown>) {
+  const res = await mcpApiHandler.fetch(new Request("http://localhost/mcp", { method: "POST", headers: { host: "localhost", "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": name },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "t", version: "0" }, "io.modelcontextprotocol/clientCapabilities": {} } } }) }), env(database), ctx)
+  const body = await res.text()
+  const line = body.split("\n").find((l) => l.startsWith("data: "))
+  return JSON.parse(line ? line.slice(6) : body).result as { isError?: boolean; content: { text: string }[] }
+}
 const done: JobComplete = { title: null, description: null, favicon: null, coverKey: null, tokens: null }
 
 function page(id: string, attempt: string, ord: number, url: string, extra: Partial<PageUpload> = {}): PageUpload {
@@ -110,22 +121,16 @@ test("a site saved several times becomes one website holding every page, with no
     assert.deepEqual(await all("SELECT id, x, y FROM library_positions WHERE kind = 'website'"), [{ id: home.id, x: 10, y: 10 }])
     assert.equal(JSON.parse((await all("SELECT source_json FROM images"))[0]!.source_json as string).referenceId, home.id)
     assert.deepEqual(await all("SELECT id, reference_id FROM ref_aliases ORDER BY id"), [standards.id, again.id].sort().map((id) => ({ id, reference_id: home.id })))
-    assert.ok(app_.id && other.id)
+    assert.deepEqual((await all("SELECT id FROM refs WHERE domain IN ('app.w3.org', 'example.com') ORDER BY domain")).map((r) => r.id), [app_.id, other.id], "other sites keep their own website and id")
 
     // The merged ids keep answering: the app, MCP and the lookup all read the one website for them.
     const merged = (await db.getReference(database, standards.id))!
     assert.equal(merged.reference.id, home.id)
     assert.equal(merged.pages.length, 4)
-    const env = { DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max" } as unknown as Env
-    const ctx = { waitUntil() {}, passThroughOnException() {}, props: { ownerId: "max" } } as unknown as ExecutionContext
-    const res = await app.request(`http://localhost/api/references/${standards.id}`, {}, env, ctx)
+    const res = await app.request(`http://localhost/api/references/${standards.id}`, {}, env(database, files), ctx)
     assert.equal(res.status, 307)
     assert.equal(new URL(res.headers.get("location")!).pathname, `/api/references/${home.id}`)
-    const mcp = await mcpApiHandler.fetch(new Request("http://localhost/mcp", { method: "POST", headers: { host: "localhost", "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": "2026-07-28", "mcp-method": "tools/call", "mcp-name": "get_capture_status" },
-      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "get_capture_status", arguments: { reference_id: standards.id }, _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientInfo": { name: "t", version: "0" }, "io.modelcontextprotocol/clientCapabilities": {} } } }) }), env, ctx)
-    const body = await mcp.text()
-    const line = body.split("\n").find((l) => l.startsWith("data: "))
-    const result = JSON.parse(line ? line.slice(6) : body).result
+    const result = await callTool(database, "get_capture_status", { reference_id: standards.id })
     assert.equal(result.isError, undefined, JSON.stringify(result))
     assert.equal(JSON.parse(result.content[0].text).referenceId, home.id)
     assert.equal((await db.saveToSite(database, { url: "https://w3.org/team", mode: "single" })).reference.id, home.id, "new pages go to the one website")
@@ -224,6 +229,84 @@ test("signed-in pages stay withheld unless every merged capture holding some all
     await merge()
     assert.equal((await db.getReferenceRecord(database, a.id))!.shareSignedIn, false, "the stricter choice wins")
     assert.equal((await db.withheldReferenceIds(database)).has(a.id), true)
+
+    // An agent holding the merged id from its own add_reference reads nothing more than by the kept id.
+    for (const part of ["full", "pages", "overview"]) {
+      assert.equal((await callTool(database, "get_reference", { id: b.id, part })).isError, true, `part ${part} by the merged id is withheld`)
+      assert.equal((await callTool(database, "get_reference", { id: a.id, part })).isError, true, `part ${part} by the kept id is withheld`)
+    }
+    await db.setShareSignedIn(database, a.id, true)
+    const pages = await callTool(database, "get_reference", { id: b.id, part: "pages" })
+    assert.equal(pages.isError, undefined, JSON.stringify(pages))
+    assert.equal(JSON.parse(pages.content[0]!.text).items.length, 2, "once allowed, the merged id lists the kept website's pages")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a path two captures both saved keeps both pages; the board shows one tile for it, the newest page, where it was", async () => {
+  const { mf, database, capture, merge, sql, all, ts } = await setup()
+  try {
+    const home = await capture("https://w3.org/", ["/", "/pricing"])
+    const again = await capture("https://w3.org/pricing", ["/pricing"])
+    const board = await db.createCollection(database, "Board")
+    await db.setPageCollection(database, board, [home.pages[1]!], true)
+    await sql("INSERT INTO board_items (collection_id, kind, item_id, page_path, x, y, updated_at) VALUES (?, 'page', ?, '/pricing', 4, 4, ?)", board, home.id, ts)
+    await merge()
+    assert.deepEqual((await all("SELECT id FROM pages WHERE reference_id = ? AND path = '/pricing' ORDER BY created_at", home.id)).map((r) => r.id), [home.pages[1], again.pages[0]], "both saves of the page are kept")
+    const res = await app.request(`http://localhost/api/boards/${board}`, {}, env(database), ctx)
+    const items = ((await res.json()) as { items: { kind: string; id: string; x: number | null; y: number | null }[] }).items.filter((i) => i.kind === "page")
+    assert.deepEqual(items.map((i) => [i.id, i.x, i.y]), [[again.pages[0], 4, 4]], "one tile, the newest save of the page, at the tile's place")
+    const listed = await db.listPages(database, { collectionId: board } as never)
+    assert.deepEqual(listed.items.map((p) => p.id), [again.pages[0]], "the board's Pages lists it once")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("the kept website is the first saved that holds pages; a paused capture isn't started again; a rerun takes a number no run had", async () => {
+  const { mf, database, capture, merge, sql, all } = await setup()
+  try {
+    // A first capture that failed with nothing saved, then one that saved a page: the one with pages is kept, as its start.
+    const failed = await db.createReference(database, { url: "https://w3.org/", mode: "single" })
+    const job = (await db.claimJob(database))!
+    assert.ok(await db.failJob(database, job.id, job.lease, "blocked"))
+    const about = await capture("https://w3.org/about", ["/about"])
+    await merge()
+    const kept = (await db.getReferenceRecord(database, failed.id))!
+    assert.deepEqual([kept.id, kept.status, kept.error ?? null], [about.id, "ready", null])
+    assert.deepEqual((await all("SELECT path FROM pages WHERE reference_id = ? AND ord = 0 AND added = 0", about.id)).map((r) => r.path), ["/about"])
+
+    // Two captures still waiting, one of them paused, on a website whose run 5 was a cancelled waiting page.
+    const home = await capture("https://example.com/", ["/"])
+    await db.requeueReference(database, home.id)
+    await sql(`UPDATE refs SET runs_json = '[{"run":5,"status":"cancelled","error":null,"cancelled":true,"url":"https://example.com/x"}]' WHERE id = ?`, home.id)
+    const paused = await db.createReference(database, { url: "https://example.com/paused", mode: "crawl", maxPages: 10 })
+    await sql("UPDATE refs SET capture_control = 'paused' WHERE id = ?", paused.id)
+    const blog = await db.createReference(database, { url: "https://example.com/blog", mode: "crawl", maxPages: 10 })
+    await merge()
+    const site = (await all("SELECT id, pending_json FROM refs WHERE domain = 'example.com'"))[0]!
+    assert.equal(site.id, home.id)
+    assert.deepEqual(JSON.parse(site.pending_json as string).map((r: { url: string; run: number }) => [r.url, r.run]), [["https://example.com/blog", 6]], "the paused one isn't asked for again; the waiting one is run 6")
+    assert.equal((await db.getReferenceRecord(database, blog.id))!.id, home.id)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("what a merged capture still running had uploaded but not saved as a page is queued for cleanup", async () => {
+  const { mf, database, capture, merge, all } = await setup()
+  try {
+    const home = await capture("https://w3.org/", ["/"])
+    await db.requeueReference(database, home.id)
+    const blog = await db.createReference(database, { url: "https://w3.org/blog", mode: "crawl", maxPages: 10 })
+    const first = (await db.claimJob(database))!
+    const second = (await db.claimJob(database))!
+    assert.deepEqual([first.id, second.id], [home.id, blog.id])
+    await merge()
+    const queued = (await all("SELECT prefix FROM capture_cleanup")).map((r) => r.prefix)
+    assert.ok(queued.includes(`refs/${blog.id}/${second.attempt}/`), JSON.stringify(queued))
+    assert.ok(!queued.includes(`refs/${home.id}/${first.attempt}/`), "the kept website's own running capture is left alone")
   } finally {
     await mf.dispose()
   }

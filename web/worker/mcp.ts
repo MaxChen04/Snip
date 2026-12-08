@@ -499,7 +499,8 @@ Signed file URLs expire after 24 hours.`,
       }),
       annotations: READ,
     },
-    async ({ id, part = "full", token_group, asset_role, limit: limitArg, cursor }) => {
+    async ({ id: asked, part = "full", token_group, asset_role, limit: limitArg, cursor }) => {
+      const id = await db.canonicalReferenceId(env.DB, asked)
       const limit = limitArg ?? 25
       // Every part but "full" reads the reference row and at most a page of child rows, however large the reference is.
       if ((await withheld()).has(id)) return withheldFail()
