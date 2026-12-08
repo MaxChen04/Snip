@@ -96,7 +96,7 @@ test("capturing a saved site again sends it as a deliberate duplicate", async ()
 test("a saved path opens that page; an unsaved path on a saved site offers to add it", async () => {
   const { t, page, field } = await home()
   await field.fill("stripe.com/pricing")
-  await page.getByRole("option", { name: /Open \/pricing/ }).click()
+  await page.getByRole("option", { name: /Open saved page.*stripe\.com\/pricing/ }).click()
   await until("page open", () => new URL(page.url()).searchParams.get("open") === `page:${pricing()}`)
 
   await t.goto("/")
@@ -307,4 +307,46 @@ test("keys that pick an input-method candidate don't run a search result", async
   await sleep(150)
   assert.equal(new URL(page.url()).searchParams.get("site"), null, "Enter while composing commits the text, it doesn't open a site")
   assert.equal(await page.getByRole("option", { selected: true }).count(), 0, "arrows while composing move the candidate, not the results")
+})
+
+test("an exact saved page URL opens that page first, even when another record of the site was saved first; Add is never offered for it", async () => {
+  const lib = await realLibrary([
+    { url: "https://www.w3.org/", title: "W3C", pages: [{ path: "/", title: "W3C" }] },
+    { url: "https://www.w3.org/standards", title: "W3C", pages: [{ path: "/standards", title: "Standards" }] },
+  ])
+  try {
+    const { t, page, field } = await home({ lib })
+    for (const q of ["https://www.w3.org/standards", "w3.org/standards/"]) {
+      await field.fill(q)
+      const options = page.getByRole("option")
+      await options.first().waitFor()
+      await until(`${q} answered`, async () => !(await page.getByText("Checking your library").count()))
+      const texts = await options.allTextContents()
+      assert.match(texts[0]!, /Open saved page/, `${q}: the saved page is the first row`)
+      assert.ok(!texts.some((x) => /Not saved yet|^Add /.test(x)), `${q}: no add row for a saved page: ${texts.join(" | ")}`)
+    }
+    await field.press("Enter")
+    await until("page open", () => new URL(page.url()).searchParams.get("open") === `page:${lib.page("https://www.w3.org/standards")}`)
+    assert.equal(t.count("POST", "/api/references"), 0)
+  } finally {
+    await lib.dispose()
+  }
+})
+
+test("a page a crawl saved counts as saved: its URL opens it, and an unsaved path on the site still offers Add first", async () => {
+  const lib = await realLibrary([{ url: "https://acme.test/", title: "Acme", pages: [{ path: "/", title: "Acme" }, { path: "/pricing", title: "Pricing" }] }])
+  try {
+    const { page, field } = await home({ lib })
+    await field.fill("acme.test/pricing")
+    await page.getByRole("option", { name: /Open saved page/ }).waitFor()
+    assert.match((await page.getByRole("option").first().textContent()) ?? "", /Open saved page/)
+    await field.fill("acme.test/careers")
+    const add = page.getByRole("option", { name: /Add acme\.test\/careers/ })
+    await add.waitFor()
+    assert.equal(await page.getByRole("option").first().getAttribute("aria-selected"), "true")
+    assert.match((await page.getByRole("option").first().textContent()) ?? "", /Add acme\.test\/careers/)
+    assert.equal(await page.getByRole("option", { name: /Open saved page/ }).count(), 0)
+  } finally {
+    await lib.dispose()
+  }
 })

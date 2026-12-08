@@ -48,6 +48,11 @@ export interface SearchAll {
   site: { reference: Reference; exact: boolean } | null
   sites: ReferenceHit[]
   pages: PageHit[]
+  /**
+   * For a query that is one web address: what is saved at it (the same check that refuses a duplicate add), as the
+   * saved page and its record, or the record started there that has no page yet; null when nothing is.
+   */
+  saved?: { reference: Reference; page: Page | null } | null
   /** With debug: how much the query was read as being about looks (0-1), and the words that made it so. */
   route?: { visual: number; design: string[] }
 }

@@ -183,3 +183,50 @@ test("a queued capture says it is waiting for the capture agent, however it came
     await mf.dispose()
   }
 })
+
+test("one saved check: search and the write check agree on a page saved under another record of the same site", async () => {
+  const { mf, database, add } = await setup()
+  const env = { DB: database, SESSION_SECRET: "test-secret", DEV_LOGIN: "max" } as unknown as Env
+  const ctx = { waitUntil() {}, passThroughOnException() {} } as unknown as ExecutionContext
+  const capture = async (url: string, paths: string[]) => {
+    const ref = await db.createReference(database, { url, mode: "crawl" })
+    const job = (await db.claimJob(database))!
+    const ids: string[] = []
+    for (const [ord, path] of paths.entries())
+      ids.push((await db.addPage(database, ref.id, job.lease, {
+        url: new URL(path, url).href, path, title: path, ord, desktopKey: null, desktopThumbKey: null, desktopWidth: null, desktopHeight: null,
+        mobileKey: null, mobileThumbKey: null, mobileWidth: null, mobileHeight: null, snapshotKey: null, stylesKey: null, tokens: null, animations: [],
+        text: { body: path, headings: [], siteName: null },
+      }))!)
+    await db.completeJob(database, ref.id, job.lease, { title: "W3C", description: null, favicon: null, coverKey: null, tokens: null })
+    return { ref, ids }
+  }
+  const search = async (q: string) => {
+    const res = await app.request(`http://localhost/api/search?${new URLSearchParams({ q })}`, {}, env, ctx)
+    return (await res.json()) as { site: { reference: Reference; exact: boolean } | null; saved: { reference: Reference; page: { id: string; path: string } | null } | null }
+  }
+  try {
+    const home = await capture("https://www.w3.org/", ["/", "/about"])
+    const standards = await capture("https://www.w3.org/standards", ["/standards"])
+    for (const q of ["https://www.w3.org/standards", "w3.org/standards/", "http://w3.org/standards#top"]) {
+      const r = await search(q)
+      assert.equal(r.saved?.page?.id, standards.ids[0], `${q}: search finds the saved page`)
+      assert.equal(r.site?.reference.id, standards.ref.id, `${q}: the named site is the record holding it`)
+      const again = await add(q)
+      assert.equal(again.status, 409, `${q}: and the write check agrees`)
+      assert.equal(again.body.existing?.id, standards.ref.id)
+    }
+    // A page a crawl reached is saved too, though no record started there.
+    const about = await search("w3.org/about")
+    assert.equal(about.saved?.page?.id, home.ids[1])
+    const dup = await add("https://w3.org/about")
+    assert.equal(dup.status, 409)
+    assert.equal(dup.body.existing?.id, home.ref.id)
+    assert.equal((dup.body as { page?: { id: string } }).page?.id, home.ids[1], "the 409 names the saved page")
+    // An unsaved path is unsaved for both.
+    assert.equal((await search("w3.org/careers")).saved, null)
+    assert.equal((await add("https://w3.org/careers")).status, 201)
+  } finally {
+    await mf.dispose()
+  }
+})
