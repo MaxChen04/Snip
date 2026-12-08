@@ -1,4 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
+import { useLocation, useSearch } from "wouter"
 import { toast } from "sonner"
 import { ArrowRight, FileIcon, GlobeIcon, ImageIcon, MoreHorizontalIcon, PlusIcon, SearchIcon, TriangleAlertIcon, XIcon } from "@/components/icons"
 import { currentBoard, SEARCH_LINK, useAddFlow } from "@/components/add-flow"
@@ -79,7 +80,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const { collections } = useCollections()
   const [focused, setFocused] = useState(false)
   const [recent, setRecent] = useState<Reference[] | null>(null)
-  const [found, setFound] = useState<{ query: string; match: SiteMatch } | null>(null)
+  const [found, setFound] = useState<{ query: string; board: string | null; match: SiteMatch } | null>(null)
   /** The chosen row by its key, so a reread that reorders the rows keeps the same row chosen; null is none. */
   const [active, setActive] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
@@ -90,7 +91,17 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const [uploading, setUploading] = useState<{ done: number; total: number } | null>(null)
   const intent = useMemo(() => readQuery(query), [query])
   const board = currentBoard()
-  const boardName = board ? collections.find((c) => c.id === board)?.name : undefined
+  const boardName = board ? (collections.find((c) => c.id === board)?.name ?? "this board") : undefined
+  // The gallery's type filter (at home or on a board: a site scope has its own) narrows the word results the same way.
+  const search = new URLSearchParams(useSearch())
+  const filter = (!scope && (search.get("filter") as ResultFilter | null)) || "all"
+  const [, navigate] = useLocation()
+  const showAll = () => {
+    const next = new URLSearchParams(location.search)
+    next.delete("filter")
+    const qs = next.toString()
+    navigate(`${location.pathname}${qs ? `?${qs}` : ""}`, { replace: true, state: history.state })
+  }
 
   // Typing goes back to the results, with the first one ready for Enter when the query is an address.
   useEffect(() => {
@@ -103,35 +114,35 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   useEffect(() => {
     if (!searches) return
     const ctl = new AbortController()
-    const t = setTimeout(() => findSites(intent, query, ctl.signal).catch(() => NO_MATCH).then((match) => !ctl.signal.aborted && setFound({ query, match })), 120)
+    const t = setTimeout(() => findSites(intent, query, ctl.signal, board).catch(() => NO_MATCH).then((match) => !ctl.signal.aborted && setFound({ query, board: board ?? null, match })), 120)
     return () => {
       clearTimeout(t)
       ctl.abort()
     }
-  }, [query, intent, scope])
+  }, [query, intent, scope, board])
 
   // The rows as last read. A change to the library (a capture landing, a rename, another writer) reads them again in
   // place, keeping the query, focus and the chosen row; a reread that fails keeps the rows it had. While search is
   // closed the rows are only marked stale and read again on focus.
-  const latest = useRef({ query, intent, searches })
-  latest.current = { query, intent, searches }
+  const latest = useRef({ query, intent, searches, board })
+  latest.current = { query, intent, searches, board }
   const rereading = useRef<Promise<void> | null>(null)
   const again = useRef(false)
   const stale = useRef(false)
   const shown = useRef<string | null>(null)
   const reread = (): Promise<void> => {
-    const { query: q, intent: i, searches: on } = latest.current
+    const { query: q, intent: i, searches: on, board: b } = latest.current
     if (!on) return Promise.resolve()
     if (rereading.current) {
       again.current = true
       return rereading.current
     }
-    rereading.current = findSites(i, q)
+    rereading.current = findSites(i, q, undefined, b)
       .then((m) => {
-        if (latest.current.query !== q) return
+        if (latest.current.query !== q || latest.current.board !== b) return
         // The row the person sees highlighted stays the one Enter runs, even when the rows reorder under it.
         setActive((a) => (a === AUTO && shown.current ? shown.current : a))
-        setFound({ query: q, match: m })
+        setFound({ query: q, board: b ?? null, match: m })
       }, () => {})
       .finally(() => {
         rereading.current = null
@@ -214,14 +225,16 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     if (failed.length) toast.error(uploadFailureText(failed))
   }
 
-  const match = found?.query === query ? found.match : null
+  const match = found?.query === query && found.board === (board ?? null) ? found.match : null
   const { caption, options, preferred = 0 } = resultOptions({
     intent,
     scope,
     match,
+    board: boardName,
+    filter,
+    showAll,
     recent,
     uploading,
-    boardName,
     signedIn: intent.kind === "link" && signsInByDefault(intent.url, accounts),
     capture,
     recapture,
@@ -468,13 +481,18 @@ function libraryOptions(m: SiteMatch, leave: () => void, skipSite?: string, skip
   return [...sites, ...pages]
 }
 
+/** The gallery type filters word results follow; the rest (all, sections, animations) keep both lists. */
+type ResultFilter = "all" | "websites" | "pages" | "sections" | "animations" | "images"
+
 function resultOptions(o: {
   intent: Intent
   scope?: SearchScope
+  board?: string
+  filter: ResultFilter
+  showAll: () => void
   match: SiteMatch | null
   recent: Reference[] | null
   uploading: { done: number; total: number } | null
-  boardName?: string
   signedIn: boolean
   capture: (url: URL, mode: "single" | "crawl") => void
   recapture: (r: Reference) => void
@@ -491,7 +509,7 @@ function resultOptions(o: {
   if (intent.kind === "link") {
     if (!match) return { caption: "Checking your library…", options: [] }
     const url = intent.url
-    const where = o.boardName ? `To ${o.boardName}` : undefined
+    const where = o.board ? `To ${o.board}` : undefined
     const savePage: Option = { key: "save-page", icon: <PlusIcon />, label: "Save page", detail: shortUrl(url), trail: where, run: () => o.capture(url, "single") }
     const saveLinked: Option = { key: "save-linked", icon: <GlobeIcon />, label: "Save linked pages", detail: `Up to ${LINKED_PAGES} pages, from ${shortUrl(url)}`, trail: where, run: () => o.capture(url, "crawl") }
     const more: Option = { key: "more", icon: <MoreHorizontalIcon />, label: "More options", detail: "Another page count, sign-in or board", run: () => o.moreOptions(url) }
@@ -539,8 +557,15 @@ function resultOptions(o: {
   if (intent.kind === "words") {
     if (!match) return { caption: null, options: [] }
     if (match.failed) return { caption: "Couldn't search your library. Try again in a moment.", options: [] }
-    const options = libraryOptions(match, leave)
-    return { caption: options.length ? correctedLine(match, o.searchInstead) : "Nothing saved matches. To save a new site, type its address, like stripe.com.", options }
+    if (o.filter === "images")
+      return { caption: "Matching images are in the gallery.", options: [{ key: "show-all", icon: <SearchIcon />, label: "Search websites and pages", run: o.showAll }] }
+    const sites = o.filter === "pages" ? { ...match, sites: [] } : match
+    const options = libraryOptions(o.filter === "websites" ? { ...sites, pages: [] } : sites, leave)
+    const kind = o.filter === "websites" ? "Websites" : o.filter === "pages" ? "Pages" : null
+    const header = kind && o.board ? `${kind} on ${o.board}` : kind ?? (o.board && `On ${o.board}`)
+    if (options[0] && header) options[0] = { ...options[0], before: header }
+    const none = o.board ? `Nothing on ${o.board} matches.` : "Nothing saved matches. To save a new site, type its address, like stripe.com."
+    return { caption: options.length ? correctedLine(match, o.searchInstead) : none, options }
   }
 
   const upload: Option = {

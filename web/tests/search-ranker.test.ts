@@ -482,3 +482,24 @@ test("a word on hundreds of pages finds every one of them, in the feeds and acro
     await mf.dispose()
   }
 })
+
+test("on a board, search ranks only what is on it, a domain typed among words included", async () => {
+  const { mf, database } = await migratedDatabase()
+  try {
+    await capture(database, SITES)
+    const ids = Object.fromEntries((await db.listReferences(database, { limit: 10 })).items.map((r) => [r.domain, r.id]))
+    const board = await db.createCollection(database, "Bakeries")
+    await db.setReferenceCollection(database, ids["bakery.test"]!, board, true)
+    const all = await search(database, "blog")
+    assert.ok(where(all.pages).includes("judgmentlabs.test/blogs/evals-as-indexes"), "the library has more than one blog")
+    const scoped = await search(database, "blog", { collectionId: board })
+    assert.deepEqual([...new Set(scoped.pages.map((h) => h.reference.domain))], ["bakery.test"], "only the board's website and its pages")
+    assert.deepEqual(scoped.sites.map((h) => h.reference.domain).filter((d) => d !== "bakery.test"), [])
+    const mixed = await search(database, "stripe.test payments", { collectionId: board })
+    assert.equal(mixed.site, null, "a website off the board is not named on it")
+    assert.deepEqual(mixed.sites.map((h) => h.reference.domain), [])
+    assert.equal((await search(database, "bakery.test blog", { collectionId: board })).site?.reference.domain, "bakery.test", "the board's own website is")
+  } finally {
+    await mf.dispose()
+  }
+})

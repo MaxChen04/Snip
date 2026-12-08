@@ -41,6 +41,11 @@ export async function realLibrary(sites: LibrarySite[]) {
     site: (url: string): Reference => references.find((r) => r.url.replace(/\/$/, "") === url.replace(/\/$/, ""))!,
     /** The id of the page saved at this URL. */
     page: (url: string) => pages.get(url)!,
+    /** Puts the website saved at this URL on a board with this id (made if new), as the app would. */
+    pin: async (boardId: string, url: string) => {
+      await database.prepare("INSERT OR IGNORE INTO collections (id, name, created_at) VALUES (?, ?, '2026-01-01')").bind(boardId, boardId).run()
+      await db.setReferenceCollection(database, references.find((r) => r.url.replace(/\/$/, "") === url.replace(/\/$/, ""))!.id, boardId, true)
+    },
     /** Finishes the capture of a site saved as capturing, under this title, as the capture agent would. */
     finish: async (url: string, title: string) => {
       const job = leases.get(url)!

@@ -32,9 +32,10 @@ function onePerDomain(sites: Reference[]): Reference[] {
   return [...kept.values()]
 }
 
-export async function findSites(intent: Intent, query: string, signal?: AbortSignal): Promise<SiteMatch> {
+/** Words on a board search that board, as its gallery does; a link always asks the whole library whether it is saved. */
+export async function findSites(intent: Intent, query: string, signal?: AbortSignal, board?: string): Promise<SiteMatch> {
   const q = query.trim()
-  const r = await searchLibrary(q, { limit: 8, signal })
+  const r = await searchLibrary(q, { limit: 8, signal, board: intent.kind === "words" ? board : undefined })
   const sites = onePerDomain([...(r.site ? [r.site.reference] : []), ...r.sites.map((h) => h.reference)])
   const named = r.site ? sites.find((s) => bareHost(s.domain) === bareHost(r.site!.reference.domain))! : undefined
   const site = named && r.site ? { reference: named, exact: r.site.exact } : null
