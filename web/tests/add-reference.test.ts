@@ -133,6 +133,8 @@ test("a URL that cannot be captured is a 400 with a sentence, and nothing is sav
       const res = await add(input)
       assert.equal(res.status, 201, `${input}: ${res.body.error}`)
       assert.equal(res.body.pageUrl, stored)
+      // What is captured: a new website's address, or the run (now, or next in line) of the site's saved website.
+      assert.ok([res.body.url, res.body.runUrl, ...(res.body.pending ?? [])].includes(stored), `${input} is what gets captured`)
     }
   } finally {
     await mf.dispose()

@@ -636,10 +636,11 @@ export async function setNotes(db: D1Database, id: string, notes: unknown) {
   return result.meta.changes > 0
 }
 
-export async function createReference(
-  db: D1Database,
-  input: { url: string; mode: CaptureMode; maxPages?: number; collectionIds?: string[]; notes?: string | null; options?: CaptureOptions | null },
-): Promise<Reference> {
+type NewReference = { url: string; mode: CaptureMode; maxPages?: number; collectionIds?: string[]; notes?: string | null; options?: CaptureOptions | null }
+/** A new website for one capture. With `newSite`, only when its site has no website yet (null otherwise): saveToSite's first save. */
+export async function createReference(db: D1Database, input: NewReference): Promise<Reference>
+export async function createReference(db: D1Database, input: NewReference, opts: { newSite: true }): Promise<Reference | null>
+export async function createReference(db: D1Database, input: NewReference, { newSite = false } = {}): Promise<Reference | null> {
   const url = normalizeUrl(input.url)
   const id = newId()
   const ts = now()
@@ -648,17 +649,18 @@ export async function createReference(
   const stmts = [
     db
       .prepare(
-        `INSERT INTO refs (id, url, domain, mode, max_pages, status, progress, notes, capture_options, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'queued', '${WAITING}', ?, ?, ?, ?)`,
+        `INSERT INTO refs (id, url, domain, mode, max_pages, status, progress, notes, capture_options, created_at, updated_at) SELECT ?1, ?2, ?3, ?4, ?5, 'queued', '${WAITING}', ?6, ?7, ?8, ?8
+          WHERE NOT ?9 OR NOT EXISTS (SELECT 1 FROM refs WHERE domain = ?3)`,
       )
-      .bind(id, url.toString(), domainOf(url), input.mode, maxPages, cleanNotes(input.notes), options ? JSON.stringify(options) : null, ts, ts),
+      .bind(id, url.toString(), domainOf(url), input.mode, maxPages, cleanNotes(input.notes), options ? JSON.stringify(options) : null, ts, newSite ? 1 : 0),
   ]
   for (const cid of input.collectionIds ?? []) {
     stmts.push(
-      db.prepare(`INSERT OR IGNORE INTO reference_collections (reference_id, collection_id, added_at) SELECT ?, id, ? FROM collections WHERE id = ?`).bind(id, ts, cid),
+      db.prepare(`INSERT OR IGNORE INTO reference_collections (reference_id, collection_id, added_at) SELECT r.id, c.id, ? FROM collections c JOIN refs r ON r.id = ? WHERE c.id = ?`).bind(ts, id, cid),
     )
   }
   await db.batch(stmts)
-  return (await getReference(db, id))!.reference
+  return (await getReference(db, id))?.reference ?? null
 }
 
 /**
@@ -671,20 +673,22 @@ export async function saveToSite(
   input: { url: string; mode: CaptureMode; maxPages?: number; collectionIds?: string[]; notes?: string | null; options?: CaptureOptions | null },
 ): Promise<{ reference: Reference; run: number; url: string }> {
   const url = normalizeUrl(input.url)
-  const site = await db.prepare(`SELECT id, capture_run, status, url, mode, run_json, pending_json FROM refs WHERE domain = ? ORDER BY created_at, id LIMIT 1`).bind(domainOf(url)).first<Row>()
+  const site = await db.prepare(`SELECT id, capture_run, status, url, mode, capture_options, run_json, pending_json FROM refs WHERE domain = ? ORDER BY created_at, id LIMIT 1`).bind(domainOf(url)).first<Row>()
   if (!site) {
-    const reference = await createReference(db, input)
-    return { reference, run: reference.captureRun, url: url.toString() }
+    // Two first saves of a site at once make one website: the second finds the first's and joins it.
+    const reference = await createReference(db, input, { newSite: true })
+    return reference ? { reference, run: reference.captureRun, url: url.toString() } : saveToSite(db, input)
   }
   const id = site.id as string
   const run: SiteRun = { url: url.toString(), mode: input.mode, maxPages: input.mode === "single" ? 1 : Math.min(Math.max(input.maxPages ?? 25, 1), 200), options: cleanOptions(input.options) }
-  const same = (r: { url: string; mode: CaptureMode }) => r.mode === run.mode && URL.canParse(r.url) && siteKey(new URL(r.url)) === siteKey(url)
-  const current = parse<SiteRun>(site.run_json) ?? { url: site.url as string, mode: site.mode as CaptureMode }
+  const same = (r: SiteRun) => r.mode === run.mode && URL.canParse(r.url) && siteKey(new URL(r.url)) === siteKey(url) && JSON.stringify(cleanOptions(r.options)) === JSON.stringify(run.options)
+  const current = parse<SiteRun>(site.run_json) ?? { url: site.url as string, mode: site.mode as CaptureMode, maxPages: 0, options: parse<CaptureOptions>(site.capture_options) }
   const waiting = (parse<SiteRun[]>(site.pending_json) ?? []).find(same)
   const ts = now()
+  // On a board, the page joins the board, not every page the website already has.
   const extras = [
     ...(input.collectionIds ?? []).map((cid) =>
-      db.prepare(`INSERT OR IGNORE INTO reference_collections (reference_id, collection_id, added_at) SELECT ?, id, ? FROM collections WHERE id = ?`).bind(id, ts, cid),
+      db.prepare(`INSERT OR IGNORE INTO page_collections (collection_id, reference_id, page_path, added_at) SELECT id, ?, ?, ? FROM collections WHERE id = ?`).bind(id, url.pathname, ts, cid),
     ),
     ...(cleanNotes(input.notes)
       ? [db.prepare(`UPDATE refs SET notes = CASE WHEN notes IS NULL OR notes = '' THEN ?1 WHEN instr(notes, ?1) THEN notes ELSE notes || char(10) || char(10) || ?1 END WHERE id = ?2`).bind(cleanNotes(input.notes), id)]
@@ -698,8 +702,8 @@ export async function saveToSite(
   const [started] = await db.batch([
     db.prepare(
       `UPDATE refs SET ${ifIdle("runs_json", RUN_LOGGED)}, ${ifIdle("run_json", "?1")}, ${ifIdle("status", "'queued'")}, ${ifIdle("progress", `'${WAITING}'`)}, ${ifIdle("error", "NULL")},
-        ${ifIdle("claimed_at", "NULL")}, ${ifIdle("capture_control", "NULL")}, ${ifIdle("crawl_state", "NULL")}, ${ifIdle("stale_reclaims", "0")}, ${ifIdle("capture_run", "capture_run + 1")},
-        pending_json = CASE WHEN ${IDLE} THEN NULL ELSE json_insert(coalesce(pending_json, '[]'), '$[#]', json_set(?1, '$.run', coalesce(json_extract(pending_json, '$[#-1].run'), capture_run) + 1)) END,
+        ${ifIdle("claimed_at", "NULL")}, ${ifIdle("capture_control", "NULL")}, ${ifIdle("crawl_state", "NULL")}, ${ifIdle("stale_reclaims", "0")}, ${ifIdle("capture_run", NEXT_RUN)},
+        pending_json = CASE WHEN ${IDLE} THEN NULL ELSE json_insert(coalesce(pending_json, '[]'), '$[#]', json_set(?1, '$.run', ${NEXT_RUN})) END,
         updated_at = ?2 WHERE id = ?3 RETURNING capture_run, pending_json`,
     ).bind(JSON.stringify(run), ts, id),
     ...extras,
@@ -721,13 +725,21 @@ export async function otherRun(db: D1Database, id: string, run: number): Promise
 }
 
 /**
+ * The number the website's next capture run takes: past every run it has had, is waiting to run, or had cancelled while it waited,
+ * so an MCP task id ("<id>.<run>") never names two runs.
+ */
+const NEXT_RUN = `max(capture_run, coalesce(json_extract(pending_json, '$[#-1].run'), 0), coalesce((SELECT max(json_extract(value, '$.run')) FROM json_each(coalesce(runs_json, '[]'))), 0)) + 1`
+
+/**
  * Recapture a finished reference. False when it does not exist or its capture is still waiting, running or paused.
  * Everything saved stays as it is: the claim starts a new attempt, and each page it saves replaces the page at its path (addPage).
+ * A retry after a failure repeats the run that failed (a page added to the site, or a crawl from one of its pages); otherwise the
+ * website's own capture runs again.
  */
 export async function requeueReference(db: D1Database, id: string) {
   const result = await db
     .prepare(
-      `UPDATE refs SET run_json = NULL, status = 'queued', progress = '${WAITING}', error = NULL, claimed_at = NULL, capture_control = NULL, crawl_state = NULL, stale_reclaims = 0, capture_run = capture_run + 1, updated_at = ? WHERE id = ? AND ${IDLE}`,
+      `UPDATE refs SET run_json = CASE WHEN error IS NOT NULL THEN run_json END, status = 'queued', progress = '${WAITING}', error = NULL, claimed_at = NULL, capture_control = NULL, crawl_state = NULL, stale_reclaims = 0, capture_run = ${NEXT_RUN}, updated_at = ? WHERE id = ? AND ${IDLE}`,
     )
     .bind(now(), id)
     .run()
@@ -1172,8 +1184,8 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
       .prepare(
         `INSERT INTO pages (id, reference_id, url, path, title, ord, desktop_key, desktop_thumb_key, desktop_width, desktop_height,
           mobile_key, mobile_thumb_key, mobile_width, mobile_height, snapshot_key, styles_key, tokens_json, sections_json, alt_scheme_json, warnings_json, styles_summary_json, created_at,
-          final_url, redirects_json, landing, signed_in, saved_run)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${SIGNED_IN_OPTION}, capture_run FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?`,
+          final_url, redirects_json, landing, signed_in, saved_run, added)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${SIGNED_IN_OPTION}, capture_run, CASE WHEN ${OWN_CAPTURE} THEN 0 ELSE 1 END FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?`,
       )
       .bind(
         pageId, referenceId, p.url, p.path, p.title, p.ord,
@@ -1329,8 +1341,10 @@ export async function cancelReference(db: D1Database, id: string, run: number) {
       SELECT 'refs/' || id || '/' || capture_attempt || '/' FROM refs WHERE ${active} AND capture_attempt IS NOT NULL`).bind(id, run),
     db.prepare(`UPDATE refs SET cancelled_run = capture_run WHERE ${active}`).bind(id, run),
     ...settleStopped(db, active, [id, run], now()),
-    // A page or crawl still waiting its turn is taken out of line.
-    db.prepare(`UPDATE refs SET pending_json = (SELECT CASE WHEN count(*) THEN json_group_array(json(value)) END FROM (SELECT value FROM json_each(refs.pending_json) WHERE json_extract(value, '$.run') != ?2 ORDER BY key))
+    // A page or crawl still waiting its turn is taken out of line, and logged as cancelled for whoever follows it.
+    db.prepare(`UPDATE refs SET pending_json = (SELECT CASE WHEN count(*) THEN json_group_array(json(value)) END FROM (SELECT value FROM json_each(refs.pending_json) WHERE json_extract(value, '$.run') != ?2 ORDER BY key)),
+      runs_json = json_insert(CASE WHEN json_array_length(coalesce(runs_json, '[]')) >= 20 THEN json_remove(runs_json, '$[0]') ELSE coalesce(runs_json, '[]') END, '$[#]',
+        json_object('run', ?2, 'status', 'failed', 'error', NULL, 'cancelled', json('true'), 'url', (SELECT json_extract(value, '$.url') FROM json_each(refs.pending_json) WHERE json_extract(value, '$.run') = ?2)))
       WHERE id = ?1 AND EXISTS (SELECT 1 FROM json_each(refs.pending_json) WHERE json_extract(value, '$.run') = ?2)`).bind(id, run),
   ])
   return results.slice(2).some((r) => r.meta.changes > 0)

@@ -461,6 +461,7 @@ test("a page of a website that is still capturing is a working task that starts 
     const cancelled = (await task("tasks/cancel", third.taskId)).result!
     assert.equal(cancelled.status, "cancelled")
     assert.equal((await db.getReferenceRecord(DB, id))!.pending?.length, 1)
+    assert.equal((await task("tasks/get", third.taskId)).result!.status, "cancelled", "a cancelled waiting page stays cancelled")
 
     await finish(id)
     const ended = (await task("tasks/get", first.taskId)).result!
@@ -469,9 +470,23 @@ test("a page of a website that is still capturing is a working task that starts 
     const next = (await task("tasks/get", second.taskId)).result!
     assert.equal(next.status, "working")
     assert.equal((await db.getReferenceRecord(DB, id))!.runUrl, "https://www.example.com/pricing")
-    const raw = (await call("add_reference", { url: "https://example.com/team" }, { tasks: false })).result!.content[0].text
-    const text = JSON.parse(raw)
-    assert.deepEqual([text.id, text.run, text.capture.state], [id, 3, "waiting"])
+    const text = JSON.parse((await call("add_reference", { url: "https://example.com/team" }, { tasks: false })).result!.content[0].text)
+    assert.deepEqual([text.id, text.run, text.capture.state], [id, 4, "waiting"], "never the cancelled page's run number")
+
+    // The page that fails reads as failed, though the website is ready and busy with the next page by then.
+    const pricing = (await db.claimJob(DB))!
+    assert.ok(await db.failJob(DB, id, pricing.lease, "HTTP 500"))
+    const failed = (await task("tasks/get", second.taskId)).result!
+    assert.equal(failed.status, "completed")
+    assert.match(failed.statusMessage, /without finishing/)
+    assert.equal(failed.result.structuredContent.state, "ready")
+    assert.equal(failed.result.structuredContent.error, "HTTP 500", "its own error, not the next run's state")
+
+    // Behind a paused capture, a waiting page only the user can move.
+    assert.equal(await db.requestPause(DB, id), true)
+    const behind = (await call("add_reference", { url: "https://example.com/jobs" })).result!
+    assert.equal(behind.status, "input_required")
+    assert.match(behind.statusMessage, /resume or stop/)
   } finally {
     await mf.dispose()
   }

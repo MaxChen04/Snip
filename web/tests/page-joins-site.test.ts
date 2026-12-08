@@ -174,3 +174,92 @@ test("a page saved signed in on a public website is marked so, and the website i
     await mf.dispose()
   }
 })
+
+test("a cancelled waiting page keeps its run number: the next page asked for, and a recapture, take new ones", async () => {
+  const { mf, database, add } = await setup()
+  try {
+    const home = await add("https://site.example/")
+    const running = (await db.claimJob(database))!
+    const a = await add("https://site.example/a")
+    assert.equal(await db.cancelReference(database, home.body.id, a.body.run), true)
+    assert.deepEqual(await db.otherRun(database, home.body.id, a.body.run), { status: "failed", error: null, cancelled: true })
+    const b = await add("https://site.example/b")
+    assert.equal(b.body.run, a.body.run + 1, "never the cancelled page's number")
+    assert.ok(await db.failJob(database, running.id, running.lease, "x"))
+    assert.equal((await db.getReferenceRecord(database, home.body.id))!.captureRun, b.body.run)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("saved from a board, a page of a saved site joins the board, not the website's other pages", async () => {
+  const { mf, database, add, capture } = await setup()
+  try {
+    const home = await add("https://site.example/")
+    await capture("Site")
+    const board = await db.createCollection(database, "Pricing")
+    await add("https://site.example/pricing", { collectionIds: [board] })
+    const job = (await db.claimJob(database))!
+    assert.ok(await db.addPage(database, job.id, job.lease, page(job.id, job.attempt, 0, job.url)))
+    assert.ok(await db.completeJob(database, job.id, job.lease, done))
+    const { reference, pages } = (await db.getReference(database, home.body.id))!
+    assert.deepEqual(reference.collectionIds, [], "the website is not put on the board")
+    assert.deepEqual(pages.filter((p) => p.collectionIds.includes(board)).map((p) => p.path), ["/pricing"])
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("only the website's own first page is its start page; an added page, also numbered 0 by its run, is not", async () => {
+  const { mf, database, add, capture } = await setup()
+  try {
+    await add("https://acme.example/home")
+    await capture("Acme")
+    await add("https://acme.example/standards")
+    await capture()
+    const rows = await database.prepare("SELECT path, ord, added FROM pages ORDER BY path").all<{ path: string; ord: number; added: number }>()
+    assert.deepEqual(rows.results, [{ path: "/home", ord: 0, added: 0 }, { path: "/standards", ord: 0, added: 1 }])
+    const { search } = await import("../worker/search")
+    const found = await search(database, "acme", { limit: 5 })
+    const reasons = Object.fromEntries(found.pages.map((h) => [h.page.path, h.reasons]))
+    assert.ok(reasons["/home"]?.includes("start page"), JSON.stringify(reasons))
+    assert.ok(!reasons["/standards"]?.includes("start page"), "a page added to the site is not called its start page")
+    assert.equal(found.pages[0]?.page.path, "/home", "the site's name finds its start page first")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("Retry after a page that couldn't be saved tries that page again; Capture again on a healthy website recaptures its address", async () => {
+  const { mf, database, add, capture } = await setup()
+  try {
+    const home = await add("https://site.example/")
+    await capture("Site")
+    await add("https://site.example/broken", { options: { signedIn: true } })
+    const failed = (await db.claimJob(database))!
+    assert.ok(await db.failJob(database, failed.id, failed.lease, "HTTP 500"))
+    assert.equal(await db.requeueReference(database, home.body.id), true)
+    const retry = (await db.claimJob(database))!
+    assert.deepEqual([retry.url, retry.options?.signedIn], ["https://site.example/broken", true])
+    assert.ok(await db.addPage(database, retry.id, retry.lease, page(retry.id, retry.attempt, 0, retry.url)))
+    assert.ok(await db.completeJob(database, retry.id, retry.lease, done))
+    assert.equal(await db.requeueReference(database, home.body.id), true)
+    assert.equal((await db.claimJob(database))!.url, "https://site.example/")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("two first saves of a new site at once make one website, and asking for the same page with other options saves it again", async () => {
+  const { mf, database, add, websites } = await setup()
+  try {
+    const [a, b] = await Promise.all([db.saveToSite(database, { url: "https://new.example/a", mode: "single" }), db.saveToSite(database, { url: "https://new.example/b", mode: "single" })])
+    assert.equal(a.reference.id, b.reference.id)
+    assert.equal(await websites(), 1)
+    const dark = await db.saveToSite(database, { url: "https://new.example/b", mode: "single", options: { colorScheme: "dark" } })
+    assert.notEqual(dark.run, b.run, "a dark capture of a waiting page is its own run")
+    assert.ok((await add("https://new.example/c")).status === 201)
+  } finally {
+    await mf.dispose()
+  }
+})

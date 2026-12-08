@@ -297,7 +297,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
    * inline page thumbnails. The same result serves a finished task, wait_for_capture
    * and anything else that reports completion, so every client sees the same thing.
    */
-  async function captureResult(ref: Reference, maxImages = LIMITS.summaryImages, extra: Record<string, unknown> = {}) {
+  async function captureResult(ref: Reference, maxImages = LIMITS.summaryImages, extra: Record<string, unknown> = {}, ended = false) {
     if (ref.status === "failed" && ref.cancelled)
       return ok({ ...extra, referenceId: ref.id, state: ref.status, pageCount: 0, message: "Cancelled before any page was saved, so nothing was kept.", galleryUrl: `${origin}/r/${ref.id}` })
     if (ref.status === "failed") {
@@ -308,7 +308,9 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
         structuredContent: { ...extra, referenceId: ref.id, state: ref.status, error: ref.error, diagnosis, galleryUrl: `${origin}/r/${ref.id}` },
       }
     }
-    const full = (await db.getReferenceRecord(env.DB, ref.id)) ?? ref
+    // A run that ended before a later one started reports its own outcome over the website's current one.
+    const latest = (await db.getReferenceRecord(env.DB, ref.id)) ?? ref
+    const full = ended ? { ...latest, status: ref.status, error: ref.error } : latest
     if ((await withheld()).has(full.id))
       return ok({ ...extra, referenceId: full.id, state: full.status, url: full.url, domain: full.domain, pageCount: full.pageCount, signedIn: true, withheld: SIGNED_IN_WITHHELD, galleryUrl: `${origin}/r/${full.id}` })
     // Ten pages are listed; the eleventh row only says whether more exist.
@@ -372,20 +374,20 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     const notFound = () => new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to retrieve task: Task not found")
     if (!id || !ref) throw notFound()
     if (id.run === ref.captureRun) return { ref, current: true, run: id.run, other: null }
-    // A later run is a task only while it waits its turn; an earlier one reads how it ended.
+    // A later run is a task while it waits its turn, or once it was cancelled there; an earlier one reads how it ended.
     const other = await db.otherRun(env.DB, ref.id, id.run)
-    if (id.run > ref.captureRun && other !== "waiting") throw notFound()
+    if (id.run > ref.captureRun && !other) throw notFound()
     return { ref, current: false, run: id.run, other }
   }
   const taskParams = { params: z.looseObject({ taskId: z.string() }) }
   server.server.setRequestHandler("tasks/get", taskParams, async ({ taskId }, ctx) => {
     requireTasks(ctx)
     const found = await findTask(taskId)
-    if (found.other === "waiting") return waitingTaskFields(found.ref, found.run)
+    if (found.other === "waiting") return waitingTaskFields(found.ref, found.run, false, found.ref.status === "paused")
     if (found.other) {
       const ended = await shown({ ...found.ref, ...found.other })
       const fields = endedTaskFields(ended, found.run)
-      return fields.status === "completed" ? { ...fields, result: await captureResult(ended) } : fields
+      return fields.status === "completed" ? { ...fields, result: await captureResult(ended, undefined, {}, true) } : fields
     }
     if (!found.current) return supersededTaskFields(found.ref, found.run)
     const ref = await shown(found.ref)
@@ -409,8 +411,10 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
       throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to cancel task: Task has already ended")
     ctx.waitUntil(db.cleanupRetiredFiles(env.DB, env.FILES))
     const after = await shown((await db.getReferenceRecord(env.DB, ref.id)) ?? ref)
-    // A recapture may start as soon as this run ends; the reply still describes the cancelled task.
-    return after.captureRun === run ? taskFields(after, await db.getCaptureStatus(env.DB, after)) : supersededTaskFields(after, run)
+    // A recapture or a waiting page may start as soon as this run ends; the reply still describes the cancelled task.
+    if (after.captureRun === run) return taskFields(after, await db.getCaptureStatus(env.DB, after))
+    const outcome = await db.otherRun(env.DB, ref.id, run)
+    return outcome && outcome !== "waiting" ? endedTaskFields({ ...after, ...outcome }, run) : supersededTaskFields(after, run)
   })
   server.server.setRequestHandler("tasks/update", { params: z.looseObject({ taskId: z.string() }) }, async ({ taskId }, ctx) => {
     requireTasks(ctx)
@@ -1392,8 +1396,9 @@ With page_id, that page alone; without it, merged across the reference's pages. 
         })
         // Another page of a website that is still capturing saves right after it.
         if (run !== ref.captureRun) {
-          if (clientDeclaresTasks(ctx)) return { resultType: "task", ...waitingTaskFields(ref, run) } as unknown as CallToolResult
-          return ok({ ...(await summarizeRef(ref)), run, capture: { state: "waiting", advice: waitingTaskFields(ref, run).statusMessage }, next: `wait_for_capture(reference_id "${ref.id}")` })
+          const waiting = waitingTaskFields(ref, run, false, ref.status === "paused")
+          if (clientDeclaresTasks(ctx)) return { resultType: "task", ...waiting } as unknown as CallToolResult
+          return ok({ ...(await summarizeRef(ref)), run, capture: { state: "waiting", advice: waiting.statusMessage }, next: `wait_for_capture(reference_id "${ref.id}")` })
         }
         const capture = await db.getCaptureStatus(env.DB, ref)
         // A task only while a capture agent is online: otherwise nothing will move until the user
