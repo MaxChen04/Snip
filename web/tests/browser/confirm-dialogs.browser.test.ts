@@ -100,7 +100,7 @@ test("Re-capture on a website with pages asks first, and Cancel sends nothing", 
   await t.goto("/?site=ref1")
   await recapture()
   const dialog = page.getByRole("dialog", { name: "Re-capture example.com?" })
-  await dialog.getByText("Its 2 captured pages will be replaced.").waitFor()
+  await dialog.getByText("Snip captures the whole website again. Each of its 2 pages stays as it is, on its boards, until its new capture is saved, so stopping or a failure keeps them.").waitFor()
   await dialog.getByRole("button", { name: "Cancel" }).click()
   await dialog.waitFor({ state: "detached" })
   assert.equal(t.count("POST", "/api/references/ref1/recapture"), 0)
