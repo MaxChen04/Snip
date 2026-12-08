@@ -744,7 +744,7 @@ export function CanvasHome({ login }: { login: string }) {
   const historyState = useHistoryState() as Entry | null
   const backTo = backLabel(historyState?.back, (id) => collections.find((c) => c.id === id)?.name)
   // A framed disc and a site both offer the same way back, in the same place.
-  const back = site ? { label: backTo, onBack: leaveSite } : disc ? { label: "All saves", onBack: () => leaveDisc() } : undefined
+  const back = site ? { label: backTo, onBack: leaveSite } : disc ? { label: "All saves", onBack: () => { setDisc(null); farRef.current?.overview(true) } } : undefined
   const domain = reference?.domain
   const busy = !!reference && isBusy(reference)
   const emptyText: Record<SiteFilter, string> = {

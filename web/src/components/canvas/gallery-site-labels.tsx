@@ -137,7 +137,7 @@ export const GallerySiteLabels = memo(function GallerySiteLabels({ labels, zoom,
   zoom: number
   height: number
   visible: WorldRect
-  /** Look inside the disc of a label's site (by one of its tiles). */
+  /** Zoom to the disc of a label's site (by one of its tiles). */
   onFrame: (tile: string, animate: boolean) => void
 }) {
   return labels.filter(({ box }) => intersects(box, visible)).map(({ key, name, domain, icon, box, width, tile, count }) => (
