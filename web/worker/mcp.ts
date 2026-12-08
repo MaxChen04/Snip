@@ -285,6 +285,12 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
   // The same constant the HTTP routes report, so MCP and the update check cannot disagree (§5.4).
   const server = new McpServer({ name: "snip", version: WORKER_VERSION }, { instructions: INSTRUCTIONS })
   server.server.registerCapabilities({ extensions: { [TASKS_EXTENSION]: {} } })
+  // A capture merged into its site's one website (migration 0035) keeps its id: every tool reads that website for it.
+  const registerTool = server.registerTool.bind(server)
+  type Handler = (args: Record<string, unknown>, ctx: unknown) => unknown
+  server.registerTool = ((name: string, config: unknown, handler: Handler) =>
+    registerTool(name, config as never, (async (args: Record<string, unknown>, ctx: unknown) =>
+      handler(typeof args?.reference_id === "string" ? { ...args, reference_id: await db.canonicalReferenceId(env.DB, args.reference_id) } : args, ctx)) as never)) as unknown as typeof server.registerTool
 
   // Websites captured with the agent's saved sign-in are kept from agents unless the owner allows it per website: their pages can
   // hold the owner's account. Read fresh on every call, so allowing or withdrawing it takes effect at once.
@@ -373,6 +379,8 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     const ref = id && (await db.getReferenceRecord(env.DB, id.referenceId))
     const notFound = () => new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to retrieve task: Task not found")
     if (!id || !ref) throw notFound()
+    // A task of a capture since merged into its site's website was a run of that capture, not of the website.
+    if (ref.id !== id.referenceId) return { ref, current: false, run: id.run, other: null }
     if (id.run === ref.captureRun) return { ref, current: true, run: id.run, other: null }
     // A later run is a task while it waits its turn, or once it was cancelled there; an earlier one reads how it ended.
     const other = await db.otherRun(env.DB, ref.id, id.run)
@@ -491,7 +499,8 @@ Signed file URLs expire after 24 hours.`,
       }),
       annotations: READ,
     },
-    async ({ id, part = "full", token_group, asset_role, limit: limitArg, cursor }) => {
+    async ({ id: asked, part = "full", token_group, asset_role, limit: limitArg, cursor }) => {
+      const id = await db.canonicalReferenceId(env.DB, asked)
       const limit = limitArg ?? 25
       // Every part but "full" reads the reference row and at most a page of child rows, however large the reference is.
       if ((await withheld()).has(id)) return withheldFail()
