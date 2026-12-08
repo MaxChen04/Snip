@@ -3,10 +3,11 @@ import { toast } from "sonner"
 import { ArrowRight, FileIcon, GlobeIcon, ImageIcon, PlusIcon, SearchIcon, TriangleAlertIcon, XIcon } from "@/components/icons"
 import { currentBoard, useAddFlow } from "@/components/add-flow"
 import { captureLink, uploadFailureText } from "@/components/canvas/capture-card"
-import { reloadCanvas } from "@/components/canvas/types"
+import { RELOAD_EVENT, reloadCanvas } from "@/components/canvas/types"
 import { notify } from "@/components/notify"
 import { SiteIcon } from "@/components/site-icon"
 import { Spinner } from "@/components/ui/spinner"
+import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, type Page, type Reference } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
 import { findSites, NO_MATCH, type SiteMatch } from "@/lib/find-sites"
@@ -97,6 +98,15 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     setActive(intent.kind === "link" || intent.kind === "links" ? AUTO : -1)
   }, [query, intent.kind])
 
+  // The library as the rows last read it. A change to it (a capture landing, a rename, another writer) reads them again
+  // in place, keeping the query, focus and the chosen row.
+  const [revision, setRevision] = useState(0)
+  useEffect(() => {
+    const changed = () => setRevision((n) => n + 1)
+    window.addEventListener(RELOAD_EVENT, changed)
+    return () => window.removeEventListener(RELOAD_EVENT, changed)
+  }, [])
+
   useEffect(() => {
     if (intent.kind !== "link" && (intent.kind !== "words" || scope)) return
     const ctl = new AbortController()
@@ -105,7 +115,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
       clearTimeout(t)
       ctl.abort()
     }
-  }, [query, intent, scope])
+  }, [query, intent, scope, revision])
 
   const loadRecent = () =>
     void api.references({ status: "ready" }, null, 8).then((p) => setRecent(p.items.filter((r, i, a) => a.findIndex((x) => x.domain === r.domain) === i).slice(0, 5)), () => setRecent([]))
@@ -143,6 +153,9 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   }
 
   const match = found?.query === query ? found.match : null
+  // A row that says a capture is running is only true until it finishes, so it is read again while it is shown.
+  const showsRunning = !!match && [...(match.site ? [match.site.reference] : []), ...match.sites].some(isRunning)
+  usePoll(() => setRevision((n) => n + 1), focused && showsRunning, LIVE_POLL)
   const { caption, options, preferred = 0 } = create
     ? createOptions(create, maxPages, capture, signsInByDefault(create.url, accounts))
     : resultOptions({ intent, scope, match, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })

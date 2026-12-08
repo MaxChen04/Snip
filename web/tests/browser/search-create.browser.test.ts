@@ -308,3 +308,23 @@ test("keys that pick an input-method candidate don't run a search result", async
   assert.equal(new URL(page.url()).searchParams.get("site"), null, "Enter while composing commits the text, it doesn't open a site")
   assert.equal(await page.getByRole("option", { selected: true }).count(), 0, "arrows while composing move the candidate, not the results")
 })
+
+test("an open lookup row follows the library: a capture that finishes and is renamed stops saying Capturing without typing", async () => {
+  const lib = await realLibrary([{ url: "https://northstar.test/", title: "Northstar", status: "capturing", pages: [{ path: "/", title: "Northstar" }] }])
+  try {
+    const { page, field } = await home({ lib })
+    await field.fill("northstar.test")
+    const row = page.getByRole("option", { name: /northstar\.test/ }).first()
+    await page.getByRole("option", { name: /northstar\.test.*Capturing/ }).waitFor()
+    await page.keyboard.press("ArrowDown")
+    const chosen = await field.getAttribute("aria-activedescendant")
+    await lib.finish("https://northstar.test/", "Northstar Ledger")
+    await until("the row says the capture is done", async () => /Open$/.test((await row.textContent()) ?? ""), 8000)
+    await until("the row shows the new name", async () => /Northstar Ledger/.test((await row.textContent()) ?? ""), 8000)
+    assert.equal(await field.inputValue(), "northstar.test", "the query is untouched")
+    assert.ok(await field.evaluate((el) => el === document.activeElement), "focus stays in search")
+    assert.equal(await field.getAttribute("aria-activedescendant"), chosen, "the chosen row stays chosen")
+  } finally {
+    await lib.dispose()
+  }
+})
