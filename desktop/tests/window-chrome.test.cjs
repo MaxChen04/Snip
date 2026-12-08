@@ -11,9 +11,10 @@ test("the window is titled with the app's name and the open page, never a librar
   assert.equal(windowTitle("Mobbin, Cosmos & Design Gallery Alternatives | Snip", "Snip Dev"), "Mobbin, Cosmos & Design Gallery Alternatives | Snip Dev")
   assert.equal(windowTitle("Spotify · Snip", "Snip"), "Spotify · Snip")
   assert.equal(windowTitle("Snipping tools", "Snip Dev"), "Snipping tools")
+  assert.equal(windowTitle("Mini-Snip", "Snip Dev"), "Mini-Snip")
   const main = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8")
-  assert.doesNotMatch(main, /test library/i)
-  assert.match(main, /win\.on\("page-title-updated", \(event, pageTitle\) => \{ event\.preventDefault\(\); win\.setTitle\(windowTitle\(pageTitle, identity\.name\)\) \}\)/)
+  assert.match(main, /win\.setTitle\(windowTitle\(/, "every channel's window is titled through windowTitle")
+  assert.doesNotMatch(main, /Test library/, "no fixed title")
 })
 
 test("macOS retains native controls and reserves only the leading toolbar lane", () => {

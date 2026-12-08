@@ -55,7 +55,7 @@ function installWindowChrome(window, platform = process.platform) {
 function windowTitle(pageTitle, appName) {
   const title = String(pageTitle ?? "").trim()
   if (!title || title === "Snip") return appName
-  return title.replace(/([·|—-]\s*)Snip$/, `$1${appName}`)
+  return title.replace(/(\s[·|—-]\s*)Snip$/, (_, separator) => separator + appName)
 }
 
 module.exports = { mainWindowChrome, installWindowChrome, windowTitle }

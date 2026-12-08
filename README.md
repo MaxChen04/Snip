@@ -22,7 +22,7 @@ Setup starts on the newest release, writes `web/.dev.vars` and `capture/.env` wi
 
 Snip.app is built and ad-hoc signed on your own Mac, so it isn't notarized by Apple. macOS opens an app you built yourself without the download warning; don't copy it to another Mac, run setup there instead.
 
-`npm run app:dev:build` adds a separate **Snip Dev.app** with the blue blueprint icon and its own test library. For a standalone Apple Silicon test build, use a [Snip Dev nightly](desktop/RELEASING.md#stable-and-snip-dev-in-one-repository).
+`npm run app:dev:build` adds a separate **Snip Dev.app** with the blue blueprint icon and its own library, separate from Snip.app's. For a standalone Apple Silicon test build, use a [Snip Dev nightly](desktop/RELEASING.md#stable-and-snip-dev-in-one-repository).
 
 Open **Snip** from Applications or the menu bar. Use the **+** button in the bottom dock, paste a URL, and pick **Landing page** or **Whole site**. For a crawl, choose a 10, 25, 50 or 100-page limit. The capture agent starts working, and pages appear as they finish. If something looks off, `npm run doctor` checks the checkout, config, capture browser and connection to the configured Worker. `npm run doctor -- --check` also probes the cloud library when cloud mode is enabled.
 
