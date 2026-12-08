@@ -18,13 +18,13 @@ const FILTERS: { value: CanvasFilter; label: string; icon: Icon }[] = [
   { value: "images", label: "Images", icon: ImageIcon },
 ]
 
-// Inside a site the dock means "of this site": Websites would show one tile and Images none, so they leave.
-const SITE_FILTERS: { value: SiteFilter; label: string; icon: Icon; tip: string }[] = [
-  { value: "all", label: "All", icon: GridIcon, tip: "Pages and sections of" },
-  { value: "pages", label: "Pages", icon: FileIcon, tip: "Pages of" },
-  { value: "sections", label: "Sections", icon: SectionsIcon, tip: "Sections of" },
-  { value: "animations", label: "Animations", icon: PlayIcon, tip: "Recordings of" },
-  { value: "tokens", label: "Tokens", icon: PaletteIcon, tip: "Design tokens of" },
+// Inside a site Websites would show one tile and Images none, so they leave.
+const SITE_FILTERS: { value: SiteFilter; label: string; icon: Icon }[] = [
+  { value: "all", label: "All", icon: GridIcon },
+  { value: "pages", label: "Pages", icon: FileIcon },
+  { value: "sections", label: "Sections", icon: SectionsIcon },
+  { value: "animations", label: "Animations", icon: PlayIcon },
+  { value: "tokens", label: "Tokens", icon: PaletteIcon },
 ]
 
 export const countOf = (counts: LibraryTypeCounts, f: CanvasFilter) => (f === "all" ? counts.pages + counts.sections + counts.images : counts[f])
@@ -56,8 +56,8 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
 }: {
   value: F
   onChange: (f: F) => void
-  /** The domain of the website the canvas is scoped to. */
-  site?: string
+  /** The canvas is scoped to one website. */
+  site?: boolean
   /** For the tooltips; null while loading. */
   counts: LibraryTypeCounts | null
   boardId?: string
@@ -65,17 +65,16 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   const [boards, setBoards] = useState(false)
   const { collections } = useCollections()
   const place = boardId ? (collections.find((c) => c.id === boardId)?.name ?? "Board") : "All saves"
-  const filters = (site ? SITE_FILTERS : FILTERS).map(({ value: f, label, icon, ...rest }) => ({
+  const filters = (site ? SITE_FILTERS : FILTERS).map(({ value: f, label, icon }) => ({
     value: f as F,
     label,
     icon,
-    tip: "tip" in rest ? `${rest.tip} ${site}` : label,
     // A board's "all" is its members: websites, pages and images (sections and animations aren't board members).
     n: !counts || f === "tokens" ? null : boardId && f === "all" ? counts.websites + counts.pages + counts.images : countOf(counts, f),
   }))
   return (
     <div role="toolbar" aria-label="Filter saves" onKeyDown={rove} className={island}>
-      {filters.map(({ value: f, label, icon: Glyph, tip, n }) => {
+      {filters.map(({ value: f, label, icon: Glyph, n }) => {
         const on = value === f
         return (
           <Tooltip key={f}>
@@ -94,7 +93,7 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
               <Glyph />
             </TooltipTrigger>
             <TooltipContent sideOffset={10} className={tipClass}>
-              <span>{tip}</span>
+              <span>{label}</span>
               {n !== null && <span className="text-ink-9 tabular-nums">{n}</span>}
             </TooltipContent>
           </Tooltip>
