@@ -1398,11 +1398,13 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
     const common: BrowserContextOptions = { colorScheme, storageState, locale: "en-US", proxy: network?.proxy, serviceWorkers: "block" as const }
     const desktop = await newContext({ ...common, viewport: { ...DESKTOP, width: options.desktopWidth ?? DESKTOP.width }, deviceScaleFactor: 1 })
     const mobile = await newContext({ ...common, viewport: MOBILE, deviceScaleFactor: MOBILE_DPR, isMobile: true, hasTouch: true, userAgent: MOBILE_UA })
+    network?.watch(desktop)
+    network?.watch(mobile)
     await Promise.all(contexts.flatMap((context) => [context.addInitScript(HOLD_RESIZE_JS), context.addInitScript(OBSERVED_JS)]))
     // Motion is logged on desktop only, from before the page's scripts run, so entrance animations are seen.
     await desktop.addInitScript(`(${MOTION_JS})({ "op": "install" })`)
-    // The sitemap, icon and fonts are fetched through a proxy of their own: a private address there loses that file,
-    // while one the pages themselves ask for still fails the job.
+    // The sitemap, icon and fonts are fetched through a proxy of their own: a private address there loses that file.
+    // On the pages' proxy only a page itself at a private address fails the job; a script or image there is left out.
     let sidecar = desktop
     if (network) {
       sidecarNetwork = await createCaptureNetwork()
@@ -1951,7 +1953,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     coverKey: resume?.captured ? null : coverKey,
     tokens: mergeTokens(allTokens),
   })
-  log(`[${job.id}] done: ${captured} page(s)`)
+  const skipped = network?.skipped() ?? []
+  log(`[${job.id}] done: ${captured} page(s)${skipped.length ? `, without what it asked of ${skipped.join(", ")} (a private address, or blocked by this network)` : ""}`)
 }
 
 /** For tests only. */

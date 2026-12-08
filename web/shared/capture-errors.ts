@@ -40,6 +40,20 @@ const KNOWN: { match: RegExp; diagnosis: CaptureDiagnosis }[] = [
     match: /^The capture agent stopped responding too many times while capturing this$/,
     diagnosis: { summary: "Capturing this site kept stopping the capture agent.", fix: "Retry starts it again from the first page." },
   },
+  // Texts from PrivateAddressError in capture/src/network-guard.ts. Only the page itself fails a capture this way.
+  {
+    match: /^Your network blocks \S+$/,
+    diagnosis: { summary: "Your network blocks this site, so Snip couldn't open it.", fix: "Allow the site in your ad blocker or DNS filter, then retry." },
+  },
+  {
+    match: /^\S+ is on a private network, and Snip captures only public websites$/,
+    diagnosis: { summary: "This address is on a private network, and Snip captures only public websites.", fix: "Check the address, then add the site again." },
+  },
+  {
+    // Before Snip left blocked scripts out of a page, one of them failed the whole capture with this text.
+    match: /^Snip doesn't capture private network addresses/,
+    diagnosis: { summary: "A blocked script on the page stopped this capture.", fix: "Retry captures it again; Snip now leaves blocked scripts out." },
+  },
   {
     match: /Browser install failed/i,
     diagnosis: { summary: "Snip couldn't download the capture browser.", fix: "Check your internet connection, then retry." },
