@@ -401,6 +401,8 @@ interface Scored {
   referenceId: string
   score: number
   covered: Set<number>
+  /** The terms the page answers: those it covers, and those its look or its subject stands in for. What the feeds keep. */
+  answered: Set<number>
   reasons: string[]
   /** Where each retriever placed the page (0 = first), for debugging. */
   ranks: Record<string, number>
@@ -604,7 +606,8 @@ async function rank(
     inText.forEach((i) => credit(i, textWorth(i)))
     if (inText.length) reasons.push(`text: ${inText.map((i) => spelled[parsed.words[i]!] ?? textWords[i]).join(", ")}`)
     // Looking like the query or being about it lifts a page like a weak match of the words it lacks, but is not a
-    // match: it stays out of `covered`, so match.matched and the feeds' filters still mean the words were found.
+    // match: it stays out of `covered`, so match.matched still means the words were found. It does answer them
+    // (`answered`), so the feeds keep the page search shows.
     const lift = new Map<number, number>()
     const best = (i: number) => Math.max(worth.get(i) ?? 0, lift.get(i) ?? 0)
     // A word that filters by site or page type: a look only re-orders the pages that pass it.
@@ -627,7 +630,8 @@ async function rank(
       if (about.length) reasons.push(`about: ${about.join(" ")}`)
     }
     const score = parsed.terms.reduce((sum, _, i) => sum + best(i), 0) / n + fused.get(row.id)! + start
-    return { id: row.id, referenceId: row.reference_id, score, covered, reasons, ranks: placed.get(row.id) ?? {}, ord: row.ord, created: row.created }
+    const answered = new Set([...covered, ...lift.keys()])
+    return { id: row.id, referenceId: row.reference_id, score, covered, answered, reasons, ranks: placed.get(row.id) ?? {}, ord: row.ord, created: row.created }
   })
   pages.sort((a, b) => b.score - a.score || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || a.ord - b.ord || (a.id < b.id ? -1 : 1))
   // The re-ranker reads text, so it helps topic queries and hurts looks (SNIP-29: category top-1 +14 points, visual top-1
@@ -770,7 +774,8 @@ export async function searchReferences(db: D1Database, f: ListFilter & { q: stri
 }
 
 /**
- * What the app's feeds keep for a query: the pages that cover the most query terms (every term, when any page does),
+ * What the app's feeds keep for a query: the pages that answer the most query terms (every term, when any page does),
+ * counting a term a page's look or subject stands in for, so the gallery keeps what the search field and agents are shown;
  * and the websites whose own name, notes or description cover the most. Inside one website (referenceId), its name is
  * left out of the page ranking, so "stripe" within Stripe matches no page. Null when the query has no searchable words,
  * and the feeds fall back to their plain filter.
@@ -786,10 +791,10 @@ export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilte
     return { refs, pages: results.map((p) => p.id) }
   }
   const best = (sizes: number[]) => Math.max(0, ...sizes)
-  const pageTop = best(r.pages.map((p) => p.covered.size))
+  const pageTop = best(r.pages.map((p) => p.answered.size))
   const siteTop = best([...r.sites.values()].map((s) => s.terms.size))
   return {
-    pages: pageTop ? r.pages.filter((p) => p.covered.size === pageTop).map((p) => p.id) : [],
+    pages: pageTop ? r.pages.filter((p) => p.answered.size === pageTop).map((p) => p.id) : [],
     refs: siteTop ? [...r.sites].filter(([, s]) => s.terms.size === siteTop).map(([id]) => id) : [],
   }
 }

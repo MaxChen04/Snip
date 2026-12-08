@@ -104,7 +104,7 @@ test("being about a query ranks a page without claiming its words matched", asyn
     const ai = await search(database, "ai", { env })
     assert.deepEqual(ai.pages.map((p) => p.reference.domain), ["lab.test"], "a bakery at cosine 0.2 to AI is below the floor")
     assert.deepEqual(ai.pages[0]!.match.matched, [])
-    assert.deepEqual(await searchMatches(database, "ai", {}, env), { pages: [], refs: [] }, "the feeds' filter still means the word was found")
+    assert.deepEqual(await searchMatches(database, "ai", {}, env), { pages: [ai.pages[0]!.page.id], refs: [] }, "the gallery keeps the page search shows for it")
   } finally {
     await mf.dispose()
   }
