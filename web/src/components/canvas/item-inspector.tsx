@@ -40,8 +40,9 @@ import { AssetsPanel, forgetSavedImage } from "@/components/canvas/assets-panel"
 import { RELOAD_EVENT, reloadCanvas, type CanvasItem } from "@/components/canvas/types"
 import { api, fileUrl, NotFoundError, type Animation, type Page, type Reference, type SavedImage, type SectionItem } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
+import type { Entry } from "@/lib/scope"
 import { cn } from "@/lib/utils"
-import type { PageView } from "../../../shared/selection"
+import type { PageView, Scheme } from "../../../shared/selection"
 import { isVideoKey, type ImageSource } from "../../../shared/types"
 import { siteNameOf } from "../../../shared/labels"
 
@@ -129,9 +130,10 @@ export function ItemInspector({
   /** The prompt being picked inside a site: the full page view can add its page to it. */
   prompt?: PagePrompt
 }) {
-  // Opens on the next frame so the enter transition runs; onClose waits for the exit transition.
+  // Opens on the next frame so the enter transition runs; onClose waits for the exit transition. Closing one item
+  // opened from another goes back to that one, which opens again.
   const [open, setOpen] = useState(false)
-  useEffect(() => setOpen(true), [])
+  useEffect(() => setOpen(true), [item.kind, item.id])
   // Keep the same tab when stepping through items or expanding.
   const [tab, setTab] = useState<Tab>("sections")
   const [full, setFull] = useState(false)
@@ -223,7 +225,7 @@ function Body({
   onFull: (full: boolean) => void
   fullButton: React.Ref<HTMLButtonElement>
 }) {
-  const [location] = useLocation()
+  const [location, navigate] = useLocation()
   const { collections, refresh } = useCollections()
   const refId =
     item.kind === "image" ? null
@@ -266,15 +268,25 @@ function Body({
     changeDevice("desktop")
     setScrollTo({ i, smooth: true })
   }
-  // A scroll recording plays in the page preview where its first moving region has a live clip of its own.
+  const keepScheme = (scheme: Scheme | undefined, viewport = device) => {
+    if (promptView) setPromptView?.(viewNow(viewport, scheme))
+  }
+  // A scroll recording plays in the page preview where the middle of its first moving region has a live clip: the
+  // section it falls in, else a neighbour's clip that covers it. Pinned regions are boxed on screen, not on the page.
+  const canPlay = showsPage && hasDesktop && !!page?.sections.some((s) => s.live)
   const playsAt = (a: Animation) => {
-    const y = a.meta?.keyFrames?.events?.[0]?.box[1]
-    if (!look.live || !page || a.kind !== "scroll" || a.viewport !== "desktop" || y === undefined) return -1
-    return page.sections.findIndex((s) => !!s.live && y >= (s.live.y ?? s.y) && y < (s.live.y ?? s.y) + s.live.height)
+    const e = a.meta?.keyFrames?.events?.[0]
+    if (!canPlay || !page || a.kind !== "scroll" || a.viewport !== "desktop" || !e) return -1
+    const y = (e.kind === "pinned" ? e.box[1] + e.scrollY[0] : e.box[1]) + e.box[3] / 2
+    const own = page.sections.findIndex((s) => !!s.live && y >= s.y && y < s.y + s.height)
+    return own >= 0 ? own : page.sections.findIndex((s) => !!s.live && y >= (s.live.y ?? s.y) && y < (s.live.y ?? s.y) + s.live.height)
   }
   const playInPage = (i: number) => {
-    look.live?.onChange("live")
-    pickSection(i)
+    const scheme = look.play()
+    setActive(i)
+    setDevice("desktop")
+    setScrollTo({ i, smooth: true })
+    if (scheme || device !== "desktop") keepScheme(scheme, "desktop")
   }
 
   // ---- What this item is ----
@@ -324,6 +336,12 @@ function Body({
     }
   }
   const boards = collections.filter((c) => selected.includes(c.id))
+  // Opens another item of this site in place, the way opening a tile does: closing it goes back here.
+  const openHere = (key: string) => {
+    const next = new URLSearchParams(window.location.search)
+    next.set("open", key)
+    navigate(`${window.location.pathname}?${next}`, { state: { opened: true } satisfies Entry })
+  }
   // Sections and recordings aren't board members: their button saves their page, and says so.
   const pageBoards = target?.kind === "page" && item.kind !== "page"
 
@@ -438,7 +456,7 @@ function Body({
           {showsPage && hasDesktop && hasMobile && (
             <DeviceSwitch value={device} onChange={changeDevice} />
           )}
-          {showsPage && <LiveSwitch look={look} reason={liveReason} onCapturedScheme={(scheme) => { if (promptView) setPromptView?.(viewNow(device, scheme)) }} />}
+          {showsPage && <LiveSwitch look={look} reason={liveReason} onCapturedScheme={(scheme) => keepScheme(scheme)} />}
           <SchemeSwitch look={look} onChange={(scheme) => { if (promptView) setPromptView?.(viewNow(device, scheme)) }} />
           <span className="flex-1" />
           {(onPrev || onNext || position) && (
@@ -616,7 +634,7 @@ function Body({
                 </TabsContent>
               )}
               <TabsContent value="motion" className="min-h-0 overflow-y-auto">
-                <MotionList animations={animations} current={item.kind === "animation" ? item.id : undefined} failed={!!error} playsAt={playsAt} onPlay={playInPage} />
+                <MotionList animations={animations} current={item.kind === "animation" ? item.id : undefined} failed={!!error} playsAt={playsAt} onPlay={playInPage} onOpen={openHere} />
               </TabsContent>
               {full && showsPage && page?.snapshotKey && <TabsContent value="html" className="flex min-h-0 flex-col"><HtmlPanel fileKey={page.snapshotKey} /></TabsContent>}
               {full && showsPage && page?.stylesKey && <TabsContent value="css" className="flex min-h-0 flex-col"><CssPanel fileKey={page.stylesKey} /></TabsContent>}
@@ -1001,7 +1019,7 @@ function Palette({ colors }: { colors: string[] }) {
   )
 }
 
-function MotionList({ animations, current, failed, playsAt, onPlay }: { animations: Animation[] | undefined; current?: string; failed: boolean; playsAt: (a: Animation) => number; onPlay: (section: number) => void }) {
+function MotionList({ animations, current, failed, playsAt, onPlay, onOpen }: { animations: Animation[] | undefined; current?: string; failed: boolean; playsAt: (a: Animation) => number; onPlay: (section: number) => void; onOpen: (key: string) => void }) {
   if (!animations) {
     if (failed) return <Empty title="Recordings didn't load" text="Try again above." />
     return (
@@ -1022,7 +1040,7 @@ function MotionList({ animations, current, failed, playsAt, onPlay }: { animatio
             {a.id === current ? (
               <RecordingTile a={a} bare />
             ) : (
-              <SiteLink id={a.referenceId} open={`animation:${a.id}`} aria-label={`Open recording: ${motionLabel(a)}`} title="Open recording" className="press block rounded-lg">
+              <SiteLink id={a.referenceId} open={`animation:${a.id}`} onSame={() => onOpen(`animation:${a.id}`)} aria-label={`Open recording: ${motionLabel(a)}`} title="Open recording" className="press block rounded-lg">
                 <RecordingTile a={a} bare />
               </SiteLink>
             )}

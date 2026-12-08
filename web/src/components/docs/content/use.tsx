@@ -159,7 +159,7 @@ export const use: DocPage = {
       blocks: [
         {
           t: "node",
-          node: <AppScreenshot src={docs("use-inspector.webp")} caption="The inspector for one page. Desktop and Mobile switch the capture. Website note holds your note about the site." />,
+          node: <AppScreenshot src={docs("use-inspector.webp")} caption="The inspector for one page. Desktop and Mobile switch the capture." />,
         },
         {
           t: "table",
