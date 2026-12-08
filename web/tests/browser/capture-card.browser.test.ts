@@ -17,7 +17,7 @@ test("search's Save linked pages saves a page count the Add dialog offers too, a
   await t.goto("/")
   await typeAddress(page, "example.org")
   const linked = (await page.getByRole("option", { name: /^\W*Save linked pages/ }).textContent()) ?? ""
-  const cap = linked.match(/up to (\d+)$/)?.[1]
+  const cap = linked.match(/Up to (\d+) pages/)?.[1]
   assert.equal(cap, "25", linked)
   assert.equal(await page.getByRole("group", { name: "Pages to crawl" }).count(), 0)
 
