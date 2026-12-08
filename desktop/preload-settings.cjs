@@ -1,5 +1,5 @@
-// Preload for the Settings window only. It exposes the small cloud and accounts
-// bridges and nothing else; the gallery keeps preload.cjs. The cloud window has no preload.
+// Preload for the Settings window only. It exposes the small cloud bridge
+// and nothing else; the gallery keeps preload.cjs. The cloud window has no preload.
 const { contextBridge, ipcRenderer } = require("electron")
 
 function subscribe(channel, callback) {
@@ -32,12 +32,4 @@ contextBridge.exposeInMainWorld("snipCloud", {
   onLog: callback => subscribe("snip:cloud-log", callback),
   // The one URL that is meant for the person: a link their other browser opens.
   onLink: callback => subscribe("snip:cloud-link", callback),
-})
-
-contextBridge.exposeInMainWorld("snipAccounts", {
-  list: () => ipcRenderer.invoke("snip:accounts-list", {}),
-  add: provider => ipcRenderer.invoke("snip:accounts-add", { provider }),
-  cancel: () => ipcRenderer.invoke("snip:accounts-cancel", {}),
-  remove: provider => ipcRenderer.invoke("snip:accounts-remove", { provider }),
-  onProgress: callback => subscribe("snip:accounts-progress", callback),
 })

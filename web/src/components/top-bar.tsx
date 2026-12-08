@@ -6,6 +6,7 @@ import { ArrowLeft, BookmarkIcon, KeyRound, LogOutIcon, McpServerIcon, MonitorIc
 import { BookmarkletDialog } from "@/components/bookmarklet-dialog"
 import { api, type AssetStorage, type StorageUsage } from "@/lib/api"
 import { AssetLimitDialog, AssetStorageRow } from "@/components/asset-storage"
+import { GoogleAccountDialog, GoogleAccountItem } from "@/components/google-account"
 import { useAddFlow } from "@/components/add-flow"
 import { isLocalOrigin } from "@/lib/mcp"
 import { useTheme } from "@/components/theme-provider"
@@ -184,9 +185,11 @@ function AccountMenu({ login }: { login: string }) {
   const [assets, setAssets] = useState<AssetStorage | null | "error">(null)
   const [bookmarklet, setBookmarklet] = useState(false)
   const [assetLimit, setAssetLimit] = useState(false)
+  const [google, setGoogle] = useState(false)
   return (
     <>
     <BookmarkletDialog open={bookmarklet} onOpenChange={setBookmarklet} />
+    <GoogleAccountDialog open={google} onOpenChange={setGoogle} />
     <AssetLimitDialog open={assetLimit} onOpenChange={setAssetLimit} onSaved={setAssets} />
     <DropdownMenu
       onOpenChange={(open) => {
@@ -250,6 +253,7 @@ function AccountMenu({ login }: { login: string }) {
         <StorageMeter usage={usage} />
         <AssetStorageRow storage={assets} onChange={() => setAssetLimit(true)} />
         <DropdownMenuSeparator />
+        <GoogleAccountItem onOpen={() => setGoogle(true)} />
         <DropdownMenuItem render={<a href="/passkeys" />}>
           <KeyRound /> Passkeys and devices
         </DropdownMenuItem>

@@ -12,10 +12,9 @@ import "../index.css"
 
 // In development there is no preload: use the fixture bridge so every state can be
 // rendered in a plain browser. The import is dropped from a production build.
-if (import.meta.env.DEV && (!window.snipCloud || !window.snipAccounts)) {
-  void Promise.all([import("./dev/fixture"), import("./dev/accounts-fixture")]).then(([{ createFixtureBridge }, { createAccountsFixture }]) => {
+if (import.meta.env.DEV && !window.snipCloud) {
+  void import("./dev/fixture").then(({ createFixtureBridge }) => {
     window.snipCloud ??= createFixtureBridge()
-    window.snipAccounts ??= createAccountsFixture()
     render()
   })
 } else {

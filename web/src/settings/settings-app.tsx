@@ -31,7 +31,6 @@ import { AbortSetupDialog, DeleteResourcesDialog, EnableDialog, ExportDeleteDial
 import { dirName, formatBytes, hostOf, shortDate, snapshotLabel, snapshotPhrase } from "./format"
 import { copyText, pullPrompt, setupPrompt } from "./prompts"
 import { errorAction } from "./retry"
-import { AccountsPanel } from "./accounts-panel"
 import { commandFor, stepTitle, stepsFor } from "./steps"
 import type { CloudRecord } from "./types"
 import { useCloud, type LiveStep } from "./use-cloud"
@@ -222,8 +221,6 @@ export function SettingsApp() {
                 onDeleteResources={() => setDialog("delete")}
               />
             )}
-            {/* Shown only while the library is local: main answers "local-only" in cloud mode, which hides it. */}
-            {mode === "unreadable" ? null : <AccountsPanel />}
           </>
         )}
       </main>

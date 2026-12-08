@@ -800,33 +800,28 @@ function spawnSignIn(provider, mode) {
   return child
 }
 function sendAccountsProgress(progress) {
-  sendToSettings("snip:accounts-progress", progress)
   const pin = win && !win.isDestroyed() ? pins.get(win) : null
   if (pin?.role === "local" && pin.origin === services.web.url && isGallery(win.webContents.getURL())) win.webContents.send("snip:accounts-progress", progress)
   // The sign-in window has closed: Snip comes back to the front where the user started.
-  if (["saved", "no-chrome"].includes(progress.status)) {
-    const target = settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible() ? settingsWin : win
-    if (target && !target.isDestroyed()) { target.show(); target.focus() }
-  }
+  if (["saved", "no-chrome"].includes(progress.status) && win && !win.isDestroyed()) { win.show(); win.focus() }
 }
 const accounts = accountsBridge({ dir: ACCOUNTS_DIR, spawn: spawnSignIn, notify: sendAccountsProgress })
 function registerAccountsIpc() {
-  const either = event => trustedSettingsSender(event) || trustedSender(event)
-  const guard = (handler, trusted = either) => async (event, payload = {}) => {
-    if (!trusted(event)) return { error: "untrusted" }
+  const guard = handler => async (event, payload = {}) => {
+    if (!trustedSender(event)) return { error: "untrusted" }
     try {
       return await handler(payload && typeof payload === "object" ? payload : {})
     } catch (error) {
       return { error: error?.message ?? "Snip couldn’t complete that." }
     }
   }
-  // The gallery can list and add (its "Sign in again" and Add page); only Settings removes.
+  // The local gallery lists, adds and removes it: its account menu's Google account pop-up, its Add page and "Sign in again".
   // Local mode only: the capture agent gets the accounts folder only then (serviceEnv), so the windows offer nothing in cloud mode.
   const local = handler => payload => (mode() === "cloud" ? { error: "local-only" } : handler(payload))
   ipcMain.handle("snip:accounts-list", guard(local(() => accounts.list())))
   ipcMain.handle("snip:accounts-add", guard(local(({ provider }) => accounts.add(provider))))
   ipcMain.handle("snip:accounts-cancel", guard(() => accounts.cancel()))
-  ipcMain.handle("snip:accounts-remove", guard(({ provider }) => accounts.remove(provider), trustedSettingsSender))
+  ipcMain.handle("snip:accounts-remove", guard(({ provider }) => accounts.remove(provider)))
 }
 registerAccountsIpc()
 // The quiet refresh: while the app runs, in local mode only (the only mode whose captures use the account), a saved copy

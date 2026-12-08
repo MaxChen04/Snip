@@ -14,11 +14,12 @@ contextBridge.exposeInMainWorld("snipDesktop", {
   checkQueue: () => ipcRenderer.send("snip:retry-capture"),
 })
 
-// The saved Google sign-in: the gallery offers it when adding a Google page and after "Sign in again". Removing is Settings'.
+// The saved Google sign-in: the account menu's Google account pop-up adds and removes it; the Add page and "Sign in again" use it.
 contextBridge.exposeInMainWorld("snipAccounts", {
   list: () => ipcRenderer.invoke("snip:accounts-list", {}),
   add: provider => ipcRenderer.invoke("snip:accounts-add", { provider }),
   cancel: () => ipcRenderer.invoke("snip:accounts-cancel", {}),
+  remove: provider => ipcRenderer.invoke("snip:accounts-remove", { provider }),
   onProgress: callback => {
     const handler = (_event, payload) => callback(payload)
     ipcRenderer.on("snip:accounts-progress", handler)
