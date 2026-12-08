@@ -26,7 +26,8 @@ function findDatabase(input) {
   const walk = (dir) => {
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name)
-      if (entry.isDirectory()) walk(full)
+      // The app's own backups (library/backups/d1-*) are copies of the library, not the library.
+      if (entry.isDirectory()) entry.name !== "backups" && walk(full)
       else if (entry.name.endsWith(".sqlite") && full.includes(`${path.sep}d1${path.sep}`)) found.push(full)
     }
   }
