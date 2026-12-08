@@ -216,14 +216,14 @@ test("a new exact URL whose word is only in a saved page's text: Save page comes
   }
 })
 
-test("an unsaved path on a saved site offers Save page first, then the site and Save linked pages, and Enter saves that page", async () => {
+test("an unsaved path on a saved site offers Save page first, then Save linked pages and the site, and Enter saves that page", async () => {
   const { t, page, field } = await home()
   await field.fill("stripe.com/careers")
   await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
   const texts = await rows(page)
   assert.match(texts[0]!, /^Save pagestripe\.com\/careers$/)
-  assert.match(texts[1]!, /stripe\.com.*Open$/)
-  assert.match(texts[2]!, /^Save linked pagesUp to 25 pages, from stripe\.com\/careers$/)
+  assert.match(texts[1]!, /^Save linked pagesUp to 25 pages, from stripe\.com\/careers$/)
+  assert.match(texts[2]!, /stripe\.com.*Open$/)
   assert.ok(!texts.some((x) => /again/.test(x)), "Capture again is for the site's own address")
   assert.match((await selected(page).textContent()) ?? "", /^Save page/)
   await field.press("Enter")

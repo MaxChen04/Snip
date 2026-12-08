@@ -452,7 +452,7 @@ function resultOptions(o: {
       const site = siteOption(same, leave)
       const options: Option[] = []
       // While the site is still capturing, its crawl may yet reach this path, so the site stays first.
-      if (intent.path) options.push(...(isRunning(same) ? [site, savePage] : [savePage, site]), saveLinked)
+      if (intent.path) options.push(...(isRunning(same) ? [site, savePage, saveLinked] : [savePage, saveLinked, site]))
       else {
         options.push(site, saveLinked)
         if (!isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.recapture(same) })
