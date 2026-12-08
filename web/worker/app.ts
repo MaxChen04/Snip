@@ -326,11 +326,9 @@ api.get("/references/:id", async (c) => {
 
 api.post("/references/:id/recapture", async (c) => {
   const id = c.req.param("id")
-  // Retire the current file namespace and schedule its cleanup.
   if (!(await db.requeueReference(c.env.DB, id))) {
     return (await db.getReferenceRecord(c.env.DB, id)) ? c.json({ error: "This capture is still in progress. Stop it or wait for it to finish, then recapture." }, 409) : c.json({ error: "not found" }, 404)
   }
-  c.executionCtx.waitUntil(db.cleanupRetiredFiles(c.env.DB, c.env.FILES))
   return c.json({ ok: true })
 })
 
@@ -582,10 +580,11 @@ agent.post("/jobs/:id/pages", async (c) => {
   if (page.assetsStatus !== undefined && !(ASSETS_STATUSES as readonly unknown[]).includes(page.assetsStatus)) return c.json({ error: "bad assets" }, 400)
   // A full library keeps no assets, however the agent counted its budget: two captures can each have been given what was left. Once
   // one page of a capture has kept none for that reason the rest keep none too, even if room is made meanwhile: the agent uploads each
-  // file once per capture, and the files that page sent are removed below. (Pages of a website only ever belong to its current capture.)
+  // file once per capture, and the files that page sent are removed below. Pages kept from an earlier capture don't count: a recapture
+  // made to fetch what a full library left out starts with room.
   // A page captured with the saved sign-in keeps its assets like the rest of it; they are withheld wherever the page is (pages.signed_in).
   const full = page.assets?.length
-    ? (await assetStorage(c.env.DB)).full || !!(await c.env.DB.prepare(`SELECT 1 FROM pages WHERE reference_id = ? AND assets_status = 'limit' LIMIT 1`).bind(id).first())
+    ? (await assetStorage(c.env.DB)).full || (await db.attemptHitAssetLimit(c.env.DB, id))
     : false
   const assets = full ? { list: [], status: "limit" as const }
     : page.assetsStatus ? { list: page.assets ?? [], status: page.assetsStatus } : undefined
