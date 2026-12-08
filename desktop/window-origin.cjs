@@ -1,6 +1,6 @@
 // Every IPC shortcut goes through one sender check, but the two windows are different
 // trust domains: the gallery carries the desktop bridge on a localhost origin, and
-// Settings is a file we ship on a custom scheme. A window is pinned to the origin it
+// the Cloud library window is a file we ship on a custom scheme. A window is pinned to the origin it
 // was created for, so a navigation elsewhere can never inherit either bridge.
 
 function parse(url) {
@@ -27,12 +27,12 @@ function isAppRoute(url, appOrigin) {
 /** The local gallery never gains the desktop bridge on any other localhost page. */
 const isGallery = isAppRoute
 
-function isSettingsUrl(url) {
-  return parse(url)?.origin === "snip://settings"
+function isCloudLibraryUrl(url) {
+  return parse(url)?.origin === "snip://cloud-library"
 }
 
 /**
- * A window's pin is `{ role: "local" | "cloud" | "settings", origin }`, recorded when
+ * A window's pin is `{ role: "local" | "cloud" | "cloud-library", origin }`, recorded when
  * the window is created. Navigation stays inside that origin.
  */
 function allowsNavigation(pin, toUrl) {
@@ -49,9 +49,9 @@ function allowsNavigation(pin, toUrl) {
  */
 function trustedSender({ pin, localOrigin, senderMatches, frameIsMain, frameUrl }) {
   if (!pin || !senderMatches || !frameIsMain || typeof frameUrl !== "string") return false
-  if (pin.role === "settings") return isSettingsUrl(frameUrl)
+  if (pin.role === "cloud-library") return isCloudLibraryUrl(frameUrl)
   if (pin.role === "local") return pin.origin === localOrigin && isGallery(frameUrl, localOrigin)
   return false
 }
 
-module.exports = { parse, originOf, isAppRoute, isGallery, isSettingsUrl, allowsNavigation, trustedSender }
+module.exports = { parse, originOf, isAppRoute, isGallery, isCloudLibraryUrl, allowsNavigation, trustedSender }

@@ -63,7 +63,7 @@ function setup() {
 test("only the main window may read the models' state, and no channel acts on them", async () => {
   const { handlers } = setup()
   assert.deepEqual(plain(await handlers.get("snip:models-state")({ from: "main" }, {})), { available: true, running: true, models: {} })
-  assert.deepEqual(plain(await handlers.get("snip:models-state")({ from: "settings" }, {})), { error: "untrusted" })
+  assert.deepEqual(plain(await handlers.get("snip:models-state")({ from: "cloud-library" }, {})), { error: "untrusted" })
   assert.deepEqual(plain(await handlers.get("snip:models-state")({ from: "elsewhere" }, {})), { error: "untrusted" })
   assert.deepEqual([...handlers.keys()], ["snip:models-state"])
   assert.doesNotMatch(source, /snip:models-(enable|cancel|disable)/)

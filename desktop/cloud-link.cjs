@@ -47,7 +47,7 @@ function ownerLinkFrom(event, cloudUrl) {
 }
 
 /**
- * The one sentence Settings shows under the link (contracts v3.22 §1.4.2). The run
+ * The one sentence the Cloud library window shows under the link (contracts v3.22 §1.4.2). The run
  * cannot observe the other device, so this describes what the link does, not a state
  * Snip has seen: nothing here may claim this Mac was signed in.
  */

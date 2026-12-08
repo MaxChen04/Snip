@@ -2,7 +2,7 @@ import { Fragment, useEffect, useId, useState, type ReactElement, type ReactNode
 import { SearchField, type SearchScope } from "@/components/search-field"
 import { Link } from "wouter"
 import { motion, useReducedMotion } from "motion/react"
-import { ArrowLeft, BookmarkIcon, KeyRound, LogOutIcon, McpServerIcon, MonitorIcon, MoonIcon, SunIcon } from "@/components/icons"
+import { ArrowLeft, BookmarkIcon, CloudIcon, KeyRound, LogOutIcon, McpServerIcon, MonitorIcon, MoonIcon, SunIcon } from "@/components/icons"
 import { BookmarkletDialog } from "@/components/bookmarklet-dialog"
 import { api, type AssetStorage, type StorageUsage } from "@/lib/api"
 import { AssetLimitDialog, AssetStorageRow } from "@/components/asset-storage"
@@ -254,6 +254,12 @@ function AccountMenu({ login }: { login: string }) {
         <AssetStorageRow storage={assets} onChange={() => setAssetLimit(true)} />
         <DropdownMenuSeparator />
         <GoogleAccountItem onOpen={() => setGoogle(true)} />
+        {/* The Mac app only: main opens its Cloud library window for this address, in local and cloud mode alike. */}
+        {/Electron/.test(navigator.userAgent) && (
+          <DropdownMenuItem render={<a href="snip://cloud-library/index.html" />}>
+            <CloudIcon /> Cloud library…
+          </DropdownMenuItem>
+        )}
         <DropdownMenuItem render={<a href="/passkeys" />}>
           <KeyRound /> Passkeys and devices
         </DropdownMenuItem>

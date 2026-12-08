@@ -21,7 +21,7 @@ const folder = t => {
 const write = (dir, name, body, mode = 0o600) => fs.writeFileSync(path.join(dir, name), typeof body === "string" ? body : JSON.stringify(body), { mode })
 const google = (expiresAt = "2027-12-06T00:00:00.000Z") => ({ provider: "google", name: "Google", domains: ["google.com"], savedAt: "2026-12-06T00:00:00.000Z", expiresAt, state: { cookies: [{ name: "SID", value: "secret-cookie-value", domain: ".google.com" }], origins: [] } })
 
-test("Settings lists the account from its header, and never a cookie", t => {
+test("the gallery lists the account from its header, and never a cookie", t => {
   const dir = folder(t)
   assert.equal(accountsDir("/Users/me/Library/Application Support/Snip"), "/Users/me/Library/Application Support/Snip/accounts")
   assert.deepEqual(listAccounts(path.join(dir, "missing")), [])
@@ -311,5 +311,5 @@ test("only the local gallery lists, adds and removes it; the account folder is t
   assert.match(main, /const guard = handler => async \(event, payload = \{\}\) => \{\n    if \(!trustedSender\(event\)\) return \{ error: "untrusted" \}/, "every accounts call needs the local main window")
   assert.match(main, /const ACCOUNTS_DIR = accountsDir\(app\.getPath\("userData"\)\)/)
   assert.match(fs.readFileSync(path.join(__dirname, "../preload.cjs"), "utf8"), /remove: provider => ipcRenderer\.invoke\("snip:accounts-remove", \{ provider \}\)/)
-  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "../preload-settings.cjs"), "utf8"), /accounts/)
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "../preload-cloud-library.cjs"), "utf8"), /accounts/)
 })

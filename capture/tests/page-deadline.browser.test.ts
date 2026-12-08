@@ -68,9 +68,9 @@ const site = (kind: keyof typeof STUCK | "slow" | "fontLate") => (origin: string
   res.end()
 }
 
-// A real web font (Inter, which the settings page ships) so a screenshot with it differs from one with the fallback. Text in it is
+// A real web font (Inter, which the Cloud library window ships) so a screenshot with it differs from one with the fallback. Text in it is
 // set at a size where every glyph differs from the fallback serif's.
-const INTER = readFileSync(new URL("../../web/src/settings/fonts/InterVariable-latin.woff2", import.meta.url))
+const INTER = readFileSync(new URL("../../web/src/cloud-library/fonts/InterVariable-latin.woff2", import.meta.url))
 const fontPage = (file: string) => `<!doctype html><title>Font</title><style>@font-face{font-family:Web;src:url(/${file}) format("woff2")}body{margin:16px;font:48px Web,serif}</style><body><p>Web font 0123</p></body>`
 /** The font file `slow.woff2` is answered after `delayMs`, `hung.woff2` never, `fast.woff2` at once; any other file is not found. */
 const fontSite = (delayMs: number): http.RequestListener => (req, res) => {

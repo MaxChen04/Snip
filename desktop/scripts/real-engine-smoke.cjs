@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Drives the Settings window against the REAL provisioning engine, with a fake
+// Drives the Cloud library window against the REAL provisioning engine, with a fake
 // Cloudflare account and no network. This is the integration the fake CLI cannot
 // prove: real steps, real state machine, real cloud.json, real capture retargeting.
 //
@@ -48,7 +48,7 @@ async function prepare() {
   const appDir = path.join(root, 'desktop');
   await fs.promises.mkdir(appDir, { recursive: true });
   // A library layout the real preflight accepts, plus the built Worker it inspects.
-  for (const name of ['web/dist', 'web/dist-settings', 'web/migrations', 'web/public', 'capture/src', 'node_modules']) {
+  for (const name of ['web/dist', 'web/dist-cloud-library', 'web/migrations', 'web/public', 'capture/src', 'node_modules']) {
     const from = path.join(ROOT, name);
     if (name === 'node_modules') await fs.promises.symlink(from, path.join(root, name), 'dir');
     else if (fs.existsSync(from)) await fs.promises.cp(from, path.join(root, name), { recursive: true });
@@ -93,16 +93,16 @@ async function main() {
     page.setDefaultTimeout(30000)
     await until(async () => (await page.evaluate(() => document.readyState).catch(() => '')) === 'complete', 'gallery never loaded')
 
-    await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('snip-settings').click())
-    const settings = await (await application.waitForEvent('window'))
-    settings.setDefaultTimeout(30000)
-    await settings.getByRole('button', { name: 'Enable cloud' }).waitFor({ timeout: 60000 })
-    await settings.getByRole('button', { name: 'Enable cloud' }).click()
-    await settings.getByRole('button', { name: 'Continue to Cloudflare' }).click()
+    await application.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('snip-cloud-library').click())
+    const cloudLibrary = await (await application.waitForEvent('window'))
+    cloudLibrary.setDefaultTimeout(30000)
+    await cloudLibrary.getByRole('button', { name: 'Enable cloud' }).waitFor({ timeout: 60000 })
+    await cloudLibrary.getByRole('button', { name: 'Enable cloud' }).click()
+    await cloudLibrary.getByRole('button', { name: 'Continue to Cloudflare' }).click()
 
     // The real engine runs all 18 steps; the harness answers the browser actions.
-    await settings.getByRole('heading', { name: 'Cloud library', exact: true }).waitFor({ timeout: 120000 }).catch(async error => {
-      console.error('SETTINGS:', (await settings.locator('main').innerText().catch(() => 'n/a')).slice(0, 2500))
+    await cloudLibrary.getByRole('heading', { name: 'Cloud library', exact: true }).waitFor({ timeout: 120000 }).catch(async error => {
+      console.error('CLOUD LIBRARY:', (await cloudLibrary.locator('main').innerText().catch(() => 'n/a')).slice(0, 2500))
       throw error
     })
     const state = JSON.parse(await fs.promises.readFile(path.join(site.root, '.snip/cloud.json'), 'utf8'))
@@ -122,7 +122,7 @@ async function main() {
     assert.equal(state.snapshot.keptLocal, true)
     assert.ok(state.snapshot.export.path, 'setup wrote the portable export')
     assert.equal(state.move.status, 'completed')
-    console.log('PASS the real engine enabled cloud, all 18 steps in order, and Settings shows the cloud state')
+    console.log('PASS the real engine enabled cloud, all 18 steps in order, and the Cloud library window shows the cloud state')
 
     // The capture agent follows the mode: local settings kept, cloud queue active.
     const local = await fs.promises.readFile(path.join(site.root, 'capture/.env.local'), 'utf8')
@@ -147,34 +147,34 @@ async function main() {
     assert.equal(application.windows().some(candidate => candidate.url().startsWith(site.origin)), false, 'cloud mode fell back to the local library')
     console.log('PASS an unreachable cloud origin says so and never falls back to the local library')
 
-    await settings.bringToFront()
+    await cloudLibrary.bringToFront()
     // The live row renders from the engine's own record, with one action and no delete.
-    await settings.screenshot({ path: path.join(out, 'settings-real-engine-cloud-light.png') })
-    await settings.emulateMedia({ colorScheme: 'dark' })
-    await settings.evaluate(() => document.documentElement.classList.add('dark'))
+    await cloudLibrary.screenshot({ path: path.join(out, 'cloud-library-real-engine-cloud-light.png') })
+    await cloudLibrary.emulateMedia({ colorScheme: 'dark' })
+    await cloudLibrary.evaluate(() => document.documentElement.classList.add('dark'))
     await sleep(300)
-    await settings.screenshot({ path: path.join(out, 'settings-real-engine-cloud-dark.png') })
-    await settings.emulateMedia({ colorScheme: 'light' })
-    await settings.evaluate(() => document.documentElement.classList.remove('dark'))
+    await cloudLibrary.screenshot({ path: path.join(out, 'cloud-library-real-engine-cloud-dark.png') })
+    await cloudLibrary.emulateMedia({ colorScheme: 'light' })
+    await cloudLibrary.evaluate(() => document.documentElement.classList.remove('dark'))
     await sleep(200)
-    console.log('SHOT', path.join(out, 'settings-real-engine-cloud-light.png'))
-    console.log('SHOT', path.join(out, 'settings-real-engine-cloud-dark.png'))
+    console.log('SHOT', path.join(out, 'cloud-library-real-engine-cloud-light.png'))
+    console.log('SHOT', path.join(out, 'cloud-library-real-engine-cloud-dark.png'))
 
-    const liveRow = settings.getByText("This Mac's library · 2 references")
+    const liveRow = cloudLibrary.getByText("This Mac's library · 2 references")
     await liveRow.waitFor({ timeout: 30000 })
     const rowText = await liveRow.locator("xpath=ancestor::div[contains(@class,'flex')][1]").innerText()
     assert.match(rowText, /Kept on this Mac and not updated while you use your cloud library/)
-    assert.equal(await settings.getByRole('button', { name: 'Switch back to it' }).count(), 1)
-    assert.equal(await settings.getByRole('button', { name: 'Restore' }).count(), 0)
+    assert.equal(await cloudLibrary.getByRole('button', { name: 'Switch back to it' }).count(), 1)
+    assert.equal(await cloudLibrary.getByRole('button', { name: 'Restore' }).count(), 0)
     console.log("PASS the live row shows this Mac's library with only Switch back to it")
 
     // The real `owner link` mints a signed URL from this Mac's own secret. It is the
-    // one URL that belongs in Settings, so the guard must accept the engine's output
+    // one URL that belongs in the Cloud library window, so the guard must accept the engine's output
     // and the run must leave cloud.json untouched. `--no-handoff` (contracts v3.22
     // §1.4.2) is what makes the link work on whichever device opens it.
     const beforeLink = await fs.promises.readFile(path.join(site.root, '.snip/cloud.json'), 'utf8')
-    await settings.getByRole('button', { name: 'Create link…' }).click()
-    const linkDialog = settings.locator('[role=dialog]')
+    await cloudLibrary.getByRole('button', { name: 'Create link…' }).click()
+    const linkDialog = cloudLibrary.locator('[role=dialog]')
     await linkDialog.getByText(/\/auth\/owner\?t=/).waitFor({ timeout: 90000 }).catch(async error => {
       console.error('LINK DIALOG:', await linkDialog.innerText().catch(() => 'n/a'))
       const logs = await application.evaluate(({ app }) => app.getPath('logs')).catch(() => null)
@@ -198,16 +198,16 @@ async function main() {
     // straight away instead of leaving the button disabled behind a slow read.
     assert.equal(await linkDialog.getByRole('button', { name: 'Create a new link' }).isDisabled(), false)
     assert.equal(await fs.promises.readFile(path.join(site.root, '.snip/cloud.json'), 'utf8'), beforeLink, 'minting a link must not rewrite cloud.json')
-    await settings.screenshot({ path: path.join(out, 'settings-real-engine-owner-link-light.png') })
-    await settings.emulateMedia({ colorScheme: 'dark' })
-    await settings.evaluate(() => document.documentElement.classList.add('dark'))
+    await cloudLibrary.screenshot({ path: path.join(out, 'cloud-library-real-engine-owner-link-light.png') })
+    await cloudLibrary.emulateMedia({ colorScheme: 'dark' })
+    await cloudLibrary.evaluate(() => document.documentElement.classList.add('dark'))
     await sleep(300)
-    await settings.screenshot({ path: path.join(out, 'settings-real-engine-owner-link-dark.png') })
-    await settings.emulateMedia({ colorScheme: 'light' })
-    await settings.evaluate(() => document.documentElement.classList.remove('dark'))
+    await cloudLibrary.screenshot({ path: path.join(out, 'cloud-library-real-engine-owner-link-dark.png') })
+    await cloudLibrary.emulateMedia({ colorScheme: 'light' })
+    await cloudLibrary.evaluate(() => document.documentElement.classList.remove('dark'))
     await sleep(200)
-    console.log('SHOT', path.join(out, 'settings-real-engine-owner-link-light.png'))
-    console.log('SHOT', path.join(out, 'settings-real-engine-owner-link-dark.png'))
+    console.log('SHOT', path.join(out, 'cloud-library-real-engine-owner-link-light.png'))
+    console.log('SHOT', path.join(out, 'cloud-library-real-engine-owner-link-dark.png'))
     // A second link is a fresh mint, not the first one replayed.
     await linkDialog.getByRole('button', { name: 'Create a new link' }).click()
     await linkDialog.getByText(/\/auth\/owner\?t=/).waitFor({ timeout: 60000 })
@@ -217,9 +217,9 @@ async function main() {
     console.log('PASS the real engine minted a port-0 owner link and left cloud.json alone')
 
     // Deleting the export goes through the real `snapshot delete-export --confirm`.
-    await settings.getByRole('button', { name: 'Delete export' }).click()
-    await settings.getByRole('button', { name: 'Delete export', exact: true }).click()
-    await settings.getByRole('button', { name: 'Delete export' }).waitFor({ state: 'detached', timeout: 90000 }).catch(() => {})
+    await cloudLibrary.getByRole('button', { name: 'Delete export' }).click()
+    await cloudLibrary.getByRole('button', { name: 'Delete export', exact: true }).click()
+    await cloudLibrary.getByRole('button', { name: 'Delete export' }).waitFor({ state: 'detached', timeout: 90000 }).catch(() => {})
     await until(async () => {
       const current = JSON.parse(await fs.promises.readFile(path.join(site.root, '.snip/cloud.json'), 'utf8'))
       return current.snapshot?.export == null
@@ -230,10 +230,10 @@ async function main() {
     console.log('PASS the real engine deleted the export through the basename confirm')
 
     // Turn off cloud (detach), then bring it back with pull, which leaves a backup row.
-    await settings.getByRole('button', { name: 'Turn off cloud…' }).click()
-    await settings.getByRole('button', { name: /Bring the cloud library back/ }).click()
-    await settings.getByRole('button', { name: 'Copy back now' }).click()
-    await settings.getByRole('heading', { name: 'This Mac', exact: true }).waitFor({ timeout: 120000 })
+    await cloudLibrary.getByRole('button', { name: 'Turn off cloud…' }).click()
+    await cloudLibrary.getByRole('button', { name: /Bring the cloud library back/ }).click()
+    await cloudLibrary.getByRole('button', { name: 'Copy back now' }).click()
+    await cloudLibrary.getByRole('heading', { name: 'This Mac', exact: true }).waitFor({ timeout: 120000 })
     const pulled = JSON.parse(await fs.promises.readFile(path.join(site.root, '.snip/cloud.json'), 'utf8'))
     assert.equal(pulled.mode, 'local')
     assert.equal(pulled.snapshot?.kind, 'backup', `pull should leave a backup: ${JSON.stringify(pulled.snapshot)}`)
@@ -242,46 +242,46 @@ async function main() {
 
     // A pull leaves the app local, so the backup row lives in the local view and is
     // the only place its two actions can be reached.
-    const previousRow = settings.getByRole('heading', { name: 'Previous library' })
+    const previousRow = cloudLibrary.getByRole('heading', { name: 'Previous library' })
     await previousRow.waitFor({ timeout: 30000 })
-    assert.equal(await settings.getByRole('button', { name: 'Switch back to previous library' }).count(), 1)
-    assert.equal(await settings.getByRole('button', { name: 'Delete previous library' }).count(), 1)
-    await settings.screenshot({ path: path.join(out, 'settings-real-engine-previous-library-light.png') })
-    await settings.emulateMedia({ colorScheme: 'dark' })
-    await settings.evaluate(() => document.documentElement.classList.add('dark'))
+    assert.equal(await cloudLibrary.getByRole('button', { name: 'Switch back to previous library' }).count(), 1)
+    assert.equal(await cloudLibrary.getByRole('button', { name: 'Delete previous library' }).count(), 1)
+    await cloudLibrary.screenshot({ path: path.join(out, 'cloud-library-real-engine-previous-library-light.png') })
+    await cloudLibrary.emulateMedia({ colorScheme: 'dark' })
+    await cloudLibrary.evaluate(() => document.documentElement.classList.add('dark'))
     await sleep(300)
-    await settings.screenshot({ path: path.join(out, 'settings-real-engine-previous-library-dark.png') })
-    await settings.emulateMedia({ colorScheme: 'light' })
-    await settings.evaluate(() => document.documentElement.classList.remove('dark'))
+    await cloudLibrary.screenshot({ path: path.join(out, 'cloud-library-real-engine-previous-library-dark.png') })
+    await cloudLibrary.emulateMedia({ colorScheme: 'light' })
+    await cloudLibrary.evaluate(() => document.documentElement.classList.remove('dark'))
     await sleep(200)
     console.log('PASS the backup row offers Switch back to previous library and Delete')
 
     // Enable again, then detach: this is the "turn off and keep local" outcome, and
     // it must leave the cloud copy live and recorded as detached.
-    await settings.getByRole('button', { name: 'Enable cloud' }).click()
-    await settings.getByRole('button', { name: 'Continue to Cloudflare' }).click()
-    await settings.getByRole('heading', { name: 'Cloud library', exact: true }).waitFor({ timeout: 120000 })
-    await settings.getByRole('button', { name: 'Turn off cloud…' }).click()
-    await settings.getByRole('button', { name: /Turn off and keep local/ }).click()
-    await settings.getByRole('button', { name: 'Turn off cloud', exact: true }).click()
-    await settings.getByRole('heading', { name: 'This Mac', exact: true }).waitFor({ timeout: 120000 })
+    await cloudLibrary.getByRole('button', { name: 'Enable cloud' }).click()
+    await cloudLibrary.getByRole('button', { name: 'Continue to Cloudflare' }).click()
+    await cloudLibrary.getByRole('heading', { name: 'Cloud library', exact: true }).waitFor({ timeout: 120000 })
+    await cloudLibrary.getByRole('button', { name: 'Turn off cloud…' }).click()
+    await cloudLibrary.getByRole('button', { name: /Turn off and keep local/ }).click()
+    await cloudLibrary.getByRole('button', { name: 'Turn off cloud', exact: true }).click()
+    await cloudLibrary.getByRole('heading', { name: 'This Mac', exact: true }).waitFor({ timeout: 120000 })
     const detached = JSON.parse(await fs.promises.readFile(path.join(site.root, '.snip/cloud.json'), 'utf8'))
     assert.equal(detached.mode, 'local')
     assert.ok(detached.cloud?.detachedAt, 'detach records when the cloud copy was left')
     assert.ok(detached.cloud?.url, 'the cloud copy is still recorded, not deleted')
-    await settings.getByRole('heading', { name: 'Detached copy' }).waitFor({ timeout: 30000 })
-    await settings.screenshot({ path: path.join(out, 'settings-real-engine-detached-light.png') })
-    await settings.emulateMedia({ colorScheme: 'dark' })
-    await settings.evaluate(() => document.documentElement.classList.add('dark'))
+    await cloudLibrary.getByRole('heading', { name: 'Detached copy' }).waitFor({ timeout: 30000 })
+    await cloudLibrary.screenshot({ path: path.join(out, 'cloud-library-real-engine-detached-light.png') })
+    await cloudLibrary.emulateMedia({ colorScheme: 'dark' })
+    await cloudLibrary.evaluate(() => document.documentElement.classList.add('dark'))
     await sleep(300)
-    await settings.screenshot({ path: path.join(out, 'settings-real-engine-detached-dark.png') })
-    console.log('PASS detach leaves the cloud copy live and Settings lists it as detached')
+    await cloudLibrary.screenshot({ path: path.join(out, 'cloud-library-real-engine-detached-dark.png') })
+    console.log('PASS detach leaves the cloud copy live and the Cloud library window lists it as detached')
 
     // The enabled cloud state and the local states are captured by their own smokes;
     // this one owns the states that only the real engine can produce.
-    console.log('SHOT', path.join(out, 'settings-real-engine-previous-library-light.png'))
-    console.log('SHOT', path.join(out, 'settings-real-engine-detached-light.png'))
-    console.log('SHOT', path.join(out, 'settings-real-engine-detached-dark.png'))
+    console.log('SHOT', path.join(out, 'cloud-library-real-engine-previous-library-light.png'))
+    console.log('SHOT', path.join(out, 'cloud-library-real-engine-detached-light.png'))
+    console.log('SHOT', path.join(out, 'cloud-library-real-engine-detached-dark.png'))
 
 
   } finally {

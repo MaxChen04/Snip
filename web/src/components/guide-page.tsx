@@ -338,7 +338,7 @@ function SetupSection() {
 function CloudSection() {
   const steps = [
     {
-      t: "Settings → Cloud → Enable cloud",
+      t: "Cloud library → Enable cloud",
       b: "Snip shows what copies first: every reference, page, animation, collection, note, token and file. Your local library stays exactly where it is, listed as This Mac's library, and switching back to it is one action. Browser sessions and MCP grants don't move; agents sign in again at the new address. Then the copy starts, one step at a time, with a Retry button on any failure.",
     },
     {
@@ -379,7 +379,7 @@ function CloudSection() {
           { t: "Waiting for the capture agent", b: "A capture started from another device waits in the cloud queue until this Mac's capture agent checks in. The card and every agent status say Waiting for the capture agent, whether the agent is busy or the Mac is asleep." },
           { t: "One Snip per account", b: "An older Snip you already deployed is recognised, not refused: if it's empty the setup adopts it, and if it has references you choose Use that library or Stop. Your local library stays on disk either way, listed as This Mac's library with one action, Switch back to it. A Worker named snip that isn't a Snip is refused, with instructions to rename or delete it or pick another account." },
           { t: "workers.dev only", b: "The address is https://snip.<your-subdomain>.workers.dev. Custom domains aren't supported in this release, because the address is what your passkey and agent connections are bound to." },
-          { t: "One owner for now", b: "You sign in with a passkey on each device you use, and that's the only way in: no GitHub app to register, no allowlist to maintain. A browser with no passkey yet gets in through Settings → Cloud → Sign in another browser, which mints a link that works once and expires in 10 minutes. Sharing a library with a second person is planned for later." },
+          { t: "One owner for now", b: "You sign in with a passkey on each device you use, and that's the only way in: no GitHub app to register, no allowlist to maintain. A browser with no passkey yet gets in through Cloud library → Sign in another browser, which mints a link that works once and expires in 10 minutes. Sharing a library with a second person is planned for later." },
         ].map(({ t, b }) => (
           <div key={t} className="flex flex-col gap-1.5 rounded-2xl bg-card p-5 ring-1 ring-border">
             <p className="text-[15px] font-medium">{t}</p>
@@ -400,7 +400,7 @@ function CloudSection() {
           --yes never adopts an existing library: pass --adopt-existing when Use that library is the intended answer. The CLI also leaves capture/.env alone and writes capture/.env.cloud; serve the cloud library with SNIP_CAPTURE_ENV_FILE=capture/.env.cloud npm run capture. The app's button instead points capture/.env at the copy, which is the intended end state.
         </p>
         <p className="max-w-[640px] text-sm leading-[1.6] text-muted-foreground">
-          The bare npm run setup:cloudflare means setup. Put any other command after --: status, detach, pull, snapshot restore, snapshot delete, snapshot delete-export, delete-resources, owner link, owner rotate, abort, migrate or deploy. status stays offline unless you add --check, and the three destructive commands need --confirm with the item's own name. To sign another device in, owner link --no-handoff prints a one-time link without opening it here, which is what Settings' Sign in another browser does.
+          The bare npm run setup:cloudflare means setup. Put any other command after --: status, detach, pull, snapshot restore, snapshot delete, snapshot delete-export, delete-resources, owner link, owner rotate, abort, migrate or deploy. status stays offline unless you add --check, and the three destructive commands need --confirm with the item's own name. To sign another device in, owner link --no-handoff prints a one-time link without opening it here, which is what the Cloud library window's Sign in another browser does.
         </p>
       </div>
       <div className="flex max-w-[760px] items-start gap-3 rounded-2xl bg-note p-5 text-note-ink">
@@ -432,7 +432,7 @@ function TurningOffSection() {
       intro="Turning off detaches this Mac. It does not delete the cloud copy, and nothing is carried back automatically."
     >
       <p className="max-w-[760px] text-[15px] leading-[1.6] text-muted-foreground">
-        Settings → Cloud → Turn off cloud asks first, and says what stays: changes made in the cloud library remain there, this Mac goes back to its own library (or, for an empty
+        Cloud library → Turn off cloud asks first, and says what stays: changes made in the cloud library remain there, this Mac goes back to its own library (or, for an empty
         one, to an empty library), and the cloud library is still reachable by anything signed in to it.
       </p>
       <dl className="flex max-w-[760px] flex-col">
@@ -454,7 +454,7 @@ function TurningOffSection() {
         <div className="flex flex-col gap-1.5">
           <p className="text-[15px] font-medium">This Mac's library, Previous library, Export</p>
           <p className="text-[15px] leading-[1.6] text-muted-foreground">
-            Your library never moves, so after a move Settings lists it as This Mac's library with one action, Switch back to it. There is no Restore, because nothing was left
+            Your library never moves, so after a move the Cloud library window lists it as This Mac's library with one action, Switch back to it. There is no Restore, because nothing was left
             behind, and no Delete on the only copy of your library. A real second copy appears only after Copy back now or pull, as Previous library, with the line “Snapshot from
             6 Nov, 10:12 — 812 MB. This Mac used it before the copy came back.” It can be switched back to or deleted. Setup's export is separate and can only be deleted, because a
             database dump can't rebuild the stored files. An install with nothing to copy has no rows at all.
@@ -582,7 +582,7 @@ function LimitsSection() {
   ]
   const limits = [
     ["Local storage", "Only limited by your disk. Every capture is a file in the library folder, and the account menu shows the bytes used."],
-    ["Sign-in", "None locally: DEV_LOGIN names you. Cloud mode signs you in with a passkey at /sign-in. A browser with no passkey yet uses the one-time link from Settings → Cloud → Sign in another browser. There is one owner in this version; sharing with a second person is planned for later."],
+    ["Sign-in", "None locally: DEV_LOGIN names you. Cloud mode signs you in with a passkey at /sign-in. A browser with no passkey yet uses the one-time link from Cloud library → Sign in another browser. There is one owner in this version; sharing with a second person is planned for later."],
     ["Address", "Cloud mode uses https://snip.<your-subdomain>.workers.dev. Custom domains are not supported in this release."],
     ["Page height", "Full-page screenshots stop at 16,000 px, Chromium’s texture limit."],
     ["Crawl scope", "Crawls stay on one hostname, with or without www, and ignore query strings."],

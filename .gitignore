@@ -1,6 +1,8 @@
 node_modules/
 dist/
 dist-site/
+dist-cloud-library/
+# Built by older checkouts, before the Settings window became Cloud library.
 dist-settings/
 dist-deploy/
 .wrangler/

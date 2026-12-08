@@ -39,7 +39,7 @@ function DataLocationFigure() {
       <div className="flex items-center gap-4 py-3 pl-[46px] sm:pl-[66px]">
         <div className="h-12 w-0 shrink-0 border-l-2 border-dashed border-[var(--ink-8)]" />
         <span className="rounded-md bg-[var(--ink-3)] px-2.5 py-1 font-[family-name:var(--gallery-mono)] text-[12.5px] leading-[1.4] font-medium text-[var(--dev-pencil)]">
-          Optional: Settings › Cloud › Enable cloud
+          Optional: Cloud library › Enable cloud
         </span>
       </div>
       <PlaceBox
