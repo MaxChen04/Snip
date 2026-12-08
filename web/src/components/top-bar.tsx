@@ -1,4 +1,4 @@
-import { Fragment, useId, useState, type ReactElement, type ReactNode } from "react"
+import { Fragment, useEffect, useId, useState, type ReactElement, type ReactNode } from "react"
 import { SearchField, type SearchScope } from "@/components/search-field"
 import { Link } from "wouter"
 import { motion, useReducedMotion } from "motion/react"
@@ -22,6 +22,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn, formatBytes } from "@/lib/utils"
 import { useGridSize, useHomeView, type GridSize, type HomeView } from "@/lib/prefs"
+import { searchProblem, type ModelsState } from "@/lib/search-models"
 
 // Balanced toolbar lanes keep search centered on the window, not between unequal controls.
 
@@ -146,6 +147,35 @@ function StorageMeter({ usage }: { usage: StorageUsage | null | "error" }) {
   )
 }
 
+/** One line while search can't use its models (the service stopped, search can't reach it, a download failed); nothing otherwise. */
+function SearchProblem() {
+  const [problem, setProblem] = useState<string | null>(null)
+  useEffect(() => {
+    const bridge = window.snipModels
+    if (!bridge) return
+    let live = true
+    let current: ModelsState | null = null
+    const update = (next: ModelsState) => {
+      if (!live) return
+      // Progress comes from the model service, which can't say whether search reaches it: keep the last answer.
+      current = next.search || !current?.search ? next : { ...next, search: current.search }
+      setProblem(searchProblem(current))
+    }
+    void bridge.state().then(update).catch(() => {})
+    const stop = bridge.onProgress(update)
+    return () => {
+      live = false
+      stop()
+    }
+  }, [])
+  if (!problem) return null
+  return (
+    <p role="status" className="max-w-64 px-2 pt-0.5 pb-1.5 text-xs leading-[1.45] text-(--red-11)">
+      {problem}
+    </p>
+  )
+}
+
 function AccountMenu({ login }: { login: string }) {
   const { theme, setTheme } = useTheme()
   const [grid, setGrid] = useGridSize()
@@ -178,6 +208,7 @@ function AccountMenu({ login }: { login: string }) {
       <DropdownMenuContent align="end" className="min-w-56">
         <DropdownMenuGroup>
           <DropdownMenuLabel>@{login}</DropdownMenuLabel>
+          <SearchProblem />
         </DropdownMenuGroup>
         <DropdownMenuSeparator />
         <div className="flex items-center justify-between px-2 py-1.5 text-xs">

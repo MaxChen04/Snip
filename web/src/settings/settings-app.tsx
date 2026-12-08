@@ -31,7 +31,6 @@ import { AbortSetupDialog, DeleteResourcesDialog, EnableDialog, ExportDeleteDial
 import { dirName, formatBytes, hostOf, shortDate, snapshotLabel, snapshotPhrase } from "./format"
 import { copyText, pullPrompt, setupPrompt } from "./prompts"
 import { errorAction } from "./retry"
-import { SearchModelsPanel } from "./search-models"
 import { AccountsPanel } from "./accounts-panel"
 import { commandFor, stepTitle, stepsFor } from "./steps"
 import type { CloudRecord } from "./types"
@@ -211,20 +210,17 @@ export function SettingsApp() {
                 onPasskeys={() => void cloud.bridge!.openUrl(`${cloud.cloud?.url?.replace(/\/$/, "")}/passkeys`)}
               />
             ) : (
-              <>
-                <LocalPanels
-                  cloud={cloud}
-                  onEnable={() => setDialog("enable")}
-                  onOpen={openCloud}
-                  onCopyPrompt={copyPrompt}
-                  onRestorePrevious={async () => {
-                    await cloud.begin("snapshot restore", () => cloud.bridge!.snapshot("restore"))
-                  }}
-                  onDeleteSnapshot={() => setDialog("snapshot-delete")}
-                  onDeleteResources={() => setDialog("delete")}
-                />
-                <SearchModelsPanel />
-              </>
+              <LocalPanels
+                cloud={cloud}
+                onEnable={() => setDialog("enable")}
+                onOpen={openCloud}
+                onCopyPrompt={copyPrompt}
+                onRestorePrevious={async () => {
+                  await cloud.begin("snapshot restore", () => cloud.bridge!.snapshot("restore"))
+                }}
+                onDeleteSnapshot={() => setDialog("snapshot-delete")}
+                onDeleteResources={() => setDialog("delete")}
+              />
             )}
             {/* Shown only while the library is local: main answers "local-only" in cloud mode, which hides it. */}
             {mode === "unreadable" ? null : <AccountsPanel />}

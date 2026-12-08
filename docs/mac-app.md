@@ -19,6 +19,18 @@ Service logs are capped at three 2 MiB files per service (12 MiB total), includi
 
 The app runs this repo in place; `npm run update` keeps its web build and the app itself current. Rebuild the app manually only after moving the repo. It is ad-hoc signed for your own Mac and is not notarized for distribution. `npm run app:dev` uses Vite with hot reload for development (install desktop dependencies first with `npm ci --prefix desktop`). The installer verifies an existing app's identity, stages and verifies the new copy, and restores the old app if replacement fails. For a build without installation: `npm run build --prefix desktop -- --no-install`; `--out DIR` and `--install-dir DIR` support isolated builds and tests.
 
+## Search models and config.json
+
+In local mode Snip downloads its search models once, by itself, and keeps them on: theme search (bge-small and a re-ranker, 58 MB) and Search by look (CLIP, 155 MB). The main window shows **Downloading search models** while they download. If search can't use them, the account menu says so in one line until it can.
+
+More accurate theme search (EmbeddingGemma, 346 MB, up to about 1.5 GB of memory) is off by default. To turn it on, quit Snip and create `config.json` in its data folder (`~/Library/Application Support/snip-desktop/` for Snip, `~/Library/Application Support/Snip Dev/` for Snip Dev):
+
+```json
+{ "accurateThemeSearch": true }
+```
+
+Snip reads the file when it starts and ignores keys it doesn't know. Set it to `false` and restart to turn the model off and delete its files.
+
 ## Settings and cloud mode
 
 **Snip → Settings** (also in the menu-bar menu) opens a small window that stays available in both modes. In local mode its **Cloud** tab offers **Enable cloud** beside this Mac's library, shows any **Previous library** left by a copy-back, and can hand the job to an agent with **Copy prompt**.

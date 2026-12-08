@@ -82,18 +82,6 @@ export function createModelsServer({ token, store, runtime }: { token: string; s
     if (!authorized(req, token)) throw new HttpError(401, "Unauthorized")
     if (req.method === "GET" && url.pathname === "/status") return send(res, 200, { models: store.status() })
     if (!store.initialized) throw new HttpError(503, "The model service is starting", { state: "starting" })
-    const action = url.pathname.match(/^\/models\/([a-z0-9-]+)\/(enable|cancel|disable)$/)
-    if (req.method === "POST" && action) {
-      const [, id, verb] = action
-      if (!isModelId(id) || !store.has(id)) throw new HttpError(404, "Unknown model")
-      let status
-      try {
-        status = await (verb === "enable" ? store.enable(id) : verb === "cancel" ? store.cancel(id) : store.disable(id))
-      } catch (error) {
-        throw new HttpError(500, `Couldn’t ${verb} ${id}: ${error instanceof Error ? error.message : String(error)}`)
-      }
-      return send(res, 200, { model: id, ...status })
-    }
     if (req.method === "POST" && url.pathname === "/encode/text") {
       const body = await readJson(req)
       const id = ready(body.model, "text")

@@ -26,7 +26,7 @@ contextBridge.exposeInMainWorld("snipAccounts", {
   },
 })
 
-// Read-only: the main window shows the default search models' first download. Turning models on or off stays in Settings.
+// Read-only: the main window shows the search models' download and, in its account menu, when search can't use them.
 contextBridge.exposeInMainWorld("snipModels", {
   state: () => ipcRenderer.invoke("snip:models-state", {}),
   onProgress: callback => {

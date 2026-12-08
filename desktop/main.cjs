@@ -15,6 +15,7 @@ const { prepareRuntimeLayout, selectExistingLibrary } = require("./runtime-layou
 const windowOrigin = require("./window-origin.cjs")
 const { cloudPaths, readCloud, modeServices, runsModels, modePlan, selectCaptureEnvFile, serviceEnv, keepLocalCaptureEnv } = require("./cloud-state.cjs")
 const { endpointFor, modelsBridge } = require("./models.cjs")
+const { readConfig, carryModelChoices, extraModels } = require("./config.cjs")
 const { engineAvailable, runEngine, setupFlags, retryArgs, CANCELLATION_GRACE_MS } = require("./cloud-engine.cjs")
 const { sessionCookie, externalUrl } = require("./cloud-session.cjs")
 const { snapshotFlags } = require("./cloud-confirm.cjs")
@@ -63,7 +64,7 @@ const idleMs = Number.isFinite(idleSeconds) && idleSeconds >= 0 ? idleSeconds * 
 const services = { web: new Service("web"), capture: new Service("capture", { restart: () => { if (autoCapture) start("capture") } }), models: new Service("models", { restart: () => start("models") }) }
 const labels = { web: "Web app", capture: "Capture agent", models: "Search models" }
 // The model service's port and bearer for this launch; the local Worker gets both, the renderer neither.
-let models = null
+let models = null, config = readConfig(app.getPath("userData"))
 let tray, win, node, idleTimer, readyTimer, layout, updates, sourceUpdates
 let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true
 let startupError = "", lastUrl = null, position = null
@@ -176,7 +177,7 @@ function start(key) {
       // A small young generation keeps the agent's memory near its live data; screenshots churn hundreds of MB.
       args = ["--max-semi-space-size=4", "--import", fromRepo.resolve("tsx"), path.join(cwd, "src/index.ts")]
     }
-    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path, models, accountsDir: ACCOUNTS_DIR })
+    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path, models, modelsExtra: extraModels(config), accountsDir: ACCOUNTS_DIR })
     services[key].start({ executable: node.executable, args, cwd, env, log: makeLog(key) })
     if (key === "web" && services.web.proc) {
       clearTimeout(readyTimer)
@@ -768,23 +769,13 @@ registerCloudIpc()
 
 // ---------- Search models ----------
 
-const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, start: () => start("models"), web: () => services.web.url })
+const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, web: () => services.web.url })
+// The main window reads the models' state for its download notice and the search line in its account menu; nothing acts on them.
 function registerModelsIpc() {
-  const guard = (handler, trusted = trustedSettingsSender) => async (event, payload = {}) => {
-    if (!trusted(event)) return { error: "untrusted" }
-    try {
-      return await handler(payload && typeof payload === "object" ? payload : {})
-    } catch (error) {
-      return { error: error?.message ?? "Snip couldn’t complete that." }
-    }
-  }
-  // The main window reads the state too, for its download notice; only Settings can act.
-  ipcMain.handle("snip:models-state", guard(() => modelsCalls.state(), event => trustedSettingsSender(event) || trustedSender(event)))
-  for (const verb of ["enable", "cancel", "disable"]) ipcMain.handle(`snip:models-${verb}`, guard(({ id }) => modelsCalls.action(id, verb)))
+  ipcMain.handle("snip:models-state", event => (trustedSender(event) ? modelsCalls.state() : { error: "untrusted" }))
 }
 registerModelsIpc()
 function sendModelsProgress(state) {
-  sendToSettings("snip:models-progress", state)
   // The same window trustedSender accepts: the local main window, on the gallery.
   const pin = win && !win.isDestroyed() ? pins.get(win) : null
   if (pin?.role === "local" && pin.origin === services.web.url && isGallery(win.webContents.getURL())) win.webContents.send("snip:models-progress", state)
@@ -1109,6 +1100,10 @@ async function setup() {
     // open the local library, and a restart in local mode must not wait on cloud.
     loadCloud()
     const endpoint = await endpointFor(models, layout.dataRoot)
+    // Before the model service rewrites state.json: an earlier "More accurate theme search" switch becomes config.json.
+    try {
+      if (carryModelChoices({ userData: app.getPath("userData"), modelsDir: endpoint.dir })) config = readConfig(app.getPath("userData"))
+    } catch (error) { console.error(`Snip couldn’t carry the search model choice into config.json: ${error.message}`) }
     // A service started for another library holds that library's endpoint; stop it before the new one starts.
     if (endpoint !== models && services.models.proc) await stopModels()
     models = endpoint

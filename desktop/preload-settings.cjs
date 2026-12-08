@@ -1,4 +1,4 @@
-// Preload for the Settings window only. It exposes the small cloud, accounts and search-model
+// Preload for the Settings window only. It exposes the small cloud and accounts
 // bridges and nothing else; the gallery keeps preload.cjs. The cloud window has no preload.
 const { contextBridge, ipcRenderer } = require("electron")
 
@@ -40,12 +40,4 @@ contextBridge.exposeInMainWorld("snipAccounts", {
   cancel: () => ipcRenderer.invoke("snip:accounts-cancel", {}),
   remove: provider => ipcRenderer.invoke("snip:accounts-remove", { provider }),
   onProgress: callback => subscribe("snip:accounts-progress", callback),
-})
-
-contextBridge.exposeInMainWorld("snipModels", {
-  state: () => ipcRenderer.invoke("snip:models-state", {}),
-  enable: id => ipcRenderer.invoke("snip:models-enable", { id }),
-  cancel: id => ipcRenderer.invoke("snip:models-cancel", { id }),
-  disable: id => ipcRenderer.invoke("snip:models-disable", { id }),
-  onProgress: callback => subscribe("snip:models-progress", callback),
 })
