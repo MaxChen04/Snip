@@ -60,7 +60,7 @@ const apps = [
     paper: "var(--dev-sky)",
     rows: [
       ["Icon", "Blue blueprint tile"],
-      ["Library", "A separate test library"],
+      ["Library", "Its own library, separate from Snip"],
       ["MCP", "http://localhost:5273/mcp"],
     ],
   },
@@ -167,7 +167,7 @@ export const develop: DocPage = {
     {
       id: "snip-dev",
       title: "Test with Snip Dev",
-      lede: "Snip Dev.app is a second app with its own test library. Use it to test a change without touching your real library.",
+      lede: "Snip Dev.app is a second app with its own library, separate from Snip's. Use it to test a change without touching your Snip library.",
       blocks: [
         { t: "command", text: "npm run app:dev:build" },
         { t: "node", node: <AppCompare /> },
