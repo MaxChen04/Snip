@@ -327,7 +327,7 @@ function Status({
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {onShow ? (
             <button type="button" onClick={onShow} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs">
-              {n === 1 ? "Show page" : "Show pages"}
+              {n === 1 ? "Show page" : "Show newest page"}
             </button>
           ) : (
             <button type="button" onClick={() => onOpen(r.id)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs">

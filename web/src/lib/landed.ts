@@ -15,24 +15,38 @@ const subscribe = (l: () => void) => {
   return () => void listeners.delete(l)
 }
 const KEEP = 24
+// Every key ever marked this session: a capture reports its pages on every poll, and each counts as new only once, so
+// one opened (or pushed past KEEP by a long crawl) does not come back.
+const marked = new Set<string>()
 
 export const markLanded = (keys: string[]) => {
-  const fresh = keys.filter((k) => !landed.includes(k))
-  if (fresh.length) set([...landed, ...fresh].slice(-KEEP))
+  const fresh = keys.filter((k) => !marked.has(k))
+  if (!fresh.length) return
+  fresh.forEach((k) => marked.add(k))
+  set([...landed, ...fresh].slice(-KEEP))
 }
 /** Opened: it is found, so it stops saying New. */
-export const seenLanded = (key: string) => landed.includes(key) && set(landed.filter((k) => k !== key))
-export const useLanded = (key: string) => useSyncExternalStore(subscribe, () => landed.includes(key))
+export const seenLanded = (key: string) => {
+  marked.add(key)
+  if (landed.includes(key)) set(landed.filter((k) => k !== key))
+}
+export const isLanded = (key: string) => landed.includes(key)
+export const useLanded = (key: string) => useSyncExternalStore(subscribe, () => isLanded(key))
 
 /**
  * "Show page" on a capture's receipt: the gallery brings that save into view where it is, on the Canvas or in Grid,
  * going back to All saves first when the current place doesn't hold it. Kept until the gallery finds it.
  */
 let wanted: string | null = null
+let wantedAt = 0
 const wantListeners = new Set<() => void>()
+/** A request not found within this long (deleted, past the newest saves loaded, or the gallery left) is dropped. */
+const WANT_FOR = 8000
 export const revealSave = (key: string) => {
   wanted = key
+  wantedAt = Date.now()
   wantListeners.forEach((l) => l())
+  setTimeout(() => wanted === key && Date.now() - wantedAt >= WANT_FOR && revealed(key), WANT_FOR)
 }
 export const revealed = (key: string) => {
   if (wanted !== key) return
