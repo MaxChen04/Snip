@@ -159,7 +159,7 @@ export const use: DocPage = {
       blocks: [
         {
           t: "node",
-          node: <AppScreenshot src={docs("use-inspector.webp")} caption="The inspector for one page. Desktop and Mobile switch the capture. Why you saved this holds your note." />,
+          node: <AppScreenshot src={docs("use-inspector.webp")} caption="The inspector for one page. Desktop and Mobile switch the capture. Website note holds your note about the site." />,
         },
         {
           t: "table",
@@ -228,7 +228,7 @@ export const use: DocPage = {
             {
               label: "Notes",
               title: "Say why you saved it",
-              text: "Type in Why you saved this. Search reads your notes, your agent reads them, and Copy prompt includes them.",
+              text: "Type in Website note. Search reads your notes, your agent reads them, and Copy prompt includes them.",
               paper: "butter",
             },
             {

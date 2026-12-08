@@ -266,6 +266,16 @@ function Body({
     changeDevice("desktop")
     setScrollTo({ i, smooth: true })
   }
+  // A scroll recording plays in the page preview where its first moving region has a live clip of its own.
+  const playsAt = (a: Animation) => {
+    const y = a.meta?.keyFrames?.events?.[0]?.box[1]
+    if (!look.live || !page || a.kind !== "scroll" || a.viewport !== "desktop" || y === undefined) return -1
+    return page.sections.findIndex((s) => !!s.live && y >= (s.live.y ?? s.y) && y < (s.live.y ?? s.y) + s.live.height)
+  }
+  const playInPage = (i: number) => {
+    look.live?.onChange("live")
+    pickSection(i)
+  }
 
   // ---- What this item is ----
   const info =
@@ -314,6 +324,8 @@ function Body({
     }
   }
   const boards = collections.filter((c) => selected.includes(c.id))
+  // Sections and recordings aren't board members: their button saves their page, and says so.
+  const pageBoards = target?.kind === "page" && item.kind !== "page"
 
   const copyLink = () => {
     const link = item.kind === "image" ? window.location.href : info.url
@@ -499,7 +511,7 @@ function Body({
                 className={cn(pressable, "flex-1 justify-center bg-primary px-3 text-primary-foreground shadow-primary hover:bg-(--primary-hover) disabled:opacity-60 data-popup-open:bg-(--primary-hover)")}
               >
                 <FolderPlusIcon className="size-4" />
-                Add to board
+                {pageBoards ? "Add page to board" : "Add to board"}
               </PopoverTrigger>
               <PopoverContent align="start" className="w-80 p-2">
                 <CollectionPicker className="max-h-72" selected={selected} onToggle={(cid, on) => void toggleBoard(cid, on)} />
@@ -536,7 +548,8 @@ function Body({
             </DropdownMenu>
           </div>
           {boards.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {pageBoards && <span className="text-2xs text-ink-10">Page is on</span>}
               {boards.map((c) => (
                 <Link
                   key={c.id}
@@ -603,7 +616,7 @@ function Body({
                 </TabsContent>
               )}
               <TabsContent value="motion" className="min-h-0 overflow-y-auto">
-                <MotionList animations={animations} current={item.kind === "animation" ? item.id : undefined} failed={!!error} />
+                <MotionList animations={animations} current={item.kind === "animation" ? item.id : undefined} failed={!!error} playsAt={playsAt} onPlay={playInPage} />
               </TabsContent>
               {full && showsPage && page?.snapshotKey && <TabsContent value="html" className="flex min-h-0 flex-col"><HtmlPanel fileKey={page.snapshotKey} /></TabsContent>}
               {full && showsPage && page?.stylesKey && <TabsContent value="css" className="flex min-h-0 flex-col"><CssPanel fileKey={page.stylesKey} /></TabsContent>}
@@ -988,7 +1001,7 @@ function Palette({ colors }: { colors: string[] }) {
   )
 }
 
-function MotionList({ animations, current, failed }: { animations: Animation[] | undefined; current?: string; failed: boolean }) {
+function MotionList({ animations, current, failed, playsAt, onPlay }: { animations: Animation[] | undefined; current?: string; failed: boolean; playsAt: (a: Animation) => number; onPlay: (section: number) => void }) {
   if (!animations) {
     if (failed) return <Empty title="Recordings didn't load" text="Try again above." />
     return (
@@ -1002,15 +1015,29 @@ function MotionList({ animations, current, failed }: { animations: Animation[] |
   if (!animations.length) return <Empty title="No motion recorded" text="Scroll and hover recordings show up here when a capture finds them." />
   return (
     <ul className="grid grid-cols-2 gap-x-3 gap-y-4 p-5">
-      {animations.map((a) => (
-        <li key={a.id} className={cn("min-w-0 rounded-lg", a.id === current && "ring-2 ring-note ring-offset-2 ring-offset-card")}>
-          <RecordingTile a={a} bare />
-          <p className="mt-1.5 truncate text-2xs text-ink-11">
-            {motionLabel(a)}
-            {a.label && <span className="text-ink-10"> · {a.kind === "hover" ? "Hover" : "Scroll"}</span>}
-          </p>
-        </li>
-      ))}
+      {animations.map((a) => {
+        const at = playsAt(a)
+        return (
+          <li key={a.id} className={cn("min-w-0 rounded-lg", a.id === current && "ring-2 ring-note ring-offset-2 ring-offset-card")}>
+            {a.id === current ? (
+              <RecordingTile a={a} bare />
+            ) : (
+              <SiteLink id={a.referenceId} open={`animation:${a.id}`} aria-label={`Open recording: ${motionLabel(a)}`} title="Open recording" className="press block rounded-lg">
+                <RecordingTile a={a} bare />
+              </SiteLink>
+            )}
+            <p className="mt-1.5 truncate text-2xs text-ink-11">
+              {motionLabel(a)}
+              {a.label && <span className="text-ink-10"> · {a.kind === "hover" ? "Hover" : "Scroll"}</span>}
+            </p>
+            {at >= 0 && (
+              <button type="button" onClick={() => onPlay(at)} aria-label={`Play ${motionLabel(a)} in page`} className="tactile press mt-1.5 h-7 rounded-full px-2.5 text-2xs">
+                Play in page
+              </button>
+            )}
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -1026,7 +1053,7 @@ function Empty({ title, text }: { title: string; text: string }) {
 
 // ---------- Notes ----------
 
-/** "Why you saved this": the website's note, saved shortly after typing stops, on blur, and on the way out. */
+/** "Website note": the one note on the website, shown from any of its items, saved shortly after typing stops, on blur, and on the way out. */
 function Notes({ reference, onChange }: { reference: Reference; onChange: (notes: string | null) => void }) {
   const id = useId()
   const [value, setValue] = useState(reference.notes ?? "")
@@ -1070,7 +1097,7 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
     <>
       <div className="flex items-center justify-between gap-2">
         <label htmlFor={id} className="text-2xs text-ink-10">
-          Why you saved this
+          Website note
         </label>
         <span aria-live="polite" className={cn("flex items-center gap-1.5 text-2xs text-ink-10", status === "failed" && "text-(--red-11)")}>
           {status === "saving" && "Saving…"}
