@@ -619,22 +619,24 @@ export async function setNotesOver(db: D1Database, id: string, notes: unknown, b
 
 /**
  * A short fingerprint of what the app shows of the library: websites (their state, names and notes, not a running
- * capture's progress line), pages, recordings, images, boards and what is on them. It moves when any writer (the app,
- * an agent through MCP, the capture agent) changes one of them, so an open app can tell its view is out of date.
+ * capture's progress line), boards and what is on them, and the newest page, recording and image. It moves when any
+ * writer (the app, an agent through MCP, the capture agent) changes one of them, so an open app can tell its view is
+ * out of date. Cheap to read: the small tables in full, the large ones by their newest row only (rowid order), so a
+ * page deleted on its own is not noticed until something else moves, which deleting a website or a recapture does.
  */
 export async function libraryRevision(db: D1Database): Promise<string> {
   const row = await db
     .prepare(
       `SELECT
-        (SELECT count(*) || '|' || coalesce(max(created_at), '') || '|' || coalesce(max(CASE WHEN status <> 'capturing' THEN updated_at END), '') || '|' || total(name_version)
-          || '|' || coalesce(group_concat(id || ':' || status || ':' || coalesce(length(notes) || substr(notes, 1, 24) || substr(notes, -24), ''), char(31)), '') FROM refs) AS refs,
-        (SELECT count(*) || '|' || coalesce(max(created_at), '') FROM pages) AS pages,
-        (SELECT count(*) FROM animations) AS animations,
-        (SELECT count(*) || '|' || coalesce(max(created_at), '') FROM images) AS images,
+        (SELECT count(*) || '|' || coalesce(max(CASE WHEN status <> 'capturing' THEN updated_at END), '')
+          || '|' || coalesce(group_concat(id || ':' || status || ':' || coalesce(name, '') || ':' || coalesce(title, '') || ':' || coalesce(site_name, '') || ':' || coalesce(notes, ''), char(31)), '') FROM refs) AS refs,
+        (SELECT coalesce(max(rowid), 0) FROM pages) AS pages,
+        (SELECT coalesce(max(rowid), 0) FROM animations) AS animations,
+        (SELECT coalesce(max(rowid), 0) FROM images) AS images,
         (SELECT coalesce(group_concat(id || ':' || name || ':' || coalesce(description, ''), char(31)), '') FROM collections) AS collections,
-        (SELECT count(*) || '|' || coalesce(max(added_at), '') FROM reference_collections) AS rc,
-        (SELECT count(*) || '|' || coalesce(max(added_at), '') FROM page_collections) AS pc,
-        (SELECT count(*) || '|' || coalesce(max(added_at), '') FROM image_collections) AS ic`,
+        (SELECT count(*) || '|' || coalesce(max(rowid), 0) FROM reference_collections) AS rc,
+        (SELECT count(*) || '|' || coalesce(max(rowid), 0) FROM page_collections) AS pc,
+        (SELECT count(*) || '|' || coalesce(max(rowid), 0) FROM image_collections) AS ic`,
     )
     .first<Record<string, string>>()
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(row)))

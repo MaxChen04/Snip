@@ -38,6 +38,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { SiteLink, siteOf } from "@/components/canvas/tiles"
 import { AssetsPanel, forgetSavedImage } from "@/components/canvas/assets-panel"
 import { RELOAD_EVENT, reloadCanvas, type CanvasItem } from "@/components/canvas/types"
+import { keepBoth, keepMineInToast, NoteConflict } from "@/components/canvas/note-conflict"
 import { NoteConflictError, api, fileUrl, NotFoundError, type Animation, type Page, type Reference, type SavedImage, type SectionItem } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
 import { cn } from "@/lib/utils"
@@ -1048,15 +1049,19 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle")
   /** The person's text that a newer note replaced in the field, until they use or discard it. */
   const [mine, setMine] = useState<string | null>(null)
+  const mineRef = useRef(mine)
+  mineRef.current = mine
   const saved = useRef(reference.notes ?? "")
   const draft = useRef(value)
+  const saving = useRef(false)
   const timer = useRef<number | undefined>(undefined)
   const mounted = useRef(true)
 
-  // A newer note read from the library (another writer, after a reload) shows when nothing typed here is unsaved.
+  // A newer note read from the library (another writer, after a reload) shows when nothing typed here is unsaved and no
+  // save is on its way (a reread may still carry the note from before it).
   useEffect(() => {
     const stored = reference.notes ?? ""
-    if (stored === saved.current || draft.current.trim() !== saved.current) return
+    if (saving.current || stored === saved.current || draft.current.trim() !== saved.current) return
     saved.current = stored
     draft.current = stored
     setValue(stored)
@@ -1071,6 +1076,7 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
     // Cache first, so stepping to the next item and back shows the edit.
     onChange(next || null)
     setStatus("saving")
+    saving.current = true
     try {
       await api.setNotes(reference.id, next, before)
       // The site's own copy (its details in a site scope) picks up the note.
@@ -1078,26 +1084,25 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
       if (mounted.current) setStatus("saved")
     } catch (e) {
       if (e instanceof NoteConflictError) {
-        const newer = e.notes ?? ""
-        saved.current = newer
-        draft.current = newer
+        // Everything typed so far, including what came after this save left, is the person's text.
+        const kept = keepBoth(mineRef.current, draft.current.trim())
+        saved.current = e.notes ?? ""
+        draft.current = saved.current
         onChange(e.notes)
         reloadCanvas()
         if (mounted.current) {
-          setValue(newer)
-          setMine(next)
+          setValue(saved.current)
+          setMine(kept)
           setStatus("idle")
-        } else
-          toast("Your note wasn't saved: it changed elsewhere", {
-            description: next,
-            action: { label: "Copy yours", onClick: () => void navigator.clipboard.writeText(next).catch(() => {}) },
-          })
+        } else keepMineInToast(reference.id, kept, e.notes)
         return
       }
       saved.current = before
       onChange(before || null)
       if (mounted.current) setStatus("failed")
       else toast.error("Couldn't save your note")
+    } finally {
+      saving.current = false
     }
   }, [reference.id])
 
@@ -1105,6 +1110,8 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
     mounted.current = true
     return () => {
       mounted.current = false
+      // Closing with the person's text still beside a newer note keeps it where they can still use it.
+      if (mineRef.current !== null) keepMineInToast(reference.id, mineRef.current, saved.current)
       void save()
     }
   }, [save])
@@ -1152,20 +1159,7 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
         placeholder="What to borrow from it"
         className="well field-sizing-content max-h-40 min-h-16 w-full resize-none rounded-md p-3 text-xs leading-snug text-ink-12 outline-none placeholder:text-ink-10 pointer-coarse:text-base"
       />
-      {mine !== null && (
-        <div role="status" className="flex flex-col gap-1.5 rounded-md bg-ink-2 p-3 text-2xs text-ink-10">
-          <p>This note changed elsewhere while you typed, so it shows the newer note. Your text:</p>
-          <p className="max-h-24 overflow-auto text-xs leading-snug whitespace-pre-wrap text-ink-12">{mine || "(empty)"}</p>
-          <span className="flex gap-3">
-            <button type="button" onClick={useMine} className="press underline underline-offset-2 hover:text-ink-12">
-              Use mine
-            </button>
-            <button type="button" onClick={() => setMine(null)} className="press underline underline-offset-2 hover:text-ink-12">
-              Discard mine
-            </button>
-          </span>
-        </div>
-      )}
+      {mine !== null && <NoteConflict mine={mine} onUse={useMine} onDiscard={() => setMine(null)} />}
     </>
   )
 }

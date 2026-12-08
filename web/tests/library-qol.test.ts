@@ -117,6 +117,10 @@ test("a note saved from the app never silently overwrites a newer one: the stale
     // Saving on top of the note as it now reads goes through.
     assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "Designer: borrow the heading", notesBase: "Agent: approved blue palette" })).status, 200)
     assert.equal((await db.getReferenceRecord(database, ref.id))!.notes, "Designer: borrow the heading")
+    // The app sends the note as it read it: "" for none, the stored (trimmed) text otherwise.
+    assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "", notesBase: "Designer: borrow the heading" })).status, 200)
+    assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "  spaced  ", notesBase: "" })).status, 200)
+    assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "next", notesBase: "spaced" })).status, 200)
     // A client that sends no base (older apps, scripts) still writes as before.
     assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "plain" })).status, 200)
     assert.equal((await call(`/api/references/missing`, "PATCH", { notes: "x", notesBase: "" })).status, 404)
@@ -144,7 +148,16 @@ test("the library revision moves when another writer changes what the app shows,
     assert.notEqual(await revision(), r3, "a renamed board")
     const r4 = await revision()
     await db.setNotes(database, ref.id, "agent note")
-    assert.notEqual(await revision(), r4, "a note")
+    const r5 = await revision()
+    assert.notEqual(r5, r4, "a note")
+    await db.setNotes(database, ref.id, "agent mote")
+    assert.notEqual(await revision(), r5, "a one-letter change in the middle of a note")
+    const r6 = await revision()
+    await database.prepare("INSERT INTO reference_collections (reference_id, collection_id, added_at) VALUES (?, ?, ?)").bind(ref.id, coll, "2026-01-01").run()
+    const r7 = await revision()
+    assert.notEqual(r7, r6, "a website put on a board")
+    await database.prepare("DELETE FROM reference_collections WHERE reference_id = ?").bind(ref.id).run()
+    assert.notEqual(await revision(), r7, "and taken off it")
   } finally {
     await mf.dispose()
   }

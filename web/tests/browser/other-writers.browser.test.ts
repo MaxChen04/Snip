@@ -2,7 +2,7 @@
 // from the app never silently replaces a newer one.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
-import { collection, reference, savedPage, startApp, until, type App } from "./harness.ts"
+import { collection, gate, reference, savedPage, startApp, until, type App } from "./harness.ts"
 import { mockLibrary, oneSite } from "./site-library.ts"
 
 let app: App
@@ -86,4 +86,81 @@ test("a capture an agent queued joins the capture card when the person comes bac
   revision = "r2"
   await t.page.evaluate(() => window.dispatchEvent(new Event("focus")))
   await t.page.getByText("iana.org").first().waitFor()
+})
+
+test("coming back to the app after another writer changed the library reloads what is on screen, without a click", async () => {
+  const r = reference({ id: "ref1", title: "Agent pick", pageCount: 1 })
+  const t = await app.session({ state: { references: {} } })
+  let revision = "r1"
+  let saved = false
+  t.on("GET", "/api/library/revision", () => ({ json: { revision } }))
+  t.on("GET", /^\/api\//, (req) => (saved ? mockLibrary(oneSite(r, [savedPage({ id: "a", path: "/", title: "Agent pick" })]))(req) : undefined))
+  await t.goto("/")
+  await t.page.getByRole("button", { name: /^Boards, in / }).waitFor()
+  const before = { collections: t.count("GET", "/api/collections"), counts: t.count("GET", "/api/counts") }
+  // An agent saves a page and makes a board while the person is in another window.
+  saved = true
+  t.state.collections = [collection({ id: "agentboard", name: "Pricing inspiration" })]
+  revision = "r2"
+  await t.page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await until("the boards are read again", () => t.count("GET", "/api/collections") > before.collections)
+  await until("the counts are read again", () => t.count("GET", "/api/counts") > before.counts)
+  // Nothing moved: coming back again reads nothing more.
+  await new Promise((done) => setTimeout(done, 1500))
+  const settled = t.count("GET", "/api/collections")
+  await t.page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await new Promise((done) => setTimeout(done, 500))
+  assert.equal(t.count("GET", "/api/collections"), settled)
+})
+
+test("text typed while a save is on its way is kept too when that save meets a newer note", async () => {
+  const r = reference({ id: "ref1", pageCount: 1, notes: null })
+  const t = await app.session({ state: { references: { ref1: r } } })
+  const held = gate()
+  let patches = 0
+  t.on("PATCH", "/api/references/ref1", async () => {
+    patches++
+    await held.opened
+    r.notes = AGENT
+    return { status: 409, json: { error: "This note changed since you opened it", notes: AGENT } }
+  })
+  t.on("GET", /^\/api\//, mockLibrary(oneSite(r, [savedPage({ id: "a", path: "/", title: "Home" })])))
+  await t.goto("/?site=ref1&open=page:a")
+  const field = t.page.getByPlaceholder("What to borrow from it")
+  await field.fill("Designer")
+  await field.press("Tab")
+  await until("the save is on its way", () => patches === 1)
+  await field.focus()
+  await field.press("End")
+  await t.page.keyboard.type(" and more")
+  held.open()
+  const kept = t.page.getByRole("status").filter({ hasText: "changed elsewhere" })
+  await kept.getByText("Designer and more").waitFor()
+  assert.equal(await field.inputValue(), AGENT)
+})
+
+test("the site's details note keeps the person's text beside a newer note an agent saved", async () => {
+  const r = reference({ id: "ref1", title: "Poll Target", pageCount: 1, notes: null })
+  const t = await app.session({ state: { references: { ref1: r } } })
+  const patches: Record<string, unknown>[] = []
+  t.on("PATCH", "/api/references/ref1", async (req) => {
+    patches.push(req.body)
+    if (req.body.notesBase !== (r.notes ?? "")) return { status: 409, json: { error: "This note changed since you opened it", notes: r.notes } }
+    r.notes = req.body.notes as string
+    return { json: { ok: true } }
+  })
+  t.on("GET", /^\/api\//, mockLibrary(oneSite(r, [savedPage({ id: "a", path: "/", title: "Home" })])))
+  await t.goto("/?site=ref1")
+  await t.page.getByRole("button", { name: "Site details: Poll Target" }).click()
+  const note = t.page.getByRole("textbox", { name: "Note" })
+  await note.fill(DESIGNER)
+  r.notes = AGENT // the agent saves first
+  await note.press("Meta+Enter")
+  await until("the save was refused", () => patches.length === 1)
+  await until("the field shows the agent's note", async () => (await note.inputValue()) === AGENT)
+  const kept = t.page.getByRole("status").filter({ hasText: "changed elsewhere" })
+  await kept.getByText(DESIGNER).waitFor()
+  await kept.getByRole("button", { name: "Use mine" }).click()
+  await until("saved over the agent's note, knowingly", () => patches.length === 2)
+  assert.deepEqual(patches[1], { notes: DESIGNER, notesBase: AGENT })
 })

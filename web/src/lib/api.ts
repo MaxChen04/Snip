@@ -217,6 +217,8 @@ export const api = {
     if (action === "resume") window.snipDesktop?.checkQueue()
     return result
   },
+  /** A fingerprint of what the app shows of the library; it moves when any writer changes it. */
+  libraryRevision: () => request<{ revision: string }>("/api/library/revision", { signal: AbortSignal.timeout(5000) }),
   /** Saves over `base`, the note as the editor last read it; a newer note saved meanwhile throws NoteConflictError. */
   setNotes: (id: string, notes: string, base: string) => request<{ ok: true }>(`/api/references/${id}`, { method: "PATCH", body: JSON.stringify({ notes, notesBase: base }) }),
   setShareSignedIn: (id: string, shareSignedIn: boolean) => request<{ ok: true }>(`/api/references/${id}`, { method: "PATCH", body: JSON.stringify({ shareSignedIn }) }),
