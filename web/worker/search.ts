@@ -1,3 +1,4 @@
+import { START_PAGE } from "./start-page"
 import type { Reference } from "../shared/types"
 import { checkSiteUrl, FILE_ENDING } from "../shared/site-url"
 import { childWhere, findSaved, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, WITHHELD_REFS, type ListFilter, type Row, type Where } from "./db"
@@ -248,12 +249,12 @@ async function siteList(db: D1Database, sites: Map<string, SiteMatch>, scope: Wh
   if (!refs.length) return []
   const { results } = await db
     .prepare(
-      `SELECT t.id, t.reference_id, t.ord, t.path FROM pages t JOIN refs r ON r.id = t.reference_id
+      `SELECT t.id, t.reference_id, ${START_PAGE("t")} AS start, t.path FROM pages t JOIN refs r ON r.id = t.reference_id
         WHERE t.reference_id IN (SELECT value FROM json_each(?))${scopeSql(scope)} ORDER BY t.ord, t.created_at${limitSql(top, TOP.site)}`,
     )
     .bind(ids(refs), ...scope.args)
-    .all<{ id: string; reference_id: string; ord: number; path: string }>()
-  return results.map((t) => ({ id: t.id, score: sites.get(t.reference_id)!.score + (t.ord === 0 || t.path === "/" ? 0.5 : 0) }))
+    .all<{ id: string; reference_id: string; start: number; path: string }>()
+  return results.map((t) => ({ id: t.id, score: sites.get(t.reference_id)!.score + (t.start || t.path === "/" ? 0.5 : 0) }))
 }
 
 /**
@@ -466,7 +467,7 @@ async function rerankTop(db: D1Database, query: string, pages: (Scored & { ord: 
   if (top.length < 2) return pages
   const { results } = await db
     .prepare(
-      `SELECT t.id, t.title, r.domain, r.site_name, coalesce(x.description, CASE WHEN t.ord = 0 THEN r.description END) AS description, x.headings
+      `SELECT t.id, t.title, r.domain, r.site_name, coalesce(x.description, CASE WHEN ${START_PAGE("t")} THEN r.description END) AS description, x.headings
        FROM pages t JOIN refs r ON r.id = t.reference_id LEFT JOIN page_text x ON x.page_id = t.id WHERE t.id IN (SELECT value FROM json_each(?))`,
     )
     .bind(ids(top.map((p) => p.id)))
@@ -563,10 +564,10 @@ async function rank(
   const candidates = [...fused.keys()]
   if (!candidates.length) return { ...empty, corrected, textWords, sites: found, route }
 
-  const rows: { id: string; reference_id: string; tags: string | null; ord: number; path: string; created: string }[] = []
+  const rows: { id: string; reference_id: string; tags: string | null; ord: number; start: number; path: string; created: string }[] = []
   for (let i = 0; i < candidates.length; i += 5000) {
     const { results } = await db
-      .prepare("SELECT t.id, t.reference_id, t.tags, t.ord, t.path, r.created_at AS created FROM pages t JOIN refs r ON r.id = t.reference_id WHERE t.id IN (SELECT value FROM json_each(?))")
+      .prepare(`SELECT t.id, t.reference_id, t.tags, t.ord, ${START_PAGE("t")} AS start, t.path, r.created_at AS created FROM pages t JOIN refs r ON r.id = t.reference_id WHERE t.id IN (SELECT value FROM json_each(?))`)
       .bind(ids(candidates.slice(i, i + 5000)))
       .all<(typeof rows)[number]>()
     rows.push(...results)
@@ -589,7 +590,7 @@ async function rank(
       if (how.has("name")) reasons.push(site.label ?? "site")
       if (how.has("notes")) reasons.push("your note")
       // A query that is only a site's name means the site itself: its start page.
-      if (site.whole && (row.ord === 0 || row.path === "/")) {
+      if (site.whole && (row.start || row.path === "/")) {
         start = WEIGHTS.site / RRF_K
         reasons.push("start page")
       }
