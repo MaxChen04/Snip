@@ -41,8 +41,9 @@ import { RELOAD_EVENT, reloadCanvas, type CanvasItem } from "@/components/canvas
 import { keepBoth, keepMineInToast, NoteConflict } from "@/components/canvas/note-conflict"
 import { NoteConflictError, api, fileUrl, NotFoundError, type Animation, type Page, type Reference, type SavedImage, type SectionItem } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
+import type { Entry } from "@/lib/scope"
 import { cn } from "@/lib/utils"
-import type { PageView } from "../../../shared/selection"
+import type { PageView, Scheme } from "../../../shared/selection"
 import { isVideoKey, type ImageSource } from "../../../shared/types"
 import { siteNameOf } from "../../../shared/labels"
 
@@ -141,9 +142,10 @@ export function ItemInspector({
   /** The prompt being picked inside a site: the full page view can add its page to it. */
   prompt?: PagePrompt
 }) {
-  // Opens on the next frame so the enter transition runs; onClose waits for the exit transition.
+  // Opens on the next frame so the enter transition runs; onClose waits for the exit transition. Closing one item
+  // opened from another goes back to that one, which opens again.
   const [open, setOpen] = useState(false)
-  useEffect(() => setOpen(true), [])
+  useEffect(() => setOpen(true), [item.kind, item.id])
   // Keep the same tab when stepping through items or expanding.
   const [tab, setTab] = useState<Tab>("sections")
   const [full, setFull] = useState(false)
@@ -235,7 +237,7 @@ function Body({
   onFull: (full: boolean) => void
   fullButton: React.Ref<HTMLButtonElement>
 }) {
-  const [location] = useLocation()
+  const [location, navigate] = useLocation()
   const { collections, refresh } = useCollections()
   const refId =
     item.kind === "image" ? null
@@ -277,6 +279,26 @@ function Body({
     setActive(i)
     changeDevice("desktop")
     setScrollTo({ i, smooth: true })
+  }
+  const keepScheme = (scheme: Scheme | undefined, viewport = device) => {
+    if (promptView) setPromptView?.(viewNow(viewport, scheme))
+  }
+  // A scroll recording plays in the page preview where the middle of its first moving region has a live clip: the
+  // section it falls in, else a neighbour's clip that covers it. Pinned regions are boxed on screen, not on the page.
+  const canPlay = showsPage && hasDesktop && !!page?.sections.some((s) => s.live)
+  const playsAt = (a: Animation) => {
+    const e = a.meta?.keyFrames?.events?.[0]
+    if (!canPlay || !page || a.kind !== "scroll" || a.viewport !== "desktop" || !e) return -1
+    const y = (e.kind === "pinned" ? e.box[1] + e.scrollY[0] : e.box[1]) + e.box[3] / 2
+    const own = page.sections.findIndex((s) => !!s.live && y >= s.y && y < s.y + s.height)
+    return own >= 0 ? own : page.sections.findIndex((s) => !!s.live && y >= (s.live.y ?? s.y) && y < (s.live.y ?? s.y) + s.live.height)
+  }
+  const playInPage = (i: number) => {
+    const scheme = look.play()
+    setActive(i)
+    setDevice("desktop")
+    setScrollTo({ i, smooth: true })
+    if (scheme || device !== "desktop") keepScheme(scheme, "desktop")
   }
 
   // ---- What this item is ----
@@ -326,6 +348,14 @@ function Body({
     }
   }
   const boards = collections.filter((c) => selected.includes(c.id))
+  // Opens another item of this site in place, the way opening a tile does: closing it goes back here.
+  const openHere = (key: string) => {
+    const next = new URLSearchParams(window.location.search)
+    next.set("open", key)
+    navigate(`${window.location.pathname}?${next}`, { state: { opened: true } satisfies Entry })
+  }
+  // Sections and recordings aren't board members: their button saves their page, and says so.
+  const pageBoards = target?.kind === "page" && item.kind !== "page"
 
   const copyLink = () => {
     const link = item.kind === "image" ? window.location.href : info.url
@@ -438,7 +468,7 @@ function Body({
           {showsPage && hasDesktop && hasMobile && (
             <DeviceSwitch value={device} onChange={changeDevice} />
           )}
-          {showsPage && <LiveSwitch look={look} reason={liveReason} onCapturedScheme={(scheme) => { if (promptView) setPromptView?.(viewNow(device, scheme)) }} />}
+          {showsPage && <LiveSwitch look={look} reason={liveReason} onCapturedScheme={(scheme) => keepScheme(scheme)} />}
           <SchemeSwitch look={look} onChange={(scheme) => { if (promptView) setPromptView?.(viewNow(device, scheme)) }} />
           <span className="flex-1" />
           {(onPrev || onNext || position) && (
@@ -511,7 +541,7 @@ function Body({
                 className={cn(pressable, "flex-1 justify-center bg-primary px-3 text-primary-foreground shadow-primary hover:bg-(--primary-hover) disabled:opacity-60 data-popup-open:bg-(--primary-hover)")}
               >
                 <FolderPlusIcon className="size-4" />
-                Add to board
+                {pageBoards ? "Add page to board" : "Add to board"}
               </PopoverTrigger>
               <PopoverContent align="start" className="w-80 p-2">
                 <CollectionPicker className="max-h-72" selected={selected} onToggle={(cid, on) => void toggleBoard(cid, on)} />
@@ -548,7 +578,8 @@ function Body({
             </DropdownMenu>
           </div>
           {boards.length > 0 && (
-            <div className="flex flex-wrap gap-1.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {pageBoards && <span className="text-2xs text-ink-10">Page is on</span>}
               {boards.map((c) => (
                 <Link
                   key={c.id}
@@ -615,7 +646,7 @@ function Body({
                 </TabsContent>
               )}
               <TabsContent value="motion" className="min-h-0 overflow-y-auto">
-                <MotionList animations={animations} current={item.kind === "animation" ? item.id : undefined} failed={!!error} />
+                <MotionList animations={animations} current={item.kind === "animation" ? item.id : undefined} failed={!!error} playsAt={playsAt} onPlay={playInPage} onOpen={openHere} />
               </TabsContent>
               {full && showsPage && page?.snapshotKey && <TabsContent value="html" className="flex min-h-0 flex-col"><HtmlPanel fileKey={page.snapshotKey} /></TabsContent>}
               {full && showsPage && page?.stylesKey && <TabsContent value="css" className="flex min-h-0 flex-col"><CssPanel fileKey={page.stylesKey} /></TabsContent>}
@@ -1000,7 +1031,7 @@ function Palette({ colors }: { colors: string[] }) {
   )
 }
 
-function MotionList({ animations, current, failed }: { animations: Animation[] | undefined; current?: string; failed: boolean }) {
+function MotionList({ animations, current, failed, playsAt, onPlay, onOpen }: { animations: Animation[] | undefined; current?: string; failed: boolean; playsAt: (a: Animation) => number; onPlay: (section: number) => void; onOpen: (key: string) => void }) {
   if (!animations) {
     if (failed) return <Empty title="Recordings didn't load" text="Try again above." />
     return (
@@ -1014,15 +1045,29 @@ function MotionList({ animations, current, failed }: { animations: Animation[] |
   if (!animations.length) return <Empty title="No motion recorded" text="Scroll and hover recordings show up here when a capture finds them." />
   return (
     <ul className="grid grid-cols-2 gap-x-3 gap-y-4 p-5">
-      {animations.map((a) => (
-        <li key={a.id} className={cn("min-w-0 rounded-lg", a.id === current && "ring-2 ring-note ring-offset-2 ring-offset-card")}>
-          <RecordingTile a={a} bare />
-          <p className="mt-1.5 truncate text-2xs text-ink-11">
-            {motionLabel(a)}
-            {a.label && <span className="text-ink-10"> · {a.kind === "hover" ? "Hover" : "Scroll"}</span>}
-          </p>
-        </li>
-      ))}
+      {animations.map((a) => {
+        const at = playsAt(a)
+        return (
+          <li key={a.id} className={cn("min-w-0 rounded-lg", a.id === current && "ring-2 ring-note ring-offset-2 ring-offset-card")}>
+            {a.id === current ? (
+              <RecordingTile a={a} bare />
+            ) : (
+              <SiteLink id={a.referenceId} open={`animation:${a.id}`} onSame={() => onOpen(`animation:${a.id}`)} aria-label={`Open recording: ${motionLabel(a)}`} title="Open recording" className="press block rounded-lg">
+                <RecordingTile a={a} bare />
+              </SiteLink>
+            )}
+            <p className="mt-1.5 truncate text-2xs text-ink-11">
+              {motionLabel(a)}
+              {a.label && <span className="text-ink-10"> · {a.kind === "hover" ? "Hover" : "Scroll"}</span>}
+            </p>
+            {at >= 0 && (
+              <button type="button" onClick={() => onPlay(at)} aria-label={`Play ${motionLabel(a)} in page`} className="tactile press mt-1.5 h-7 rounded-full px-2.5 text-2xs">
+                Play in page
+              </button>
+            )}
+          </li>
+        )
+      })}
     </ul>
   )
 }
@@ -1039,9 +1084,9 @@ function Empty({ title, text }: { title: string; text: string }) {
 // ---------- Notes ----------
 
 /**
- * "Why you saved this": the website's note, saved shortly after typing stops, on blur, and on the way out. A save goes
- * over the note as it was read, so a newer note another writer (an agent) saved meanwhile is never silently replaced:
- * the field shows the newer note and keeps the person's text beside it to use or discard.
+ * "Website note": the one note on the website, shown from any of its items, saved shortly after typing stops, on blur,
+ * and on the way out. A save goes over the note as it was read, so a newer note another writer (an agent) saved meanwhile
+ * is never silently replaced: the field shows the newer note and keeps the person's text beside it to use or discard.
  */
 function Notes({ reference, onChange }: { reference: Reference; onChange: (notes: string | null) => void }) {
   const id = useId()
@@ -1133,7 +1178,7 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
     <>
       <div className="flex items-center justify-between gap-2">
         <label htmlFor={id} className="text-2xs text-ink-10">
-          Why you saved this
+          Website note
         </label>
         <span aria-live="polite" className={cn("flex items-center gap-1.5 text-2xs text-ink-10", status === "failed" && "text-(--red-11)")}>
           {status === "saving" && "Saving…"}

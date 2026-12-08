@@ -17,6 +17,15 @@ function Action({ icon: Glyph, label, shortcut, onClick, disabled }: { icon: Ico
   )
 }
 
+/** What taking these off a board does: websites, pages and images leave it (they stay in All saves); notes are deleted. */
+export function removeLabel(members: number, notes: number, done = false) {
+  const [remove, del] = done ? ["Removed", "deleted"] : ["Remove", "delete"]
+  const note = notes === 1 && !members ? "note" : `${notes} ${notes === 1 ? "note" : "notes"}`
+  if (!notes) return members === 1 ? `${remove} from board` : `${remove} ${members} from board`
+  if (!members) return `${del[0]!.toUpperCase()}${del.slice(1)} ${note}`
+  return `${remove} ${members} · ${del} ${note}`
+}
+
 /**
  * The dark pill over a board selection. It lives in screen space (so it never scales with zoom); the board
  * positions it through `ref`.
@@ -26,6 +35,7 @@ export function SelectionToolbar({
   count,
   canShare,
   inBoards,
+  removes,
   onToggleBoard,
   onGroup,
   onMakeBoard,
@@ -38,6 +48,8 @@ export function SelectionToolbar({
   canShare: boolean
   /** Boards every selected item is already on. */
   inBoards: string[]
+  /** What the remove button takes off (locked items stay): notes among them are deleted, so it names that. */
+  removes: { kind: string }[]
   onToggleBoard: (boardId: string, on: boolean) => Promise<void>
   onGroup: () => void
   onMakeBoard: () => void
@@ -45,6 +57,7 @@ export function SelectionToolbar({
   className?: string
 }) {
   const [checked, setChecked] = useState(inBoards)
+  const notes = removes.filter((n) => n.kind === "note").length
   const toggle = async (cid: string, on: boolean) => {
     const before = checked
     setChecked(on ? [...before, cid] : before.filter((x) => x !== cid))
@@ -76,9 +89,16 @@ export function SelectionToolbar({
         </PopoverContent>
       </Popover>
       <span aria-hidden className="mx-1 h-4 w-px bg-primary-foreground/20" />
-      <button type="button" aria-label="Remove from board" aria-keyshortcuts="Delete" title="Remove from board" onClick={onRemove} className={cn(action, "size-8 justify-center px-0 text-primary-foreground/70")}>
-        <Trash2Icon />
-      </button>
+      {notes ? (
+        <button type="button" aria-keyshortcuts="Delete" onClick={onRemove} className={cn(action, "bg-primary-foreground text-(--red-11) hover:bg-primary-foreground/90")}>
+          <Trash2Icon />
+          {removeLabel(removes.length - notes, notes)}
+        </button>
+      ) : (
+        <button type="button" aria-label={removeLabel(removes.length, 0)} aria-keyshortcuts="Delete" title={removeLabel(removes.length, 0)} onClick={onRemove} className={cn(action, "size-8 justify-center px-0 text-primary-foreground/70")}>
+          <Trash2Icon />
+        </button>
+      )}
     </div>
   )
 }

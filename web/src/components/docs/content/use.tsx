@@ -140,7 +140,7 @@ export const use: DocPage = {
             ["Open one website", "Click the site chip on a tile. To go back, click × in search."],
             ["Select tiles", "Shift-click or Command-click the tiles. Or drag across empty canvas."],
             ["Move tiles", "Drag a tile by its edge. Snip keeps your layout."],
-            ["Use a grid", "Open the account menu and set Gallery to Grid."],
+            ["Use a grid", "Choose Grid in the View switch at the bottom left. Grid shows newest first, in rows, with its tile size beside the switch."],
           ],
         },
         { t: "p", size: "body", text: [{ b: "Keys" }] },
@@ -159,7 +159,7 @@ export const use: DocPage = {
       blocks: [
         {
           t: "node",
-          node: <AppScreenshot src={docs("use-inspector.webp")} caption="The inspector for one page. Desktop and Mobile switch the capture. Why you saved this holds your note." />,
+          node: <AppScreenshot src={docs("use-inspector.webp")} caption="The inspector for one page. Desktop and Mobile switch the capture." />,
         },
         {
           t: "table",
@@ -228,7 +228,7 @@ export const use: DocPage = {
             {
               label: "Notes",
               title: "Say why you saved it",
-              text: "Type in Why you saved this. Search reads your notes, your agent reads them, and Copy prompt includes them.",
+              text: "Type in Website note. Search reads your notes, your agent reads them, and Copy prompt includes them.",
               paper: "butter",
             },
             {

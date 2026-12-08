@@ -1,7 +1,7 @@
-// Deleting an image, removing several items from a board and re-capturing a website ask in the app's own dialog, not a native confirm.
+// Deleting an image and re-capturing a website ask in the app's own dialog, not a native confirm; removing several items from a board asks nothing (Undo puts them back).
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
-import { boardOf, collection, image, imageItem, noteItem, reference, savedPage, sleep, startApp, type App } from "./harness.ts"
+import { boardOf, collection, image, imageItem, noteItem, reference, savedPage, sleep, startApp, until, type App } from "./harness.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -61,7 +61,7 @@ test("a failed image delete is shown and leaves the inspector open", async () =>
   assert.equal(await t.page.getByRole("dialog", { name: "Picture" }).isVisible(), true)
 })
 
-test("removing several items asks in a dialog, and Cancel removes nothing", async () => {
+test("removing several items asks nothing, natively or in a dialog, and Undo puts them back", async () => {
   const board = boardOf([noteItem("n1", "first", 0, 0), noteItem("n2", "second", 300, 0)])
   const t = await app.session({ state: { boards: { board1: board } } })
   const { page } = t
@@ -73,19 +73,15 @@ test("removing several items asks in a dialog, and Cancel removes nothing", asyn
   await page.mouse.click(5, 400)
   await page.keyboard.press("Control+a")
   await page.keyboard.press("Delete")
-  const dialog = page.getByRole("dialog", { name: "Remove 2 items from this board?" })
-  await dialog.getByText("Notes are deleted for good. This can't be undone.").waitFor()
-  await dialog.getByRole("button", { name: "Cancel" }).click()
-  await dialog.waitFor({ state: "detached" })
-  await sleep(200)
-  assert.equal(t.requests.filter((r) => r.method === "DELETE").length, 0)
-  assert.equal(await page.locator('[data-key^="note:"]').count(), 2)
+  await page.locator('[data-key^="note:"]').first().waitFor({ state: "detached" })
+  assert.equal(await page.getByRole("dialog").count(), 0)
+  assert.deepEqual(t.list("DELETE", /^\/api\/boards\/board1\/notes\//).map((r) => r.path).sort(), ["/api/boards/board1/notes/n1", "/api/boards/board1/notes/n2"])
   assert.equal(native, 0, "a native confirm was used")
 
-  await page.keyboard.press("Delete")
-  await page.getByRole("dialog", { name: "Remove 2 items from this board?" }).getByRole("button", { name: "Remove" }).click()
-  await page.locator('[data-key^="note:"]').first().waitFor({ state: "detached" })
-  assert.deepEqual(t.list("DELETE", /^\/api\/boards\/board1\/notes\//).map((r) => r.path).sort(), ["/api/boards/board1/notes/n1", "/api/boards/board1/notes/n2"])
+  t.on("POST", "/api/boards/board1/notes", ({ body }) => ({ status: 201, json: { kind: "note", id: body.id, x: body.x, y: body.y, z: body.z ?? 0, w: body.w ?? null, groupId: null, text: body.text } }))
+  await page.getByRole("status").getByRole("button", { name: "Undo" }).click()
+  await until("both notes back", async () => (await page.locator('[data-key^="note:"]').count()) === 2)
+  assert.deepEqual(t.list("POST", "/api/boards/board1/notes").map((r) => [r.body.id, r.body.text]).sort(), [["n1", "first"], ["n2", "second"]])
   assert.equal(native, 0)
   assert.deepEqual(t.consoleErrors, [])
 })
