@@ -124,7 +124,7 @@ export async function cloudChecks({ dataRoot, check = false, fetchImpl = fetch, 
   }
 
   // Recorded local artifacts, checked by path only: a record pointing at a
-  // directory that is gone makes Settings offer something that cannot work.
+  // directory that is gone makes the Cloud library window offer something that cannot work.
   const backup = snapshot && snapshot.kind === "backup" && snapshot.path ? snapshot.path : null
   if (backup && !exists(path.join(dataRoot, backup))) {
     add(false, `The previous library is missing: ${backup}`,

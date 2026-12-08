@@ -1,6 +1,6 @@
 import type { Reference } from "../shared/types"
 import { checkSiteUrl, FILE_ENDING } from "../shared/site-url"
-import { childWhere, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, WITHHELD_REFS, type ListFilter, type Row, type Where } from "./db"
+import { childWhere, findSaved, PAGE_COLLECTIONS, PAGE_LIST_COLUMNS, REF_SUMMARY_SELECT, referenceWhere, refSummary, toPage, toReference, WITHHELD_REFS, type ListFilter, type Row, type Where } from "./db"
 import { readTags, siteNames, TAG_WORDS, type PageTag } from "./page-tags"
 import { nearest, servingEncoder, summaryLine, type EmbedEnv } from "./embeddings"
 import { correctWords, editDistance, ensureSearchIndex, maxEdits } from "./search-index"
@@ -830,11 +830,18 @@ export async function search(db: D1Database, q: string, { limit = 20, sites: sit
   // An address the parser has no domain for (localhost:3000, 127.0.0.1, münchen.de) still names its host.
   const link = checkSiteUrl(q)
   const hosts = [...("url" in link ? [bare(link.url.hostname)] : []), ...parsed.domains.map((d) => d.host)]
-  const [refs, pages, saved] = await Promise.all([searchReferences(db, { q, limit: siteLimit }, env, { top: true }), searchPages(db, { q, limit }, env, { debug, top: true }), sitesByHost(db, hosts)])
+  const [refs, pages, saved, known] = await Promise.all([
+    searchReferences(db, { q, limit: siteLimit }, env, { top: true }),
+    searchPages(db, { q, limit }, env, { debug, top: true }),
+    sitesByHost(db, hosts),
+    "url" in link ? findSaved(db, q) : null,
+  ])
   let site: SearchAll["site"] = null
-  // A domain the query spells out is that saved site whatever the ranking, preferring a copy still capturing.
+  // A domain the query spells out is that saved site whatever the ranking: the copy still capturing, else the record
+  // holding the address when it is saved, else the oldest.
   const host = hosts.find((h) => saved.some((r) => bare(r.domain) === h))
-  const named = host ? saved.filter((r) => bare(r.domain) === host).sort((a, b) => Number(running(b)) - Number(running(a)))[0] : undefined
+  const copies = host ? saved.filter((r) => bare(r.domain) === host) : []
+  const named = copies.find(running) ?? (known && copies.find((r) => r.id === known.reference.id)) ?? copies[0]
   if (named) {
     site = { reference: named, exact: true }
     const at = refs.items.findIndex((h) => h.reference.id === named.id)
@@ -848,5 +855,6 @@ export async function search(db: D1Database, q: string, { limit = 20, sites: sit
     site = { reference: top.reference, exact: names.includes(typed) }
   }
   const route = debug ? { route: { visual: pages.route.visual, design: [...pages.route.design].map((i) => parsed.terms[i]!) } } : {}
-  return { query: q, terms: refs.terms, corrected: { ...refs.corrected, ...pages.corrected }, site, sites: refs.items, pages: pages.items, ...route }
+  const answer = "url" in link ? { saved: known } : {}
+  return { query: q, terms: refs.terms, corrected: { ...refs.corrected, ...pages.corrected }, site, sites: refs.items, pages: pages.items, ...answer, ...route }
 }

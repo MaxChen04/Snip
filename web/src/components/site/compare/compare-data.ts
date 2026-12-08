@@ -171,7 +171,7 @@ export const COMPARE_DATA: Record<CompareSlug, ComparePageData> = {
       {
         question: "Can Snip capture a page behind a login?",
         answer:
-          "Google pages, yes. Add your Google account once in the Mac app's Settings: you sign in in your own Chrome, and Snip keeps Google's sign-in, and its own Chrome profile for it, on your Mac. Other sites are captured as a signed-out visitor sees them. Snip does not bypass authentication or a paywall.",
+          "Google pages, yes. Add your Google account once from the Mac app's account menu: you sign in in your own Chrome, and Snip keeps Google's sign-in, and its own Chrome profile for it, on your Mac. Other sites are captured as a signed-out visitor sees them. Snip does not bypass authentication or a paywall.",
       },
       {
         question: "Does Snip have an MCP server like Mobbin?",

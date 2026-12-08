@@ -37,7 +37,7 @@ function setup() {
     win: { isDestroyed: () => false, loadURL: async url => { calls.push(`load:${url}`) } },
     cloudOrigin: () => "https://library.test", isCloudRoute: () => true,
     makeLog: () => ({ end: async () => {} }),
-    sendToSettings: (channel, event) => calls.push({ channel, event }),
+    sendToCloudLibrary: (channel, event) => calls.push({ channel, event }),
     onCloudEvent: (run, event) => {
       calls.push({ progress: event })
       if (event.event === "result") { context.cloudResult = event; run.resultSeen = true }
@@ -49,7 +49,7 @@ function setup() {
       return { child: {}, exited: exited.promise, cancel: () => { calls.push("cancel-engine"); return true } }
     },
     retryRun: () => retryArgs({ mode: currentMode, failed: context.failedRun, answers: {} }),
-    trustedSettingsSender: event => event?.trusted === true,
+    trustedCloudLibrarySender: event => event?.trusted === true,
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
   })
   for (const name of ["applyMode", "finishCloudRun", "startCloudRun", "registerCloudIpc"]) vm.runInContext(functionSource(name), context)
@@ -68,7 +68,7 @@ function setup() {
   }
 }
 
-test("Update cloud is trusted Settings-only, requires a connected library, and exposes no generic command", async () => {
+test("Update cloud is trusted Cloud-library-only, requires a connected library, and exposes no generic command", async () => {
   const s = setup()
   assert.equal((await s.update({ trusted: false })).error, "untrusted")
   s.mode("local")
@@ -175,10 +175,10 @@ test("quitting while draining never launches a deployment", async () => {
   assert.equal(s.calls.includes("start:capture"), false)
 })
 
-test("the Settings preload maps update to its fixed IPC with no caller arguments", async () => {
+test("the Cloud library preload maps update to its fixed IPC with no caller arguments", async () => {
   const calls = []
   let bridge
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../preload-settings.cjs"), "utf8"), {
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../preload-cloud-library.cjs"), "utf8"), {
     require: id => {
       assert.equal(id, "electron")
       return { contextBridge: { exposeInMainWorld: (name, value) => { if (name === "snipCloud") bridge = value } }, ipcRenderer: { invoke: (...args) => calls.push(args) } }

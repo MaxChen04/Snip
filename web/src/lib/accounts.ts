@@ -11,8 +11,7 @@ export interface AccountsBridge {
   list: () => Promise<{ accounts?: AccountSummary[]; adding?: string | null; error?: string }>
   add: (provider: string) => Promise<{ status?: SignInStatus; error?: string }>
   cancel: () => Promise<unknown>
-  /** Settings only. */
-  remove?: (provider: string) => Promise<{ removed?: boolean; error?: string }>
+  remove: (provider: string) => Promise<{ removed?: boolean; error?: string }>
   onProgress: (callback: (progress: Progress) => void) => () => void
 }
 
@@ -23,7 +22,7 @@ declare global {
 }
 
 export type AccountsState = {
-  /** This window can add and use a Google account (the Mac app's local gallery or Settings). */
+  /** This window can add and use a Google account (the Mac app's local gallery). */
   available: boolean
   google: AccountSummary | null
   /** The sign-in window is open: the user is signing in in Chrome. */
@@ -110,7 +109,7 @@ export const cancelSignIn = () => void bridge()?.cancel().catch(() => {})
 
 /** Whether the saved sign-in and Snip's Chrome profile are both gone afterwards. */
 export async function removeGoogleAccount(): Promise<boolean> {
-  const reply = await bridge()?.remove?.("google").catch(() => null)
+  const reply = await bridge()?.remove("google").catch(() => null)
   await refresh()
   return !!reply?.removed
 }

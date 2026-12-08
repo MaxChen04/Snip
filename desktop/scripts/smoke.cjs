@@ -42,8 +42,8 @@ async function main() {
   const check = name => { evidence.checks.push(name); console.log("PASS", name) }
   try {
     await fs.mkdir(root, { recursive: true }); await fs.mkdir(appDir)
-    for (const name of ["capture/src", "web/dist", "web/dist-settings", "web/migrations", "web/public"]) {
-      // dist-settings exists only after `npm run build -w web`; older checkouts lack it.
+    for (const name of ["capture/src", "web/dist", "web/dist-cloud-library", "web/migrations", "web/public"]) {
+      // dist-cloud-library exists only after `npm run build -w web`; older checkouts lack it.
       if (require("node:fs").existsSync(path.join(ROOT, name))) await fs.cp(path.join(ROOT, name), path.join(root, name), { recursive: true })
     }
     for (const name of ["package.json", "web/wrangler.jsonc"]) await fs.copyFile(path.join(ROOT, name), path.join(root, name))

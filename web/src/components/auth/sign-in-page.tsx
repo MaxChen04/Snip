@@ -100,7 +100,7 @@ export function SignInPage() {
       description={
         hasPasskeys
           ? "Use the passkey saved on this device. Nothing to type, nothing to remember."
-          : "This library has no passkey yet. Open Snip on the Mac that owns it and use the owner link under Settings → Cloud: it signs this browser in once, and you can add a passkey here."
+          : "This library has no passkey yet. Open Snip on the Mac that owns it and use the owner link in the Cloud library window: it signs this browser in once, and you can add a passkey here."
       }
       footer={
         methods?.github ? (
@@ -110,7 +110,7 @@ export function SignInPage() {
         ) : hasPasskeys ? (
           // A device that has a passkey elsewhere cannot help itself here: the owner link from the
           // Mac is the documented way back in, so name it rather than dead-ending.
-          <>No passkey on this device? Open Snip on the Mac that owns this library and use the owner link under Settings → Cloud.</>
+          <>No passkey on this device? Open Snip on the Mac that owns this library and use the owner link in the Cloud library window.</>
         ) : null /* The description above already gives the only way in. */
       }
     >

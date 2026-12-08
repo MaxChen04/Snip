@@ -95,7 +95,7 @@ test("a panel that returns no path is cancelled, and an explicit pick comes thro
 function sources(dir) {
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
     const file = path.join(dir, entry.name)
-    if (entry.isDirectory()) return ["node_modules", "tests", "dist", "settings"].includes(entry.name) ? [] : sources(file)
+    if (entry.isDirectory()) return ["node_modules", "tests", "dist", "cloud-library"].includes(entry.name) ? [] : sources(file)
     return /\.(c|m)?js$/.test(entry.name) ? [file] : []
   })
 }
