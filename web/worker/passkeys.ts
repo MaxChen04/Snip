@@ -160,7 +160,7 @@ export async function loginVerify(c: Context<AppEnv>) {
   return c.json({ ok: true })
 }
 
-/** Per-device list for Settings. Never returns the public key. */
+/** Per-device list for the passkeys page. Never returns the public key. */
 export async function listDevices(c: Context<AppEnv>) {
   const passkeys = await db.listPasskeys(c.env.DB, c.get("session").ownerId)
   return c.json({

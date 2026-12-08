@@ -10,6 +10,7 @@ import {
   ArrowRight01Icon,
   ArrowRight02Icon,
   ArrowTurnBackwardIcon,
+  CloudIcon as HCloud,
   ArrowUpRight01Icon,
   Bookmark02Icon,
   Cancel01Icon,
@@ -107,6 +108,7 @@ export const ChevronRightIcon = make(ArrowRight01Icon, "ChevronRightIcon")
 export const CircleCheckIcon = make(CheckmarkCircle02Icon, "CircleCheckIcon")
 export const ClipboardIcon = make(HClipboard, "ClipboardIcon")
 export const Clock = make(Clock01Icon, "Clock")
+export const CloudIcon = make(HCloud, "CloudIcon")
 export const CopyIcon = make(Copy01Icon, "CopyIcon")
 export const CornerDownLeftIcon = make(ArrowTurnBackwardIcon, "CornerDownLeftIcon")
 export const Database = make(DatabaseIcon, "Database")

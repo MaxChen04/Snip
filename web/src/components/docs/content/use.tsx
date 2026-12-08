@@ -114,11 +114,9 @@ export const use: DocPage = {
           kind: "note",
           label: "Google pages behind a sign-in",
           text: [
-            "In Snip.app, open ",
-            { b: "Settings → Accounts" },
-            " and click ",
+            "In Snip.app, open the account menu (your initial, top right), choose ",
             { b: "Add Google account" },
-            ". Sign in in the Chrome window that opens; Chrome may offer to save your password there. Snip notices, keeps a copy of Google’s sign-in and closes the window. After that, Google pages you add are captured signed in. Untick ",
+            " and click it again in the pop-up. Sign in in the Chrome window that opens; Chrome may offer to save your password there. Snip notices, keeps a copy of Google’s sign-in and closes the window. After that, Google pages you add are captured signed in. Untick ",
             { b: "Use my Google account" },
             " when adding a page to capture it signed out.",
           ],

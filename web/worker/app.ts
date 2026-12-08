@@ -240,7 +240,7 @@ api.get("/cloud-status", async (c) => {
   })
 })
 
-// Whether search reaches the desktop model service it was given; Settings > Search says so when it doesn't.
+// Whether search reaches the desktop model service it was given; the account menu says so when it doesn't.
 api.get("/search-models", async (c) => c.json({ service: await modelServiceReach(c.env) }))
 
 const listFilter = (q: Record<string, string>): db.ListFilter => ({

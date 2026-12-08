@@ -39,7 +39,7 @@ function DataLocationFigure() {
       <div className="flex items-center gap-4 py-3 pl-[46px] sm:pl-[66px]">
         <div className="h-12 w-0 shrink-0 border-l-2 border-dashed border-[var(--ink-8)]" />
         <span className="rounded-md bg-[var(--ink-3)] px-2.5 py-1 font-[family-name:var(--gallery-mono)] text-[12.5px] leading-[1.4] font-medium text-[var(--dev-pencil)]">
-          Optional: Settings › Cloud › Enable cloud
+          Optional: Cloud library › Enable cloud
         </span>
       </div>
       <PlaceBox
@@ -179,7 +179,7 @@ export const privacy: DocPage = {
             {
               label: "Saved sign-ins",
               title: "Stay on your Mac",
-              text: ["Your Google sign-in stays on this Mac, outside the library: a copy of Google's cookies in a file only your user can read, and Snip's own Chrome profile beside it. Neither is ever uploaded, exported or copied to the cloud, and agents can't start a capture that uses them. Snip never sees your password; if you let Chrome save it in that profile, Chrome keeps it as it does in your everyday Chrome and fills it in when you sign in again. Removing the account in Settings deletes both. Pages captured with it are marked, and agents and .zip exports skip them unless you allow it in the site's details."],
+              text: ["Your Google sign-in stays on this Mac, outside the library: a copy of Google's cookies in a file only your user can read, and Snip's own Chrome profile beside it. Neither is ever uploaded, exported or copied to the cloud, and agents can't start a capture that uses them. Snip never sees your password; if you let Chrome save it in that profile, Chrome keeps it as it does in your everyday Chrome and fills it in when you sign in again. Removing the account from the account menu deletes both. Pages captured with it are marked, and agents and .zip exports skip them unless you allow it in the site's details."],
               paper: "leaf",
             },
             {

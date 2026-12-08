@@ -34,7 +34,7 @@ export const GOOGLE: Provider = {
 
 export const PROVIDERS = [GOOGLE]
 
-/** The file. Everything but `state` is a header the app's Settings reads (desktop/accounts.cjs) without touching a cookie. */
+/** The file. Everything but `state` is a header the app's account menu reads (desktop/accounts.cjs) without touching a cookie. */
 export interface SavedAccount {
   provider: string
   name: string

@@ -1,4 +1,4 @@
-// The owner link is the one URL that belongs in the Settings window: a person opens it
+// The owner link is the one URL that belongs in the Cloud library window: a person opens it
 // in another browser (contracts §4.2, §4.2.1). This module decides what counts as one,
 // so a session token can never be mistaken for it.
 const test = require("node:test")

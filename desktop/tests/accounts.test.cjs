@@ -1,5 +1,5 @@
-// The saved Google sign-in as the app handles it: Settings lists it from the file's header without reading a cookie, adds it
-// through the sign-in child, cancels it, and removes it. Only Settings can remove; the capture agent alone gets the folder.
+// The saved Google sign-in as the app handles it: the gallery lists it from the file's header without reading a cookie, adds it
+// through the sign-in child, cancels it, and removes it. Only the local gallery may ask; the capture agent alone gets the folder.
 const { test } = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
@@ -21,7 +21,7 @@ const folder = t => {
 const write = (dir, name, body, mode = 0o600) => fs.writeFileSync(path.join(dir, name), typeof body === "string" ? body : JSON.stringify(body), { mode })
 const google = (expiresAt = "2027-12-06T00:00:00.000Z") => ({ provider: "google", name: "Google", domains: ["google.com"], savedAt: "2026-12-06T00:00:00.000Z", expiresAt, state: { cookies: [{ name: "SID", value: "secret-cookie-value", domain: ".google.com" }], origins: [] } })
 
-test("Settings lists the account from its header, and never a cookie", t => {
+test("the gallery lists the account from its header, and never a cookie", t => {
   const dir = folder(t)
   assert.equal(accountsDir("/Users/me/Library/Application Support/Snip"), "/Users/me/Library/Application Support/Snip/accounts")
   assert.deepEqual(listAccounts(path.join(dir, "missing")), [])
@@ -269,7 +269,7 @@ test("nothing starts while Remove runs: a refresh would save the copy again, a s
   }
 })
 
-test("a refresh that finds the session ended shows it in Settings until the next sign-in", async t => {
+test("a refresh that finds the session ended shows it in the account menu until the next sign-in", async t => {
   const dir = folder(t)
   write(dir, "google.json", google())
   const notes = []
@@ -301,15 +301,15 @@ test("only the local capture agent is told where the accounts are, and never by 
   assert.equal(serviceEnv({ key: "capture", base, port: 5173, mode: "local" }).SNIP_ACCOUNTS_DIR, undefined)
 })
 
-test("the gallery can list and add but not remove; the account folder is the app's, not the library's", () => {
+test("only the local gallery lists, adds and removes it; the account folder is the app's, not the library's", () => {
   const main = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8")
   assert.match(main, /ipcMain\.handle\("snip:accounts-list", guard\(local\(/, "nothing is offered in cloud mode")
   assert.match(main, /ipcMain\.handle\("snip:accounts-add", guard\(local\(/)
   assert.match(main, /if \(!node \|\| mode\(\) === "cloud"\) return\n  void accounts\.refreshIfDue\("google", ACCOUNT_REFRESH_MS\)/, "the quiet refresh runs in local mode only")
   assert.match(main, /ACCOUNT_REFRESH_MS = 6 \* 60 \* 60 \* 1000/)
-  assert.match(main, /ipcMain\.handle\("snip:accounts-remove", guard\(\(\{ provider \}\) => accounts\.remove\(provider\), trustedSettingsSender\)\)/)
+  assert.match(main, /ipcMain\.handle\("snip:accounts-remove", guard\(\(\{ provider \}\) => accounts\.remove\(provider\)\)\)/)
+  assert.match(main, /const guard = handler => async \(event, payload = \{\}\) => \{\n    if \(!trustedSender\(event\)\) return \{ error: "untrusted" \}/, "every accounts call needs the local main window")
   assert.match(main, /const ACCOUNTS_DIR = accountsDir\(app\.getPath\("userData"\)\)/)
-  const gallery = fs.readFileSync(path.join(__dirname, "../preload.cjs"), "utf8")
-  assert.doesNotMatch(gallery, /accounts-remove/)
-  assert.match(fs.readFileSync(path.join(__dirname, "../preload-settings.cjs"), "utf8"), /accounts-remove/)
+  assert.match(fs.readFileSync(path.join(__dirname, "../preload.cjs"), "utf8"), /remove: provider => ipcRenderer\.invoke\("snip:accounts-remove", \{ provider \}\)/)
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "../preload-cloud-library.cjs"), "utf8"), /accounts/)
 })

@@ -64,7 +64,7 @@ test("the saved sign-in is an owner-only file holding only Google's state, under
     assert.equal(readAccount(dir, GOOGLE)?.state.cookies.length, 3)
     const { state: _, ...header } = JSON.parse(text)
     assert.deepEqual(header, { provider: "google", name: "Google", domains: ["google.com"], savedAt: "2026-12-06T00:00:00.000Z", expiresAt: new Date(Math.round(inYear) * 1000).toISOString() })
-    assert.ok(!JSON.stringify(header).includes("value-of"), "the header Settings reads holds no cookie")
+    assert.ok(!JSON.stringify(header).includes("value-of"), "the header the app reads holds no cookie")
     saveAccount(dir, GOOGLE, { cookies: [cookie("SID", ".google.com", -1)], origins: [] })
     assert.equal(JSON.parse(readFileSync(file, "utf8")).expiresAt, null, "a session sign-in has no expiry date")
   })

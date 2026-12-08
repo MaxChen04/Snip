@@ -1,4 +1,4 @@
-// The cloud runbooks, verbatim. The MCP `setup_cloud` / `pull_cloud` prompts and the Copy-prompt button in Settings
+// The cloud runbooks, verbatim. The MCP `setup_cloud` / `pull_cloud` prompts and the Copy-prompt button in the Cloud library window
 // must say the same text (contracts §6), so neither may hold its own copy.
 
 const lines = (...rows: string[]) => rows.join("\n")

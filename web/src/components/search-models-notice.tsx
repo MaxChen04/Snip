@@ -2,15 +2,11 @@ import { useEffect } from "react"
 import { toast } from "sonner"
 import { XIcon } from "@/components/icons"
 import { Progress } from "@/components/ui/progress"
-import { readPref, writePref } from "@/lib/prefs"
-import { downloadNotice, progressText, settlesNotice, type DefaultModels } from "@/settings/default-models"
-import type { ModelsBridge, ModelsState } from "@/settings/types"
+import { downloadNotice, progressText, type ModelsProgress, type ModelsState } from "@/lib/search-models"
 
-/** Set once the default models' first download is over: finished, turned off in Settings, or the notice dismissed. */
-export const NOTICE_DONE_KEY = "snip.search-models-notice"
 const ID = "search-models-download"
 
-function Pill({ notice, onHide }: { notice: DefaultModels; onHide: () => void }) {
+function Pill({ notice, onHide }: { notice: ModelsProgress; onHide: () => void }) {
   return (
     <div className="surface-raised flex h-10 items-center gap-2.5 rounded-full bg-popover py-1 pr-1 pl-4 text-xs text-foreground shadow-menu">
       <span className="font-medium whitespace-nowrap">Downloading search models</span>
@@ -24,48 +20,40 @@ function Pill({ notice, onHide }: { notice: DefaultModels; onHide: () => void })
 }
 
 /**
- * The one notice for the search models Snip fetches by itself (about 58 MB, on first launch). It shows their combined
- * progress while they download, closes when they finish, and never shows again once they finished, were turned off
- * or the notice was dismissed. Desktop main window only: elsewhere there is no model bridge.
+ * The one notice for the search models Snip fetches by itself: their combined progress while any of them downloads.
+ * Once it closes (the download finished or failed, or Hide) it stays closed until the next launch, so automatic retries
+ * never flash it. Desktop main window only: elsewhere there is no model bridge.
  */
 export function SearchModelsNotice() {
   useEffect(() => {
-    // The main window's bridge reads only: preload.cjs exposes state and onProgress, nothing that acts.
-    const bridge: Pick<ModelsBridge, "state" | "onProgress"> | undefined = window.snipModels
-    if (!bridge || readPref<string>(NOTICE_DONE_KEY, "") === "done") return
-    let settled = false
-    // Closed this launch (a failed download, the service stopping): it stays closed until the next launch.
-    let closed = false
+    const bridge = window.snipModels
+    if (!bridge) return
+    let hidden = false
     let showing = false
     let live = true
     const close = () => {
       showing = false
       toast.dismiss(ID)
     }
-    const settle = () => {
-      settled = true
-      writePref(NOTICE_DONE_KEY, "done")
+    const hide = () => {
+      hidden = true
       close()
     }
     const update = (state: ModelsState) => {
-      if (!live || settled) return
-      if (settlesNotice(state)) return settle()
-      const notice = closed ? null : downloadNotice(state)
+      if (!live || hidden) return
+      const notice = downloadNotice(state)
       if (!notice) {
-        if (showing) {
-          closed = true
-          close()
-        }
+        if (showing) hide()
         return
       }
       showing = true
-      toast.custom(() => <Pill notice={notice} onHide={settle} />, {
+      toast.custom(() => <Pill notice={notice} onHide={hide} />, {
         id: ID,
         duration: Infinity,
         unstyled: true,
         className: "flex! justify-center! w-full!",
-        // A swipe away is a dismissal too; dismissals from this effect have already cleared `showing`.
-        onDismiss: () => { if (showing) settle() },
+        // A swipe away hides it too; dismissals from this effect have already cleared `showing`.
+        onDismiss: () => { if (showing) hide() },
       })
     }
     void bridge.state().then(update).catch(() => {})
