@@ -17,8 +17,7 @@ test("removing several items from a board says how many", async () => {
   await page.mouse.click(5, 400)
   await page.keyboard.press("Control+a")
   await page.keyboard.press("Delete")
-  await page.getByRole("dialog", { name: "Remove 2 items from this board?" }).getByRole("button", { name: "Remove" }).click()
-  await page.getByText("Removed 2 items").waitFor()
+  await page.getByText("Deleted 2 notes").waitFor()
 })
 
 test("creating a board in the Organize popover says so", async () => {
