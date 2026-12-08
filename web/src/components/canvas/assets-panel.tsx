@@ -293,7 +293,8 @@ function statusNotices(
   hasItems: boolean,
   { limit, turningOn, onRecapture, onChangeLimit, onTurnOn }: { limit: LimitState; turningOn: boolean; onRecapture?: () => void; onChangeLimit: () => void; onTurnOn: () => void },
 ): React.ReactNode {
-  const again = onRecapture && <ActionButton onClick={onRecapture} icon={<RefreshCwIcon />}>Capture again</ActionButton>
+  // It captures the whole website again (there is no one-page recapture), and says so where a page is open.
+  const again = onRecapture && <ActionButton onClick={onRecapture} icon={<RefreshCwIcon />}>{scope.kind === "page" ? "Re-capture site" : "Capture again"}</ActionButton>
   const limitAction = {
     loading: null,
     off: <ActionButton onClick={onTurnOn} disabled={turningOn}>{turningOn ? "Turning on…" : "Turn on assets"}</ActionButton>,

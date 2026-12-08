@@ -101,7 +101,7 @@ for (const expanded of [false, true]) {
     assert.ok(await action.evaluate(el => el === document.activeElement))
     await page.keyboard.press("Enter")
     const confirm = page.getByRole("dialog", { name: "Re-capture example.com?" })
-    await confirm.getByText("Its 2 captured pages will be replaced.").waitFor()
+    await confirm.getByText("Snip captures the whole website again. Each of its 2 pages stays as it is, on its boards, until its new capture is saved, so stopping or a failure keeps them.").waitFor()
     assert.equal(t.count("POST", "/api/references/ref1/recapture"), 0)
     await confirm.getByRole("button", { name: "Re-capture", exact: true }).click()
     await until("the existing site recapture endpoint is called once", () => t.count("POST", "/api/references/ref1/recapture") === 1)

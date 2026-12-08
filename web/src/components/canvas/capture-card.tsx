@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 import { AlertCircleIcon, CheckIcon, StopIcon, XIcon } from "@/components/icons"
-import { CaptureControls, captureLabel, isStopped } from "@/components/capture-controls"
+import { CaptureControls, captureLabel, isStopped, readyReceipt } from "@/components/capture-controls"
 import { diagnoseCaptureError, RetryCaptureButton } from "@/components/capture-retry"
 import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -203,6 +203,8 @@ export function CaptureStatus({ className }: { className?: string }) {
     if (ref.pageCount > last.pageCount || (ref.status === "ready" && last.status !== "ready")) reloadCanvas()
     if (ref.id === front || RUNNING.includes(ref.status)) return
     untrack(ref.id)
+    if (ref.status === "ready" && ref.error)
+      toast.error(readyReceipt(ref).text, { action: { label: "Open", onClick: () => enterSite(ref.id) } })
     if (ref.status === "failed" && !isStopped(ref))
       toast.error(`Couldn't capture ${ref.domain}`, {
         description: diagnoseCaptureError(ref.error)?.summary ?? ref.error ?? undefined,
@@ -238,10 +240,12 @@ export function CaptureStatus({ className }: { className?: string }) {
 
   // A finished capture whose page is on the screen stays for a moment with its result, then the card goes back to idle.
   // One that landed out of view (the person moved on) keeps its receipt, with Show page, until they show or dismiss it.
+  // One that stopped or failed keeps its receipt until dismissed: what it kept is not a finish.
+  const finished = r?.status === "ready" && readyReceipt(r).kind === "done"
   const newest = cur ? landedPages(view?.pages ?? [], before.current.get(cur) ?? new Set()).at(-1) : undefined
   const newestKey = newest ? `page:${newest.id}` : undefined
   useEffect(() => {
-    if (r?.status !== "ready") return
+    if (!finished || !r) return
     let dismiss: ReturnType<typeof setTimeout> | undefined
     // The gallery reloads when the capture finishes: give the new tile a moment to mount before looking for it.
     const look = setTimeout(() => {
@@ -251,7 +255,7 @@ export function CaptureStatus({ className }: { className?: string }) {
       clearTimeout(look)
       clearTimeout(dismiss)
     }
-  }, [r?.status, r?.id, newestKey])
+  }, [finished, r?.id, newestKey])
 
   if (!cur) return null
 
@@ -312,6 +316,35 @@ function Status({
 
   if (r.status === "ready") {
     const n = r.pageCount || pages.length
+    const receipt = readyReceipt(r, n)
+    // A capture that didn't finish says what it kept and stays until dismissed; a finished one says what it saved and goes.
+    if (receipt.kind !== "done") {
+      const failed = receipt.kind === "failed"
+      return (
+        <div role={failed ? "alert" : "status"} className="flex items-center gap-2 px-1.5 py-1 text-xs">
+          {failed ? (
+            <AlertCircleIcon className="size-3.5 shrink-0 text-(--red-11)" />
+          ) : (
+            <span className="grid size-5 shrink-0 place-items-center rounded-full bg-ink-3 text-ink-11">
+              <StopIcon className="size-3" />
+            </span>
+          )}
+          <span className="min-w-0 text-ink-12" title={failed ? (r.error ?? undefined) : undefined}>
+            {receipt.text}
+          </span>
+          {moreNote}
+          <span className="ml-auto flex shrink-0 items-center gap-1">
+            {failed && <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} className="h-7 px-3 text-xs" />}
+            <button type="button" onClick={() => onOpen(r.id)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs">
+              View
+            </button>
+            <button type="button" aria-label="Dismiss" onClick={() => untrack(r.id)} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92]">
+              <XIcon className="size-3.5" />
+            </button>
+          </span>
+        </div>
+      )
+    }
     // What the capture agent noticed about the pages it saved: one page says it in full, several point at the website.
     const flagged = pages.filter(hasWarning)
     const warning = flagged.length > 1 ? `${flagged.length} of ${n} pages have a warning. Open the website to see which.` : flagged[0] ? warningText(flagged[0]) : null
@@ -321,8 +354,7 @@ function Status({
           <CheckIcon className="size-3" />
         </span>
         <span className={cn("min-w-0 text-ink-12", !warning && "truncate")}>
-          Saved {plural(n, "page")}
-          {warning ? `. ${warning}` : ` from ${r.domain}`}
+          {warning && !r.keptPages ? `Saved ${plural(n, "page")}. ${warning}` : warning ? `${receipt.text}. ${warning}` : receipt.text}
         </span>
         {moreNote}
         <span className="ml-auto flex shrink-0 items-center gap-1">
