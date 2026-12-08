@@ -156,7 +156,10 @@ interface SiteMatch {
 
 const TYPO = 0.7
 
-/** How well a typed word names a site token: exact, a prefix of it, or within the typos its length allows unless quoted. */
+/**
+ * How well a typed word names a site token: exact, a prefix of it, or within the typos its length allows. A real word
+ * or one in quotes is meant as typed, so it is never a typo for a name ("fork" is not "Folk").
+ */
 function nameScore(w: string, token: string, asTyped = false) {
   if (w === token) return 1
   if (w.length >= 3 && token.startsWith(w)) return 0.8
@@ -205,14 +208,15 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
       let read = ""
       let joined = false
       for (const [token, name] of tokens) {
-        const s = nameScore(w, token, p.quoted.has(w))
+        const s = nameScore(w, token, p.quoted.has(w) || isKnownWord(w))
         if (s > best) [best, label, read] = [s, name, token]
       }
       // Two words that spell one name: "judgement labs" for "Judgment Labs".
       const next = p.words[i + 1]
       if (next && best < 1)
         for (const [token, name] of tokens) {
-          const s = nameScore(w + next, token, p.quoted.has(w) || p.quoted.has(next))
+          // Two real words ("judgement labs") are meant as typed; a misspelling in either ("judgemnt labs") is a typo.
+          const s = nameScore(w + next, token, p.quoted.has(w) || p.quoted.has(next) || (isKnownWord(w) && isKnownWord(next)))
           if (s >= TYPO && s > best) {
             take(i + 1, "name", s, name)
             ;[best, label, read, joined] = [s, name, token, true]
@@ -221,7 +225,7 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
       if (best) {
         take(i, "name", best, label)
         if (best === TYPO) {
-          // Two typed words read as a two-word name are read word for word ("judgement labs" as "judgment labs").
+          // Two typed words read as a two-word name are read word for word ("judgemnt labs" as "judgment labs").
           const spelled = label.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
           if (joined && next && spelled.length === 2 && spelled.join("") === read) {
             if (spelled[0] !== w) m.read.set(i, spelled[0]!)

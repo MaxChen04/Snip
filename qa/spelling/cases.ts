@@ -119,6 +119,7 @@ export const REAL: { word: string; near: string; kind: string }[] = [
   { word: "framer", near: "frame", kind: "brand" },
   { word: "spline", near: "spine", kind: "brand" },
   { word: "rive", near: "river", kind: "brand" },
+  { word: "fork", near: "folk", kind: "site name" },
 ]
 
 /** Misspellings of words the library has, with the word meant. */
