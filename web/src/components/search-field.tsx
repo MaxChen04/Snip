@@ -430,7 +430,7 @@ function resultOptions(o: {
     const url = intent.url
     const where = o.boardName ? `To ${o.boardName}` : undefined
     const savePage: Option = { key: "save-page", icon: <PlusIcon />, label: "Save page", detail: shortUrl(url), trail: where, run: () => o.capture(url, "single") }
-    const saveLinked: Option = { key: "save-linked", icon: <GlobeIcon />, label: "Save linked pages", detail: `From ${shortUrl(url)}, up to ${LINKED_PAGES}`, trail: where, run: () => o.capture(url, "crawl") }
+    const saveLinked: Option = { key: "save-linked", icon: <GlobeIcon />, label: "Save linked pages", detail: `Up to ${LINKED_PAGES} pages, from ${shortUrl(url)}`, trail: where, run: () => o.capture(url, "crawl") }
     const signedIn = o.signedIn ? "Saved signed in with your Google account" : null
     if (match.failed) return { caption: "Couldn't check your library, so this page may already be saved.", options: [savePage, saveLinked], preferred: -1 }
     const same = match.site?.exact ? match.site.reference : undefined
