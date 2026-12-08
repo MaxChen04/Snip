@@ -1,0 +1,91 @@
+// Taking things off a board: members are removed (they stay in All saves), notes are deleted, and both come back with Undo.
+import assert from "node:assert/strict"
+import { after, before, test } from "node:test"
+import type { BoardItem } from "../../shared/types.ts"
+import { boardOf, frame, noteItem, savedPage, sleep, startApp, until, type App } from "./harness.ts"
+
+let app: App
+before(async () => void (app = await startApp()))
+after(async () => app?.stop())
+
+const pageItem = (x: number, y: number, o: Partial<BoardItem> = {}): BoardItem => ({
+  kind: "page",
+  id: "page1",
+  x,
+  y,
+  z: 0,
+  w: null,
+  groupId: null,
+  page: { ...savedPage({ collectionIds: ["board1"] }), reference: { id: "ref1", title: "Example Domain", domain: "example.com", favicon: null } },
+  ...o,
+})
+
+const open = async (items: BoardItem[], groups = [] as ReturnType<typeof frame>[]) => {
+  const t = await app.session({ state: { boards: { board1: boardOf(items, groups) } } })
+  t.on("POST", "/api/boards/board1/notes", ({ body }) => ({ status: 201, json: { kind: "note", id: "n9", x: body.x, y: body.y, z: body.z ?? 0, w: body.w ?? null, groupId: body.groupId ?? null, text: body.text } }))
+  await t.goto("/b/board1")
+  await t.page.locator(`[data-key="${items[0]!.kind}:${items[0]!.id}"]`).waitFor()
+  await sleep(300)
+  return t
+}
+
+test("a lone note's action is Delete note; a website, page or image's is Remove from board", async () => {
+  const t = await open([noteItem("n1", "first", 0, 0), pageItem(320, 0)])
+  const { page } = t
+  await page.locator('[data-key="note:n1"]').click()
+  await page.getByRole("toolbar", { name: "1 selected" }).getByRole("button", { name: "Delete note" }).waitFor()
+  await page.keyboard.press("Escape")
+  await page.locator('[data-key="page:page1"]').click({ modifiers: ["Shift"] })
+  await page.getByRole("toolbar", { name: "1 selected" }).getByRole("button", { name: "Remove from board" }).waitFor()
+  await page.locator('[data-key="note:n1"]').click({ modifiers: ["Shift"] })
+  await page.getByRole("toolbar", { name: "2 selected" }).getByRole("button", { name: "Remove 1 · delete 1 note" }).waitFor()
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+test("a deleted note comes back with Cmd-Z: its text, place, size, stacking, look and group", async () => {
+  const t = await open([noteItem("n1", "first", 10, 20, { z: 3, w: 240, groupId: "g1", style: { rot: 12 } })], [frame("g1", -40, -60, 520, 400)])
+  const { page } = t
+  const note = page.locator('[data-key="note:n1"]')
+  await note.click()
+  await page.keyboard.press("Delete")
+  await note.waitFor({ state: "detached" })
+  assert.equal(await page.getByRole("dialog").count(), 0, "a lone note asks nothing")
+  await until("DELETE sent", () => t.count("DELETE", "/api/boards/board1/notes/n1") === 1)
+  await page.getByRole("status").getByText("Deleted note").waitFor()
+
+  await page.keyboard.press("ControlOrMeta+z")
+  await page.locator('[data-key="note:n9"]').getByText("first").waitFor()
+  const [made] = t.list("POST", "/api/boards/board1/notes")
+  assert.deepEqual(made?.body, { text: "first", x: 10, y: 20, z: 3, w: 240, groupId: "g1" })
+  await until("placement saved", () => t.count("PUT", "/api/boards/board1/items") > 0)
+  const placed = t.list("PUT", "/api/boards/board1/items").flatMap((r) => r.body.items).find((i: { id: string }) => i.id === "n9")
+  assert.deepEqual(placed, { kind: "note", id: "n9", x: 10, y: 20, z: 3, w: 240, groupId: "g1", style: { rot: 12 } })
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+test("the toast's Undo puts back a mixed removal, and removing a page never deletes it", async () => {
+  const t = await open([noteItem("n1", "first", 0, 0), pageItem(320, 0, { z: 1, w: 260, style: { op: 0.5 } })])
+  const { page } = t
+  await page.mouse.click(5, 400)
+  await page.keyboard.press("ControlOrMeta+a")
+  await page.getByRole("toolbar", { name: "2 selected" }).getByRole("button", { name: "Remove 1 · delete 1 note" }).click()
+  await page.locator('[data-key="page:page1"]').waitFor({ state: "detached" })
+  assert.equal(await page.getByRole("dialog").count(), 0, "Undo replaces the question")
+  await until("both sent", () => t.count("POST", "/api/collections/board1/pages") === 1 && t.count("DELETE", "/api/boards/board1/notes/n1") === 1)
+  assert.deepEqual(t.list("POST", "/api/collections/board1/pages")[0]!.body, { pageIds: ["page1"], member: false })
+  assert.deepEqual(
+    t.requests.filter((r) => r.method === "DELETE").map((r) => r.path),
+    ["/api/boards/board1/notes/n1"],
+    "only the note is deleted; the page only leaves the board",
+  )
+
+  const toast = page.getByRole("status").filter({ hasText: "Removed 1 · deleted 1 note" })
+  await toast.getByRole("button", { name: "Undo" }).click()
+  await page.locator('[data-key="page:page1"]').waitFor()
+  await page.locator('[data-key="note:n9"]').getByText("first").waitFor()
+  assert.deepEqual(t.list("POST", "/api/collections/board1/pages")[1]!.body, { pageIds: ["page1"], member: true })
+  await until("placement saved", () => t.count("PUT", "/api/boards/board1/items") > 0)
+  const placed = t.list("PUT", "/api/boards/board1/items").flatMap((r) => r.body.items).find((i: { id: string }) => i.id === "page1")
+  assert.deepEqual(placed, { kind: "page", id: "page1", x: 320, y: 0, z: 1, w: 260, groupId: null, style: { op: 0.5 } })
+  assert.deepEqual(t.consoleErrors, [])
+})

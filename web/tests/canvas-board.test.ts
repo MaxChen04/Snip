@@ -792,6 +792,44 @@ test("taking things off a board, or deleting them or the board, drops their posi
   }
 })
 
+test("taking a website, page or image off a board keeps it in the library, and Undo's re-add and placement put it back", async () => {
+  const { mf, database, call, get, uploaded, board, rows } = await setup()
+  try {
+    const a = await board("A")
+    const site = await capture(database, "https://stripe.com", [{ path: "/" }, { path: "/pricing" }])
+    const image = await uploaded()
+    const page = site.pages[1]!.id
+    await db.setReferenceCollection(database, site.reference.id, a, true)
+    await db.setPageCollection(database, a, [page], true)
+    await get(`/api/collections/${a}/images`, "POST", { imageIds: [image.id], member: true })
+    const placed = [
+      { kind: "reference", id: site.reference.id, x: 10, y: 20, z: 0, w: 300, groupId: null, style: { rot: 5 } },
+      { kind: "page", id: page, x: 400, y: 20, z: 1, w: 250, groupId: null, style: null },
+      { kind: "image", id: image.id, x: 800, y: 20, z: 2, w: 200, groupId: null, style: { op: 0.5 } },
+    ]
+    await get(`/api/boards/${a}/items`, "PUT", { items: placed })
+
+    await call(`/api/references/${site.reference.id}/collections/${a}`, "DELETE")
+    await get(`/api/collections/${a}/pages`, "POST", { pageIds: [page], member: false })
+    await get(`/api/collections/${a}/images`, "POST", { imageIds: [image.id], member: false })
+    assert.deepEqual((await get<BoardCanvas>(`/api/boards/${a}`)).items, [])
+    assert.equal((await rows(`SELECT id FROM refs WHERE id = ?`, site.reference.id)).length, 1)
+    assert.equal((await rows(`SELECT id FROM pages WHERE id = ?`, page)).length, 1)
+    assert.equal((await rows(`SELECT id FROM images WHERE id = ?`, image.id)).length, 1)
+    assert.ok((await get<Paged<{ id: string }>>(`/api/pages`)).items.some((p) => p.id === page), "the page is still in All saves")
+    assert.ok((await get<Paged<SavedImage>>(`/api/images`)).items.some((i) => i.id === image.id), "the image is still in All saves")
+
+    await db.setReferenceCollection(database, site.reference.id, a, true)
+    await db.setPageCollection(database, a, [page], true)
+    await get(`/api/collections/${a}/images`, "POST", { imageIds: [image.id], member: true })
+    await get(`/api/boards/${a}/items`, "PUT", { items: placed })
+    const back = (await get<BoardCanvas>(`/api/boards/${a}`)).items.map(({ kind, id, x, y, z, w, groupId, style }) => ({ kind, id, x, y, z, w, groupId, style: style ?? null }))
+    assert.deepEqual(back, placed)
+  } finally {
+    await mf.dispose()
+  }
+})
+
 test("collections count images and use their thumbnails as covers", async () => {
   const { mf, database, get, uploaded, board } = await setup()
   try {
