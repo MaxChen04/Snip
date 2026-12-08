@@ -780,7 +780,7 @@ export async function searchReferences(db: D1Database, f: ListFilter & { q: stri
  * pages the search field and agents are shown for the same reason;
  * and the websites whose own name, notes or description cover the most, with the websites of those pages (as search
  * lists a website by its best page). Inside one website (referenceId), its name is left out of the word ranking, so
- * "stripe" within Stripe matches no page by words. Pages agents may not read are left out before ranking, so they
+ * "stripe" within Stripe matches no page by words, and the website itself is listed only when its own words match. Pages agents may not read are left out before ranking, so they
  * never set the bar. Null when the query has no searchable words, and the feeds fall back to their plain filter.
  */
 export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilter, "collectionId" | "referenceId" | "excludeWithheld"> = {}, env?: SearchEnv): Promise<{ pages: string[]; refs: string[] } | null> {
@@ -800,7 +800,9 @@ export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilte
   const siteTop = best([...r.sites.values()].map((s) => s.terms.size))
   const pages = pageTop ? r.pages.filter((p) => p.answered.size >= pageTop) : []
   const named = siteTop ? [...r.sites].filter(([, s]) => s.terms.size === siteTop).map(([id]) => id) : []
-  return { pages: pages.map((p) => p.id), refs: [...new Set([...named, ...pages.map((p) => p.referenceId)])] }
+  // Inside one website, that website is the scope, not a result: it is listed only when its own words match.
+  const pageSites = f.referenceId ? [] : pages.map((p) => p.referenceId)
+  return { pages: pages.map((p) => p.id), refs: [...new Set([...named, ...pageSites])] }
 }
 
 /** A feed filter with q resolved by search, so the app's websites, pages, sections and counts agree with it. */
