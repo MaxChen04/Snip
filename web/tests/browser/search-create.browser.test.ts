@@ -53,11 +53,12 @@ test("keyboard only: a new link offers Save page, ready for Enter, which saves t
   await page.keyboard.type("figma.com/community")
   await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
   const texts = await rows(page)
-  assert.equal(texts.length, 2, texts.join(" | "))
+  assert.equal(texts.length, 3, texts.join(" | "))
   assert.match(texts[0]!, /^Save pagefigma\.com\/community$/)
   assert.match(texts[1]!, /^Save linked pagesUp to 25 pages, from figma\.com\/community$/)
+  assert.equal(texts[2], "More optionsAnother page count, sign-in or board")
   assert.match((await selected(page).textContent()) ?? "", /^Save page/, "Save page is the default")
-  await page.getByRole("button", { name: "More options" }).waitFor()
+  await page.getByRole("option", { name: /More options/ }).waitFor()
   await page.keyboard.press("Enter")
   await until("POST sent", () => t.count("POST", "/api/references") === 1)
   assert.deepEqual(posted(t), [{ url: "https://figma.com/community", mode: "single", maxPages: 1, collectionIds: undefined, allowDuplicate: undefined }])
@@ -77,7 +78,7 @@ test("Save linked pages crawls from the link as typed, up to 25, and has no page
   assert.equal(await page.getByText(/Crawl up to/).count(), 0)
   await page.keyboard.press("Enter")
   await until("POST sent", () => t.count("POST", "/api/references") === 1)
-  assert.deepEqual(posted(t), [{ url: "https://figma.com/community", mode: "crawl", maxPages: 25, collectionIds: undefined, allowDuplicate: undefined }])
+  assert.deepEqual(posted(t), [{ url: "https://figma.com/community", mode: "crawl", maxPages: 25, collectionIds: undefined, allowDuplicate: true }])
 })
 
 test("the old create step is gone: no not-found pill, no scrape or crawl choices, no header", async () => {
@@ -112,27 +113,37 @@ test("a link pasted outside any field goes into search with its rows, not into a
   assert.deepEqual(posted(t), [{ url: "https://figma.com/community", mode: "single", maxPages: 1, collectionIds: undefined, allowDuplicate: undefined }])
 })
 
-test("a saved site comes first and opens, with Save linked pages and Capture again below it", async () => {
+test("a saved site comes first and opens, with Save linked pages, More options and Re-capture below it", async () => {
   const { page, field } = await home()
   await field.fill("https://stripe.com")
-  await page.getByRole("option", { name: /Capture stripe\.com again/ }).waitFor()
+  await page.getByRole("option", { name: /Re-capture stripe\.com/ }).waitFor()
   const texts = await rows(page)
   assert.match(texts[0]!, /stripe\.com.*Open$/, "the stripe.com site row")
   assert.match(texts[1]!, /^Save linked pagesUp to 25 pages, from stripe\.com$/)
-  assert.match(texts[2]!, /^Capture stripe\.com again/)
+  assert.equal(texts[2], "More optionsAnother page count, sign-in or board")
+  assert.match(texts[3]!, /^Re-capture stripe\.comCaptures the whole website again$/)
   assert.ok(!texts.some((x) => /^Save page/.test(x)), "a saved site is not offered as a new page")
   await field.press("Enter")
   await until("in stripe's scope", () => new URL(page.url()).searchParams.get("site") === stripe().id)
 })
 
-test("Capture again recaptures the saved site directly", async () => {
+test("Re-capture asks first, as everywhere else, then recaptures the saved site", async () => {
   const { t, page, field } = await home()
   await field.fill("stripe.com")
-  await page.getByRole("option", { name: /Capture stripe\.com again/ }).click()
+  await page.getByRole("option", { name: /Re-capture stripe\.com/ }).click()
+  const dialog = page.getByRole("dialog", { name: "Re-capture stripe.com?" })
+  await dialog.waitFor()
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await dialog.waitFor({ state: "detached" })
+  assert.equal(t.count("POST", `/api/references/${stripe().id}/recapture`), 0, "Cancel recaptures nothing")
+
+  await field.fill("stripe.com")
+  await page.getByRole("option", { name: /Re-capture stripe\.com/ }).click()
+  await dialog.getByRole("button", { name: "Re-capture" }).click()
   await until("recapture sent", () => t.count("POST", `/api/references/${stripe().id}/recapture`) === 1)
+  await page.getByText("Re-capture queued").waitFor()
   await until("search clears", async () => (await field.inputValue()) === "")
   assert.equal(t.count("POST", "/api/references"), 0, "no new reference, so no duplicate")
-  assert.equal(await page.getByRole("dialog").count(), 0)
 })
 
 test("a saved path opens that page, and offers Save linked pages from it", async () => {
@@ -142,11 +153,12 @@ test("a saved path opens that page, and offers Save linked pages from it", async
   const texts = await rows(page)
   assert.match(texts[0]!, /^Open saved page.*stripe\.com\/pricing/)
   assert.match(texts[1]!, /^Save linked pagesUp to 25 pages, from stripe\.com\/pricing$/)
-  assert.match(texts[2]!, /stripe\.com.*Open$/)
+  assert.equal(texts[2], "More optionsAnother page count, sign-in or board")
+  assert.match(texts[3]!, /stripe\.com.*Open$/)
   assert.ok(!texts.some((x) => /^Save page/.test(x)), "a saved page is not offered again")
   await page.getByRole("option", { name: /^\W*Save linked pages/ }).click()
   await until("POST sent", () => t.count("POST", "/api/references") === 1)
-  assert.deepEqual(posted(t), [{ url: "https://stripe.com/pricing", mode: "crawl", maxPages: 25, collectionIds: undefined, allowDuplicate: undefined }])
+  assert.deepEqual(posted(t), [{ url: "https://stripe.com/pricing", mode: "crawl", maxPages: 25, collectionIds: undefined, allowDuplicate: true }])
   await until("search clears once the save has started", async () => (await field.inputValue()) === "")
 
   await field.fill("stripe.com/pricing")
@@ -185,11 +197,12 @@ test("an address that only resembles a saved site puts Save page first, ready fo
   await field.fill("stripe.dev")
   await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
   const options = page.getByRole("option")
-  await until("the save rows and the mention", async () => (await options.count()) >= 3)
+  await until("the save rows and the mention", async () => (await options.count()) >= 4)
   assert.match((await options.nth(0).textContent()) ?? "", /^Save pagestripe\.dev$/)
   assert.equal(await options.first().getAttribute("aria-selected"), "true")
   assert.match((await options.nth(1).textContent()) ?? "", /^Save linked pages/)
-  assert.match((await options.nth(2).textContent()) ?? "", /stripe\.com.*Open$/, "the stripe.com site row")
+  assert.match((await options.nth(2).textContent()) ?? "", /^More options/)
+  assert.match((await options.nth(3).textContent()) ?? "", /stripe\.com.*Open$/, "the stripe.com site row")
   await page.getByText("In your library", { exact: true }).waitFor()
   await field.press("Enter")
   await until("POST sent", () => t.count("POST", "/api/references") === 1)
@@ -223,7 +236,8 @@ test("an unsaved path on a saved site offers Save page first, then Save linked p
   const texts = await rows(page)
   assert.match(texts[0]!, /^Save pagestripe\.com\/careers$/)
   assert.match(texts[1]!, /^Save linked pagesUp to 25 pages, from stripe\.com\/careers$/)
-  assert.match(texts[2]!, /stripe\.com.*Open$/)
+  assert.equal(texts[2], "More optionsAnother page count, sign-in or board")
+  assert.match(texts[3]!, /stripe\.com.*Open$/)
   assert.ok(!texts.some((x) => /again/.test(x)), "Capture again is for the site's own address")
   assert.match((await selected(page).textContent()) ?? "", /^Save page/)
   await field.press("Enter")
@@ -238,7 +252,7 @@ test("when nothing matches a new URL, the pill and the filtered canvas both say 
   await page.getByText(/It isn't saved yet\. Add it from the search above/).waitFor()
   await field.click()
   await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
-  assert.deepEqual(await rows(page), ["Save pageexample.org", "Save linked pagesUp to 25 pages, from example.org"], "the pill lists nothing else either")
+  assert.deepEqual(await rows(page), ["Save pageexample.org", "Save linked pagesUp to 25 pages, from example.org", "More optionsAnother page count, sign-in or board"], "the pill lists nothing else either")
   assert.equal(await page.getByText("In your library", { exact: true }).count(), 0)
 })
 
@@ -246,7 +260,7 @@ test("on a board, both save rows say To <board> and what they save lands on the 
   const { t, page, field } = await home({ board: true })
   await field.fill("figma.com")
   await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
-  assert.deepEqual(await rows(page), ["Save pagefigma.comTo Moodboard", "Save linked pagesUp to 25 pages, from figma.comTo Moodboard"])
+  assert.deepEqual(await rows(page), ["Save pagefigma.comTo Moodboard", "Save linked pagesUp to 25 pages, from figma.comTo Moodboard", "More optionsAnother page count, sign-in or board"])
   await field.press("Enter")
   await until("POST sent", () => t.count("POST", "/api/references") === 1)
   assert.deepEqual(posted(t), [{ url: "https://figma.com/", mode: "single", maxPages: 1, collectionIds: ["board1"], allowDuplicate: undefined }])
@@ -255,7 +269,7 @@ test("on a board, both save rows say To <board> and what they save lands on the 
   await field.fill("figma.com/community")
   await page.getByRole("option", { name: /^\W*Save linked pages/ }).click()
   await until("second POST sent", () => t.count("POST", "/api/references") === 2)
-  assert.deepEqual(posted(t)[1], { url: "https://figma.com/community", mode: "crawl", maxPages: 25, collectionIds: ["board1"], allowDuplicate: undefined })
+  assert.deepEqual(posted(t)[1], { url: "https://figma.com/community", mode: "crawl", maxPages: 25, collectionIds: ["board1"], allowDuplicate: true })
 })
 
 test("off a board the save rows name no board", async () => {
@@ -291,7 +305,7 @@ test("when the library search fails, an address can still be saved, but not by E
   t.on("GET", "/api/search", () => ({ status: 500, json: { error: "down" } }))
   await field.fill("figma.com")
   await page.getByText("Couldn't check your library, so this page may already be saved.", { exact: true }).waitFor()
-  assert.deepEqual(await rows(page), ["Save pagefigma.com", "Save linked pagesUp to 25 pages, from figma.com"])
+  assert.deepEqual(await rows(page), ["Save pagefigma.com", "Save linked pagesUp to 25 pages, from figma.com", "More optionsAnother page count, sign-in or board"])
   assert.equal(await page.getByRole("option", { selected: true }).count(), 0, "nothing is preselected")
   await field.press("Enter")
   await sleep(300)
@@ -312,7 +326,7 @@ test("a site with a second copy still capturing shows once, capturing, with no t
       await field.fill(q)
       await page.getByRole("option", { name: /stripe\.com.*Capturing/ }).waitFor()
       assert.equal(await page.getByRole("option", { name: /^\W*stripe\.com(?!\/)/ }).count(), 1, `${q}: one row for stripe.com`)
-      assert.equal(await page.getByRole("option", { name: /again/ }).count(), 0, q)
+      assert.equal(await page.getByRole("option", { name: /Re-capture|again/ }).count(), 0, q)
     }
   } finally {
     await lib.dispose()
@@ -437,4 +451,30 @@ test("an address typed while a save is starting stays in search when that save r
   await sleep(300)
   assert.equal(await field.inputValue(), "linear.app/pricing")
   assert.ok(await field.evaluate((el) => el === document.activeElement), "search keeps focus")
+})
+
+test("a page already on its way isn't offered to save again; a site first saved from a page offers its own address", async () => {
+  const lib = await realLibrary([
+    { url: "https://linear.app/pricing", title: "Linear", status: "queued" },
+    { url: "https://acme.test/pricing", title: "Acme", pages: [{ path: "/pricing", title: "Acme pricing" }] },
+  ])
+  try {
+    const { t, page, field } = await home({ lib })
+    await field.fill("linear.app/pricing")
+    await page.getByRole("option", { name: /linear\.app.*(Capturing|Waiting)/ }).waitFor()
+    let texts = await rows(page)
+    assert.ok(!texts.some((x) => /^Save page/.test(x)), texts.join(" | "))
+    assert.ok(texts.some((x) => /^Save linked pages/.test(x)), "its linked pages can still be saved")
+
+    await field.fill("acme.test")
+    await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
+    texts = await rows(page)
+    assert.match(texts[0]!, /acme\.test.*Open$/, "the site row first")
+    assert.equal(texts[1], "Save pageacme.test")
+    await page.getByRole("option", { name: /^\W*Save page/ }).click()
+    await until("POST sent", () => t.count("POST", "/api/references") === 1)
+    assert.deepEqual(posted(t), [{ url: "https://acme.test/", mode: "single", maxPages: 1, collectionIds: undefined, allowDuplicate: undefined }])
+  } finally {
+    await lib.dispose()
+  }
 })

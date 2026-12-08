@@ -1,8 +1,9 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import { toast } from "sonner"
-import { ArrowRight, FileIcon, GlobeIcon, ImageIcon, PlusIcon, SearchIcon, TriangleAlertIcon, XIcon } from "@/components/icons"
+import { ArrowRight, FileIcon, GlobeIcon, ImageIcon, MoreHorizontalIcon, PlusIcon, SearchIcon, TriangleAlertIcon, XIcon } from "@/components/icons"
 import { currentBoard, SEARCH_LINK, useAddFlow } from "@/components/add-flow"
-import { captureLink, trackCapture, uploadFailureText } from "@/components/canvas/capture-card"
+import { captureLink, uploadFailureText } from "@/components/canvas/capture-card"
+import { RecaptureDialog, trackRecapture } from "@/components/capture-retry"
 import { reloadCanvas } from "@/components/canvas/types"
 import { notify } from "@/components/notify"
 import { SiteIcon } from "@/components/site-icon"
@@ -129,13 +130,22 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
       setBusy(false)
     }
   }
-  const capture = (url: URL, mode: "single" | "crawl") => void start(() => captureLink(url, { mode, maxPages: LINKED_PAGES, boardId: board }))
-  const recapture = (r: Reference) =>
-    void start(async () => {
+  // Saving linked pages from a saved page, or a saved site's address, is a new run of that website, not a duplicate.
+  const capture = (url: URL, mode: "single" | "crawl") => void start(() => captureLink(url, { mode, maxPages: LINKED_PAGES, boardId: board, allowDuplicate: mode === "crawl" ? true : undefined }))
+  // Asked first, as everywhere else a website is captured again: its pages stay until each is saved again.
+  const [recapturing, setRecapturing] = useState<Reference | null>(null)
+  const recaptureNow = async (r: Reference) => {
+    try {
       await api.recapture(r.id)
-      trackCapture(r.id)
+      trackRecapture(r.id)
+      notify("Re-capture queued")
       reloadCanvas()
-    })
+      done()
+    } catch (err) {
+      toast.error((err as Error).message)
+    }
+  }
+  const recapture = (r: Reference) => (r.pageCount ? setRecapturing(r) : void recaptureNow(r))
 
   // A link pasted anywhere else in the app comes here (add-flow), so it gets the same rows as one typed in.
   useEffect(() => {
@@ -172,6 +182,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     signedIn: intent.kind === "link" && signsInByDefault(intent.url, accounts),
     capture,
     recapture,
+    moreOptions: (url) => addReference(board, url.href),
     addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")),
     pickFiles: () => filePicker.current?.click(),
     leave: () => input.current?.blur(),
@@ -243,13 +254,6 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
                   </div>,
                 ])}
               </div>
-              {intent.kind === "link" && options.some((o) => o.key === "save-linked") && (
-                <div className="flex justify-end px-2.5 pt-1 pb-0.5 text-2xs text-ink-10">
-                  <button type="button" tabIndex={-1} onClick={() => addReference(board, intent.url.href)} className="underline decoration-ink-7 underline-offset-2 hover:text-foreground">
-                    More options
-                  </button>
-                </div>
-              )}
               {busy && (
                 <p role="status" className="flex items-center gap-1.5 px-2.5 py-1.5 text-2xs text-ink-10">
                   <Spinner aria-hidden className="size-3" /> Starting…
@@ -326,6 +330,13 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
           )}
         </div>
       </div>
+      <RecaptureDialog
+        domain={recapturing?.domain ?? ""}
+        pageCount={recapturing?.pageCount ?? 0}
+        open={!!recapturing}
+        onOpenChange={(o) => !o && setRecapturing(null)}
+        onConfirm={() => recapturing && void recaptureNow(recapturing)}
+      />
       <input
         ref={filePicker}
         type="file"
@@ -416,6 +427,7 @@ function resultOptions(o: {
   signedIn: boolean
   capture: (url: URL, mode: "single" | "crawl") => void
   recapture: (r: Reference) => void
+  moreOptions: (url: URL) => void
   addLinks: (urls: URL[]) => void
   pickFiles: () => void
   leave: () => void
@@ -431,8 +443,9 @@ function resultOptions(o: {
     const where = o.boardName ? `To ${o.boardName}` : undefined
     const savePage: Option = { key: "save-page", icon: <PlusIcon />, label: "Save page", detail: shortUrl(url), trail: where, run: () => o.capture(url, "single") }
     const saveLinked: Option = { key: "save-linked", icon: <GlobeIcon />, label: "Save linked pages", detail: `Up to ${LINKED_PAGES} pages, from ${shortUrl(url)}`, trail: where, run: () => o.capture(url, "crawl") }
-    const signedIn = o.signedIn ? "Saved signed in with your Google account" : null
-    if (match.failed) return { caption: "Couldn't check your library, so this page may already be saved.", options: [savePage, saveLinked], preferred: -1 }
+    const more: Option = { key: "more", icon: <MoreHorizontalIcon />, label: "More options", detail: "Another page count, sign-in or board", run: () => o.moreOptions(url) }
+    const signedIn = o.signedIn ? "Saves signed in with your Google account" : null
+    if (match.failed) return { caption: signedIn ?? "Couldn't check your library, so this page may already be saved.", options: [savePage, saveLinked, more], preferred: -1 }
     const same = match.site?.exact ? match.site.reference : undefined
     const saved = match.saved
     if (intent.path && saved?.page) {
@@ -443,26 +456,29 @@ function resultOptions(o: {
       const options: Option[] = [
         { key: "page", icon: <FileIcon />, label: "Open saved page", ...flagged(p, `${pageLabel(p, saved.reference)} · ${at}`, at), trail: hasWarning(p) ? <><TriangleAlertIcon aria-hidden className="size-3.5" /> Open</> : "Open", run: () => (leave(), enterSite(saved.reference.id, `page:${p.id}`)) },
         saveLinked,
+        more,
         siteOption(site, leave),
         ...libraryOptions(match, leave, site.id, p.id),
       ]
-      return { caption: correctedLine(match, o.searchInstead), options, preferred: 0 }
+      return { caption: correctedLine(match, o.searchInstead) ?? signedIn, options, preferred: 0 }
     }
     if (same) {
       const site = siteOption(same, leave)
       const options: Option[] = []
-      // While the site is still capturing, its crawl may yet reach this path, so the site stays first.
-      if (intent.path) options.push(...(isRunning(same) ? [site, savePage, saveLinked] : [savePage, saveLinked, site]))
+      // While the site is still capturing, its crawl may yet reach this path, so the site stays first. A path already on its
+      // way (saved, waiting or being captured) isn't offered again.
+      if (intent.path) options.push(...(saved ? [site, saveLinked, more] : isRunning(same) ? [site, savePage, saveLinked, more] : [savePage, saveLinked, more, site]))
       else {
-        options.push(site, saveLinked)
-        if (!isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.recapture(same) })
+        // The site's address opens the site; its own page is offered when it was never saved (a site first saved from a page).
+        options.push(site, ...(saved ? [] : [savePage]), saveLinked, more)
+        if (!isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Re-capture ${same.domain}`, detail: "Captures the whole website again", run: () => o.recapture(same) })
       }
       options.push(...libraryOptions(match, leave, same.id))
       return { caption: correctedLine(match, o.searchInstead) ?? signedIn, options, preferred: 0 }
     }
     const mentions = libraryOptions(match, leave)
     if (mentions[0]) mentions[0] = { ...mentions[0], before: "In your library" }
-    return { caption: correctedLine(match, o.searchInstead) ?? signedIn, options: [savePage, saveLinked, ...mentions], preferred: 0 }
+    return { caption: correctedLine(match, o.searchInstead) ?? signedIn, options: [savePage, saveLinked, more, ...mentions], preferred: 0 }
   }
 
   if (intent.kind === "refused") return { caption: intent.error, options: [] }

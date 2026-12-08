@@ -237,3 +237,20 @@ test("one saved check: search and the write check agree on a page saved under an
     await mf.dispose()
   }
 })
+
+test("search's Save linked pages from a saved site's own address crawls it as a run of that website", async () => {
+  const { mf, add } = await setup()
+  try {
+    const site = await add("https://stripe.com/")
+    assert.equal(site.status, 201)
+    // The request the search pill sends for "Save linked pages": a crawl from the address typed, never a duplicate.
+    assert.equal((await add("https://stripe.com/", { mode: "crawl", maxPages: 25 })).status, 409, "without allowDuplicate the saved address is refused")
+    const crawl = await add("https://stripe.com/", { mode: "crawl", maxPages: 25, allowDuplicate: true })
+    assert.equal(crawl.status, 201)
+    assert.equal(crawl.body.id, site.body.id, "the site keeps its one website")
+    assert.equal(crawl.body.pageUrl, "https://stripe.com/")
+    assert.deepEqual(crawl.body.pending, ["https://stripe.com/"], "it runs once the first save of the site is done")
+  } finally {
+    await mf.dispose()
+  }
+})

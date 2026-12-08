@@ -54,7 +54,7 @@ const DIALOGS = [
     opener: SEARCH,
     open: async (page: Page) => {
       await typeAddress(page, "example.org")
-      await page.getByRole("button", { name: "More options" }).click()
+      await page.getByRole("option", { name: /More options/ }).click()
     },
   },
   {
@@ -116,7 +116,7 @@ test("the Add dialog opens with its URL field focused, every time it opens", asy
   const t = await withRef()
   const { page } = t
   await t.goto("/")
-  const more = page.getByRole("button", { name: "More options" })
+  const more = page.getByRole("option", { name: /More options/ })
   for (let i = 0; i < 2; i++) {
     await typeAddress(page, "example.org")
     await more.click()

@@ -209,7 +209,7 @@ test("while a site captures, search shows it capturing instead of offering it ag
     await field.fill("example.com")
     const site = t.page.getByRole("option", { name: /example\.com/ })
     await site.filter({ hasText: "Capturing" }).waitFor()
-    assert.equal(await t.page.getByRole("option", { name: /again/ }).count(), 0)
+    assert.equal(await t.page.getByRole("option", { name: /Re-capture|again/ }).count(), 0)
     await typeAddress(t.page, "another.example.org")
     await t.page.getByRole("option", { name: /^\W*Save linked pages/ }).waitFor()
     await field.fill("")

@@ -88,7 +88,7 @@ test("a sentence pasted into search gives up just its links", async () => {
 test("More options hands the address to the dialog", async () => {
   const { t } = await home()
   await typeAddress(t.page, "example.org/a")
-  await t.page.getByRole("button", { name: "More options" }).click()
+  await t.page.getByRole("option", { name: /More options/ }).click()
   const dialog = t.page.getByRole("dialog", { name: "New reference" })
   assert.equal(await dialog.getByRole("textbox", { name: "Website URL" }).inputValue(), "https://example.org/a")
 })
