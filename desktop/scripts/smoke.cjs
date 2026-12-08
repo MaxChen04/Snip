@@ -8,7 +8,7 @@ const http = require("node:http")
 const { execFile } = require("node:child_process")
 const { promisify } = require("node:util")
 const { _electron } = require("playwright")
-const { within, processTree, killTree, closeApp, watchdog } = require("./bounded.cjs")
+const { within, processTree, killTree, closeApp, watchdog, noMainErrors } = require("./bounded.cjs")
 const run = promisify(execFile)
 const ROOT = path.resolve(__dirname, "../..")
 const desktop = path.join(ROOT, "desktop")
@@ -174,6 +174,7 @@ async function main() {
       throw error
     })
     application = null
+    await noMainErrors(temp)
     assert.ok(Date.now() - quitStart >= 5500)
     await until(() => tracked.every(({ pid }) => { try { process.kill(pid, 0); return false } catch { return true } }), "child processes survived quit", 10000)
     // Read the persisted DB through the same no-watch server after app exit.
@@ -205,7 +206,7 @@ async function main() {
         console.error("WINDOW", page.url(), await within(page.evaluate(() => ({ visibility: document.visibilityState, focused: document.hasFocus() })), 5000, "window").catch(() => "unavailable"), await page.locator("body").innerText({ timeout: 5000 }).catch(() => "unavailable"))
       }
     }
-    for (const name of ["web", "capture"]) console.error(await fs.readFile(path.join(temp, "logs", `${name}.log`), "utf8").catch(() => ""))
+    for (const name of ["errors", "quit", "web", "capture"]) console.error(await fs.readFile(path.join(temp, "logs", `${name}.log`), "utf8").catch(() => ""))
     throw error
   } finally {
     releaseSlowPage()

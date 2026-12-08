@@ -54,6 +54,21 @@ if (nightly || process.env.SNIP_DESKTOP_PROFILE) {
   app.setPath("sessionData", app.getPath("userData"))
   app.setPath("logs", path.join(app.getPath("userData"), "logs"))
 }
+/**
+ * An error nothing catches in the main process is written to errors.log and the app keeps running. Without a listener,
+ * Electron reports it in a native message box run app-modal inside the JS stack, which freezes the main process
+ * (children unreaped, quit refused) until someone answers it, and in an unattended app nobody does.
+ */
+function reportMainError(kind, error) {
+  const line = `${new Date().toISOString()} ${kind}: ${error?.stack ?? String(error)}\n`
+  console.error(line)
+  try {
+    fs.mkdirSync(app.getPath("logs"), { recursive: true })
+    fs.appendFileSync(path.join(app.getPath("logs"), "errors.log"), line)
+  } catch {}
+}
+process.on("uncaughtException", error => reportMainError("uncaught exception", error))
+process.on("unhandledRejection", reason => reportMainError("unhandled rejection", reason))
 if (!app.requestSingleInstanceLock()) app.exit(0)
 app.commandLine.appendSwitch("disk-cache-size", String(64 * 1024 * 1024))
 const PORT = Number(process.env.SNIP_DESKTOP_PORT || identity.port)

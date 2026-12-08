@@ -76,4 +76,10 @@ function watchdog(name, ms, current) {
   return () => clearTimeout(timer)
 }
 
-module.exports = { within, processTree, killTree, closeApp, watchdog, mainThreadStack }
+/** The app records every error nothing caught in its main process in logs/errors.log; a smoke fails on any of them. */
+async function noMainErrors(profile) {
+  const errors = await require("node:fs/promises").readFile(require("node:path").join(profile, "logs", "errors.log"), "utf8").catch(() => "")
+  if (errors.trim()) throw new Error(`the app's main process had errors nothing caught:\n${errors}`)
+}
+
+module.exports = { within, processTree, killTree, closeApp, watchdog, mainThreadStack, noMainErrors }
