@@ -281,8 +281,8 @@ api.post("/references", async (c) => {
   if (typeof body.url !== "string") return c.json({ error: "url is required" }, 400)
   try {
     if (!body.allowDuplicate) {
-      const existing = await db.findReferenceByUrl(c.env.DB, body.url)
-      if (existing) return c.json({ error: "This URL is already saved", existing }, 409)
+      const saved = await db.findSaved(c.env.DB, body.url, body.mode === "crawl" ? "crawl" : "single")
+      if (saved) return c.json({ error: "This URL is already saved", existing: saved.reference, page: saved.page }, 409)
     }
     const ref = await db.createReference(c.env.DB, {
       url: body.url,
