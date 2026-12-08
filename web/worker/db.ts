@@ -590,15 +590,36 @@ function siteKey(url: URL): string {
 }
 
 /**
- * The most recent reference already saved for this site URL, if any. The key is computed here, on both sides, so it needs
- * no stored column and covers references saved before it existed: the SQL only narrows to the same site.
+ * The one answer to "is this URL saved?", for search and for every write check: the most recent saved page at this URL
+ * in any record of its site (a crawl reaches pages no record started at), with that page's record; else the most recent
+ * record started at this URL that has no such page yet (still capturing, or failed). A crawl asks only about records
+ * started at the URL: a page saved there doesn't make its linked pages saved. The key is computed here, on both sides, so
+ * it needs no stored column and covers pages saved before it existed: the SQL only narrows to the same site and path.
  */
-export async function findReferenceByUrl(db: D1Database, input: string): Promise<Reference | null> {
+export async function findSaved(db: D1Database, input: string, mode: CaptureMode = "single"): Promise<{ reference: Reference; page: Page | null } | null> {
   const url = normalizeUrl(input)
   const key = siteKey(url)
-  const { results } = await db.prepare(`SELECT id, url FROM refs WHERE domain = ? ORDER BY created_at DESC`).bind(domainOf(url)).all<{ id: string; url: string }>()
-  const match = results.find((r) => siteKey(new URL(r.url)) === key)
-  return match ? getReferenceRecord(db, match.id) : null
+  const domain = domainOf(url)
+  const sameKey = (u: string) => URL.canParse(u) && siteKey(new URL(u)) === key
+  if (mode !== "crawl") {
+    const bare = url.pathname.replace(/\/$/, "") || "/"
+    const { results: pages } = await db
+      .prepare(`SELECT t.id, t.url, t.reference_id FROM pages t JOIN refs r ON r.id = t.reference_id WHERE r.domain = ? AND t.path IN (?, ?) ORDER BY t.created_at DESC, t.id DESC`)
+      .bind(domain, bare, bare === "/" ? "/" : `${bare}/`)
+      .all<{ id: string; url: string; reference_id: string }>()
+    const hit = pages.find((p) => sameKey(p.url))
+    if (hit) {
+      const [reference, row] = await Promise.all([
+        getReferenceRecord(db, hit.reference_id),
+        db.prepare(`SELECT ${PAGE_LIST_COLUMNS}, ${PAGE_COLLECTIONS} FROM pages t WHERE t.id = ?`).bind(hit.id).first<Row>(),
+      ])
+      if (reference && row) return { reference, page: toPage(row) }
+    }
+  }
+  const { results } = await db.prepare(`SELECT id, url FROM refs WHERE domain = ? ORDER BY created_at DESC`).bind(domain).all<{ id: string; url: string }>()
+  const match = results.find((r) => sameKey(r.url))
+  const reference = match ? await getReferenceRecord(db, match.id) : null
+  return reference ? { reference, page: null } : null
 }
 
 export async function setNotes(db: D1Database, id: string, notes: unknown) {

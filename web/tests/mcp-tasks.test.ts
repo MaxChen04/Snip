@@ -400,3 +400,27 @@ test("every MCP view of a page carries what the capture agent noticed about it",
     await mf.dispose()
   }
 })
+
+test("add_reference answers 'is this URL saved?' like search: a page a crawl reached is saved, and a crawl from it is not refused", async () => {
+  const { mf, DB, call } = await setup()
+  try {
+    const ref = await db.createReference(DB, { url: "https://acme.test/", mode: "crawl" })
+    const job = (await db.claimJob(DB))!
+    const pageId = await db.addPage(DB, ref.id, job.lease, {
+      url: "https://acme.test/pricing", path: "/pricing", title: "Pricing", ord: 0, desktopKey: null, desktopThumbKey: null, desktopWidth: null, desktopHeight: null,
+      mobileKey: null, mobileThumbKey: null, mobileWidth: null, mobileHeight: null, snapshotKey: null, stylesKey: null, tokens: null, animations: [],
+      text: { body: "Pricing", headings: [], siteName: null },
+    })
+    await db.completeJob(DB, ref.id, job.lease, { title: "Acme", description: null, favicon: null, coverKey: null, tokens: null })
+    const again = JSON.parse((await call("add_reference", { url: "https://www.acme.test/pricing/" }, { tasks: false })).result!.content[0].text)
+    assert.equal(again.alreadySaved, true)
+    assert.equal(again.id, ref.id)
+    assert.deepEqual(again.savedPage, { id: pageId, path: "/pricing" })
+    assert.match(again.advice, /get_page/)
+    const crawl = JSON.parse((await call("add_reference", { url: "https://acme.test/pricing", mode: "crawl" }, { tasks: false })).result!.content[0].text)
+    assert.equal(crawl.alreadySaved, undefined, "a crawl asks for the linked pages too")
+    assert.notEqual(crawl.id, ref.id)
+  } finally {
+    await mf.dispose()
+  }
+})

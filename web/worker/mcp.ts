@@ -1352,14 +1352,20 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     async (args, ctx) => {
       try {
         if (!args.allow_duplicate) {
-          const existing = await db.findReferenceByUrl(env.DB, args.url)
+          const saved = await db.findSaved(env.DB, args.url, args.mode ?? "single")
+          const existing = saved?.reference
           if (existing && (await withheld()).has(existing.id))
-            return ok({ id: existing.id, url: existing.url, domain: existing.domain, alreadySaved: true, signedIn: true, withheld: SIGNED_IN_WITHHELD })
+            return ok({ id: existing.id, url: args.url, domain: existing.domain, alreadySaved: true, signedIn: true, withheld: SIGNED_IN_WITHHELD })
           if (existing)
             return ok({
               ...(await summarizeRef(existing)),
               alreadySaved: true,
-              advice: "This URL is already saved, so nothing new was queued. Read it with get_reference, or pass allow_duplicate: true to capture it again.",
+              ...(saved?.page
+                ? {
+                    savedPage: { id: saved.page.id, path: saved.page.path },
+                    advice: `This URL is already saved as page ${saved.page.id} of this reference, so nothing new was queued. Read it with get_page, or pass allow_duplicate: true to capture it again.`,
+                  }
+                : { advice: "This URL is already saved, so nothing new was queued. Read it with get_reference, or pass allow_duplicate: true to capture it again." }),
             })
         }
         const ref = await db.createReference(env.DB, {

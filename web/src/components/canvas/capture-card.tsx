@@ -78,12 +78,12 @@ export async function captureLink(url: URL, opts: CaptureOpts): Promise<Referenc
     return ref
   } catch (err) {
     if (!(err instanceof DuplicateError)) throw err
-    const existing = err.existing
+    const { existing, page } = err
     // One id per saved site, so asking again replaces the toast rather than stacking another.
     toast("Already saved", {
       id: `saved-${existing.id}`,
       description: siteNameOf(existing),
-      action: { label: "Open", onClick: () => enterSite(existing.id) },
+      action: { label: "Open", onClick: () => enterSite(existing.id, page ? `page:${page.id}` : undefined) },
       cancel: {
         label: "Capture again",
         onClick: () => void captureLink(url, { ...opts, allowDuplicate: true }).catch((e) => toast.error((e as Error).message)),
