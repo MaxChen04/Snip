@@ -753,11 +753,14 @@ export function CanvasHome({ login }: { login: string }) {
   // So may a section: an asset's "Found in" and a saved image's "From" link to one.
   const sectionMatch = index < 0 && !sitePage && detail ? /^section:(.+):(\d+)$/.exec(open ?? "") : null
   const sectionPage = sectionMatch ? detail?.pages.find((p) => p.id === sectionMatch[1] && p.sections[Number(sectionMatch[2])]) : undefined
+  // And a recording: a page's Motion tab opens any of its recordings.
+  const siteAnimation = index < 0 && !sitePage && !sectionMatch && detail ? detail.animations.find((a) => `animation:${a.id}` === open) : undefined
   const siteRef = detail ? { id: detail.reference.id, title: detail.reference.title, name: detail.reference.name ?? null, domain: detail.reference.domain, favicon: detail.reference.favicon } : undefined
   const openItem: CanvasItem | undefined =
     index >= 0 ? list[index]
     : sitePage && siteRef ? { kind: "page", id: sitePage.id, page: { ...sitePage, reference: siteRef } }
     : sectionPage && sectionMatch && siteRef ? sectionItem(sectionPage, Number(sectionMatch[2]), siteRef)
+    : siteAnimation && siteRef ? { kind: "animation", id: siteAnimation.id, animation: { ...siteAnimation, reference: siteRef } }
     : undefined
   // The open item left the list (deleted from the inspector, or filtered away): close, so ?open= and the
   // history entry don't outlive it. In a site, only once its pages are known.
