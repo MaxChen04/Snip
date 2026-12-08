@@ -16,7 +16,7 @@ import { bounded, decodeCursor, encodeCursor } from "./mcp-bounds"
 import { enclosingElement, findInHtml } from "./html-find"
 import {
   TASKS_EXTENSION, WAIT_DEFAULT_SECONDS, WAIT_MAX_SECONDS, WAIT_STEP_MS,
-  clientDeclaresTasks, isOver, parseTaskId, supersededTaskFields, taskFields, taskStatus,
+  clientDeclaresTasks, endedTaskFields, isOver, parseTaskId, supersededTaskFields, taskFields, taskStatus, waitingTaskFields,
 } from "./mcp-tasks"
 import { WORKER_VERSION } from "./version"
 import { getAsset, listPageAssets, listReferenceAssets, referenceAssetStatuses } from "./assets"
@@ -369,14 +369,24 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
   const findTask = async (taskId: string) => {
     const id = parseTaskId(taskId)
     const ref = id && (await db.getReferenceRecord(env.DB, id.referenceId))
-    // A run number from the future is not a task we issued.
-    if (!id || !ref || id.run > ref.captureRun) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to retrieve task: Task not found")
-    return { ref, current: id.run === ref.captureRun, run: id.run }
+    const notFound = () => new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to retrieve task: Task not found")
+    if (!id || !ref) throw notFound()
+    if (id.run === ref.captureRun) return { ref, current: true, run: id.run, other: null }
+    // A later run is a task only while it waits its turn; an earlier one reads how it ended.
+    const other = await db.otherRun(env.DB, ref.id, id.run)
+    if (id.run > ref.captureRun && other !== "waiting") throw notFound()
+    return { ref, current: false, run: id.run, other }
   }
   const taskParams = { params: z.looseObject({ taskId: z.string() }) }
   server.server.setRequestHandler("tasks/get", taskParams, async ({ taskId }, ctx) => {
     requireTasks(ctx)
     const found = await findTask(taskId)
+    if (found.other === "waiting") return waitingTaskFields(found.ref, found.run)
+    if (found.other) {
+      const ended = await shown({ ...found.ref, ...found.other })
+      const fields = endedTaskFields(ended, found.run)
+      return fields.status === "completed" ? { ...fields, result: await captureResult(ended) } : fields
+    }
     if (!found.current) return supersededTaskFields(found.ref, found.run)
     const ref = await shown(found.ref)
     const fields = taskFields(ref, await db.getCaptureStatus(env.DB, ref))
@@ -385,7 +395,11 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
   })
   server.server.setRequestHandler("tasks/cancel", taskParams, async ({ taskId }, request) => {
     requireTasks(request)
-    const { ref, current, run } = await findTask(taskId)
+    const { ref, current, run, other } = await findTask(taskId)
+    if (other === "waiting") {
+      if (!(await db.cancelReference(env.DB, ref.id, run))) throw new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to cancel task: Task has already ended")
+      return waitingTaskFields(ref, run, true)
+    }
     // Immediate, like the app's Cancel: the lease is revoked and saved pages are kept.
     // A finished or superseded task is already over; cancelling it must not stop the user's recapture.
     if (!current || isOver(taskStatus(ref, await db.getCaptureStatus(env.DB, ref))))
@@ -1337,7 +1351,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     {
       title: "Add a design reference",
       description:
-        "Queue a website for capture. mode 'single' captures just this page; 'crawl' follows same-domain links up to max_pages. Capture runs in the background on the user's machine. With MCP Tasks the call becomes a task that finishes with page thumbnails and a gallery link. Otherwise the result is the reference (its id is the reference_id) with worker status and next; call wait_for_capture(reference_id: id) right away and again until done is true (pollAfterSeconds is only for get_capture_status).",
+        "Save a page for capture. Each site (host without www.) is one reference: a page of a site already saved joins that reference, and returns its id. mode 'single' captures just this page; 'crawl' also follows same-domain links from it up to max_pages. Capture runs in the background on the user's machine. With MCP Tasks the call becomes a task that finishes with page thumbnails and a gallery link. Otherwise the result is the reference (its id is the reference_id) with worker status and next; call wait_for_capture(reference_id: id) right away and again until done is true (pollAfterSeconds is only for get_capture_status).",
       inputSchema: z.object({
         url: z.string().describe("Full http(s) URL of the page to capture, e.g. https://linear.app/pricing"),
         mode: z.enum(["single", "crawl"]).optional().describe("single (default): just this page. crawl: this page and same-domain pages it links to, up to max_pages"),
@@ -1368,7 +1382,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
                 : { advice: "This URL is already saved, so nothing new was queued. Read it with get_reference, or pass allow_duplicate: true to capture it again." }),
             })
         }
-        const ref = await db.createReference(env.DB, {
+        const { reference: ref, run } = await db.saveToSite(env.DB, {
           url: args.url,
           mode: args.mode ?? "single",
           maxPages: args.max_pages,
@@ -1376,6 +1390,11 @@ With page_id, that page alone; without it, merged across the reference's pages. 
           notes: args.notes,
           options: args.color_scheme ? { colorScheme: args.color_scheme } : null,
         })
+        // Another page of a website that is still capturing saves right after it.
+        if (run !== ref.captureRun) {
+          if (clientDeclaresTasks(ctx)) return { resultType: "task", ...waitingTaskFields(ref, run) } as unknown as CallToolResult
+          return ok({ ...(await summarizeRef(ref)), run, capture: { state: "waiting", advice: waitingTaskFields(ref, run).statusMessage }, next: `wait_for_capture(reference_id "${ref.id}")` })
+        }
         const capture = await db.getCaptureStatus(env.DB, ref)
         // A task only while a capture agent is online: otherwise nothing will move until the user
         // starts one, so answer now and let the agent tell them.

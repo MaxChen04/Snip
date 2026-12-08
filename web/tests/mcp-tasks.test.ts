@@ -21,7 +21,7 @@ async function setup() {
     const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
     await DB.batch(statements.map((statement) => DB.prepare(statement)))
   }
-  const env = { DB, FILES } as unknown as Env
+  const env = { DB, FILES, SESSION_SECRET: "test-secret" } as unknown as Env
 
   /** A 2026-07-28 request, optionally declaring the Tasks extension. */
   async function rpc(method: string, params: Record<string, unknown>, { tasks = true, name }: { tasks?: boolean; name?: string } = {}) {
@@ -419,7 +419,7 @@ test("add_reference answers 'is this URL saved?' like search: a page a crawl rea
     assert.match(again.advice, /get_page/)
     const crawl = JSON.parse((await call("add_reference", { url: "https://acme.test/pricing", mode: "crawl" }, { tasks: false })).result!.content[0].text)
     assert.equal(crawl.alreadySaved, undefined, "a crawl asks for the linked pages too")
-    assert.notEqual(crawl.id, ref.id)
+    assert.equal(crawl.id, ref.id, "and runs on the site's one website")
   } finally {
     await mf.dispose()
   }
@@ -440,6 +440,38 @@ test("a recapture that fails keeps the website's pages, and wait_for_capture say
     assert.equal(waited.structuredContent.error, "net::ERR_NAME_NOT_RESOLVED")
     assert.match(waited.structuredContent.message, /did not finish, so the website keeps the pages it had/)
     assert.match((await call("get_capture_status", { reference_id: ref.id })).result!.structuredContent.advice, /^This capture failed/)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a page of a website that is still capturing is a working task that starts next; the earlier task still reads how it ended", async () => {
+  const { mf, DB, call, task, finish } = await setup()
+  try {
+    await db.touchPresence(DB, "idle", null)
+    const first = (await call("add_reference", { url: "https://example.com" })).result!
+    const id = refOf(first.taskId)
+    const second = (await call("add_reference", { url: "https://www.example.com/pricing" })).result!
+    const third = (await call("add_reference", { url: "https://example.com/about" })).result!
+    assert.deepEqual([second.resultType, second.taskId, second.status], ["task", `${id}.2`, "working"], "the page joins the website, as its next run")
+    assert.equal(third.taskId, `${id}.3`)
+    assert.match(second.statusMessage, /earlier capture of the same website/)
+    assert.equal((await task("tasks/get", second.taskId)).result!.status, "working")
+
+    const cancelled = (await task("tasks/cancel", third.taskId)).result!
+    assert.equal(cancelled.status, "cancelled")
+    assert.equal((await db.getReferenceRecord(DB, id))!.pending?.length, 1)
+
+    await finish(id)
+    const ended = (await task("tasks/get", first.taskId)).result!
+    assert.equal(ended.status, "completed", "a later run of the website doesn't turn the finished one into a cancellation")
+    assert.equal(ended.result.structuredContent.referenceId, id)
+    const next = (await task("tasks/get", second.taskId)).result!
+    assert.equal(next.status, "working")
+    assert.equal((await db.getReferenceRecord(DB, id))!.runUrl, "https://www.example.com/pricing")
+    const raw = (await call("add_reference", { url: "https://example.com/team" }, { tasks: false })).result!.content[0].text
+    const text = JSON.parse(raw)
+    assert.deepEqual([text.id, text.run, text.capture.state], [id, 3, "waiting"])
   } finally {
     await mf.dispose()
   }

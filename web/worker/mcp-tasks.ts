@@ -69,6 +69,35 @@ export function supersededTaskFields(ref: Reference, run: number) {
   }
 }
 
+/**
+ * A page or crawl of a saved website that waits for the website's earlier capture to finish (db.saveToSite). It starts on its own,
+ * so the task is working; `cancelled` once it was taken out of line.
+ */
+export function waitingTaskFields(ref: Reference, run: number, cancelled = false) {
+  return {
+    taskId: `${ref.id}.${run}`,
+    status: cancelled ? ("cancelled" as const) : ("working" as const),
+    statusMessage: cancelled ? "Cancelled before it started." : "Waiting for an earlier capture of the same website to finish; this one starts next.",
+    createdAt: ref.createdAt,
+    lastUpdatedAt: ref.updatedAt,
+    ttlMs: null,
+    pollIntervalMs: 10_000,
+  }
+}
+
+/** A run that ended before a later run of the same website (another page, a crawl or a recapture) started: `ref` carries its outcome. */
+export function endedTaskFields(ref: Reference, run: number) {
+  const cancelled = ref.cancelled || (ref.status === "failed" && ref.error === STOPPED_EMPTY)
+  return {
+    taskId: `${ref.id}.${run}`,
+    status: cancelled ? ("cancelled" as const) : ("completed" as const),
+    statusMessage: `This capture ended${cancelled ? " when it was cancelled" : ref.status === "failed" || ref.error ? " without finishing" : ""}. A later capture of the same website has started since; follow it with wait_for_capture(reference_id "${ref.id}").`,
+    createdAt: ref.createdAt,
+    lastUpdatedAt: ref.updatedAt,
+    ttlMs: null,
+  }
+}
+
 /** The Task fields shared by CreateTaskResult and tasks/get. */
 export function taskFields(ref: Reference, status: CaptureStatus) {
   const state = taskStatus(ref, status)

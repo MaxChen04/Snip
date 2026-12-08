@@ -28,6 +28,7 @@ import {
   type AssetRole,
   type Paged,
   type RefSummary,
+  type SiteRun,
   type Reference,
   type StorageUsage,
 } from "../shared/types"
@@ -92,6 +93,8 @@ export function toReference(r: Row): Reference {
     quietSince: r.status === "capturing" && typeof r.claimed_at === "string" && r.claimed_at < staleBefore(now()) ? r.claimed_at : null,
     captureRun: (r.capture_run as number) ?? 1,
     cancelled: r.cancelled_run != null && r.cancelled_run === r.capture_run,
+    runUrl: parse<SiteRun>(r.run_json)?.url ?? null,
+    pending: (parse<SiteRun[]>(r.pending_json) ?? []).map((p) => p.url),
   }
 }
 
@@ -126,6 +129,7 @@ export function toPage(r: Row): Page {
     collectionIds: r.collection_ids ? String(r.collection_ids).split(",") : [],
     assetsStatus: (r.assets_status as Page["assetsStatus"]) ?? null,
     assetCount: (r.asset_count as number) ?? 0,
+    savedRun: (r.saved_run as number) ?? null,
     createdAt: r.created_at as string,
   }
 }
@@ -136,7 +140,7 @@ export function toPage(r: Row): Page {
  */
 export const PAGE_LIST_COLUMNS = `t.id, t.reference_id, t.url, t.path, t.title, t.ord, t.desktop_key, t.desktop_thumb_key, t.desktop_width, t.desktop_height,
   t.mobile_key, t.mobile_thumb_key, t.mobile_width, t.mobile_height, t.snapshot_key, t.styles_key, t.sections_json, t.alt_scheme_json, t.created_at, t.warnings_json, t.tags,
-  t.final_url, t.redirects_json, t.landing, t.signed_in, t.assets_status, t.asset_count`
+  t.final_url, t.redirects_json, t.landing, t.signed_in, t.assets_status, t.asset_count, t.saved_run`
 
 /** Selects a page row plus the collections it was saved to individually. Alias the pages table as `t`. */
 export const PAGE_COLLECTIONS = `(SELECT group_concat(pc.collection_id) FROM page_collections pc WHERE pc.reference_id = t.reference_id AND pc.page_path = t.path) AS collection_ids`
@@ -653,13 +657,72 @@ export async function createReference(
 }
 
 /**
+ * Save a page, or crawl from it, into its site's one website: a new website when the site has none, else a run of the saved one.
+ * A free website starts the run now; a busy one (capturing, waiting or paused) saves it next, in the order asked. Asking again for
+ * a page that is already running or waiting changes nothing. `run` is the capture run that saves it, which an MCP task follows.
+ */
+export async function saveToSite(
+  db: D1Database,
+  input: { url: string; mode: CaptureMode; maxPages?: number; collectionIds?: string[]; notes?: string | null; options?: CaptureOptions | null },
+): Promise<{ reference: Reference; run: number; url: string }> {
+  const url = normalizeUrl(input.url)
+  const site = await db.prepare(`SELECT id, capture_run, status, url, mode, run_json, pending_json FROM refs WHERE domain = ? ORDER BY created_at, id LIMIT 1`).bind(domainOf(url)).first<Row>()
+  if (!site) {
+    const reference = await createReference(db, input)
+    return { reference, run: reference.captureRun, url: url.toString() }
+  }
+  const id = site.id as string
+  const run: SiteRun = { url: url.toString(), mode: input.mode, maxPages: input.mode === "single" ? 1 : Math.min(Math.max(input.maxPages ?? 25, 1), 200), options: cleanOptions(input.options) }
+  const same = (r: { url: string; mode: CaptureMode }) => r.mode === run.mode && URL.canParse(r.url) && siteKey(new URL(r.url)) === siteKey(url)
+  const current = parse<SiteRun>(site.run_json) ?? { url: site.url as string, mode: site.mode as CaptureMode }
+  const waiting = (parse<SiteRun[]>(site.pending_json) ?? []).find(same)
+  const ts = now()
+  const extras = [
+    ...(input.collectionIds ?? []).map((cid) =>
+      db.prepare(`INSERT OR IGNORE INTO reference_collections (reference_id, collection_id, added_at) SELECT ?, id, ? FROM collections WHERE id = ?`).bind(id, ts, cid),
+    ),
+    ...(cleanNotes(input.notes)
+      ? [db.prepare(`UPDATE refs SET notes = CASE WHEN notes IS NULL OR notes = '' THEN ?1 WHEN instr(notes, ?1) THEN notes ELSE notes || char(10) || char(10) || ?1 END WHERE id = ?2`).bind(cleanNotes(input.notes), id)]
+      : []),
+  ]
+  if (waiting || (!["ready", "failed"].includes(site.status as string) && same(current))) {
+    if (extras.length) await db.batch(extras)
+    return { reference: (await getReference(db, id))!.reference, run: waiting?.run ?? (site.capture_run as number), url: run.url }
+  }
+  const ifIdle = (column: string, value: string) => `${column} = CASE WHEN ${IDLE} THEN ${value} ELSE ${column} END`
+  const [started] = await db.batch([
+    db.prepare(
+      `UPDATE refs SET ${ifIdle("runs_json", RUN_LOGGED)}, ${ifIdle("run_json", "?1")}, ${ifIdle("status", "'queued'")}, ${ifIdle("progress", `'${WAITING}'`)}, ${ifIdle("error", "NULL")},
+        ${ifIdle("claimed_at", "NULL")}, ${ifIdle("capture_control", "NULL")}, ${ifIdle("crawl_state", "NULL")}, ${ifIdle("stale_reclaims", "0")}, ${ifIdle("capture_run", "capture_run + 1")},
+        pending_json = CASE WHEN ${IDLE} THEN NULL ELSE json_insert(coalesce(pending_json, '[]'), '$[#]', json_set(?1, '$.run', coalesce(json_extract(pending_json, '$[#-1].run'), capture_run) + 1)) END,
+        updated_at = ?2 WHERE id = ?3 RETURNING capture_run, pending_json`,
+    ).bind(JSON.stringify(run), ts, id),
+    ...extras,
+  ])
+  const row = started!.results[0] as Row
+  const queued = parse<SiteRun[]>(row.pending_json)
+  return { reference: (await getReference(db, id))!.reference, run: queued?.at(-1)?.run ?? (row.capture_run as number), url: run.url }
+}
+
+/**
+ * A run of the website that isn't its current one: "waiting" while it waits its turn, how it ended once a later run took over
+ * (the last 20 are kept), or null when it is neither (older than the log, or never asked for).
+ */
+export async function otherRun(db: D1Database, id: string, run: number): Promise<"waiting" | { status: "ready" | "failed"; error: string | null; cancelled: boolean } | null> {
+  const r = await db.prepare(`SELECT pending_json, runs_json FROM refs WHERE id = ?`).bind(id).first<Row>()
+  if ((parse<SiteRun[]>(r?.pending_json) ?? []).some((p) => p.run === run)) return "waiting"
+  const ended = (parse<{ run: number; status: string; error: string | null; cancelled: boolean }[]>(r?.runs_json) ?? []).find((p) => p.run === run)
+  return ended ? { status: ended.status === "ready" ? "ready" : "failed", error: ended.error, cancelled: ended.cancelled } : null
+}
+
+/**
  * Recapture a finished reference. False when it does not exist or its capture is still waiting, running or paused.
  * Everything saved stays as it is: the claim starts a new attempt, and each page it saves replaces the page at its path (addPage).
  */
 export async function requeueReference(db: D1Database, id: string) {
   const result = await db
     .prepare(
-      `UPDATE refs SET status = 'queued', progress = '${WAITING}', error = NULL, claimed_at = NULL, capture_control = NULL, crawl_state = NULL, stale_reclaims = 0, capture_run = capture_run + 1, updated_at = ? WHERE id = ? AND status IN ('ready', 'failed')`,
+      `UPDATE refs SET run_json = NULL, status = 'queued', progress = '${WAITING}', error = NULL, claimed_at = NULL, capture_control = NULL, crawl_state = NULL, stale_reclaims = 0, capture_run = capture_run + 1, updated_at = ? WHERE id = ? AND ${IDLE}`,
     )
     .bind(now(), id)
     .run()
@@ -877,6 +940,22 @@ export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
 
 /** Whether a refs row has saved pages, of any attempt. A capture that stops or is cancelled with some ends ready with them. */
 const HAS_PAGES = `EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id)`
+/** A website with no capture running, waiting or paused, and none asked for since: the next page or crawl of it can start now. */
+const IDLE = `status IN ('ready', 'failed') AND pending_json IS NULL`
+/** The website is on its own capture (the first, or a recapture): only that run names it, describes it and gives it its icon and tokens. */
+const OWN_CAPTURE = `run_json IS NULL`
+/** The website's runs log with the run that is ending added: a later run takes over the row, and MCP tasks still read how this one ended. */
+const RUN_LOGGED = `json_insert(CASE WHEN json_array_length(coalesce(runs_json, '[]')) >= 20 THEN json_remove(runs_json, '$[0]') ELSE coalesce(runs_json, '[]') END, '$[#]',
+  json_object('run', capture_run, 'status', status, 'error', error, 'cancelled', json(CASE WHEN cancelled_run IS capture_run THEN 'true' ELSE 'false' END), 'url', coalesce(json_extract(run_json, '$.url'), url)))`
+/**
+ * Starts the next page or crawl asked for while a website was busy, on every website that has just become free. Runs as part of
+ * each batch that can end a capture, so a waiting run never sits behind a finished one.
+ */
+const promotePending = (db: D1Database, ts: string) =>
+  db.prepare(`UPDATE refs SET runs_json = ${RUN_LOGGED}, status = 'queued', progress = '${WAITING}', error = NULL, claimed_at = NULL, capture_control = NULL, crawl_state = NULL,
+    stale_reclaims = 0, run_json = json_remove(json_extract(pending_json, '$[0]'), '$.run'), capture_run = json_extract(pending_json, '$[0].run'),
+    pending_json = CASE WHEN json_array_length(pending_json) > 1 THEN json_remove(pending_json, '$[0]') END, updated_at = ?
+    WHERE status IN ('ready', 'failed') AND pending_json IS NOT NULL`).bind(ts)
 /** Pages of the refs row's current attempt (their files are under its prefix): the capture in progress saved them. Only they are resumed from (claimJob). */
 const IN_ATTEMPT = `${pageAttemptPrefix("p")} = ${attemptPrefix("refs.id", "refs.capture_attempt")}`
 const ATTEMPT_PAGES = `EXISTS (SELECT 1 FROM pages p WHERE p.reference_id = refs.id AND ${IN_ATTEMPT})`
@@ -904,7 +983,10 @@ const CHECKPOINT_ICON = `CASE WHEN instr(json_extract(crawl_state, '$.meta.favic
  */
 const retireReplaced = (column: "favicon" | "cover_key", next: string, where: string) =>
   `INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT ${keyAttemptPrefix(column, "id")} FROM refs
-    WHERE ${where} AND ${next} != ${column} AND ${keyAttemptPrefix(column, "id")} != ${attemptPrefix("id", "capture_attempt")}`
+    WHERE ${where} AND ${OWN_CAPTURE} AND ${next} != ${column} AND ${keyAttemptPrefix(column, "id")} != ${attemptPrefix("id", "capture_attempt")}`
+
+/** A website field a capture brings `next` for: the website's own capture renews it, another run only fills it when empty. */
+const siteField = (column: string, next: string) => `CASE WHEN ${OWN_CAPTURE} THEN coalesce(${next}, ${column}) ELSE coalesce(${column}, ${next}) END`
 
 /**
  * Ends the captures matching `where` (its bound values in `args`) with what they have: ready with their pages, stopped-empty without.
@@ -913,10 +995,11 @@ const retireReplaced = (column: "favicon" | "cover_key", next: string, where: st
 const settleStopped = (db: D1Database, where: string, args: unknown[], ts: string) => [
   db.prepare(retireReplaced("favicon", CHECKPOINT_ICON, `${where} AND ${HAS_PAGES}`)).bind(...args),
   db.prepare(`UPDATE refs SET status = 'ready', progress = NULL, error = NULL, capture_control = NULL, capture_lease = NULL,
-    title = coalesce(json_extract(crawl_state, '$.meta.title'), title), name_version = 0, description = coalesce(json_extract(crawl_state, '$.meta.description'), description),
-    favicon = coalesce(${CHECKPOINT_ICON}, favicon), tokens_json = coalesce(json_extract(crawl_state, '$.tokens'), tokens_json), crawl_state = NULL, updated_at = ?
+    title = ${siteField("title", "json_extract(crawl_state, '$.meta.title')")}, name_version = 0, description = ${siteField("description", "json_extract(crawl_state, '$.meta.description')")},
+    favicon = ${siteField("favicon", CHECKPOINT_ICON)}, tokens_json = ${siteField("tokens_json", "json_extract(crawl_state, '$.tokens')")}, crawl_state = NULL, updated_at = ?
     WHERE ${where} AND ${HAS_PAGES}`).bind(ts, ...args),
   db.prepare(`UPDATE refs SET status = 'failed', progress = NULL, error = ?, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, updated_at = ? WHERE ${where}`).bind(STOPPED_EMPTY, ts, ...args),
+  promotePending(db, ts),
 ]
 
 /** A capture whose agent has not renewed its claim since the bound time. */
@@ -935,6 +1018,7 @@ const settleAbandoned = (db: D1Database, ts: string, id: string | null = null) =
     ...settleStopped(db, `${abandoned} AND capture_control = 'stop'`, args, ts),
     db.prepare(`UPDATE refs SET status = 'queued', capture_control = 'paused', progress = 'Paused', claimed_at = NULL, capture_lease = NULL, updated_at = ? WHERE ${abandoned} AND capture_control = 'pause'`).bind(ts, ...args),
     db.prepare(`UPDATE refs SET status = ${FAILED_STATUS}, progress = NULL, error = ?, crawl_state = NULL, capture_lease = NULL, updated_at = ? WHERE ${abandoned} AND stale_reclaims >= ${MAX_STALE_RECLAIMS}`).bind(ABANDONED, ts, ...args),
+    promotePending(db, ts),
   ]
 }
 
@@ -970,7 +1054,7 @@ export async function claimJob(db: D1Database): Promise<Job | null> {
     db.prepare(`UPDATE refs SET stale_reclaims = stale_reclaims + (status = 'capturing'), status = 'capturing', claimed_at = ?2, updated_at = ?2, capture_lease = ?4,
       capture_attempt = CASE WHEN ${RESUMES} THEN capture_attempt ELSE ?1 END, progress = CASE WHEN ${RESUMES} THEN 'Resuming capture' ELSE 'Starting capture' END,
       crawl_state = CASE WHEN ${RESUMES} THEN crawl_state END
-      WHERE id = (${candidate.replace("?", "?3")}) RETURNING id, url, mode, max_pages, capture_attempt, capture_lease, capture_options, crawl_state,
+      WHERE id = (${candidate.replace("?", "?3")}) RETURNING id, url, mode, max_pages, capture_attempt, capture_lease, capture_options, crawl_state, run_json,
       (SELECT json_group_array(json_array(url, ord)) FROM (SELECT url, ord FROM pages p WHERE p.reference_id = refs.id AND ${IN_ATTEMPT} ORDER BY ord)) AS pages`).bind(token(), ts, stale, token()),
   ])
   const r = results[results.length - 1]?.results[0] as Row | undefined
@@ -978,15 +1062,17 @@ export async function claimJob(db: D1Database): Promise<Job | null> {
   const pages = parse<[string, number][]>(r.pages) ?? []
   // Pages here are the attempt's own, and come with its checkpoint: a claim without one started a new attempt, which has none.
   const checkpoint = parse<CrawlState>(r.crawl_state)
+  // A page added to the site, or a crawl from one of its pages, runs as asked; otherwise the website's own capture.
+  const run = parse<SiteRun>(r.run_json)
   return {
     id: r.id as string,
-    url: r.url as string,
-    mode: r.mode as CaptureMode,
-    maxPages: r.max_pages as number,
+    url: run?.url ?? (r.url as string),
+    mode: run?.mode ?? (r.mode as CaptureMode),
+    maxPages: run?.maxPages ?? (r.max_pages as number),
     attempt: r.capture_attempt as string,
     lease: r.capture_lease as string,
     resume: pages.length && checkpoint ? resumeState(checkpoint, pages) : null,
-    options: parse<CaptureOptions>(r.capture_options),
+    options: run ? run.options : parse<CaptureOptions>(r.capture_options),
   }
 }
 
@@ -1032,13 +1118,15 @@ export async function renewLease(db: D1Database, id: string, lease: string) {
  * 1 when a website's capture options ask for the agent's saved sign-in, else 0, from the refs row in scope. The agent loads its
  * saved Google account only for such a capture, so this is what marks a page as captured signed in.
  */
-const SIGNED_IN_OPTION = `CASE WHEN (CASE WHEN json_valid(capture_options) THEN json_extract(capture_options, '$.signedIn') END) = 1 THEN 1 ELSE 0 END`
+const SIGNED_IN_OPTION = `CASE WHEN (CASE WHEN run_json IS NOT NULL THEN json_extract(run_json, '$.options.signedIn') WHEN json_valid(capture_options) THEN json_extract(capture_options, '$.signedIn') END) = 1 THEN 1 ELSE 0 END`
+/** The website's own capture options ask for the saved sign-in, whatever run it is on. */
+const SIGNED_IN_SITE = `CASE WHEN (CASE WHEN json_valid(capture_options) THEN json_extract(capture_options, '$.signedIn') END) = 1 THEN 1 ELSE 0 END`
 
 /**
  * Websites whose signed-in captures agents may not read: captured with the saved sign-in (or holding a page marked so) and not
  * allowed by the owner. A capture still running with the option counts before its first page lands.
  */
-export const WITHHELD_REFS = `SELECT id FROM refs WHERE share_signed_in = 0 AND (${SIGNED_IN_OPTION} = 1 OR EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id AND signed_in = 1))`
+export const WITHHELD_REFS = `SELECT id FROM refs WHERE share_signed_in = 0 AND (${SIGNED_IN_OPTION} = 1 OR ${SIGNED_IN_SITE} = 1 OR EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id AND signed_in = 1))`
 
 export async function withheldReferenceIds(db: D1Database): Promise<Set<string>> {
   const { results } = await db.prepare(WITHHELD_REFS).all<{ id: string }>()
@@ -1060,8 +1148,8 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
       .prepare(
         `INSERT INTO pages (id, reference_id, url, path, title, ord, desktop_key, desktop_thumb_key, desktop_width, desktop_height,
           mobile_key, mobile_thumb_key, mobile_width, mobile_height, snapshot_key, styles_key, tokens_json, sections_json, alt_scheme_json, warnings_json, styles_summary_json, created_at,
-          final_url, redirects_json, landing, signed_in)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${SIGNED_IN_OPTION} FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?`,
+          final_url, redirects_json, landing, signed_in, saved_run)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${SIGNED_IN_OPTION}, capture_run FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?`,
       )
       .bind(
         pageId, referenceId, p.url, p.path, p.title, p.ord,
@@ -1091,10 +1179,10 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
         .bind(pageId, referenceId, labels, p.text?.body || null, sectionText, headings, description, pageId),
     )
   if (siteName && !p.landing)
-    stmts.push(db.prepare(`UPDATE refs SET site_name = ?, name_version = 0 WHERE id = ? AND (site_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
+    stmts.push(db.prepare(`UPDATE refs SET site_name = ?, name_version = 0 WHERE id = ? AND (site_name IS NULL OR (? = 0 AND ${OWN_CAPTURE})) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(siteName, referenceId, p.ord, pageId))
   const orgName = typeof p.text?.orgName === "string" ? p.text.orgName.replace(/\s+/g, " ").trim().slice(0, HEADING_LIMITS.length) : ""
   if (orgName && !p.landing)
-    stmts.push(db.prepare(`UPDATE refs SET org_name = ?, name_version = 0 WHERE id = ? AND (org_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(orgName, referenceId, p.ord, pageId))
+    stmts.push(db.prepare(`UPDATE refs SET org_name = ?, name_version = 0 WHERE id = ? AND (org_name IS NULL OR (? = 0 AND ${OWN_CAPTURE})) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(orgName, referenceId, p.ord, pageId))
   if (assets) stmts.push(...assetStatements(db, pageId, referenceId, assets.list, assets.status))
   // The page saved at this path by an earlier capture is replaced now that this one is saved, and not before: its row goes (with
   // its recordings, assets and text), its files are swept from the earlier attempt, and a cover that was its thumbnail becomes
@@ -1141,13 +1229,15 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
 
 export async function completeJob(db: D1Database, id: string, lease: string, c: JobComplete) {
   const leased = `id = ?1 AND status = 'capturing' AND capture_lease = ?2`
+  const ts = now()
   const [, , result] = await db.batch([
     db.prepare(retireReplaced("favicon", "?3", leased)).bind(id, lease, c.favicon),
     db.prepare(retireReplaced("cover_key", "?3", leased)).bind(id, lease, c.coverKey),
     db.prepare(
-      `UPDATE refs SET status = 'ready', progress = NULL, error = NULL, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, name_version = 0, title = coalesce(?3, title), description = coalesce(?4, description),
-        favicon = coalesce(?5, favicon), cover_key = coalesce(?6, cover_key), tokens_json = coalesce(?7, tokens_json), updated_at = ?8 WHERE ${leased}`,
-    ).bind(id, lease, c.title, c.description, c.favicon, c.coverKey, c.tokens ? JSON.stringify(c.tokens) : null, now()),
+      `UPDATE refs SET status = 'ready', progress = NULL, error = NULL, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, name_version = 0, title = ${siteField("title", "?3")}, description = ${siteField("description", "?4")},
+        favicon = ${siteField("favicon", "?5")}, cover_key = ${siteField("cover_key", "?6")}, tokens_json = ${siteField("tokens_json", "?7")}, updated_at = ?8 WHERE ${leased}`,
+    ).bind(id, lease, c.title, c.description, c.favicon, c.coverKey, c.tokens ? JSON.stringify(c.tokens) : null, ts),
+    promotePending(db, ts),
   ])
   if (!result!.meta.changes) return false
   // Labelled now rather than by the next background pass, so the finished website shows its name at once.
@@ -1156,8 +1246,12 @@ export async function completeJob(db: D1Database, id: string, lease: string, c: 
 }
 
 export async function failJob(db: D1Database, id: string, lease: string, error: string) {
-  const result = await db.prepare(`UPDATE refs SET status = ${FAILED_STATUS}, progress = NULL, error = ?, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, updated_at = ? WHERE id = ? AND status = 'capturing' AND capture_lease = ?`).bind(error.slice(0, 1000), now(), id, lease).run()
-  return result.meta.changes > 0
+  const ts = now()
+  const [result] = await db.batch([
+    db.prepare(`UPDATE refs SET status = ${FAILED_STATUS}, progress = NULL, error = ?, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, updated_at = ? WHERE id = ? AND status = 'capturing' AND capture_lease = ?`).bind(error.slice(0, 1000), ts, id, lease),
+    promotePending(db, ts),
+  ])
+  return result!.meta.changes > 0
 }
 
 // ---------- Pause, resume and stop ----------
@@ -1211,6 +1305,9 @@ export async function cancelReference(db: D1Database, id: string, run: number) {
       SELECT 'refs/' || id || '/' || capture_attempt || '/' FROM refs WHERE ${active} AND capture_attempt IS NOT NULL`).bind(id, run),
     db.prepare(`UPDATE refs SET cancelled_run = capture_run WHERE ${active}`).bind(id, run),
     ...settleStopped(db, active, [id, run], now()),
+    // A page or crawl still waiting its turn is taken out of line.
+    db.prepare(`UPDATE refs SET pending_json = (SELECT CASE WHEN count(*) THEN json_group_array(json(value)) END FROM (SELECT value FROM json_each(refs.pending_json) WHERE json_extract(value, '$.run') != ?2 ORDER BY key))
+      WHERE id = ?1 AND EXISTS (SELECT 1 FROM json_each(refs.pending_json) WHERE json_extract(value, '$.run') = ?2)`).bind(id, run),
   ])
   return results.slice(2).some((r) => r.meta.changes > 0)
 }
@@ -1231,11 +1328,14 @@ export async function getControl(db: D1Database, id: string, lease: string): Pro
  */
 export async function pauseJob(db: D1Database, id: string, lease: string, state: CrawlState, release = false): Promise<"paused" | "changed" | "gone"> {
   const giveUp = `capture_control IS NULL AND stale_reclaims >= ${MAX_STALE_RECLAIMS}`
-  const result = await db.prepare(`UPDATE refs SET status = CASE WHEN ${giveUp} THEN ${FAILED_STATUS} ELSE 'queued' END, error = CASE WHEN ${giveUp} THEN ?6 ELSE error END,
+  const ts = now()
+  const [result] = await db.batch([db.prepare(`UPDATE refs SET status = CASE WHEN ${giveUp} THEN ${FAILED_STATUS} ELSE 'queued' END, error = CASE WHEN ${giveUp} THEN ?6 ELSE error END,
     crawl_state = CASE WHEN ${giveUp} THEN NULL ELSE ?1 END, stale_reclaims = stale_reclaims + (capture_control IS NULL), claimed_at = NULL, capture_lease = NULL, updated_at = ?2,
     progress = CASE WHEN capture_control = 'pause' THEN 'Paused' WHEN ${giveUp} THEN NULL ELSE '${WAITING}' END, capture_control = CASE WHEN capture_control = 'pause' THEN 'paused' END
-    WHERE id = ?3 AND status = 'capturing' AND capture_lease = ?4 AND (capture_control = 'pause' OR (?5 AND capture_control IS NULL))`).bind(JSON.stringify(state), now(), id, lease, release ? 1 : 0, ABANDONED).run()
-  if (result.meta.changes) return "paused"
+    WHERE id = ?3 AND status = 'capturing' AND capture_lease = ?4 AND (capture_control = 'pause' OR (?5 AND capture_control IS NULL))`).bind(JSON.stringify(state), ts, id, lease, release ? 1 : 0, ABANDONED),
+    promotePending(db, ts),
+  ])
+  if (result!.meta.changes) return "paused"
   return (await isCapturing(db, id, lease)) ? "changed" : "gone"
 }
 

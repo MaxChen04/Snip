@@ -22,6 +22,7 @@ import type {
   Reference,
   RefSummary,
   SavedImage,
+  SavedPage,
   SectionItem,
   StorageUsage,
 } from "../../shared/types"
@@ -50,6 +51,7 @@ export type {
   Reference,
   RefSummary,
   SavedImage,
+  SavedPage,
   SectionItem,
   StorageUsage,
 }
@@ -194,9 +196,9 @@ export const api = {
     /** Capture again even if the URL is already saved. Otherwise a DuplicateError carries the saved one. */
     allowDuplicate?: boolean
   }) => {
-    const result = await request<Reference>("/api/references", { method: "POST", body: JSON.stringify(body) })
+    const { run, pageUrl, ...reference } = await request<Reference & { run: number; pageUrl: string }>("/api/references", { method: "POST", body: JSON.stringify(body) })
     window.snipDesktop?.checkQueue()
-    return result
+    return { reference, run, url: pageUrl } satisfies SavedPage
   },
   recapture: async (id: string) => {
     const result = await request<{ ok: true }>(`/api/references/${id}/recapture`, { method: "POST" })
