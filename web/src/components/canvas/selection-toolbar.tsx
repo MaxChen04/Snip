@@ -35,7 +35,7 @@ export function SelectionToolbar({
   count,
   canShare,
   inBoards,
-  notes,
+  removes,
   onToggleBoard,
   onGroup,
   onMakeBoard,
@@ -48,8 +48,8 @@ export function SelectionToolbar({
   canShare: boolean
   /** Boards every selected item is already on. */
   inBoards: string[]
-  /** How many of the selection are notes: those are deleted, so the remove button names it. */
-  notes: number
+  /** What the remove button takes off (locked items stay): notes among them are deleted, so it names that. */
+  removes: { kind: string }[]
   onToggleBoard: (boardId: string, on: boolean) => Promise<void>
   onGroup: () => void
   onMakeBoard: () => void
@@ -57,6 +57,7 @@ export function SelectionToolbar({
   className?: string
 }) {
   const [checked, setChecked] = useState(inBoards)
+  const notes = removes.filter((n) => n.kind === "note").length
   const toggle = async (cid: string, on: boolean) => {
     const before = checked
     setChecked(on ? [...before, cid] : before.filter((x) => x !== cid))
@@ -91,10 +92,10 @@ export function SelectionToolbar({
       {notes ? (
         <button type="button" aria-keyshortcuts="Delete" onClick={onRemove} className={cn(action, "bg-primary-foreground text-(--red-11) hover:bg-primary-foreground/90")}>
           <Trash2Icon />
-          {removeLabel(count - notes, notes)}
+          {removeLabel(removes.length - notes, notes)}
         </button>
       ) : (
-        <button type="button" aria-label={removeLabel(count, 0)} aria-keyshortcuts="Delete" title={removeLabel(count, 0)} onClick={onRemove} className={cn(action, "size-8 justify-center px-0 text-primary-foreground/70")}>
+        <button type="button" aria-label={removeLabel(removes.length, 0)} aria-keyshortcuts="Delete" title={removeLabel(removes.length, 0)} onClick={onRemove} className={cn(action, "size-8 justify-center px-0 text-primary-foreground/70")}>
           <Trash2Icon />
         </button>
       )}

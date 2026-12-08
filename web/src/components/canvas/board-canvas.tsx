@@ -573,6 +573,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
   // ---- Selection actions ----
   const selectedNodes = nodes.filter((n) => selected.has(n.key))
   const members = selectedNodes.filter((n) => n.item)
+  const removable = selectedNodes.filter((n) => !n.style.locked)
 
   // Asks nothing: one undo step puts everything back.
   const removeNodes = async (keys: Set<string>) => {
@@ -584,33 +585,32 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
     const goneKeys = new Set(gone.map((n) => n.key))
     apply({ ...b, nodes: b.nodes.filter((n) => !goneKeys.has(n.key)) })
     setSelected(new Set([...sel.current].filter((k) => !goneKeys.has(k))))
+    const step = () => putBack(gone)
+    remember(step) // at once, so Cmd-Z while it is sent undoes this removal (its first flush waits for it)
     try {
       await sent(Promise.all([setMembers(id, gone, false), ...notes.map((n) => api.deleteBoardNote(id, n.id))]))
       void refresh().catch(() => {})
-      remember(() => putBack(gone))
       say(removeLabel(gone.length - notes.length, notes.length, true))
     } catch (e) {
+      undos.current = undos.current.filter((s) => s !== step)
       toast.error(message(e))
       void load()
     }
   }
 
-  /** Undoes a removal: members rejoin the board and notes are made again (with new ids), each in its old place, size, stack, look and group. */
+  /** Undoes a removal: members rejoin the board and notes are made again under their old ids, each in its old place, size, stack, look and group. */
   const putBack = async (gone: Node[]) => {
     await flush()
     const frames = new Set(live.current!.groups.map((g) => g.id))
-    const back = gone.map((n) => ({ ...n, groupId: n.groupId && frames.has(n.groupId) ? n.groupId : null }))
-    const members = back.filter((n) => n.item)
-    const notes = await Promise.all(
-      back
-        .filter((n) => !n.item)
-        .map(async (n) => {
-          const c = await sent(api.addBoardNote(id, { text: n.text ?? "", x: Math.round(n.x), y: Math.round(n.y), z: n.z, w: n.w, groupId: n.groupId }))
-          return { ...n, id: c.id, key: `note:${c.id}` }
-        }),
+    const all = gone.map((n) => ({ ...n, groupId: n.groupId && frames.has(n.groupId) ? n.groupId : null }))
+    await sent(
+      (async () => {
+        await setMembers(id, all, true)
+        const note = (n: Node) => ({ id: n.id, text: n.text ?? "", x: Math.round(n.x), y: Math.round(n.y), z: n.z, w: n.w, groupId: n.groupId })
+        await Promise.all(all.filter((n) => n.kind === "note").map((n) => api.addBoardNote(id, note(n))))
+        await Promise.all(chunks(all.map(placement)).map((c) => api.placeBoardItems(id, c)))
+      })(),
     )
-    const all = [...members, ...notes]
-    await sent(setMembers(id, members, true).then(() => Promise.all(chunks(all.map(placement)).map((c) => api.placeBoardItems(id, c)))))
     const keys = new Set(all.map((n) => n.key))
     const now = live.current!
     apply({ ...now, nodes: [...now.nodes.filter((n) => !keys.has(n.key)), ...all].sort((a, b) => a.z - b.z) })
@@ -1213,7 +1213,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
           count={selected.size}
           canShare={members.length > 0}
           inBoards={members.length ? members.map((n) => boardsOf(n.item!)).reduce((a, s) => a.filter((x) => s.includes(x))) : []}
-          notes={selectedNodes.length - members.length}
+          removes={removable.length ? removable : selectedNodes}
           onToggleBoard={toggleBoard}
           onGroup={() => void group()}
           onMakeBoard={() => void makeBoard()}

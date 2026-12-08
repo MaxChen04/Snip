@@ -22,7 +22,7 @@ const pageItem = (x: number, y: number, o: Partial<BoardItem> = {}): BoardItem =
 
 const open = async (items: BoardItem[], groups = [] as ReturnType<typeof frame>[]) => {
   const t = await app.session({ state: { boards: { board1: boardOf(items, groups) } } })
-  t.on("POST", "/api/boards/board1/notes", ({ body }) => ({ status: 201, json: { kind: "note", id: "n9", x: body.x, y: body.y, z: body.z ?? 0, w: body.w ?? null, groupId: body.groupId ?? null, text: body.text } }))
+  t.on("POST", "/api/boards/board1/notes", ({ body }) => ({ status: 201, json: { kind: "note", id: body.id, x: body.x, y: body.y, z: body.z ?? 0, w: body.w ?? null, groupId: body.groupId ?? null, text: body.text } }))
   await t.goto("/b/board1")
   await t.page.locator(`[data-key="${items[0]!.kind}:${items[0]!.id}"]`).waitFor()
   await sleep(300)
@@ -54,12 +54,12 @@ test("a deleted note comes back with Cmd-Z: its text, place, size, stacking, loo
   await page.getByRole("status").getByText("Deleted note").waitFor()
 
   await page.keyboard.press("ControlOrMeta+z")
-  await page.locator('[data-key="note:n9"]').getByText("first").waitFor()
+  await page.locator('[data-key="note:n1"]').getByText("first").waitFor()
   const [made] = t.list("POST", "/api/boards/board1/notes")
-  assert.deepEqual(made?.body, { text: "first", x: 10, y: 20, z: 3, w: 240, groupId: "g1" })
+  assert.deepEqual(made?.body, { id: "n1", text: "first", x: 10, y: 20, z: 3, w: 240, groupId: "g1" })
   await until("placement saved", () => t.count("PUT", "/api/boards/board1/items") > 0)
-  const placed = t.list("PUT", "/api/boards/board1/items").flatMap((r) => r.body.items).find((i: { id: string }) => i.id === "n9")
-  assert.deepEqual(placed, { kind: "note", id: "n9", x: 10, y: 20, z: 3, w: 240, groupId: "g1", style: { rot: 12 } })
+  const placed = t.list("PUT", "/api/boards/board1/items").flatMap((r) => r.body.items).find((i: { id: string }) => i.id === "n1")
+  assert.deepEqual(placed, { kind: "note", id: "n1", x: 10, y: 20, z: 3, w: 240, groupId: "g1", style: { rot: 12 } })
   assert.deepEqual(t.consoleErrors, [])
 })
 
@@ -82,10 +82,40 @@ test("the toast's Undo puts back a mixed removal, and removing a page never dele
   const toast = page.getByRole("status").filter({ hasText: "Removed 1 · deleted 1 note" })
   await toast.getByRole("button", { name: "Undo" }).click()
   await page.locator('[data-key="page:page1"]').waitFor()
-  await page.locator('[data-key="note:n9"]').getByText("first").waitFor()
+  await page.locator('[data-key="note:n1"]').getByText("first").waitFor()
   assert.deepEqual(t.list("POST", "/api/collections/board1/pages")[1]!.body, { pageIds: ["page1"], member: true })
   await until("placement saved", () => t.count("PUT", "/api/boards/board1/items") > 0)
   const placed = t.list("PUT", "/api/boards/board1/items").flatMap((r) => r.body.items).find((i: { id: string }) => i.id === "page1")
   assert.deepEqual(placed, { kind: "page", id: "page1", x: 320, y: 0, z: 1, w: 260, groupId: null, style: { op: 0.5 } })
   assert.deepEqual(t.consoleErrors, [])
+})
+
+test("a note brought back keeps its id, so the undo step before its delete still applies to it", async () => {
+  const t = await open([noteItem("n1", "first", 0, 0)])
+  const { page } = t
+  const note = page.locator('[data-key="note:n1"]')
+  await note.click()
+  await page.keyboard.press("Shift+h")
+  await until("flip saved", () => t.list("PUT", "/api/boards/board1/items").some((r) => r.body.items.some((i: { style: { flip?: boolean } | null }) => i.style?.flip)))
+  await page.keyboard.press("Delete")
+  await note.waitFor({ state: "detached" })
+  await page.keyboard.press("ControlOrMeta+z")
+  await note.waitFor()
+  const puts = t.count("PUT", "/api/boards/board1/items")
+  await page.keyboard.press("ControlOrMeta+z")
+  await until("unflip saved", () => t.count("PUT", "/api/boards/board1/items") > puts)
+  const last = t.list("PUT", "/api/boards/board1/items").at(-1)!.body.items.find((i: { id: string }) => i.id === "n1")
+  assert.equal(last.style, null, "the flip was undone on the note that came back")
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+test("locked items stay and the remove button doesn't count them", async () => {
+  const t = await open([noteItem("n1", "first", 0, 0), noteItem("n2", "kept", 300, 0, { style: { locked: true } })])
+  const { page } = t
+  await page.mouse.click(5, 400)
+  await page.keyboard.press("ControlOrMeta+a")
+  await page.getByRole("toolbar", { name: "2 selected" }).getByRole("button", { name: "Delete note", exact: true }).click()
+  await page.locator('[data-key="note:n1"]').waitFor({ state: "detached" })
+  assert.equal(await page.locator('[data-key="note:n2"]').count(), 1)
+  assert.equal(t.count("DELETE", "/api/boards/board1/notes/n2"), 0)
 })

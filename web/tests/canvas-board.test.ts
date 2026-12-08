@@ -636,6 +636,14 @@ test("notes are created, edited and deleted on their board only", async () => {
     assert.deepEqual(await get(`/api/boards/${moodboard}/notes/${note.id}`, "DELETE"), { ok: true })
     assert.equal((await call(`/api/boards/${moodboard}/notes/${note.id}`, "DELETE")).status, 404)
     assert.equal((await get<BoardCanvas>(`/api/boards/${moodboard}`)).items.length, 0)
+
+    // Undo brings a deleted note back under its old id; an id already on the board, or not a note id, is refused.
+    const back = await call(`/api/boards/${moodboard}/notes`, "POST", { id: note.id, text: "Use the warm greys", x: 1, y: 2, z: 0, w: 240, groupId: group.id })
+    assert.equal(back.status, 201)
+    assert.deepEqual(await back.json(), { kind: "note", id: note.id, x: 1, y: 2, z: 0, w: 240, groupId: group.id, text: "Use the warm greys" })
+    assert.equal((await call(`/api/boards/${moodboard}/notes`, "POST", { id: note.id, text: "twin", x: 0, y: 0 })).status, 409)
+    assert.equal((await call(`/api/boards/${moodboard}/notes`, "POST", { id: "../x", text: "a", x: 0, y: 0 })).status, 400)
+    assert.deepEqual((await get<BoardCanvas>(`/api/boards/${moodboard}`)).items.map((i) => [i.id, i.text]), [[note.id, "Use the warm greys"]])
   } finally {
     await mf.dispose()
   }
@@ -793,14 +801,14 @@ test("taking things off a board, or deleting them or the board, drops their posi
 })
 
 test("taking a website, page or image off a board keeps it in the library, and Undo's re-add and placement put it back", async () => {
-  const { mf, database, call, get, uploaded, board, rows } = await setup()
+  const { mf, database, get, uploaded, board, rows } = await setup()
   try {
     const a = await board("A")
     const site = await capture(database, "https://stripe.com", [{ path: "/" }, { path: "/pricing" }])
     const image = await uploaded()
     const page = site.pages[1]!.id
-    await db.setReferenceCollection(database, site.reference.id, a, true)
-    await db.setPageCollection(database, a, [page], true)
+    await get(`/api/references/${site.reference.id}/collections/${a}`, "PUT")
+    await get(`/api/collections/${a}/pages`, "POST", { pageIds: [page], member: true })
     await get(`/api/collections/${a}/images`, "POST", { imageIds: [image.id], member: true })
     const placed = [
       { kind: "reference", id: site.reference.id, x: 10, y: 20, z: 0, w: 300, groupId: null, style: { rot: 5 } },
@@ -809,7 +817,7 @@ test("taking a website, page or image off a board keeps it in the library, and U
     ]
     await get(`/api/boards/${a}/items`, "PUT", { items: placed })
 
-    await call(`/api/references/${site.reference.id}/collections/${a}`, "DELETE")
+    await get(`/api/references/${site.reference.id}/collections/${a}`, "DELETE")
     await get(`/api/collections/${a}/pages`, "POST", { pageIds: [page], member: false })
     await get(`/api/collections/${a}/images`, "POST", { imageIds: [image.id], member: false })
     assert.deepEqual((await get<BoardCanvas>(`/api/boards/${a}`)).items, [])
@@ -819,8 +827,8 @@ test("taking a website, page or image off a board keeps it in the library, and U
     assert.ok((await get<Paged<{ id: string }>>(`/api/pages`)).items.some((p) => p.id === page), "the page is still in All saves")
     assert.ok((await get<Paged<SavedImage>>(`/api/images`)).items.some((i) => i.id === image.id), "the image is still in All saves")
 
-    await db.setReferenceCollection(database, site.reference.id, a, true)
-    await db.setPageCollection(database, a, [page], true)
+    await get(`/api/references/${site.reference.id}/collections/${a}`, "PUT")
+    await get(`/api/collections/${a}/pages`, "POST", { pageIds: [page], member: true })
     await get(`/api/collections/${a}/images`, "POST", { imageIds: [image.id], member: true })
     await get(`/api/boards/${a}/items`, "PUT", { items: placed })
     const back = (await get<BoardCanvas>(`/api/boards/${a}`)).items.map(({ kind, id, x, y, z, w, groupId, style }) => ({ kind, id, x, y, z, w, groupId, style: style ?? null }))

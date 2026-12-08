@@ -78,11 +78,10 @@ test("removing several items asks nothing, natively or in a dialog, and Undo put
   assert.deepEqual(t.list("DELETE", /^\/api\/boards\/board1\/notes\//).map((r) => r.path).sort(), ["/api/boards/board1/notes/n1", "/api/boards/board1/notes/n2"])
   assert.equal(native, 0, "a native confirm was used")
 
-  let made = 0
-  t.on("POST", "/api/boards/board1/notes", ({ body }) => ({ status: 201, json: { kind: "note", id: `m${++made}`, x: body.x, y: body.y, z: body.z ?? 0, w: body.w ?? null, groupId: null, text: body.text } }))
+  t.on("POST", "/api/boards/board1/notes", ({ body }) => ({ status: 201, json: { kind: "note", id: body.id, x: body.x, y: body.y, z: body.z ?? 0, w: body.w ?? null, groupId: null, text: body.text } }))
   await page.getByRole("status").getByRole("button", { name: "Undo" }).click()
   await until("both notes back", async () => (await page.locator('[data-key^="note:"]').count()) === 2)
-  assert.deepEqual(t.list("POST", "/api/boards/board1/notes").map((r) => r.body.text).sort(), ["first", "second"])
+  assert.deepEqual(t.list("POST", "/api/boards/board1/notes").map((r) => [r.body.id, r.body.text]).sort(), [["n1", "first"], ["n2", "second"]])
   assert.equal(native, 0)
   assert.deepEqual(t.consoleErrors, [])
 })
