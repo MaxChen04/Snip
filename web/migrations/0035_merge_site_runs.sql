@@ -73,7 +73,8 @@ UPDATE refs SET pending_json = (
 
 -- The rows of each merged capture follow the kept website. Where the kept website already holds the same board tile, board
 -- membership or library position, it keeps its own and the merged one goes with the merged row below.
-UPDATE pages SET reference_id = (SELECT survivor FROM site_merge WHERE id = pages.reference_id) WHERE reference_id IN (SELECT id FROM site_merge);
+-- A merged capture's pages are pages added to the site: only the kept website's own first page stays its start page.
+UPDATE pages SET reference_id = (SELECT survivor FROM site_merge WHERE id = pages.reference_id), added = 1 WHERE reference_id IN (SELECT id FROM site_merge);
 UPDATE animations SET reference_id = (SELECT survivor FROM site_merge WHERE id = animations.reference_id) WHERE reference_id IN (SELECT id FROM site_merge);
 UPDATE page_assets SET reference_id = (SELECT survivor FROM site_merge WHERE id = page_assets.reference_id) WHERE reference_id IN (SELECT id FROM site_merge);
 UPDATE page_text SET reference_id = (SELECT survivor FROM site_merge WHERE id = page_text.reference_id) WHERE reference_id IN (SELECT id FROM site_merge);

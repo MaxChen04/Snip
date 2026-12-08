@@ -104,6 +104,7 @@ test("a site saved several times becomes one website holding every page, with no
     assert.equal(w3.notes, "Why W3C\n\nStandards list", "notes joined with a blank line, each once")
     assert.equal(w3.name_version, 0, "labelled again")
     assert.deepEqual((await all("SELECT DISTINCT reference_id FROM pages WHERE id IN (?, ?, ?, ?)", ...home.pages, ...standards.pages, ...again.pages)).map((r) => r.reference_id), [home.id])
+    assert.deepEqual((await all("SELECT id FROM pages WHERE reference_id = ? AND ord = 0 AND added = 0", home.id)).map((r) => r.id), [home.pages[0]], "only the kept website's own first page is its start page")
     assert.deepEqual(await all("SELECT kind, x, y FROM board_items WHERE kind = 'reference' AND collection_id = ?", board), [{ kind: "reference", x: 1, y: 1 }], "one tile on the board, where the kept website was")
     assert.deepEqual(await all("SELECT reference_id FROM reference_collections"), [{ reference_id: home.id }])
     assert.deepEqual(await all("SELECT id, x, y FROM library_positions WHERE kind = 'website'"), [{ id: home.id, x: 10, y: 10 }])

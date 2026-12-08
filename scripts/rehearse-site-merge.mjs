@@ -168,6 +168,11 @@ function main(argv) {
   console.log(`\nCollapsed tiles, memberships and positions: ${collapsed.length}`)
   for (const line of collapsed) console.log(`  ${line}`)
 
+  const kept = [...new Set(survivorOf.values())]
+  const twice = kept.flatMap((id) => rows(db, "SELECT reference_id, path, count(*) AS n FROM pages WHERE reference_id = ? GROUP BY path HAVING count(*) > 1 ORDER BY path", id))
+  console.log(`\nPages now saved more than once in one website (all kept): ${twice.length}`)
+  for (const t of twice) console.log(`  ${t.reference_id} ${t.path} x${t.n}`)
+
   const countsAfter = counts(db)
   console.log("\nCounts            before    after")
   for (const label of Object.keys(COUNTS)) console.log(`  ${label.padEnd(28)} ${String(countsBefore[label]).padStart(7)} ${String(countsAfter[label]).padStart(8)}`)
