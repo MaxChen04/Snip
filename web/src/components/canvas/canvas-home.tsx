@@ -37,6 +37,7 @@ import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
 import { masonry, useGridColumns, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
 import { readQuery } from "@/lib/search-intent"
+import { revealed, seenLanded, useWantedSave } from "@/lib/landed"
 import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
 import { cn } from "@/lib/utils"
@@ -416,6 +417,10 @@ export function useCanvasRoute(title: string) {
   }, [])
 
   const onOpen = useCallback((item: CanvasItem) => setParams({ open: keyOf(item) }, false), [setParams])
+  // However a save is opened (a tile, prev and next, a link), it is found, so it stops saying New.
+  useEffect(() => {
+    if (open) seenLanded(open)
+  }, [open])
   // An inspector this entry opened closes by going back to the entry before it; one opened by a link replaces.
   const close = () => (entry().opened ? history.back() : setParams({ open: null }))
   return { filter, open, params, navigate, setParams, onOpen, close }
@@ -931,6 +936,45 @@ export function CanvasHome({ login }: { login: string }) {
     setPositioned(place)
   }, [canvasPlace, ready, positioned, place])
 
+  // "Show page" on a capture's receipt: bring that save into view where it sits, never moving the camera on its own. A place
+  // that doesn't hold it (a filter, a search, another site) goes back to All saves first, and the save shows once loaded.
+  const wanted = useWantedSave()
+  const wantedHere = !!wanted && !!items?.some((it) => keyOf(it) === wanted)
+  // Back to All saves once per request: a place the person moves to afterwards is theirs.
+  const redirected = useRef<string | null>(null)
+  useEffect(() => {
+    if (!wanted) return
+    if (!wantedHere) {
+      if ((site || q || feedFilter !== "all") && redirected.current !== wanted) {
+        redirected.current = wanted
+        go("/")
+      }
+      return
+    }
+    if (open) close()
+    if (view === "grid") {
+      document.querySelector<HTMLElement>(`[data-save="${CSS.escape(wanted)}"]`)?.scrollIntoView({ block: "center", behavior: reducedMotion ? "auto" : "smooth" })
+      document.querySelector<HTMLElement>(`[data-save="${CSS.escape(wanted)}"] button`)?.focus({ preventScroll: true })
+      revealed(wanted)
+      return
+    }
+    const tile = layout.tiles.find((t) => t.key === wanted)
+    if (!tile || !canvas.current || !ready) return
+    const { zoom } = canvas.current.getView()
+    canvas.current.setView({ x: tile.x + tile.w / 2, y: tile.y + tile.h / 2, zoom: Math.max(zoom, 1) }, { animate: !reducedMotion })
+    if (disc) setDisc(null)
+    // The receipt that had the focus is gone: the page it showed takes it, once its tile mounts.
+    const key = wanted
+    let tries = 0
+    const focus = () => {
+      const el = fieldEl?.querySelector<HTMLElement>(`[data-gallery-tile="${CSS.escape(key)}"]`)
+      if (el) el.focus({ preventScroll: true })
+      else if (++tries < 30) requestAnimationFrame(focus)
+    }
+    requestAnimationFrame(focus)
+    revealed(wanted)
+  }, [wanted, wantedHere, site, q, feedFilter, open, close, view, layout, ready, reducedMotion, disc, fieldEl])
+
   const tokens = reference?.tokens ?? null
   const selectedPages = detail ? detail.pages.filter((p) => sel.pages.includes(p.id)) : []
   const setPageCollections = (pageIds: string[], cid: string, member: boolean) =>
@@ -1099,7 +1143,7 @@ export function CanvasHome({ login }: { login: string }) {
                       </div>
                     )
                     return (
-                      <div key={keyOf(it)} style={style} className={cn(picking && !pickable(it) && "opacity-35")}>
+                      <div key={keyOf(it)} data-save={keyOf(it)} style={style} className={cn(picking && !pickable(it) && "opacity-35")}>
                         <CanvasTile item={it} onOpen={tileOpen} scoped={!!site} checked={picking && pickable(it) ? isPicked(sel, it) : undefined} />
                       </div>
                     )
