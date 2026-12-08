@@ -11,4 +11,7 @@ ALTER TABLE refs ADD COLUMN runs_json TEXT;
 -- saved_run is the capture run of its website that saved a page, so a crawl's own pages can be told from the website's older ones.
 -- NULL for pages saved before this column existed.
 ALTER TABLE pages ADD COLUMN saved_run INTEGER;
+-- added is 1 for a page another run saved (a page added to the site, a crawl from one of its pages), whose agent numbers it from 0
+-- too: only the website's own capture's first page (ord 0, added 0) is the website's start page.
+ALTER TABLE pages ADD COLUMN added INTEGER NOT NULL DEFAULT 0;
 CREATE INDEX refs_domain ON refs (domain, created_at);

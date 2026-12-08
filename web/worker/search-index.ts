@@ -1,3 +1,4 @@
+import { START_PAGE } from "./start-page"
 import { relabelSites } from "./site-labels"
 import { fetchTextModel, indexSummaries, reembed, type EmbedEnv } from "./embeddings"
 import { readText } from "./files"
@@ -139,11 +140,11 @@ export async function correctWords(db: D1Database, words: string[]): Promise<Map
 export async function backfillSearchMeta(db: D1Database, files: R2Bucket | undefined, { limit = 25 } = {}) {
   const { results } = await db
     .prepare(
-      `SELECT p.id, p.reference_id, p.url, p.path, p.title, p.ord, p.snapshot_key, x.page_id AS text_row, x.headings, r.site_name
+      `SELECT p.id, p.reference_id, p.url, p.path, p.title, ${START_PAGE("p")} AS start, p.snapshot_key, x.page_id AS text_row, x.headings, r.site_name
        FROM pages p LEFT JOIN refs r ON r.id = p.reference_id LEFT JOIN page_text x ON x.page_id = p.id WHERE p.search_meta < ? ORDER BY p.created_at, p.id LIMIT ?`,
     )
     .bind(SEARCH_META_VERSION, limit)
-    .all<{ id: string; reference_id: string; url: string; path: string; title: string | null; ord: number; snapshot_key: string | null; text_row: string | null; headings: string | null; site_name: string | null }>()
+    .all<{ id: string; reference_id: string; url: string; path: string; title: string | null; start: number; snapshot_key: string | null; text_row: string | null; headings: string | null; site_name: string | null }>()
   if (!results.length) return { done: 0, more: false }
   const indexed = await searchIndexExists(db)
   for (const p of results) {
@@ -155,7 +156,7 @@ export async function backfillSearchMeta(db: D1Database, files: R2Bucket | undef
       if (html) ({ headings, siteName } = htmlMeta(html))
     }
     const stmts = [
-      db.prepare("UPDATE pages SET tags = ?, search_meta = ? WHERE id = ?").bind(storeTags(pageTags({ url: p.url, path: p.path, title: p.title, headings: headings ?? [], siteName: siteName ?? (p.ord === 0 ? p.site_name : null) })), SEARCH_META_VERSION, p.id),
+      db.prepare("UPDATE pages SET tags = ?, search_meta = ? WHERE id = ?").bind(storeTags(pageTags({ url: p.url, path: p.path, title: p.title, headings: headings ?? [], siteName: siteName ?? (p.start ? p.site_name : null) })), SEARCH_META_VERSION, p.id),
     ]
     if (headings?.length && p.headings == null)
       stmts.push(

@@ -71,13 +71,18 @@ export function supersededTaskFields(ref: Reference, run: number) {
 
 /**
  * A page or crawl of a saved website that waits for the website's earlier capture to finish (db.saveToSite). It starts on its own,
- * so the task is working; `cancelled` once it was taken out of line.
+ * so the task is working; `cancelled` once it was taken out of line, and input_required while the capture ahead of it is paused.
  */
-export function waitingTaskFields(ref: Reference, run: number, cancelled = false) {
+export function waitingTaskFields(ref: Reference, run: number, cancelled = false, paused = false) {
   return {
     taskId: `${ref.id}.${run}`,
-    status: cancelled ? ("cancelled" as const) : ("working" as const),
-    statusMessage: cancelled ? "Cancelled before it started." : "Waiting for an earlier capture of the same website to finish; this one starts next.",
+    // Behind a paused capture nothing moves until the user resumes or stops it: input_required, as for any capture only they can move.
+    status: cancelled ? ("cancelled" as const) : paused ? ("input_required" as const) : ("working" as const),
+    statusMessage: cancelled
+      ? "Cancelled before it started."
+      : paused
+        ? "Waiting behind a paused capture of the same website. Ask the user to resume or stop it in Snip; this one starts after it."
+        : "Waiting for an earlier capture of the same website to finish; this one starts next.",
     createdAt: ref.createdAt,
     lastUpdatedAt: ref.updatedAt,
     ttlMs: null,
