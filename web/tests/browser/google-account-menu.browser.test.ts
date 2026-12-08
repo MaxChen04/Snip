@@ -9,13 +9,13 @@ let app: App
 before(async () => void (app = await startApp()))
 after(async () => app?.stop())
 
-/** scenario: empty | saved | expired | no-chrome. Add opens a pretend Chrome window that saves when window.__accounts.finish() runs. */
+/** scenario: empty | saved | expired | signed-out | no-chrome. Add opens a pretend Chrome window that saves when window.__accounts.finish() runs. */
 async function desktop(page: Page, scenario: string) {
   await page.addInitScript(`(function () {
     var scenario = ${JSON.stringify(scenario)}
     var listeners = new Set()
     var account = function (expired) { return { provider: "google", name: "Google", domains: ["google.com"], savedAt: "2026-12-06T18:00:00.000Z", expired: expired } }
-    var saved = scenario === "saved" ? account(false) : scenario === "expired" ? account(true) : null
+    var saved = scenario === "saved" ? account(false) : scenario === "expired" ? account(true) : scenario === "signed-out" ? Object.assign(account(false), { signedOut: true }) : null
     var adding = null
     var removed = 0
     var emit = function (status) { listeners.forEach(function (l) { l({ provider: "google", status: status }) }) }
@@ -41,7 +41,7 @@ async function desktop(page: Page, scenario: string) {
 }
 
 async function openGoogle(page: Page, item: string) {
-  await page.getByRole("button", { name: "Account" }).click()
+  await page.getByRole("button", { name: "Account", exact: true }).click()
   await page.getByRole("menuitem", { name: item }).click()
   const dialog = page.getByRole("dialog", { name: "Google account" })
   await dialog.waitFor()
@@ -60,6 +60,14 @@ test("Add Google account is in the account menu; its pop-up says what is happeni
   await t.page.evaluate("window.__accounts.finish()")
   await dialog.getByText("Google pages you capture use it. Last renewed Dec 6.").waitFor()
   await dialog.getByRole("button", { name: "Sign in again" }).waitFor()
+  await dialog.getByRole("button", { name: "Remove" }).click()
+  // Remove deletes Snip's Chrome profile, with any saved password: it asks once, in place.
+  await dialog.getByText("Remove the Google account? Snip deletes its Chrome profile and saved sign-in, with any password Chrome saved there.").waitFor()
+  assert.equal(await t.page.evaluate("window.__accounts.removed()"), 0)
+  await dialog.getByRole("button", { name: "Cancel" }).click()
+  await dialog.getByRole("button", { name: "Sign in again" }).waitFor()
+  assert.equal(await t.page.evaluate("window.__accounts.removed()"), 0, "Cancel keeps it")
+  await dialog.getByRole("button", { name: "Remove" }).click()
   await dialog.getByRole("button", { name: "Remove" }).click()
   await dialog.getByRole("button", { name: "Add Google account" }).waitFor()
   await t.page.getByText("Google account removed").waitFor()
@@ -92,12 +100,21 @@ test("a signed-out account is marked in the menu and offers Sign in again; a Mac
   const expired = await app.session()
   await desktop(expired.page, "expired")
   await expired.goto("/")
-  await expired.page.getByRole("button", { name: "Account" }).click()
+  await expired.page.getByRole("button", { name: "Account", exact: true }).click()
   await expired.page.getByRole("menuitem", { name: /Google account/ }).getByText("Signed out").waitFor()
   await expired.page.getByRole("menuitem", { name: /Google account/ }).click()
   const dialog = expired.page.getByRole("dialog", { name: "Google account" })
   await dialog.getByText("Google signed you out. Sign in again to keep capturing Google pages signed in.").waitFor()
   await dialog.getByRole("button", { name: "Sign in again" }).waitFor()
+
+  // The quiet refresh's finding (signedOut, not yet expired) reads the same.
+  const refreshed = await app.session()
+  await desktop(refreshed.page, "signed-out")
+  await refreshed.goto("/")
+  await refreshed.page.getByRole("button", { name: "Account", exact: true }).click()
+  await refreshed.page.getByRole("menuitem", { name: /Google account/ }).getByText("Signed out").waitFor()
+  await refreshed.page.getByRole("menuitem", { name: /Google account/ }).click()
+  await refreshed.page.getByRole("dialog", { name: "Google account" }).getByText("Google signed you out. Sign in again to keep capturing Google pages signed in.").waitFor()
 
   const noChrome = await app.session()
   await desktop(noChrome.page, "no-chrome")
@@ -113,7 +130,7 @@ test("a signed-out account is marked in the menu and offers Sign in again; a Mac
 test("without the app's bridge (a browser, or a cloud library) the menu has no Google item", async () => {
   const t = await app.session()
   await t.goto("/")
-  await t.page.getByRole("button", { name: "Account" }).click()
+  await t.page.getByRole("button", { name: "Account", exact: true }).click()
   await t.page.getByRole("menuitem", { name: "Passkeys and devices" }).waitFor()
   assert.equal(await t.page.getByRole("menuitem", { name: /Google account/ }).count(), 0)
 })

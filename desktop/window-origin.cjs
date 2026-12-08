@@ -17,11 +17,11 @@ function parse(url) {
 
 const originOf = url => parse(url)?.origin ?? null
 
-/** The routes Snip's own windows own: the gallery, the guide and a reference. */
+/** The routes Snip's own windows own: the gallery, the guide, a reference and a board. */
 function isAppRoute(url, appOrigin) {
   const parsed = parse(url)
   if (!parsed || !appOrigin || parsed.origin !== appOrigin) return false
-  return parsed.pathname === "/" || parsed.pathname === "/guide" || /^\/r\/[^/]+$/.test(parsed.pathname)
+  return parsed.pathname === "/" || parsed.pathname === "/guide" || /^\/[rb]\/[^/]+$/.test(parsed.pathname)
 }
 
 /** The local gallery never gains the desktop bridge on any other localhost page. */

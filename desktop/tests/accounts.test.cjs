@@ -269,7 +269,7 @@ test("nothing starts while Remove runs: a refresh would save the copy again, a s
   }
 })
 
-test("a refresh that finds the session ended shows it in Settings until the next sign-in", async t => {
+test("a refresh that finds the session ended shows it in the account menu until the next sign-in", async t => {
   const dir = folder(t)
   write(dir, "google.json", google())
   const notes = []

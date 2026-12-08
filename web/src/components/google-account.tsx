@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { ChevronRightIcon, GlobeIcon } from "@/components/icons"
 import { Button } from "@/components/ui/button"
@@ -28,9 +28,17 @@ export function GoogleAccountItem({ onOpen }: { onOpen: () => void }) {
 /** The one saved Google sign-in: add it, see when it was last renewed, sign in again, or remove it. */
 export function GoogleAccountDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open: boolean) => void }) {
   const { google, signingIn, problem } = useAccounts()
+  const [confirming, setConfirming] = useState(false)
   const [removing, setRemoving] = useState(false)
+  useEffect(() => {
+    if (!open) setConfirming(false)
+  }, [open])
   const signedOut = !!google && (google.expired || !!google.signedOut)
-  const status = signingIn
+  const status = removing
+    ? "Removing…"
+    : confirming
+      ? "Remove the Google account? Snip deletes its Chrome profile and saved sign-in, with any password Chrome saved there."
+      : signingIn
     ? "Sign in in the Chrome window that opened. Snip continues by itself. Saving your password in Chrome is up to you."
     : !google
       ? "Sign in once in Chrome, and Snip captures Google pages as you see them. Snip never sees your password."
@@ -41,6 +49,7 @@ export function GoogleAccountDialog({ open, onOpenChange }: { open: boolean; onO
     setRemoving(true)
     const removed = await removeGoogleAccount()
     setRemoving(false)
+    setConfirming(false)
     if (removed) toast.success("Google account removed", { description: "Snip deleted its Chrome profile and saved sign-in, with any password Chrome saved there." })
     else toast.error("Snip couldn’t remove the Google account. Try again.")
   }
@@ -52,10 +61,10 @@ export function GoogleAccountDialog({ open, onOpenChange }: { open: boolean; onO
           <DialogDescription>Snip keeps Google’s sign-in and its own Chrome profile on this Mac. Neither is ever uploaded, exported or shown to agents.</DialogDescription>
         </DialogHeader>
         <div className="flex items-start gap-3 rounded-xl bg-fill-2 px-3.5 py-3 text-xs leading-[1.5]">
-          {signingIn ? <Spinner aria-hidden className="mt-0.5 size-3.5 shrink-0 text-ink-9" /> : <GlobeIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-ink-10" />}
+          {signingIn || removing ? <Spinner aria-hidden className="mt-0.5 size-3.5 shrink-0 text-ink-9" /> : <GlobeIcon aria-hidden className="mt-0.5 size-3.5 shrink-0 text-ink-10" />}
           <div className="min-w-0">
             <p aria-live="polite" className="text-ink-12">{status}</p>
-            {problem && !signingIn ? (
+            {problem && !signingIn && !confirming && !removing ? (
               <p role="alert" className="mt-1 text-(--red-11)">
                 {problem}
               </p>
@@ -69,9 +78,18 @@ export function GoogleAccountDialog({ open, onOpenChange }: { open: boolean; onO
             </Button>
           ) : !google ? (
             <Button onClick={() => void addGoogleAccount()}>Add Google account</Button>
+          ) : confirming || removing ? (
+            <>
+              <Button variant="outline" disabled={removing} onClick={() => setConfirming(false)}>
+                Cancel
+              </Button>
+              <Button variant="destructive-confirm" disabled={removing} onClick={() => void remove()}>
+                Remove
+              </Button>
+            </>
           ) : (
             <>
-              <Button variant="destructive" disabled={removing} onClick={() => void remove()}>
+              <Button variant="destructive" onClick={() => setConfirming(true)}>
                 Remove
               </Button>
               {/* Google can sign the account out on its side before any date passes: signing in again is always one click. */}

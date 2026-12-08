@@ -26,6 +26,8 @@ test("only the gallery routes are the local UI", () => {
   assert.equal(isGallery(`${LOCAL}/`, LOCAL), true)
   assert.equal(isGallery(`${LOCAL}/guide`, LOCAL), true)
   assert.equal(isGallery(`${LOCAL}/r/ab12`, LOCAL), true)
+  assert.equal(isGallery(`${LOCAL}/b/board1`, LOCAL), true, "a board shows the account menu too")
+  assert.equal(isGallery(`${LOCAL}/b/board1/x`, LOCAL), false)
   assert.equal(isGallery(`${LOCAL}/settings`, LOCAL), false)
   assert.equal(isGallery(`${LOCAL}/api/references`, LOCAL), false)
   assert.equal(isGallery(`http://localhost:9999/`, LOCAL), false)
