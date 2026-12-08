@@ -56,7 +56,7 @@ async function overview(opts: { lens?: boolean; width?: number; dpr?: number; fi
 
 /** Hover a save of a site, starting just under its label, and return where the pointer is. */
 async function hoverSite(page: Page, title: string) {
-  const label = canvasOf(page).getByRole("button", { name: new RegExp(`^Look inside ${title}, \\d+ saves?$`) })
+  const label = canvasOf(page).getByRole("button", { name: new RegExp(`^Zoom to ${title}, \\d+ saves?$`) })
   await label.waitFor()
   const box = (await label.boundingBox())!
   for (const dy of [14, 24, 36, 50, 70]) {
@@ -230,7 +230,7 @@ test("at 2x, every save is drawn whole at its DOM tile's rect from a copy as sha
   const { page } = t
   await page.mouse.move(-1, 450)
   await sharpEverywhere(page, "the overview", 20)
-  await canvasOf(page).getByRole("button", { name: /^Look inside Judgment Labs/ }).click()
+  await canvasOf(page).getByRole("button", { name: /^Zoom to Judgment Labs/ }).click()
   await until("framed", async () => (await far(page)).disc !== "")
   await settled(page)
   await page.mouse.move(-1, 450)
@@ -283,7 +283,7 @@ test("a click frames the disc, the lens is full inside it, a click opens, and ev
   assert.ok(Math.abs((await zoomOf(page)) - floor) < 0.002, "and shows the whole library again")
 
   // A click on empty canvas goes back.
-  await canvasOf(page).getByRole("button", { name: /^Look inside Judgment Labs/ }).click()
+  await canvasOf(page).getByRole("button", { name: /^Zoom to Judgment Labs/ }).click()
   await until("the label frames the disc too", async () => (await far(page)).disc.startsWith("domain:"))
   await settled(page)
   const empty = await emptyPoint(page)
@@ -294,7 +294,7 @@ test("a click frames the disc, the lens is full inside it, a click opens, and ev
   await settled(page)
 
   // Zooming out well past the framed zoom goes back.
-  await canvasOf(page).getByRole("button", { name: /^Look inside Judgment Labs/ }).click()
+  await canvasOf(page).getByRole("button", { name: /^Zoom to Judgment Labs/ }).click()
   await until("framed", async () => (await far(page)).disc !== "")
   await settled(page)
   const framed = await zoomOf(page)
@@ -319,7 +319,7 @@ test("at reading size the DOM tiles take over, the framed disc's neighbours stay
   await page.mouse.up()
   await sleep(200)
   assert.deepEqual(await positions(page), before, "no tile moved far out")
-  await canvasOf(page).getByRole("button", { name: /^Look inside Stripe/ }).click()
+  await canvasOf(page).getByRole("button", { name: /^Zoom to Stripe/ }).click()
   await until("framed", async () => (await far(page)).disc !== "")
   await settled(page)
   const disc = (await far(page)).disc
@@ -368,7 +368,7 @@ test("lens off: nothing grows, the save a click takes is outlined, a click frame
 test("keyboard: saves and discs are named, the arrows move between drawn saves, Enter frames at once and then opens", async () => {
   const t = await overview()
   const { page } = t
-  assert.ok(await canvasOf(page).getByRole("button", { name: /^Look inside .+, \d+ saves?$/ }).count() >= 3, "every disc's label says what it does and how many saves it holds")
+  assert.ok(await canvasOf(page).getByRole("button", { name: /^Zoom to .+, \d+ saves?$/ }).count() >= 3, "every disc's label says what it does and how many saves it holds")
   let focused = ""
   for (let i = 0; i < 40 && !focused; i++) {
     await page.keyboard.press("Tab")
@@ -437,7 +437,7 @@ test("the toggle eases both ways mid-hover, is kept across a reload; reduced mot
   await until("the toggle is unavailable", async () => (await lensButton(page).isDisabled()))
   const out = page.getByRole("button", { name: "Zoom out" })
   for (let i = 0; i < 24 && (await out.isEnabled()); i++) await out.click()
-  const label = canvasOf(page).getByRole("button", { name: /^Look inside Stripe/ })
+  const label = canvasOf(page).getByRole("button", { name: /^Zoom to Stripe/ })
   await label.click()
   const at = await zoomOf(page)
   await sleep(500)
@@ -603,5 +603,39 @@ test("zooming in and straight back out while the camera centres the library on t
     const now = await offset()
     return Math.abs(now.x - home.x) < 2 && Math.abs(now.y - home.y) < 2
   })
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+test("a site's label says it zooms, and a framed disc has the same Back to All saves as a website", async () => {
+  const t = await overview()
+  const { page } = t
+  const floor = await zoomOf(page)
+  const label = canvasOf(page).getByRole("button", { name: /^Zoom to Judgment Labs, \d+ saves?$/ })
+  assert.match((await label.getAttribute("title"))!, /^Zoom to /)
+  assert.ok(await label.locator("svg").count() >= 1, "the magnifier")
+  const back = page.getByRole("button", { name: "Back to All saves" })
+  assert.equal(await back.count(), 0, "the overview is All saves already")
+  await label.click()
+  await until("framed", async () => (await far(page)).disc.startsWith("domain:"))
+  await settled(page)
+  assert.equal(new URL(page.url()).searchParams.get("site"), null, "a camera move, not a website")
+  await back.click()
+  await until("Back leaves the disc", async () => (await far(page)).disc === "")
+  await settled(page)
+  assert.ok(Math.abs((await zoomOf(page)) - floor) < 0.002, "and shows the whole library again")
+  await label.click()
+  await until("framed again", async () => (await far(page)).disc.startsWith("domain:"))
+  await settled(page)
+  for (let i = 0; i < 3; i++) await page.getByRole("button", { name: "Zoom in" }).click()
+  await settled(page)
+  if ((await zoomOf(page)) < 0.75) {
+    await page.getByRole("button", { name: "Zoom in" }).click()
+    await settled(page)
+  }
+  assert.equal(await drawn(page), false, "at reading size")
+  await back.click()
+  await until("Back from reading size leaves the disc", async () => (await back.count()) === 0)
+  await settled(page)
+  assert.ok(Math.abs((await zoomOf(page)) - floor) < 0.002, "Back from reading size also shows the whole library")
   assert.deepEqual(t.consoleErrors, [])
 })
