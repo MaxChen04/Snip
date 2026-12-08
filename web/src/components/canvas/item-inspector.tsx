@@ -38,7 +38,8 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { SiteLink, siteOf } from "@/components/canvas/tiles"
 import { AssetsPanel, forgetSavedImage } from "@/components/canvas/assets-panel"
 import { RELOAD_EVENT, reloadCanvas, type CanvasItem } from "@/components/canvas/types"
-import { api, fileUrl, NotFoundError, type Animation, type Page, type Reference, type SavedImage, type SectionItem } from "@/lib/api"
+import { keepBoth, keepMineInToast, NoteConflict } from "@/components/canvas/note-conflict"
+import { NoteConflictError, api, fileUrl, NotFoundError, type Animation, type Page, type Reference, type SavedImage, type SectionItem } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
 import type { Entry } from "@/lib/scope"
 import { cn } from "@/lib/utils"
@@ -85,6 +86,17 @@ function useDetail(id: string | null) {
       live = false
     }
   }, [id, attempt])
+  // A library reload (a capture landing, another writer) reads the open item again, keeping what it shows meanwhile.
+  useEffect(() => {
+    if (!id) return
+    let live = true
+    const reread = () => void loadDetail(id).then((data) => live && setState((s) => (s?.id === id ? { id, data } : s)), () => {})
+    window.addEventListener(RELOAD_EVENT, reread)
+    return () => {
+      live = false
+      window.removeEventListener(RELOAD_EVENT, reread)
+    }
+  }, [id])
   const current = state?.id === id ? state : undefined
   const latest = useRef(current?.data)
   latest.current = current?.data
@@ -1071,15 +1083,39 @@ function Empty({ title, text }: { title: string; text: string }) {
 
 // ---------- Notes ----------
 
-/** "Website note": the one note on the website, shown from any of its items, saved shortly after typing stops, on blur, and on the way out. */
+/**
+ * "Website note": the one note on the website, shown from any of its items, saved shortly after typing stops, on blur,
+ * and on the way out. A save goes over the note as it was read, so a newer note another writer (an agent) saved meanwhile
+ * is never silently replaced: the field shows the newer note and keeps the person's text beside it to use or discard.
+ */
 function Notes({ reference, onChange }: { reference: Reference; onChange: (notes: string | null) => void }) {
   const id = useId()
   const [value, setValue] = useState(reference.notes ?? "")
   const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle")
+  /** The person's text that a newer note replaced in the field, until they use or discard it. */
+  const [mine, setMine] = useState<string | null>(null)
+  const mineRef = useRef(mine)
+  mineRef.current = mine
   const saved = useRef(reference.notes ?? "")
   const draft = useRef(value)
+  const saving = useRef(false)
   const timer = useRef<number | undefined>(undefined)
   const mounted = useRef(true)
+
+  // A newer note read from the library (another writer, after a reload) shows when nothing typed here is unsaved and no
+  // save is on its way (a reread may still carry the note from before it).
+  useEffect(() => {
+    const stored = reference.notes ?? ""
+    if (saving.current || stored === saved.current || draft.current.trim() !== saved.current) return
+    saved.current = stored
+    draft.current = stored
+    setValue(stored)
+  }, [reference.notes])
+
+  const savedFromToast = (notes: string | null) => {
+    onChange(notes)
+    reloadCanvas()
+  }
 
   const save = useCallback(async () => {
     window.clearTimeout(timer.current)
@@ -1090,16 +1126,33 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
     // Cache first, so stepping to the next item and back shows the edit.
     onChange(next || null)
     setStatus("saving")
+    saving.current = true
     try {
-      await api.setNotes(reference.id, next)
+      await api.setNotes(reference.id, next, before)
       // The site's own copy (its details in a site scope) picks up the note.
       reloadCanvas()
       if (mounted.current) setStatus("saved")
-    } catch {
+    } catch (e) {
+      if (e instanceof NoteConflictError) {
+        // Everything typed so far, including what came after this save left, is the person's text.
+        const kept = keepBoth(mineRef.current, draft.current.trim())
+        saved.current = e.notes ?? ""
+        draft.current = saved.current
+        onChange(e.notes)
+        reloadCanvas()
+        if (mounted.current) {
+          setValue(saved.current)
+          setMine(kept)
+          setStatus("idle")
+        } else keepMineInToast(reference.id, kept, e.notes, savedFromToast)
+        return
+      }
       saved.current = before
       onChange(before || null)
       if (mounted.current) setStatus("failed")
       else toast.error("Couldn't save your note")
+    } finally {
+      saving.current = false
     }
   }, [reference.id])
 
@@ -1107,9 +1160,19 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
     mounted.current = true
     return () => {
       mounted.current = false
+      // Closing with the person's text still beside a newer note keeps it where they can still use it.
+      if (mineRef.current !== null) keepMineInToast(reference.id, mineRef.current, saved.current, savedFromToast)
       void save()
     }
   }, [save])
+
+  const useMine = () => {
+    if (mine === null) return
+    setValue(mine)
+    draft.current = mine
+    setMine(null)
+    void save()
+  }
 
   return (
     <>
@@ -1146,6 +1209,7 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
         placeholder="What to borrow from it"
         className="well field-sizing-content max-h-40 min-h-16 w-full resize-none rounded-md p-3 text-xs leading-snug text-ink-12 outline-none placeholder:text-ink-10 pointer-coarse:text-base"
       />
+      {mine !== null && <NoteConflict mine={mine} onUse={useMine} onDiscard={() => setMine(null)} />}
     </>
   )
 }
