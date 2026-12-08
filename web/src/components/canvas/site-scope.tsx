@@ -365,7 +365,7 @@ export function CapturePill({ r, onChange }: { r: Reference; onChange: () => voi
         <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
         <div className="min-w-0 flex-1 space-y-1">
           <p className="font-medium">{receipt.text}</p>
-          {r.error && <p className="font-mono text-2xs break-words text-(--red-11)/70">{r.error}</p>}
+          {r.error && !receipt.text.includes(r.error.replace(/\.$/, "")) && <p className="font-mono text-2xs break-words text-(--red-11)/70">{r.error}</p>}
         </div>
         <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} />
       </div>
