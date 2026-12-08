@@ -60,11 +60,13 @@ if (nightly || process.env.SNIP_DESKTOP_PROFILE) {
  * (children unreaped, quit refused) until someone answers it, and in an unattended app nobody does.
  */
 function reportMainError(kind, error) {
-  const line = `${new Date().toISOString()} ${kind}: ${error?.stack ?? String(error)}\n`
-  console.error(line)
   try {
-    fs.mkdirSync(app.getPath("logs"), { recursive: true })
-    fs.appendFileSync(path.join(app.getPath("logs"), "errors.log"), line)
+    const line = `${new Date().toISOString()} ${kind}: ${error?.stack ?? require("node:util").inspect(error)}\n`
+    console.error(line)
+    const file = path.join(app.getPath("logs"), "errors.log")
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    // An error repeating on a timer stops being recorded at 1 MB rather than filling the disk.
+    if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) < 1024 * 1024) fs.appendFileSync(file, line)
   } catch {}
 }
 process.on("uncaughtException", error => reportMainError("uncaught exception", error))
@@ -432,7 +434,7 @@ function sendToSettings(channel, payload) {
 async function localLibraryStatus() {
   const cached = localLibrary.value
   if (cached && Date.now() - localLibrary.at < 5000) return cached
-  const origin = services.web.url
+  const origin = services.web.stopping ? null : services.web.url
   if (mode() === "cloud" || !origin) return { reachable: false, empty: null, refs: null }
   let value = { reachable: false, empty: null, refs: null }
   try {
@@ -783,7 +785,7 @@ registerCloudIpc()
 
 // ---------- Search models ----------
 
-const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, start: () => start("models"), web: () => services.web.url })
+const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, start: () => start("models"), web: () => (services.web.stopping ? null : services.web.url) })
 function registerModelsIpc() {
   const guard = (handler, trusted = trustedSettingsSender) => async (event, payload = {}) => {
     if (!trusted(event)) return { error: "untrusted" }

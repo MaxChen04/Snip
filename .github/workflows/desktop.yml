@@ -35,7 +35,7 @@ concurrency:
 jobs:
   apple-silicon:
     runs-on: macos-15
-    timeout-minutes: 75
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -80,8 +80,6 @@ jobs:
           export SNIP_NODE_DISTRIBUTION="$(dirname "$(dirname "$(command -v node)")")"
           node desktop/release.mjs
       - run: node desktop/scripts/release-smoke.cjs
-      - name: TEMP loop release-smoke (diagnosis, remove before merge)
-        run: for i in 1 2 3 4 5 6 7 8; do node desktop/scripts/release-smoke.cjs > /tmp/loop-$i.log 2>&1 && echo "LOOP PASS $i" || { echo "LOOP FAIL $i"; cat /tmp/loop-$i.log; }; done
       - name: Build and verify isolated Snip Dev runtime
         if: steps.channels.outputs.all == 'true'
         run: |

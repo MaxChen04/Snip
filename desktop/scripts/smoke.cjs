@@ -8,7 +8,7 @@ const http = require("node:http")
 const { execFile } = require("node:child_process")
 const { promisify } = require("node:util")
 const { _electron } = require("playwright")
-const { within, processTree, killTree, closeApp, watchdog, noMainErrors } = require("./bounded.cjs")
+const { within, processTree, killTree, closeApp, watchdog, noMainErrors, mainThreadStack } = require("./bounded.cjs")
 const run = promisify(execFile)
 const ROOT = path.resolve(__dirname, "../..")
 const desktop = path.join(ROOT, "desktop")
@@ -169,6 +169,7 @@ async function main() {
     assert.equal(appProcess.signalCode, null, "quit killed an in-flight capture with a signal")
     releaseSlowPage()
     await within(closing, 60000, "quit did not finish once the slow page was released").catch(async error => {
+      console.error(`main thread:\n${await mainThreadStack(appProcess.pid).catch(sampled => `(sample failed: ${sampled.message})`)}`)
       console.error("KILLED, STILL RUNNING", JSON.stringify(await killTree(appProcess.pid)))
       application = null
       throw error
