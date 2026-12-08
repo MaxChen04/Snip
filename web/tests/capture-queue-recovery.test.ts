@@ -839,21 +839,26 @@ test("an in-flight crawl left by a protocol 3 agent, which saved pages but no ch
     assert.notEqual(next.attempt, old.attempt, "in files of its own")
     assert.notEqual(next.lease, old.lease)
     const after = (await row(ref.id))!
-    assert.deepEqual({ status: after.status, pages: await pageCount(ref.id), counted: after.page_count }, { status: "capturing", pages: 0, counted: 0 }, "the pages of the cut-off attempt are dropped, so the new one cannot end with them")
+    assert.deepEqual({ status: after.status, pages: await pageCount(ref.id), counted: after.page_count }, { status: "capturing", pages: 2, counted: 2 }, "the pages of the cut-off attempt stay until the restart saves them again")
     const cover = await database.prepare("SELECT cover_key FROM refs WHERE id = ?").bind(ref.id).first<{ cover_key: string | null }>()
-    assert.equal(cover!.cover_key, null, "no cover from a file that is about to be deleted")
+    assert.equal(cover!.cover_key, first.desktopThumbKey)
     assert.equal((await db.getReference(database, ref.id))!.reference.progress, "Starting capture")
 
-    // The old attempt's files are swept, the new attempt's are not.
+    // Their files are kept through a sweep of the old attempt.
+    await database.prepare("UPDATE capture_cleanup SET next_attempt = NULL").run()
+    await db.cleanupRetiredFiles(database, files)
+    assert.ok(await files.head(first.desktopKey!))
+    assert.ok(await files.head(second.desktopKey!))
+
+    // The restart can be finished like any capture: each page it saves replaces the old one at its path, and the old agent is fenced out.
+    assert.equal(await db.addPage(database, ref.id, old.lease, page(ref.id, old.attempt, 2)), null)
+    for (let ord = 0; ord < 4; ord++) assert.ok(await db.addPage(database, ref.id, next.lease, agentPage(ref.id, next.attempt, ord)))
+    assert.equal(await pageCount(ref.id), 4)
+    assert.equal((await database.prepare("SELECT count(*) AS n FROM pages WHERE reference_id = ? AND instr(desktop_key, ?) = 1").bind(ref.id, `refs/${ref.id}/${next.attempt}/`).first<{ n: number }>())!.n, 4)
     await database.prepare("UPDATE capture_cleanup SET next_attempt = NULL").run()
     await db.cleanupRetiredFiles(database, files)
     assert.equal(await files.head(first.desktopKey!), null)
     assert.equal(await files.head(second.desktopKey!), null)
-
-    // The restart can be finished like any capture: its pages are its own, and the old agent is fenced out.
-    assert.equal(await db.addPage(database, ref.id, old.lease, page(ref.id, old.attempt, 2)), null)
-    for (let ord = 0; ord < 4; ord++) assert.ok(await db.addPage(database, ref.id, next.lease, agentPage(ref.id, next.attempt, ord)))
-    assert.equal(await pageCount(ref.id), 4)
   } finally {
     await mf.dispose()
   }
@@ -875,7 +880,7 @@ test("a pause nobody saw, on a crawl with pages and no checkpoint, resumes as a 
     const resumed = (await db.claimJob(database))!
     assert.equal(resumed.resume, null)
     assert.notEqual(resumed.attempt, job.attempt)
-    assert.equal(await pageCount(ref.id), 0)
+    assert.equal(await pageCount(ref.id), 1, "the page stays until the restart saves its path again")
   } finally {
     await mf.dispose()
   }
@@ -909,7 +914,7 @@ test("a protocol 4 crawl whose checkpoint was lost is restarted too, and one who
     const again = (await db.claimJob(database))!
     assert.equal(again.resume, null)
     assert.notEqual(again.attempt, lostJob.attempt)
-    assert.equal(await pageCount(lost.id), 0)
+    assert.equal(await pageCount(lost.id), 1, "the page stays until the restart saves its path again")
   } finally {
     await mf.dispose()
   }

@@ -189,9 +189,11 @@ test("the index is rebuilt after an export drops it, and follows recaptures", as
     assert.ok(!Object.keys(counts.tables).some((t) => t.startsWith("search_")), "a move does not count derived search tables")
     const bakery = (await db.listReferences(database, { q: "bakery.test" })).items[0]!
     await db.requeueReference(database, bakery.id)
+    assert.equal(where((await searchPages(database, { q: "sourdough" })).items)[0], "bakery.test/", "a recapture keeps its pages until it saves them again")
+    await db.deleteReference(database, bakery.id)
     assert.equal((await searchPages(database, { q: "sourdough" })).items.length, 0)
     const left = await database.prepare("SELECT (SELECT count(*) FROM search_fts) AS fts, (SELECT count(*) FROM pages) AS pages").first<{ fts: number; pages: number }>()
-    assert.equal(left?.fts, left?.pages, "a recaptured page's entry leaves the index with it")
+    assert.equal(left?.fts, left?.pages, "a removed page's entry leaves the index with it")
   } finally {
     await mf.dispose()
   }
