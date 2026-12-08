@@ -596,8 +596,8 @@ function siteKey(url: URL): string {
 /**
  * The one answer to "is this URL saved?", for search and for every write check: the most recent saved page at this URL
  * in any record of its site (a crawl reaches pages no record started at), with that page's record; else the most recent
- * record started at this URL that has no such page yet (still capturing, or failed). A crawl asks only about records
- * started at the URL: a page saved there doesn't make its linked pages saved. The key is computed here, on both sides, so
+ * record started at this URL, or running or waiting to run a capture from it, that has no such page yet (still capturing, or
+ * failed). A crawl asks only about records and crawls started at the URL: a page saved there doesn't make its linked pages saved. The key is computed here, on both sides, so
  * it needs no stored column and covers pages saved before it existed: the SQL only narrows to the same site and path.
  */
 export async function findSaved(db: D1Database, input: string, mode: CaptureMode = "single"): Promise<{ reference: Reference; page: Page | null } | null> {
@@ -620,8 +620,13 @@ export async function findSaved(db: D1Database, input: string, mode: CaptureMode
       if (reference && row) return { reference, page: toPage(row) }
     }
   }
-  const { results } = await db.prepare(`SELECT id, url FROM refs WHERE domain = ? ORDER BY created_at DESC`).bind(domain).all<{ id: string; url: string }>()
-  const match = results.find((r) => sameKey(r.url))
+  const { results } = await db.prepare(`SELECT id, url, mode, status, run_json, pending_json FROM refs WHERE domain = ? ORDER BY created_at DESC`).bind(domain).all<Row>()
+  // A run of the website counts while it is running or waiting: the page it saves, or the crawl it makes from there, is on its way.
+  const runs = (r: Row) => [
+    ...(["queued", "capturing"].includes(r.status as string) ? [parse<SiteRun>(r.run_json)].filter((run) => !!run) : []),
+    ...(parse<SiteRun[]>(r.pending_json) ?? []),
+  ]
+  const match = results.find((r) => sameKey(r.url as string) || runs(r).some((run) => (mode === "crawl" ? run.mode === "crawl" : true) && sameKey(run.url)))
   const reference = match ? await getReferenceRecord(db, match.id) : null
   return reference ? { reference, page: null } : null
 }

@@ -17,7 +17,7 @@ async function setup() {
   /** POST /api/references the way the app does, and the status with the JSON body. */
   const add = async (url: unknown, extra: Record<string, unknown> = {}) => {
     const res = await app.request("http://localhost/api/references", { method: "POST", body: JSON.stringify({ url, mode: "single", ...extra }), headers: { "content-type": "application/json" } }, env, ctx)
-    return { status: res.status, body: (await res.json()) as Reference & { error?: string; existing?: Reference } }
+    return { status: res.status, body: (await res.json()) as Reference & { run: number; pageUrl: string; error?: string; existing?: Reference } }
   }
   return { mf, database, add }
 }
@@ -43,8 +43,9 @@ test("the same site URL is a duplicate however it is written; a different page o
     for (const different of ["https://ando.so/pricing", "https://blog.ando.so/", "https://ando.so/?page=2", "https://ando.so/?referrer=x", "https://ando.so:8080/", "https://ando.so.example.com/"]) {
       assert.equal((await add(different)).status, 201, `${different} is a different site URL`)
     }
+    // Each different page of ando.so joins its one website; another host is a website of its own.
     const count = await database.prepare("SELECT count(*) AS n FROM refs").first<{ n: number }>()
-    assert.equal(count!.n, 7)
+    assert.equal(count!.n, 3)
   } finally {
     await mf.dispose()
   }
@@ -66,7 +67,7 @@ test("paths and queries are compared on their own: a trailing slash and the orde
   }
 })
 
-test("a reference saved before the check existed is found too, and allowDuplicate still adds another", async () => {
+test("a reference saved before the check existed is found too, and allowDuplicate captures the page again into it", async () => {
   const { mf, database, add } = await setup()
   try {
     // Written the way an older version stored it: http, with a tracking parameter and the query in another order.
@@ -77,8 +78,9 @@ test("a reference saved before the check existed is found too, and allowDuplicat
 
     const copy = await add("https://legacy.example/docs?a=1&b=2", { allowDuplicate: true })
     assert.equal(copy.status, 201)
-    assert.equal(copy.body.url, "https://legacy.example/docs?a=1&b=2", "the stored URL is what the user gave")
-    assert.equal((await add("legacy.example/docs?a=1&b=2")).body.existing?.id, copy.body.id, "the newest copy is the one reported")
+    assert.equal(copy.body.id, "legacy0000000001", "the site keeps its one website")
+    assert.equal(copy.body.pageUrl, "https://legacy.example/docs?a=1&b=2", "the page is captured at the URL the user gave")
+    assert.equal(copy.body.run, 2)
   } finally {
     await mf.dispose()
   }
@@ -130,7 +132,7 @@ test("a URL that cannot be captured is a 400 with a sentence, and nothing is sav
     ] as const) {
       const res = await add(input)
       assert.equal(res.status, 201, `${input}: ${res.body.error}`)
-      assert.equal(res.body.url, stored)
+      assert.equal(res.body.pageUrl, stored)
     }
   } finally {
     await mf.dispose()

@@ -85,7 +85,9 @@ test("pages asked for while the website is busy are saved next, in order, once e
     const c = await add("https://site.example/c")
     assert.deepEqual([a.body.run, b.body.run, c.body.run], [2, 3, 4])
     assert.deepEqual(a.body.pending, ["https://site.example/a"])
-    assert.equal((await add("https://site.example/b")).body.run, 3, "asking again for a waiting page changes nothing")
+    const again = await add("https://site.example/b")
+    assert.deepEqual([again.status, again.body.existing?.id], [409, home.body.id], "a waiting page counts as on its way, and asking again changes nothing")
+    assert.equal((await db.saveToSite(database, { url: "https://site.example/b", mode: "single" })).run, 3, "even past the check")
     assert.deepEqual((await db.getReferenceRecord(database, home.body.id))!.pending, ["https://site.example/a", "https://site.example/b", "https://site.example/c"])
     assert.equal(await db.otherRun(database, home.body.id, 3), "waiting")
 
