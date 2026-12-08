@@ -144,6 +144,10 @@ export interface Reference {
   runUrl?: string | null
   /** Pages asked for while the website was busy, in the order they will be saved. */
   pending?: string[]
+  /** This run was stopped (Stop or Cancel) before it finished; any pages it had are kept. False in summary rows, which don't read it. */
+  stopped: boolean
+  /** Pages kept from an earlier capture that this run has not saved again: a recapture replaces a page only once it saves it. 0 in summary rows. */
+  keptPages: number
 }
 
 export interface Page {

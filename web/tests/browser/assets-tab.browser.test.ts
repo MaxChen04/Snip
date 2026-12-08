@@ -171,13 +171,14 @@ test("Save to Images uploads the asset with its id, marks it saved, and the imag
   await t.page.getByRole("dialog").getByRole("heading", { name: "Hero" }).waitFor()
 })
 
-test("a page captured before Snip kept assets says so, and Capture again re-captures its website", async () => {
+test("a page captured before Snip kept assets says so, and Re-capture site says it re-captures the whole website", async () => {
   const { t } = await site({ status: null, items: [] })
   await t.goto("/?site=ref1&open=page:page1")
   await openAssets(t)
   await t.page.getByText("Assets weren't kept for pages captured before Snip collected them.").waitFor()
-  await t.page.getByRole("button", { name: "Capture again" }).click()
+  await t.page.getByRole("button", { name: "Re-capture site" }).click()
   const confirm = t.page.getByRole("dialog", { name: "Re-capture example.com?" })
+  await confirm.getByText(/captures the whole website again/).waitFor()
   await confirm.getByRole("button", { name: "Re-capture" }).click()
   await until("re-capture asked for", () => t.count("POST", "/api/references/ref1/recapture") === 1)
 })
@@ -202,7 +203,7 @@ test("the other states say why in plain words: storage full and nothing found", 
   }
 })
 
-test("after raising a full limit, the empty Assets panel's next step is Capture again, right there", async () => {
+test("after raising a full limit, the empty Assets panel's next step is Re-capture site, right there", async () => {
   const GB = 1024 ** 3
   const { t } = await site({ status: "limit", items: [] })
   let storage = { usedBytes: 5 * GB, limitBytes: 5 * GB, full: true }
@@ -220,7 +221,7 @@ test("after raising a full limit, the empty Assets panel's next step is Capture 
   await dialog.getByRole("button", { name: "Save" }).click()
   await t.page.getByText("Assets weren't kept when this page was captured. There's room for them now.").waitFor()
   assert.equal(await t.page.getByRole("button", { name: "Change limit" }).count(), 0, "Change limit is not offered again")
-  await t.page.getByRole("button", { name: "Capture again" }).click()
+  await t.page.getByRole("button", { name: "Re-capture site" }).click()
   await t.page.getByRole("dialog", { name: "Re-capture example.com?" }).getByRole("button", { name: "Re-capture" }).click()
   await until("re-capture asked for", () => t.count("POST", "/api/references/ref1/recapture") === 1)
   assert.deepEqual(t.consoleErrors, [])
@@ -245,7 +246,7 @@ test("Keep none reads as assets turned off, not storage full, and its one action
     await t.page.getByRole("button", { name: "Turn on assets" }).click()
     await until("limit set", () => t.count("PUT", "/api/assets/storage") === 1)
     assert.deepEqual(t.list("PUT", "/api/assets/storage")[0]!.body, { limitBytes: 10 * GB }, "the first preset with room past what is used")
-    await t.page.getByRole("button", { name: "Capture again" }).waitFor()
+    await t.page.getByRole("button", { name: scope === "page" ? "Re-capture site" : "Capture again" }).waitFor()
     assert.equal(await t.page.getByRole("button", { name: "Turn on assets" }).count(), 0)
     assert.deepEqual(t.consoleErrors, [])
     await t.page.close()
@@ -265,14 +266,14 @@ test("while the limit loads, the panel offers no step it might take back, and Tu
   await t.goto("/?site=ref1&open=page:page1")
   await openAssets(t)
   await t.page.getByText("Assets weren't kept when this page was captured.", { exact: true }).waitFor()
-  assert.equal(await t.page.getByRole("button", { name: /Change limit|Turn on assets|Capture again/ }).count(), 0, "no step before the limit is known")
+  assert.equal(await t.page.getByRole("button", { name: /Change limit|Turn on assets|Capture again|Re-capture site/ }).count(), 0, "no step before the limit is known")
   assert.equal(await t.page.getByText(/storage (was|is) full/).count(), 0)
   hold.open()
   await t.page.getByRole("button", { name: "Turn on assets" }).waitFor()
   // Raised in another window meanwhile: Turn on reads it and keeps it.
   storage = { usedBytes: 1 * GB, limitBytes: 25 * GB, full: false }
   await t.page.getByRole("button", { name: "Turn on assets" }).click()
-  await t.page.getByRole("button", { name: "Capture again" }).waitFor()
+  await t.page.getByRole("button", { name: "Re-capture site" }).waitFor()
   assert.equal(t.count("PUT", "/api/assets/storage"), 0, "a limit raised elsewhere is never replaced")
   assert.deepEqual(t.consoleErrors, [])
 })
