@@ -6,7 +6,7 @@ import { app } from "../worker/app"
 import * as db from "../worker/db"
 import { applyMigrations } from "./helpers/d1"
 import type { CrawlState, JobComplete, PageAssetUpload, PageUpload } from "../shared/types"
-import { ABANDONED } from "../shared/capture-errors"
+import { ABANDONED, STOPPED_EMPTY } from "../shared/capture-errors"
 
 // The rule: a recapture never costs what the website already has. Until a new page is saved, the page it replaces, its files,
 // assets, recordings, board placements, collections, positions, notes and saved-image back-links stay exactly as they were.
@@ -315,6 +315,76 @@ test("a website saved before attempts keeps its files through a recapture until 
     await t.sweep()
     assert.equal(await t.files.head(legacy), null)
     assert.ok(await t.files.head(home.desktopKey!))
+  } finally { await t.mf.dispose() }
+})
+
+test("a stopped capture reads as stopped, not finished, and a recapture counts the pages it kept from before", async () => {
+  const t = await setup()
+  try {
+    const { ref } = await t.savedSite()
+    const read = async () => (await db.getReference(t.database, ref.id))!.reference
+    assert.deepEqual([(await read()).stopped, (await read()).keptPages], [false, 0], "a finished first capture")
+    // The agent winds down on Stop after saving the home page again: it completes, and the run reads stopped.
+    await db.requeueReference(t.database, ref.id)
+    let job = (await db.claimJob(t.database))!
+    assert.equal((await read()).keptPages, 2, "every page is from before until one is saved again")
+    const home = sitePage(ref.id, job.attempt, 0, "/")
+    await t.putPage(home, [])
+    assert.ok(await db.addPage(t.database, ref.id, job.lease, home))
+    assert.ok(await db.requestStop(t.database, ref.id))
+    assert.ok(await db.completeJob(t.database, ref.id, job.lease, done))
+    let r = await read()
+    assert.deepEqual([r.status, r.stopped, r.cancelled, r.pageCount, r.keptPages, r.error], ["ready", true, false, 2, 1, null])
+    assert.match((await db.getCaptureStatus(t.database, r)).advice, /^Stopped before it finished, after 2 pages, which were kept/)
+    // Stopped before it saved anything: the agent reports STOPPED_EMPTY, and the website ends stopped with what it had, not failed.
+    await db.requeueReference(t.database, ref.id)
+    job = (await db.claimJob(t.database))!
+    assert.equal((await read()).stopped, false, "a new run is not stopped")
+    assert.ok(await db.requestStop(t.database, ref.id))
+    assert.ok(await db.failJob(t.database, ref.id, job.lease, STOPPED_EMPTY))
+    r = await read()
+    assert.deepEqual([r.status, r.stopped, r.pageCount, r.keptPages, r.error], ["ready", true, 2, 2, null])
+    // A queued recapture stopped from the app, and a cancelled one, read stopped too.
+    await db.requeueReference(t.database, ref.id)
+    assert.ok(await db.requestStop(t.database, ref.id))
+    assert.equal((await read()).stopped, true)
+    await db.requeueReference(t.database, ref.id)
+    assert.ok(await db.cancelReference(t.database, ref.id, await t.run(ref.id)))
+    r = await read()
+    assert.deepEqual([r.stopped, r.cancelled], [true, true])
+    // A capture that finishes is not stopped.
+    await db.requeueReference(t.database, ref.id)
+    job = (await db.claimJob(t.database))!
+    for (const [ord, path] of [[0, "/"], [1, "/about"]] as const) {
+      const p = sitePage(ref.id, job.attempt, ord, path)
+      await t.putPage(p, [])
+      assert.ok(await db.addPage(t.database, ref.id, job.lease, p))
+    }
+    assert.ok(await db.completeJob(t.database, ref.id, job.lease, done))
+    r = await read()
+    assert.deepEqual([r.stopped, r.keptPages], [false, 0])
+  } finally { await t.mf.dispose() }
+})
+
+test("an agent's stopped-empty error counts as a stop only when a stop was asked for, and a first capture keeps nothing from before", async () => {
+  const t = await setup()
+  try {
+    const ref = await db.createReference(t.database, { url: "https://site.example", mode: "crawl", maxPages: 2 })
+    let job = (await db.claimJob(t.database))!
+    const read = async () => (await db.getReference(t.database, ref.id))!.reference
+    // A first capture's restart without a checkpoint starts a new attempt; its earlier pages are not "from before".
+    const home = sitePage(ref.id, job.attempt, 0, "/")
+    await t.putPage(home, [])
+    assert.ok(await db.addPage(t.database, ref.id, job.lease, home))
+    await t.database.prepare("UPDATE refs SET capture_attempt = 'restarted' WHERE id = ?").bind(ref.id).run()
+    assert.equal((await read()).keptPages, 0)
+    assert.ok(await db.completeJob(t.database, ref.id, job.lease, done))
+    // On a recapture nobody stopped, STOPPED_EMPTY is a failure that keeps the pages, not a quiet stop.
+    await db.requeueReference(t.database, ref.id)
+    job = (await db.claimJob(t.database))!
+    assert.ok(await db.failJob(t.database, ref.id, job.lease, STOPPED_EMPTY))
+    const r = await read()
+    assert.deepEqual([r.status, r.stopped, r.error, r.pageCount], ["ready", false, STOPPED_EMPTY, 1])
   } finally { await t.mf.dispose() }
 })
 
