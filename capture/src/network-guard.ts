@@ -1,12 +1,22 @@
 import { lookup } from "node:dns/promises"
 import { Agent, createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http"
 import { connect, isIP, type Socket } from "node:net"
+import type { Page } from "playwright"
 
 export const allowPrivateUrls = () => process.env.ALLOW_PRIVATE_URLS === "true"
 
+/**
+ * A host Snip will not connect to. `blocked` when every DNS answer is the unspecified address (0.0.0.0 or ::), which is
+ * how ad blockers and DNS filters refuse a name, rather than an address on a private network. The texts are matched in
+ * web/shared/capture-errors.ts.
+ */
 export class PrivateAddressError extends Error {
-  constructor(host: string) {
-    super(`Snip doesn't capture private network addresses (${host}). To capture a local site, set ALLOW_PRIVATE_URLS=true in capture/.env and restart the capture agent.`)
+  readonly host: string
+  readonly blocked: boolean
+  constructor(host: string, blocked = false) {
+    super(blocked ? `Your network blocks ${host}` : `${host} is on a private network, and Snip captures only public websites`)
+    this.host = host
+    this.blocked = blocked
   }
 }
 
@@ -18,6 +28,7 @@ function ipv4Private(ip: string) {
 }
 
 const bare = (host: string) => host.replace(/^\[|\]$/g, "").toLowerCase().replace(/\.$/, "")
+const unspecified = (ip: string) => ip === "0.0.0.0" || (isIP(ip) === 6 && bare(new URL(`http://[${ip}]/`).hostname) === "::")
 
 /** Canonicalize IPv6 too, so expanded loopback and IPv4-mapped forms cannot evade the check. */
 export function isPrivateIp(ip: string): boolean {
@@ -49,6 +60,7 @@ export async function publicAddress(hostname: string, resolver: Resolver = resol
   if (isIP(host)) return host
   const addresses = await resolver(host)
   if (!addresses.length) throw new Error(`No addresses found for ${host}`)
+  if (addresses.every(a => unspecified(a.address))) throw new PrivateAddressError(host, true)
   if (addresses.some(a => !isIP(a.address) || isPrivateIp(a.address))) throw new PrivateAddressError(host)
   return (addresses.find(a => a.family === 4) ?? addresses[0]!).address
 }
@@ -61,13 +73,17 @@ export async function assertPublicUrl(url: string) {
  * A per-job egress proxy shared by Chromium and BrowserContext.request (CSS/fonts/sitemaps).
  * CONNECT keeps TLS end-to-end. Every socket uses the exact validated IP, closing DNS-rebinding
  * races as well as redirect/subresource bypasses. No cached permission or direct fallback.
+ * A refused host gets a 403 and nothing is fetched from it. Only a refused page fails the capture: a host the main
+ * frame of a page Snip opened navigated to, the start URL and each redirect it followed. A refused script, frame,
+ * image, font or popup (a tag manager an ad blocker sinkholes) is left out of the page, which is captured without it.
  */
 export async function createCaptureNetwork(deps: {
   resolve?: Resolver
   connect?: (address: string, port: number) => Socket
 } = {}) {
   const sockets = new Set<Socket>()
-  let blocked: PrivateAddressError | undefined
+  const blocked = new Map<string, PrivateAddressError>()
+  const documents = new Set<string>()
   let closed = false
   const track = (socket: Socket) => {
     sockets.add(socket)
@@ -80,7 +96,7 @@ export async function createCaptureNetwork(deps: {
   const addressFor = async (host: string) => {
     try { return await publicAddress(host, deps.resolve) }
     catch (error) {
-      if (error instanceof PrivateAddressError) blocked ??= error
+      if (error instanceof PrivateAddressError && !blocked.has(error.host)) blocked.set(error.host, error)
       throw error
     }
   }
@@ -161,7 +177,21 @@ export async function createCaptureNetwork(deps: {
   return {
     // Chromium otherwise implicitly bypasses proxies for loopback and link-local addresses.
     proxy: { server: `http://127.0.0.1:${(server.address() as { port: number }).port}`, bypass: "<-loopback>" },
-    assertAllowed() { if (blocked) throw blocked },
+    /** Counts the hosts a page Snip opened navigates its main frame to (redirects included) as pages, not subresources. */
+    watch(page: Page) {
+      page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents.add(bare(new URL(request.url()).hostname))
+      })
+    },
+    /** Throws when a page itself was refused; refused subresources were only left out. */
+    assertAllowed() {
+      for (const host of documents) {
+        const error = blocked.get(host)
+        if (error) throw error
+      }
+    },
+    /** Hosts refused for a subresource, which the pages were captured without. */
+    skipped() { return [...blocked.keys()].filter(host => !documents.has(host)) },
     async close() {
       closed = true
       for (const socket of sockets) socket.destroy()
