@@ -1,6 +1,20 @@
 const test = require("node:test")
 const assert = require("node:assert/strict")
-const { mainWindowChrome, installWindowChrome } = require("../window-chrome.cjs")
+const fs = require("node:fs")
+const path = require("node:path")
+const { mainWindowChrome, installWindowChrome, windowTitle } = require("../window-chrome.cjs")
+
+test("the window is titled with the app's name and the open page, never a library it isn't", () => {
+  assert.equal(windowTitle("Snip", "Snip Dev"), "Snip Dev")
+  assert.equal(windowTitle("", "Snip Dev"), "Snip Dev")
+  assert.equal(windowTitle("Spotify · Snip", "Snip Dev"), "Spotify · Snip Dev")
+  assert.equal(windowTitle("Mobbin, Cosmos & Design Gallery Alternatives | Snip", "Snip Dev"), "Mobbin, Cosmos & Design Gallery Alternatives | Snip Dev")
+  assert.equal(windowTitle("Spotify · Snip", "Snip"), "Spotify · Snip")
+  assert.equal(windowTitle("Snipping tools", "Snip Dev"), "Snipping tools")
+  const main = fs.readFileSync(path.join(__dirname, "../main.cjs"), "utf8")
+  assert.doesNotMatch(main, /test library/i)
+  assert.match(main, /win\.on\("page-title-updated", \(event, pageTitle\) => \{ event\.preventDefault\(\); win\.setTitle\(windowTitle\(pageTitle, identity\.name\)\) \}\)/)
+})
 
 test("macOS retains native controls and reserves only the leading toolbar lane", () => {
   assert.equal(mainWindowChrome("darwin").titleBarStyle, "hiddenInset")

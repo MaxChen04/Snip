@@ -20,7 +20,7 @@ const { sessionCookie, externalUrl } = require("./cloud-session.cjs")
 const { snapshotFlags } = require("./cloud-confirm.cjs")
 const { ownerLinkFrom, LINK_NOTE, LINK_TTL_MS } = require("./cloud-link.cjs")
 const { resolveSettingsAsset, contentType, settingsCsp, settingsUrl, SETTINGS_ORIGIN } = require("./settings-assets.cjs")
-const { mainWindowChrome, installWindowChrome } = require("./window-chrome.cjs")
+const { mainWindowChrome, installWindowChrome, windowTitle } = require("./window-chrome.cjs")
 const { accountsDir, accountsBridge, sweepProfiles } = require("./accounts.cjs")
 const { createDialogs } = require("./dialogs.cjs")
 const { promptWindows } = require("./prompt-window.cjs")
@@ -290,7 +290,7 @@ function createWindow() {
   if (!cloud) Object.assign(webPreferences, { preload: path.join(__dirname, "preload.cjs"), additionalArguments: [`--snip-ui-state=${restore}`] })
   win = new BrowserWindow({ width: 1280, height: 860, minWidth: 720, minHeight: 480, title: identity.name, backgroundColor: "#f6f5f2", ...mainWindowChrome(), webPreferences })
   installWindowChrome(win)
-  if (nightly) win.on("page-title-updated", event => { event.preventDefault(); win.setTitle("Snip Dev — Test library") })
+  win.on("page-title-updated", (event, pageTitle) => { event.preventDefault(); win.setTitle(windowTitle(pageTitle, identity.name)) })
   pinWindow(win, pin)
   configureLinks(win)
   const current = win
@@ -891,7 +891,7 @@ async function updateDialog(check = false) {
   if (phase === "available") {
     const { response } = await dialogs.messageBox({ type: "info", buttons: ["Download Snip Dev", "Later"], defaultId: 0, cancelId: 1,
       message: `Snip Dev ${updates.release.version} is available`,
-      detail: "This nightly uses manual installation. Download and unzip it, quit Snip Dev, then replace Snip Dev.app in Applications. Your test library stays in place. macOS may require you to allow the app in Privacy & Security because it is not signed with an Apple Developer ID." })
+      detail: "This nightly uses manual installation. Download and unzip it, quit Snip Dev, then replace Snip Dev.app in Applications. Your library stays in place. macOS may require you to allow the app in Privacy & Security because it is not signed with an Apple Developer ID." })
     if (response === 0) await shell.openExternal(updates.release.url)
   } else if (phase !== "checking") {
     await dialogs.messageBox({ type: phase === "error" ? "warning" : "info", message: phase === "error" ? "Couldn’t check for updates" : `${identity.name} is up to date`,

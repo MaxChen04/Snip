@@ -50,4 +50,12 @@ function installWindowChrome(window, platform = process.platform) {
   })
 }
 
-module.exports = { mainWindowChrome, installWindowChrome }
+// The web app titles its pages "<page> · Snip". The window carries the app's own name instead, so Snip Dev's window
+// says Snip Dev and the two apps stay apart in the Window menu and Mission Control.
+function windowTitle(pageTitle, appName) {
+  const title = String(pageTitle ?? "").trim()
+  if (!title || title === "Snip") return appName
+  return title.replace(/([·|—-]\s*)Snip$/, `$1${appName}`)
+}
+
+module.exports = { mainWindowChrome, installWindowChrome, windowTitle }

@@ -90,7 +90,7 @@ jobs:
           {
             echo "Snip Dev built from main commit $COMMIT."
             echo
-            echo 'Uses a separate test library. Install Snip Dev.app alongside Snip.app.'
+            echo 'Keeps its own library, separate from Snip. Install Snip Dev.app alongside Snip.app.'
             echo
             echo 'Ad-hoc signed; manual installation required. Download and unzip, quit Snip Dev, then replace Snip Dev.app in Applications. macOS may require approval in System Settings > Privacy & Security.'
           } > "$RUNNER_TEMP/nightly-notes.md"
