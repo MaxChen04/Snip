@@ -38,8 +38,9 @@ const subscribe = (l: () => void) => {
 // Captures already running when the app loads (started in another tab, the desktop app or an agent) join once
 // per page load, behind the ones started here.
 let adopted = false
-const adoptRunning = async () => {
-  if (adopted) return
+/** Follow captures already running (once per load, or `again` when the library changed elsewhere, e.g. an agent queued one). */
+export const adoptRunning = async (again = false) => {
+  if (adopted && !again) return
   adopted = true
   // Not paused ones: a crawl paused days ago shouldn't take over the card on every load.
   const lists = await Promise.all((["capturing", "queued"] as const).map((status) => api.references({ status }, null, 10).catch(() => null)))

@@ -627,6 +627,46 @@ export async function setNotes(db: D1Database, id: string, notes: unknown) {
   return result.meta.changes > 0
 }
 
+/**
+ * Saves a note only over the note it was written on (`base`, as the editor last read it), so a save never silently
+ * replaces a newer note another writer saved meanwhile. "saved", "not found", or the note as it now stands.
+ */
+export async function setNotesOver(db: D1Database, id: string, notes: unknown, base: unknown): Promise<"saved" | "not found" | { current: string | null }> {
+  // Saving the text that is already there (another writer got to the same words first) is no conflict.
+  const next = cleanNotes(notes)
+  const result = await db.prepare(`UPDATE refs SET notes = ?, updated_at = ? WHERE id = ? AND (notes IS ? OR notes IS ?)`).bind(next, now(), id, cleanNotes(base), next).run()
+  if (result.meta.changes > 0) return "saved"
+  const row = await db.prepare(`SELECT notes FROM refs WHERE id = ?`).bind(id).first<{ notes: string | null }>()
+  return row ? { current: row.notes } : "not found"
+}
+
+/**
+ * A short fingerprint of what the app shows of the library, so an open app can tell another writer (an agent through
+ * MCP, the capture agent, another window) changed it: websites (state, names, notes, cover; not a running capture's
+ * progress line), boards and what is on them, images, and the newest page and recording. The website, board and image
+ * tables are read in full; pages and recordings only by their newest row (an index lookup), so the cost stays flat as captures pile up.
+ * A page or recording deleted on its own is not noticed until something else moves; deleting a website or recapturing
+ * one changes the website itself. Not a trigger-kept counter: D1 counts trigger writes in every statement's
+ * `meta.changes`, which the API and MCP report back.
+ */
+export async function libraryRevision(db: D1Database): Promise<string> {
+  const row = await db
+    .prepare(
+      `SELECT
+        (SELECT count(*) || '|' || coalesce(group_concat(id || ':' || status || ':' || coalesce(name, '') || ':' || coalesce(title, '') || ':' || coalesce(site_name, '') || ':' || coalesce(description, '') || ':' || coalesce(cover_key, '') || ':' || coalesce(notes, '') || ':' || share_signed_in, char(31)), '') FROM refs) AS refs,
+        (SELECT coalesce(max(rowid), 0) FROM pages) AS pages,
+        (SELECT coalesce(max(rowid), 0) FROM animations) AS animations,
+        (SELECT coalesce(group_concat(id || ':' || coalesce(title, ''), char(31)), '') FROM images) AS images,
+        (SELECT coalesce(group_concat(id || ':' || name || ':' || coalesce(description, ''), char(31)), '') FROM collections) AS collections,
+        (SELECT coalesce(group_concat(reference_id || ':' || collection_id, char(31)), '') FROM reference_collections) AS rc,
+        (SELECT coalesce(group_concat(collection_id || ':' || reference_id || ':' || page_path, char(31)), '') FROM page_collections) AS pc,
+        (SELECT coalesce(group_concat(image_id || ':' || collection_id, char(31)), '') FROM image_collections) AS ic`,
+    )
+    .first<Record<string, string>>()
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(row)))
+  return [...new Uint8Array(digest).slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("")
+}
+
 export async function createReference(
   db: D1Database,
   input: { url: string; mode: CaptureMode; maxPages?: number; collectionIds?: string[]; notes?: string | null; options?: CaptureOptions | null },
