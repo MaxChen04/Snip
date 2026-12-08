@@ -1,5 +1,5 @@
 // Stand-in for desktop/provision/cli.cjs: the same NDJSON contract (proposals/cloud-contracts.md §1) and
-// cloud.json, so Electron and Settings can be driven end-to-end. Enable it with SNIP_CLOUD_ENGINE=<this file>.
+// cloud.json, so Electron and the Cloud library window can be driven end-to-end. Enable it with SNIP_CLOUD_ENGINE=<this file>.
 const fs = require("node:fs")
 const path = require("node:path")
 const SYNTHETIC = require("./synthetic.cjs")

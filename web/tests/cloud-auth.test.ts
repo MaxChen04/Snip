@@ -478,7 +478,7 @@ test("the migration ledger is excluded from the copy, so a version skew cannot f
     assert.equal(manifest.excluded.includes("owners") || manifest.excluded.includes("passkeys"), false)
 
     // /transfer/status and /api/cloud-status read counts from libraryCounts, which names its
-    // tables explicitly, so the ledger cannot disturb guard, verify or the Settings copy.
+    // tables explicitly, so the ledger cannot disturb guard, verify or the Cloud library copy.
     const status = (await (await call("/transfer/status", { headers: bearer }, withFiles)).json()) as { counts: Record<string, number> }
     assert.deepEqual(status.counts, { refs: 1, pages: 0, animations: 0, collections: 0, images: 0 })
     const cloud = (await (await local("/api/cloud-status", {}, { DEV_LOGIN: "max" })).json()) as { counts: Record<string, number> }

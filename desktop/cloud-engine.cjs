@@ -32,7 +32,7 @@ function engineArgs({ appDir, root, dataRoot, command, subcommand, flags = [], e
 }
 
 /**
- * `setup` flags from what Settings sent and answered. The names are the engine's own
+ * `setup` flags from what the Cloud library window sent and answered. The names are the engine's own
  * (`needs_input` keys), so an answer reaches the flag it was asked for.
  */
 function setupFlags(options = {}) {

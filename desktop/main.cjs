@@ -15,17 +15,18 @@ const { prepareRuntimeLayout, selectExistingLibrary } = require("./runtime-layou
 const windowOrigin = require("./window-origin.cjs")
 const { cloudPaths, readCloud, modeServices, runsModels, modePlan, selectCaptureEnvFile, serviceEnv, keepLocalCaptureEnv } = require("./cloud-state.cjs")
 const { endpointFor, modelsBridge } = require("./models.cjs")
+const { readConfig, carryModelChoices, extraModels } = require("./config.cjs")
 const { engineAvailable, runEngine, setupFlags, retryArgs, CANCELLATION_GRACE_MS } = require("./cloud-engine.cjs")
 const { sessionCookie, externalUrl } = require("./cloud-session.cjs")
 const { snapshotFlags } = require("./cloud-confirm.cjs")
 const { ownerLinkFrom, LINK_NOTE, LINK_TTL_MS } = require("./cloud-link.cjs")
-const { resolveSettingsAsset, contentType, settingsCsp, settingsUrl, SETTINGS_ORIGIN } = require("./settings-assets.cjs")
+const { resolveCloudLibraryAsset, contentType, cloudLibraryCsp, cloudLibraryUrl, CLOUD_LIBRARY_ORIGIN } = require("./cloud-library-assets.cjs")
 const { mainWindowChrome, installWindowChrome, windowTitle } = require("./window-chrome.cjs")
 const { accountsDir, accountsBridge, sweepProfiles } = require("./accounts.cjs")
 const { createDialogs } = require("./dialogs.cjs")
 const { promptWindows } = require("./prompt-window.cjs")
 
-// Settings is a static bundle served from the app, so it works while the local Worker is stopped or in cloud
+// The Cloud library window is a static bundle served from the app, so it works while the local Worker is stopped or in cloud
 // mode. Standard+secure makes ES modules, CSS and navigator.clipboard behave as they do over HTTP.
 protocol.registerSchemesAsPrivileged([{ scheme: "snip", privileges: { standard: true, secure: true, supportFetchAPI: true, corsEnabled: true, stream: true } }])
 
@@ -80,12 +81,12 @@ const idleMs = Number.isFinite(idleSeconds) && idleSeconds >= 0 ? idleSeconds * 
 const services = { web: new Service("web"), capture: new Service("capture", { restart: () => { if (autoCapture) start("capture") } }), models: new Service("models", { restart: () => start("models") }) }
 const labels = { web: "Web app", capture: "Capture agent", models: "Search models" }
 // The model service's port and bearer for this launch; the local Worker gets both, the renderer neither.
-let models = null
+let models = null, config = readConfig(app.getPath("userData"))
 let tray, win, node, idleTimer, readyTimer, layout, updates, sourceUpdates
 let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true
 let startupError = "", lastUrl = null, position = null
 let resolvingNode = false
-let settingsWin = null, cloudState = null, cloudMode = "local"
+let cloudLibraryWin = null, cloudState = null, cloudMode = "local"
 let cloudRun = null, cloudResult = null
 let cloudUpdatePending = false
 // The last library run that did not succeed: what Retry runs again.
@@ -140,8 +141,8 @@ function trustedSenderFor(event, window) {
 function trustedSender(event) {
   return trustedSenderFor(event, win)
 }
-function trustedSettingsSender(event) {
-  return trustedSenderFor(event, settingsWin)
+function trustedCloudLibrarySender(event) {
+  return trustedSenderFor(event, cloudLibraryWin)
 }
 ipcMain.on("snip:ui-state", (event, { key, value } = {}) => {
   if (!trustedSender(event) || typeof key !== "string" || key.length > 150 || !key.startsWith("snip:")) return
@@ -193,7 +194,7 @@ function start(key) {
       // A small young generation keeps the agent's memory near its live data; screenshots churn hundreds of MB.
       args = ["--max-semi-space-size=4", "--import", fromRepo.resolve("tsx"), path.join(cwd, "src/index.ts")]
     }
-    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path, models, accountsDir: ACCOUNTS_DIR })
+    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path, models, modelsExtra: extraModels(config), accountsDir: ACCOUNTS_DIR })
     services[key].start({ executable: node.executable, args, cwd, env, log: makeLog(key) })
     if (key === "web" && services.web.proc) {
       clearTimeout(readyTimer)
@@ -265,7 +266,7 @@ function configureLinks(window) {
   window.webContents.setWindowOpenHandler(({ url }) => {
     try {
       const pin = pins.get(window)
-      if (windowOrigin.isSettingsUrl(url)) { openSettings(); return { action: "deny" } }
+      if (windowOrigin.isCloudLibraryUrl(url)) { openCloudLibrary(); return { action: "deny" } }
       if (windowOrigin.allowsNavigation(pin, url)) {
         if (pin.role === "local" && isGallery(url)) { showApp(); void win.loadURL(url).catch(() => {}); return { action: "deny" } }
         const child = new BrowserWindow({ width: 1280, height: 860, autoHideMenuBar: true, webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false } })
@@ -293,7 +294,7 @@ function configureLinks(window) {
     return { action: "deny" }
   })
   window.webContents.on("will-navigate", (event, url) => {
-    if (windowOrigin.isSettingsUrl(url)) { event.preventDefault(); openSettings(); return }
+    if (windowOrigin.isCloudLibraryUrl(url)) { event.preventDefault(); openCloudLibrary(); return }
     if (!windowOrigin.allowsNavigation(pins.get(window), url)) { event.preventDefault(); openExternal(url) }
   })
 }
@@ -375,60 +376,56 @@ async function chooseFolder(title) {
   return quitting || choice.canceled ? null : choice.filePaths[0]
 }
 
-// ---------- Settings window ----------
+// ---------- Cloud library window ----------
 
-const SETTINGS_DIR = [path.join(__dirname, "settings"), path.join(ROOT, "web/dist-settings")].find(dir => fs.existsSync(path.join(dir, "index.html"))) ?? path.join(__dirname, "settings")
-const SETTINGS_CSP = settingsCsp()
-function serveSettings() {
+const CLOUD_LIBRARY_DIR = [path.join(__dirname, "cloud-library"), path.join(ROOT, "web/dist-cloud-library")].find(dir => fs.existsSync(path.join(dir, "index.html"))) ?? path.join(__dirname, "cloud-library")
+const CLOUD_LIBRARY_CSP = cloudLibraryCsp()
+function serveCloudLibrary() {
   protocol.handle("snip", async request => {
-    const file = resolveSettingsAsset(SETTINGS_DIR, request.url)
+    const file = resolveCloudLibraryAsset(CLOUD_LIBRARY_DIR, request.url)
     if (!file) return new Response("Not found", { status: 404, headers: { "content-type": "text/plain; charset=utf-8" } })
     try {
       const body = await fs.promises.readFile(file)
-      return new Response(body, { headers: { "content-type": contentType(file), "cache-control": "no-store", "content-security-policy": SETTINGS_CSP } })
+      return new Response(body, { headers: { "content-type": contentType(file), "cache-control": "no-store", "content-security-policy": CLOUD_LIBRARY_CSP } })
     } catch {
       return new Response("Not found", { status: 404 })
     }
   })
 }
-function createSettingsWindow() {
-  if (!fs.existsSync(path.join(SETTINGS_DIR, "index.html"))) {
-    void dialogs.messageBox({ type: "warning", message: "Settings isn’t built", detail: "Run npm run build -w web to build the Settings window, then try again." })
-    return null
-  }
-  settingsWin = new BrowserWindow({
-    width: 760, height: 760, minWidth: 560, minHeight: 480, title: `${identity.name} Settings`, show: false,
+function createCloudLibraryWindow() {
+  cloudLibraryWin = new BrowserWindow({
+    width: 760, height: 760, minWidth: 560, minHeight: 480, title: `${identity.name} Cloud library`, show: false,
     titleBarStyle: "hiddenInset", trafficLightPosition: { x: 18, y: 18 },
     backgroundColor: nativeTheme.shouldUseDarkColors ? "#111110" : "#f6f5f2",
-    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, preload: path.join(__dirname, "preload-settings.cjs") },
+    webPreferences: { contextIsolation: true, sandbox: true, nodeIntegration: false, preload: path.join(__dirname, "preload-cloud-library.cjs") },
   })
-  pinWindow(settingsWin, { role: "settings", origin: SETTINGS_ORIGIN })
-  const current = settingsWin
-  // Settings has no links of its own; anything else belongs in the browser.
+  pinWindow(cloudLibraryWin, { role: "cloud-library", origin: CLOUD_LIBRARY_ORIGIN })
+  const current = cloudLibraryWin
+  // The window has no links of its own; anything else belongs in the browser.
   current.webContents.setWindowOpenHandler(({ url }) => { openExternal(url); return { action: "deny" } })
   current.webContents.on("will-navigate", (event, url) => {
-    if (!windowOrigin.isSettingsUrl(url)) { event.preventDefault(); openExternal(url) }
+    if (!windowOrigin.isCloudLibraryUrl(url)) { event.preventDefault(); openExternal(url) }
   })
   current.once("ready-to-show", () => { if (!current.isDestroyed()) { current.show(); current.focus() } })
-  current.on("closed", () => { if (settingsWin === current) settingsWin = null })
-  void current.loadURL(settingsUrl()).catch(() => {})
+  current.on("closed", () => { if (cloudLibraryWin === current) cloudLibraryWin = null })
+  void current.loadURL(cloudLibraryUrl()).catch(() => {})
   return current
 }
-function openSettings() {
+function openCloudLibrary() {
   if (quitting) return
-  if (settingsWin && !settingsWin.isDestroyed()) {
-    if (settingsWin.isMinimized()) settingsWin.restore()
-    settingsWin.show()
-    settingsWin.focus()
+  if (cloudLibraryWin && !cloudLibraryWin.isDestroyed()) {
+    if (cloudLibraryWin.isMinimized()) cloudLibraryWin.restore()
+    cloudLibraryWin.show()
+    cloudLibraryWin.focus()
     return
   }
-  createSettingsWindow()
+  createCloudLibraryWindow()
 }
 
 // ---------- Cloud mode ----------
 
-function sendToSettings(channel, payload) {
-  if (settingsWin && !settingsWin.isDestroyed()) settingsWin.webContents.send(channel, payload)
+function sendToCloudLibrary(channel, payload) {
+  if (cloudLibraryWin && !cloudLibraryWin.isDestroyed()) cloudLibraryWin.webContents.send(channel, payload)
 }
 /** The local library's size, for the confirmation sheet. Never in cloud mode. */
 async function localLibraryStatus() {
@@ -457,7 +454,7 @@ async function localLibraryStatus() {
   localLibrary = { at: Date.now(), value }
   return value
 }
-/** The owner and sign-in methods the Worker reports. Settings uses only the owner; GitHub is deliberately not offered. */
+/** The owner and sign-in methods the Worker reports. The Cloud library window uses only the owner; GitHub is deliberately not offered. */
 async function cloudSignInMethods() {
   const origin = cloudOrigin()
   if (mode() !== "cloud" || !origin) return null
@@ -476,7 +473,7 @@ async function cloudSignInMethods() {
 const retryRun = () => retryArgs({ mode: mode(), failed: failedRun, answers: Object.fromEntries(cloudInput) })
 async function cloudSnapshotState() {
   // While the engine is writing, its own events are the freshest source; between runs
-  // re-read so a change made by the CLI shows the next time Settings opens.
+  // re-read so a change made by the CLI shows the next time the Cloud library window opens.
   if (!cloudRun) loadCloud()
   // An expired link is dead: drop it rather than offer a button that cannot work.
   if (ownerLink && Date.now() - ownerLink.at >= LINK_TTL_MS) ownerLink = null
@@ -488,7 +485,7 @@ async function cloudSnapshotState() {
     // progress view.
     busy: !!cloudRun && !cloudRun.resultSeen && cloudRun.purpose !== "owner-link",
     running: cloudRun ? { command: cloudRun.command, step: cloudRun.step } : null,
-    // Settings offers Retry only when this is true: the error text can outlive the command.
+    // The window offers Retry only when this is true: the error text can outlive the command.
     canRetry: retryRun() !== null,
     // The owner link is for the person at the keyboard; it is never written to disk.
     link: ownerLink ? { url: ownerLink.url, note: LINK_NOTE, expiresAt: new Date(ownerLink.at + LINK_TTL_MS).toISOString() } : null,
@@ -507,7 +504,7 @@ async function acceptCloudSession(event) {
   try {
     await session.defaultSession.cookies.set(cookie)
   } catch {
-    sendToSettings("snip:cloud-log", { level: "warn", message: "Snip couldn’t sign this Mac in automatically. Sign in from the cloud window when it opens." })
+    sendToCloudLibrary("snip:cloud-log", { level: "warn", message: "Snip couldn’t sign this Mac in automatically. Sign in from the cloud window when it opens." })
   }
 }
 function applyCloudStep(event) {
@@ -523,13 +520,13 @@ function onCloudEvent(run, event) {
     run.resultSeen = true
   }
   if (run.purpose === "owner-link") {
-    // `owner link` gives Settings only the URL; its steps, logs and any session handoff stay here, so this
+    // `owner link` gives the window only the URL; its steps, logs and any session handoff stay here, so this
     // Mac is never signed in by a link meant for another browser.
     const url = ownerLinkFrom(event, cloudState?.cloud?.url)
     if (url && !run.link) {
       run.link = url
       ownerLink = { url, at: Date.now() }
-      sendToSettings("snip:cloud-link", { url, note: LINK_NOTE, expiresAt: new Date(ownerLink.at + LINK_TTL_MS).toISOString() })
+      sendToCloudLibrary("snip:cloud-link", { url, note: LINK_NOTE, expiresAt: new Date(ownerLink.at + LINK_TTL_MS).toISOString() })
       // Without `--managed` the engine's last step only waits to watch a sign-in this
       // Mac does not need, so the run has done its job once the link exists.
       if (run.cancel) run.cancel()
@@ -539,8 +536,8 @@ function onCloudEvent(run, event) {
   }
   if (event.event === "session") { void acceptCloudSession(event); return }
   if (event.event === "step") applyCloudStep(event)
-  if (event.event === "log") sendToSettings("snip:cloud-log", { level: ["info", "warn", "error"].includes(event.level) ? event.level : "info", message: String(event.message ?? "").slice(0, 2000) })
-  sendToSettings("snip:cloud-progress", event)
+  if (event.event === "log") sendToCloudLibrary("snip:cloud-log", { level: ["info", "warn", "error"].includes(event.level) ? event.level : "info", message: String(event.message ?? "").slice(0, 2000) })
+  sendToCloudLibrary("snip:cloud-progress", event)
 }
 /**
  * Put the services and the window in the state mode() calls for. Every finished run
@@ -588,7 +585,7 @@ async function finishCloudRun(run, { code }) {
       // The codes are the only thing worth recording: the URL itself is never logged.
       const detail = typeof result.data?.code === "string" ? ` (${result.data.code})` : ""
       makeLog("cloud").end(`${new Date().toISOString()} owner link exited ${code ?? "?"} ${result.code}${detail}\n`)
-      sendToSettings("snip:cloud-log", { level: "error", message })
+      sendToCloudLibrary("snip:cloud-log", { level: "error", message })
     }
     refresh()
     return
@@ -602,15 +599,15 @@ async function finishCloudRun(run, { code }) {
     if (run.command === "deploy" && mode() === "cloud" && win && !win.isDestroyed()) {
       void win.loadURL(isCloudRoute(lastUrl) ? lastUrl : cloudOrigin()).catch(() => {})
     }
-    sendToSettings("snip:cloud-log", { level: "info", message: run.command === "deploy" ? "Your cloud library is updated. Captures can run again." : mode() === "cloud" ? "Snip is now using your cloud library." : "Snip is back on this Mac." })
+    sendToCloudLibrary("snip:cloud-log", { level: "info", message: run.command === "deploy" ? "Your cloud library is updated. Captures can run again." : mode() === "cloud" ? "Snip is now using your cloud library." : "Snip is back on this Mac." })
   } else if (result.code === "CANCELLED") {
-    sendToSettings("snip:cloud-log", { level: "info", message: "Stopped." })
+    sendToCloudLibrary("snip:cloud-log", { level: "info", message: "Stopped." })
   } else {
     // A run that died without its own result still needs a sentence a person can act on.
     const fallback = code === 2 ? "Snip needs one more choice before it can continue." : code === 3 ? "Another Snip setup is already running." : code === 4 ? "This build can’t run that part of cloud Snip." : "Setup stopped before it finished. Retry the step that failed."
     const byCode = { NEEDS_INPUT: fallback, UNSUPPORTED: "This build can’t run that part of cloud Snip.", LOCKED: "Another Snip setup is already running." }
     const message = cloudState?.error?.message ?? byCode[result.code] ?? fallback
-    sendToSettings("snip:cloud-log", { level: "error", message })
+    sendToCloudLibrary("snip:cloud-log", { level: "error", message })
     // Main's log is the one place a failed run is recorded; the renderer only shows copy.
     makeLog("cloud").end(`${new Date().toISOString()} ${run.command} exited ${code ?? "?"} ${result.code}\n`)
   }
@@ -618,7 +615,7 @@ async function finishCloudRun(run, { code }) {
   if (!result.ok) {
     // A partial deployment may not match this app. Keep capture paused until an update succeeds.
     await applyMode({ resumeCapture: run.command !== "deploy" })
-    if (run.command === "deploy") sendToSettings("snip:cloud-log", { level: "warn", message: "Captures remain paused. Retry Update cloud library before starting them again." })
+    if (run.command === "deploy") sendToCloudLibrary("snip:cloud-log", { level: "warn", message: "Captures remain paused. Retry Update cloud library before starting them again." })
   }
   refresh()
 }
@@ -644,7 +641,7 @@ async function startCloudRun(command, flags = {}, subcommand, purpose) {
     "owner link": "Creating a sign-in link.",
   }[run.command] ?? "Setting up your cloud library."
   // The owner-link run reports through its own channel, so it does not touch the log.
-  if (purpose !== "owner-link") sendToSettings("snip:cloud-log", { level: "info", message: opening })
+  if (purpose !== "owner-link") sendToCloudLibrary("snip:cloud-log", { level: "info", message: opening })
   let prepared
   try {
     if (command === "deploy") {
@@ -679,7 +676,7 @@ async function startCloudRun(command, flags = {}, subcommand, purpose) {
   } catch (error) {
     try {
       if (command === "deploy") {
-        // A failure before the child starts still needs a visible Retry in Settings.
+        // A failure before the child starts still needs a visible Retry in the Cloud library window.
         onCloudEvent(run, { v: 1, event: "result", ok: false, code: "FAILED", mode: mode(), message: error.message, retryable: true })
         await finishCloudRun(run, { code: 1 })
       } else {
@@ -695,7 +692,7 @@ async function startCloudRun(command, flags = {}, subcommand, purpose) {
 }
 function registerCloudIpc() {
   const guard = handler => async (event, payload = {}) => {
-    if (!trustedSettingsSender(event)) return { error: "untrusted" }
+    if (!trustedCloudLibrarySender(event)) return { error: "untrusted" }
     try {
       return await handler(payload && typeof payload === "object" ? payload : {})
     } catch (error) {
@@ -717,7 +714,7 @@ function registerCloudIpc() {
     return { error: "Unknown action." }
   }))
   ipcMain.handle("snip:cloud-retry-step", guard(() => {
-    // Settings only offers Retry when canRetry is true; this refusal is the backstop.
+    // The window only offers Retry when canRetry is true; this refusal is the backstop.
     const args = retryRun()
     return args ? startCloudRun(...args) : { error: "Nothing to retry." }
   }))
@@ -785,23 +782,13 @@ registerCloudIpc()
 
 // ---------- Search models ----------
 
-const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, start: () => start("models"), web: () => (services.web.stopping ? null : services.web.url) })
+const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, web: () => (services.web.stopping ? null : services.web.url) })
+// The main window reads the models' state for its download notice and the search line in its account menu; nothing acts on them.
 function registerModelsIpc() {
-  const guard = (handler, trusted = trustedSettingsSender) => async (event, payload = {}) => {
-    if (!trusted(event)) return { error: "untrusted" }
-    try {
-      return await handler(payload && typeof payload === "object" ? payload : {})
-    } catch (error) {
-      return { error: error?.message ?? "Snip couldn’t complete that." }
-    }
-  }
-  // The main window reads the state too, for its download notice; only Settings can act.
-  ipcMain.handle("snip:models-state", guard(() => modelsCalls.state(), event => trustedSettingsSender(event) || trustedSender(event)))
-  for (const verb of ["enable", "cancel", "disable"]) ipcMain.handle(`snip:models-${verb}`, guard(({ id }) => modelsCalls.action(id, verb)))
+  ipcMain.handle("snip:models-state", event => (trustedSender(event) ? modelsCalls.state() : { error: "untrusted" }))
 }
 registerModelsIpc()
 function sendModelsProgress(state) {
-  sendToSettings("snip:models-progress", state)
   // The same window trustedSender accepts: the local main window, on the gallery.
   const pin = win && !win.isDestroyed() ? pins.get(win) : null
   if (pin?.role === "local" && pin.origin === services.web.url && isGallery(win.webContents.getURL())) win.webContents.send("snip:models-progress", state)
@@ -826,33 +813,28 @@ function spawnSignIn(provider, mode) {
   return child
 }
 function sendAccountsProgress(progress) {
-  sendToSettings("snip:accounts-progress", progress)
   const pin = win && !win.isDestroyed() ? pins.get(win) : null
   if (pin?.role === "local" && pin.origin === services.web.url && isGallery(win.webContents.getURL())) win.webContents.send("snip:accounts-progress", progress)
   // The sign-in window has closed: Snip comes back to the front where the user started.
-  if (["saved", "no-chrome"].includes(progress.status)) {
-    const target = settingsWin && !settingsWin.isDestroyed() && settingsWin.isVisible() ? settingsWin : win
-    if (target && !target.isDestroyed()) { target.show(); target.focus() }
-  }
+  if (["saved", "no-chrome"].includes(progress.status) && win && !win.isDestroyed()) { win.show(); win.focus() }
 }
 const accounts = accountsBridge({ dir: ACCOUNTS_DIR, spawn: spawnSignIn, notify: sendAccountsProgress })
 function registerAccountsIpc() {
-  const either = event => trustedSettingsSender(event) || trustedSender(event)
-  const guard = (handler, trusted = either) => async (event, payload = {}) => {
-    if (!trusted(event)) return { error: "untrusted" }
+  const guard = handler => async (event, payload = {}) => {
+    if (!trustedSender(event)) return { error: "untrusted" }
     try {
       return await handler(payload && typeof payload === "object" ? payload : {})
     } catch (error) {
       return { error: error?.message ?? "Snip couldn’t complete that." }
     }
   }
-  // The gallery can list and add (its "Sign in again" and Add page); only Settings removes.
+  // The local gallery lists, adds and removes it: its account menu's Google account pop-up, its Add page and "Sign in again".
   // Local mode only: the capture agent gets the accounts folder only then (serviceEnv), so the windows offer nothing in cloud mode.
   const local = handler => payload => (mode() === "cloud" ? { error: "local-only" } : handler(payload))
   ipcMain.handle("snip:accounts-list", guard(local(() => accounts.list())))
   ipcMain.handle("snip:accounts-add", guard(local(({ provider }) => accounts.add(provider))))
   ipcMain.handle("snip:accounts-cancel", guard(() => accounts.cancel()))
-  ipcMain.handle("snip:accounts-remove", guard(({ provider }) => accounts.remove(provider), trustedSettingsSender))
+  ipcMain.handle("snip:accounts-remove", guard(({ provider }) => accounts.remove(provider)))
 }
 registerAccountsIpc()
 // The quiet refresh: while the app runs, in local mode only (the only mode whose captures use the account), a saved copy
@@ -1003,10 +985,10 @@ function serviceItems(key) {
   if (key === "capture" && s.proc && !s.stopping) items.push({ label: "Check queue now", enabled: !quitting, click: () => s.send({ type: "snip:retry" }) })
   return items
 }
-/** History in the focused gallery window. The Settings window has no history to walk. */
+/** History in the focused gallery window. The Cloud library window has no history to walk. */
 function goHistory(direction) {
   const focused = BrowserWindow.getFocusedWindow()
-  if (!focused || focused === settingsWin || focused.isDestroyed()) return
+  if (!focused || focused === cloudLibraryWin || focused.isDestroyed()) return
   const history = focused.webContents.navigationHistory
   const step = direction === "back" ? -1 : 1
   const target = history.getEntryAtIndex(history.getActiveIndex() + step)
@@ -1023,7 +1005,7 @@ function forceQuitItem(id) {
 function refresh() {
   if (!tray) return
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: identity.name, submenu: [{ role: "about" }, { id: "snip-settings", label: "Settings…", accelerator: "Cmd+,", enabled: !quitting, click: openSettings }, ...updateItems(), { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, forceQuitItem("snip-force-quit"), { label: `Quit ${identity.name}`, enabled: !quitting, accelerator: "Cmd+Q", click: () => app.quit() }] },
+    { label: identity.name, submenu: [{ role: "about" }, { id: "snip-cloud-library", label: "Cloud library…", enabled: !quitting, click: openCloudLibrary }, ...updateItems(), { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, forceQuitItem("snip-force-quit"), { label: `Quit ${identity.name}`, enabled: !quitting, accelerator: "Cmd+Q", click: () => app.quit() }] },
     { role: "editMenu" },
     // Back and Forward through the gallery's places (a site scope, a filter, an open item). Trackpad swipes stay off: the canvas pans with them.
     { label: "Go", submenu: [
@@ -1034,9 +1016,9 @@ function refresh() {
   ]))
   tray.setToolTip(quitting ? `${identity.name}: finishing capture before quitting` : `${identity.name}: ${STATUS[services.capture.status]}`)
   tray.setContextMenu(Menu.buildFromTemplate([
-    { label: mode() === "cloud" ? "Open cloud library" : `Open ${identity.name}`, enabled: !quitting, click: showApp },
+    { label: `Open ${identity.name}`, enabled: !quitting, click: showApp },
     ...(mode() === "cloud" && cloudOrigin() ? [{ label: windowOrigin.parse(cloudState.cloud.url)?.host ?? "Cloud library", enabled: false }] : []),
-    { id: "snip-settings-tray", label: "Settings…", enabled: !quitting, click: openSettings }, { type: "separator" },
+    { id: "snip-cloud-library-tray", label: "Cloud library…", enabled: !quitting, click: openCloudLibrary }, { type: "separator" },
     ...(!node ? [{ label: resolvingNode ? "Finding Node.js…" : "Retry setup", enabled: !resolvingNode && !quitting, click: () => void setup() }] : []),
     ...modeServices(mode()).flatMap(key => [...serviceItems(key), { type: "separator" }]),
     ...updateItems(), { type: "separator" },
@@ -1126,6 +1108,9 @@ async function setup() {
     // open the local library, and a restart in local mode must not wait on cloud.
     loadCloud()
     const endpoint = await endpointFor(models, layout.dataRoot)
+    // Before the model service rewrites state.json: an earlier "More accurate theme search" switch becomes config.json.
+    const carried = carryModelChoices({ userData: app.getPath("userData"), modelsDir: endpoint.dir })
+    config = carried === "failed" ? { ...readConfig(app.getPath("userData")), accurateThemeSearch: true } : readConfig(app.getPath("userData"))
     // A service started for another library holds that library's endpoint; stop it before the new one starts.
     if (endpoint !== models && services.models.proc) await stopModels()
     models = endpoint
@@ -1149,7 +1134,7 @@ app.whenReady().then(async () => {
   } catch {}
   setTimeout(refreshAccounts, 60_000)
   setInterval(refreshAccounts, 30 * 60_000)
-  serveSettings()
+  serveCloudLibrary()
   if (nightly && !releaseBuild) app.dock.setIcon(path.join(ROOT, "desktop/assets/Snip-dev.png"))
   const icon = nativeImage.createFromPath(path.join(ROOT, "web/public/favicon-32.png")).resize({ width: 18, height: 18 })
   tray = new Tray(icon)

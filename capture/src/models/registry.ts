@@ -36,7 +36,7 @@ function spec(base: Omit<ModelSpec, "files" | "totalBytes">, files: Array<[strin
 export const MODELS: Record<ModelId, ModelSpec> = {
   // The int8 exports: SNIP-29 measured these (vision 88.6 MB + text 64.1 MB); the _quantized files are slightly larger.
   "clip-b32": spec(
-    { id: "clip-b32", version: "clip-b32-int8-1", repo: "Xenova/clip-vit-base-patch32", revision: "6b7c523703ae26e39be4b03774966f8571c7f523", dims: 512, enabledByDefault: false },
+    { id: "clip-b32", version: "clip-b32-int8-1", repo: "Xenova/clip-vit-base-patch32", revision: "6b7c523703ae26e39be4b03774966f8571c7f523", dims: 512, enabledByDefault: true },
     [
       ["onnx/vision_model_int8.onnx", "0ab0c1b3ace708e539633af1744d5a95247fe4e14d3e08ff197ef82a6cb9bd93", 88648877],
       ["onnx/text_model_int8.onnx", "18845f2ccc35223bb7fec403383a131154b11ac0918df25cf51986df5efd3a21", 64070791],
