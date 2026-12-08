@@ -269,8 +269,15 @@ export async function listReferences(db: D1Database, f: ListFilter & { summary?:
   return { items: results.slice(0, limit).map(toReference), nextCursor: last ? encodeCursor(last.sort_key as string, last.id as string) : null }
 }
 
+/** The website an id names: itself, or for a capture merged into its site's one website (migration 0035), that website. */
+const CANONICAL_ID = `coalesce((SELECT reference_id FROM ref_aliases WHERE id = ?1), ?1)`
+
+export async function canonicalReferenceId(db: D1Database, id: string): Promise<string> {
+  return ((await db.prepare(`SELECT ${CANONICAL_ID} AS id`).bind(id).first<{ id: string }>())?.id as string | undefined) ?? id
+}
+
 export async function getReferenceRecord(db: D1Database, id: string) {
-  const r = await db.prepare(`${REF_SELECT} WHERE r.id = ?`).bind(id).first<Row>()
+  const r = await db.prepare(`${REF_SELECT} WHERE r.id = ${CANONICAL_ID}`).bind(id).first<Row>()
   return r ? toReference(r) : null
 }
 
@@ -278,8 +285,8 @@ export async function getReference(db: D1Database, id: string) {
   const r = await getReferenceRecord(db, id)
   if (!r) return null
   const [pages, anims] = await Promise.all([
-    db.prepare(`SELECT t.*, ${PAGE_COLLECTIONS} FROM pages t WHERE t.reference_id = ? ORDER BY t.ord, t.created_at`).bind(id).all<Row>(),
-    db.prepare(`SELECT * FROM animations WHERE reference_id = ? ORDER BY created_at`).bind(id).all<Row>(),
+    db.prepare(`SELECT t.*, ${PAGE_COLLECTIONS} FROM pages t WHERE t.reference_id = ? ORDER BY t.ord, t.created_at`).bind(r.id).all<Row>(),
+    db.prepare(`SELECT * FROM animations WHERE reference_id = ? ORDER BY created_at`).bind(r.id).all<Row>(),
   ])
   return {
     reference: r,
@@ -739,6 +746,8 @@ export async function deleteReference(db: D1Database, id: string) {
   const prefix = `refs/${id}/`
   await db.batch([
     db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT ? FROM refs WHERE id = ?`).bind(prefix, id),
+    // A merged capture's pages keep their files under its own prefix.
+    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT 'refs/' || id || '/' FROM ref_aliases WHERE reference_id = ?`).bind(id),
     // Board positions of the website and of its pages (keyed by reference id) on every board.
     db.prepare(`DELETE FROM board_items WHERE item_id = ? AND kind IN ('reference', 'page')`).bind(id),
     db.prepare(`DELETE FROM refs WHERE id = ?`).bind(id),
@@ -899,8 +908,12 @@ const keyAttemptPrefix = (key: string, id: string) => {
  * The attempt prefix a saved page's files sit under, read from the files themselves, so it travels with the page wherever its row
  * goes (an import or a move included). NULL for a page with no files. `p` names the pages row.
  */
-const pageAttemptPrefix = (p: string) =>
-  keyAttemptPrefix(`coalesce(${p}.desktop_key, ${p}.snapshot_key, ${p}.mobile_key, ${p}.desktop_thumb_key, ${p}.mobile_thumb_key)`, `${p}.reference_id`)
+const pageAttemptPrefix = (p: string) => ownAttemptPrefix(`coalesce(${p}.desktop_key, ${p}.snapshot_key, ${p}.mobile_key, ${p}.desktop_thumb_key, ${p}.mobile_thumb_key)`)
+/**
+ * The attempt prefix a stored file key sits under, for whichever capture's files it is: the id is the one the key names, since a
+ * page or icon merged from another capture into its site's website (migration 0035) keeps that capture's files.
+ */
+const ownAttemptPrefix = (key: string) => keyAttemptPrefix(key, `substr(${key}, 6, instr(substr(${key}, 6), '/') - 1)`)
 
 /** Where a stored file key may name a file under the swept prefix: ?1 is the prefix, ?2 the first string past every key starting with it (an index range). */
 const underPrefix = (key: string) => `(${key} >= ?1 AND ${key} < ?2)`
@@ -1006,8 +1019,8 @@ const CHECKPOINT_ICON = `CASE WHEN instr(json_extract(crawl_state, '$.meta.favic
  * that replaces it with `next`. Nothing is scheduled while the file stays, or when it is the capture's own.
  */
 const retireReplaced = (column: "favicon" | "cover_key", next: string, where: string) =>
-  `INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT ${keyAttemptPrefix(column, "id")} FROM refs
-    WHERE ${where} AND ${OWN_CAPTURE} AND ${next} != ${column} AND ${keyAttemptPrefix(column, "id")} != ${attemptPrefix("id", "capture_attempt")}`
+  `INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT ${ownAttemptPrefix(column)} FROM refs
+    WHERE ${where} AND ${OWN_CAPTURE} AND ${next} != ${column} AND ${ownAttemptPrefix(column)} != ${attemptPrefix("id", "capture_attempt")}`
 
 /** A website field a capture brings `next` for: the website's own capture renews it, another run only fills it when empty. */
 const siteField = (column: string, next: string) => `CASE WHEN ${OWN_CAPTURE} THEN coalesce(${next}, ${column}) ELSE coalesce(${column}, ${next}) END`

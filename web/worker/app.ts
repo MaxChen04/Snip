@@ -1,4 +1,4 @@
-import { Hono, type Context } from "hono"
+import { Hono, type Context, type Next } from "hono"
 import { ASSET_LIMITS, ASSETS_STATUSES, PAGE_LANDINGS, PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
 import { acceptsGzip, getFile } from "./files"
 import {
@@ -209,6 +209,17 @@ api.use("*", async (c, next) => {
   await next()
 })
 api.use("*", requireSession)
+// A capture merged into its site's one website (migration 0035) keeps its id: its paths answer as that website's.
+const mergedId = async (c: Context<AppEnv>, next: Next) => {
+  const id = c.req.param("id")
+  const canonical = id ? await db.canonicalReferenceId(c.env.DB, id) : id
+  if (canonical === id) return next()
+  const url = new URL(c.req.url)
+  url.pathname = url.pathname.replace(`/references/${id}`, `/references/${canonical}`)
+  return c.redirect(url.toString(), 307)
+}
+api.use("/references/:id", mergedId)
+api.use("/references/:id/*", mergedId)
 api.route("/library-positions", libraryPositions)
 
 api.get("/me", (c) => {
