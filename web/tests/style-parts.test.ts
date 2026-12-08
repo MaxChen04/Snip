@@ -77,7 +77,7 @@ async function setup() {
   const dir = new URL("../migrations/", import.meta.url)
   for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL(migration, dir), "utf8")
-    await DB.batch(sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean).map((s) => DB.prepare(s)))
+    await DB.batch(sql.replace(/^--.*$/gm, "").split(/;(?!\s*END\b)/).map((s) => s.trim()).filter(Boolean).map((s) => DB.prepare(s)))
   }
   // put can be held open, to stand a background write still in flight while something else happens.
   let hold: Promise<void> | null = null

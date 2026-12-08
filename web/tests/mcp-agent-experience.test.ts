@@ -21,7 +21,7 @@ async function setup() {
   const dir = new URL("../migrations/", import.meta.url)
   for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL(migration, dir), "utf8")
-    const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
+    const statements = sql.replace(/^--.*$/gm, "").split(/;(?!\s*END\b)/).map((s) => s.trim()).filter(Boolean)
     await DB.batch(statements.map((statement) => DB.prepare(statement)))
   }
   const env = { DB, FILES, SESSION_SECRET: "test" } as unknown as Env

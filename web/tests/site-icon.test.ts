@@ -16,7 +16,7 @@ test("a website's icon is saved with its capture and served from Snip's files; a
     const dir = new URL("../migrations/", import.meta.url)
     for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
       const sql = await readFile(new URL(migration, dir), "utf8")
-      const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
+      const statements = sql.replace(/^--.*$/gm, "").split(/;(?!\s*END\b)/).map((s) => s.trim()).filter(Boolean)
       await database.batch(statements.map((statement) => database.prepare(statement)))
     }
     const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p) }, passThroughOnException() {}, props: { ownerId: "max" } } as unknown as ExecutionContext

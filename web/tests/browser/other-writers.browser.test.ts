@@ -88,6 +88,9 @@ test("a capture an agent queued joins the capture card when the person comes bac
   await t.page.getByText("iana.org").first().waitFor()
 })
 
+/** The tab shown again: only the library watch listens for this (the gallery's own refresh is on window focus). */
+const shown = (t: { page: import("playwright").Page }) => t.page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")))
+
 test("coming back to the app after another writer changed the library reloads what is on screen, without a click", async () => {
   const r = reference({ id: "ref1", title: "Agent pick", pageCount: 1 })
   const t = await app.session({ state: { references: {} } })
@@ -95,22 +98,124 @@ test("coming back to the app after another writer changed the library reloads wh
   let saved = false
   t.on("GET", "/api/library/revision", () => ({ json: { revision } }))
   t.on("GET", /^\/api\//, (req) => (saved ? mockLibrary(oneSite(r, [savedPage({ id: "a", path: "/", title: "Agent pick" })]))(req) : undefined))
+  // Nothing is capturing, so the capture card has nothing to reload for.
+  t.on("GET", "/api/references", (req) => (["capturing", "queued"].includes(req.query.get("status") ?? "") ? { json: { items: [], nextCursor: null } } : undefined))
   await t.goto("/")
   await t.page.getByRole("button", { name: /^Boards, in / }).waitFor()
+  await until("the revision was read", () => t.count("GET", "/api/library/revision") > 0)
+  await t.page.evaluate(() => window.addEventListener("rs:reload", () => ((window as unknown as { reloads: number }).reloads = ((window as unknown as { reloads?: number }).reloads ?? 0) + 1)))
   const before = { collections: t.count("GET", "/api/collections"), counts: t.count("GET", "/api/counts") }
   // An agent saves a page and makes a board while the person is in another window.
   saved = true
   t.state.collections = [collection({ id: "agentboard", name: "Pricing inspiration" })]
   revision = "r2"
-  await t.page.evaluate(() => window.dispatchEvent(new Event("focus")))
+  await shown(t)
   await until("the boards are read again", () => t.count("GET", "/api/collections") > before.collections)
   await until("the counts are read again", () => t.count("GET", "/api/counts") > before.counts)
-  // Nothing moved: coming back again reads nothing more.
-  await new Promise((done) => setTimeout(done, 1500))
-  const settled = t.count("GET", "/api/collections")
-  await t.page.evaluate(() => window.dispatchEvent(new Event("focus")))
-  await new Promise((done) => setTimeout(done, 500))
-  assert.equal(t.count("GET", "/api/collections"), settled)
+  await until("everything that shows the library reloaded", async () => (await t.page.evaluate(() => (window as unknown as { reloads?: number }).reloads ?? 0)) === 1)
+})
+
+test("the app's own edits never make coming back to it reload everything", async () => {
+  const r = reference({ id: "ref1", pageCount: 1, notes: null })
+  const t = await app.session({ state: { references: { ref1: r } } })
+  let revision = "r1"
+  t.on("GET", "/api/library/revision", () => ({ json: { revision } }))
+  t.on("PATCH", "/api/references/ref1", async (req) => {
+    r.notes = req.body.notes as string
+    revision = "r2" // the app's own write moves the revision too
+    return { json: { ok: true } }
+  })
+  t.on("GET", /^\/api\//, mockLibrary(oneSite(r, [savedPage({ id: "a", path: "/", title: "Home" })])))
+  await t.goto("/?site=ref1&open=page:a")
+  await until("the revision was read", () => t.count("GET", "/api/library/revision") > 0)
+  const field = t.page.getByPlaceholder("What to borrow from it")
+  await field.fill(DESIGNER)
+  await field.press("Tab")
+  await t.page.getByText("Saved").first().waitFor()
+  // The app takes note of the revision its own reload leaves.
+  const asked = t.count("GET", "/api/library/revision")
+  await until("the app noted the revision after its own reload", () => t.count("GET", "/api/library/revision") > asked, 5000)
+  await new Promise((done) => setTimeout(done, 200))
+  const collections = t.count("GET", "/api/collections")
+  const checks = t.count("GET", "/api/library/revision")
+  await shown(t)
+  await until("coming back asked for the revision", () => t.count("GET", "/api/library/revision") > checks)
+  await new Promise((done) => setTimeout(done, 400))
+  assert.equal(t.count("GET", "/api/collections"), collections, "nothing is read again")
+})
+
+test("a reload while a note's save is on its way doesn't put the old note back in the field", async () => {
+  const r = reference({ id: "ref1", pageCount: 1, notes: null })
+  const t = await app.session({ state: { references: { ref1: r } } })
+  const held = gate()
+  t.on("PATCH", "/api/references/ref1", async (req) => {
+    await held.opened
+    r.notes = req.body.notes as string
+    return { json: { ok: true } }
+  })
+  t.on("GET", /^\/api\//, mockLibrary(oneSite(r, [savedPage({ id: "a", path: "/", title: "Home" })])))
+  await t.goto("/?site=ref1&open=page:a")
+  const field = t.page.getByPlaceholder("What to borrow from it")
+  await field.fill(DESIGNER)
+  await field.press("Tab")
+  await t.page.getByText("Saving…").waitFor()
+  const reads = t.count("GET", "/api/references/ref1")
+  await t.page.evaluate(() => window.dispatchEvent(new Event("rs:reload")))
+  await until("the site was read again, still without the note", () => t.count("GET", "/api/references/ref1") > reads)
+  await new Promise((done) => setTimeout(done, 300))
+  assert.equal(await field.inputValue(), DESIGNER)
+  held.open()
+  await t.page.getByText("Saved").first().waitFor()
+  assert.equal(await field.inputValue(), DESIGNER)
+})
+
+test("closing the inspector with the person's text beside a newer note keeps it in a toast to use", async () => {
+  const r = reference({ id: "ref1", pageCount: 1, notes: null })
+  const t = await app.session({ state: { references: { ref1: r } } })
+  const patches: Record<string, unknown>[] = []
+  t.on("PATCH", "/api/references/ref1", async (req) => {
+    patches.push(req.body)
+    if (patches.length === 1) {
+      r.notes = AGENT
+      return { status: 409, json: { error: "This note changed since you opened it", notes: AGENT } }
+    }
+    r.notes = req.body.notes as string
+    return { json: { ok: true } }
+  })
+  t.on("GET", /^\/api\//, mockLibrary(oneSite(r, [savedPage({ id: "a", path: "/", title: "Home" })])))
+  await t.goto("/?site=ref1&open=page:a")
+  const field = t.page.getByPlaceholder("What to borrow from it")
+  await field.fill(DESIGNER)
+  await field.press("Tab")
+  await t.page.getByRole("status").filter({ hasText: "changed elsewhere" }).getByText(DESIGNER).waitFor()
+  await t.page.getByRole("button", { name: /^Close/ }).first().click()
+  await until("the inspector closed", async () => (await field.count()) === 0)
+  const toast = t.page.locator("[data-sonner-toast]").filter({ hasText: "wasn't saved" })
+  await toast.getByText(DESIGNER).waitFor()
+  await toast.getByRole("button", { name: "Use mine" }).click()
+  await until("saved over the newer note, knowingly", () => patches.length === 2)
+  assert.deepEqual(patches[1], { notes: DESIGNER, notesBase: AGENT })
+})
+
+test("closing the site's details while its note's save is on its way keeps the text when that save meets a newer note", async () => {
+  const r = reference({ id: "ref1", title: "Poll Target", pageCount: 1, notes: null })
+  const t = await app.session({ state: { references: { ref1: r } } })
+  const held = gate()
+  t.on("PATCH", "/api/references/ref1", async () => {
+    await held.opened
+    r.notes = AGENT
+    return { status: 409, json: { error: "This note changed since you opened it", notes: AGENT } }
+  })
+  t.on("GET", /^\/api\//, mockLibrary(oneSite(r, [savedPage({ id: "a", path: "/", title: "Home" })])))
+  await t.goto("/?site=ref1")
+  await t.page.getByRole("button", { name: "Site details: Poll Target" }).click()
+  const note = t.page.getByRole("textbox", { name: "Note" })
+  await note.fill(DESIGNER)
+  await t.page.mouse.click(5, 400)
+  await until("the details closed", async () => (await note.count()) === 0)
+  held.open()
+  const toast = t.page.locator("[data-sonner-toast]").filter({ hasText: "wasn't saved" })
+  await toast.getByText(DESIGNER).waitFor()
 })
 
 test("text typed while a save is on its way is kept too when that save meets a newer note", async () => {

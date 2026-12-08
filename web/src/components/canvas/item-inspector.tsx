@@ -1067,6 +1067,11 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
     setValue(stored)
   }, [reference.notes])
 
+  const savedFromToast = (notes: string | null) => {
+    onChange(notes)
+    reloadCanvas()
+  }
+
   const save = useCallback(async () => {
     window.clearTimeout(timer.current)
     const next = draft.current.trim()
@@ -1094,7 +1099,7 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
           setValue(saved.current)
           setMine(kept)
           setStatus("idle")
-        } else keepMineInToast(reference.id, kept, e.notes)
+        } else keepMineInToast(reference.id, kept, e.notes, savedFromToast)
         return
       }
       saved.current = before
@@ -1111,7 +1116,7 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
     return () => {
       mounted.current = false
       // Closing with the person's text still beside a newer note keeps it where they can still use it.
-      if (mineRef.current !== null) keepMineInToast(reference.id, mineRef.current, saved.current)
+      if (mineRef.current !== null) keepMineInToast(reference.id, mineRef.current, saved.current, savedFromToast)
       void save()
     }
   }, [save])

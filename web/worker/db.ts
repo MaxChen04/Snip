@@ -611,36 +611,22 @@ export async function setNotes(db: D1Database, id: string, notes: unknown) {
  * replaces a newer note another writer saved meanwhile. "saved", "not found", or the note as it now stands.
  */
 export async function setNotesOver(db: D1Database, id: string, notes: unknown, base: unknown): Promise<"saved" | "not found" | { current: string | null }> {
-  const result = await db.prepare(`UPDATE refs SET notes = ?, updated_at = ? WHERE id = ? AND notes IS ?`).bind(cleanNotes(notes), now(), id, cleanNotes(base)).run()
+  // Saving the text that is already there (another writer got to the same words first) is no conflict.
+  const next = cleanNotes(notes)
+  const result = await db.prepare(`UPDATE refs SET notes = ?, updated_at = ? WHERE id = ? AND (notes IS ? OR notes IS ?)`).bind(next, now(), id, cleanNotes(base), next).run()
   if (result.meta.changes > 0) return "saved"
   const row = await db.prepare(`SELECT notes FROM refs WHERE id = ?`).bind(id).first<{ notes: string | null }>()
   return row ? { current: row.notes } : "not found"
 }
 
 /**
- * A short fingerprint of what the app shows of the library: websites (their state, names and notes, not a running
- * capture's progress line), boards and what is on them, and the newest page, recording and image. It moves when any
- * writer (the app, an agent through MCP, the capture agent) changes one of them, so an open app can tell its view is
- * out of date. Cheap to read: the small tables in full, the large ones by their newest row only (rowid order), so a
- * page deleted on its own is not noticed until something else moves, which deleting a website or a recapture does.
+ * Where the library is at, as far as the app shows it: a counter that triggers move on every change to websites (not a
+ * running capture's progress), pages, recordings, images, boards and what is on them, whoever made it. An open app
+ * compares it to tell its view is out of date.
  */
 export async function libraryRevision(db: D1Database): Promise<string> {
-  const row = await db
-    .prepare(
-      `SELECT
-        (SELECT count(*) || '|' || coalesce(max(CASE WHEN status <> 'capturing' THEN updated_at END), '')
-          || '|' || coalesce(group_concat(id || ':' || status || ':' || coalesce(name, '') || ':' || coalesce(title, '') || ':' || coalesce(site_name, '') || ':' || coalesce(notes, ''), char(31)), '') FROM refs) AS refs,
-        (SELECT coalesce(max(rowid), 0) FROM pages) AS pages,
-        (SELECT coalesce(max(rowid), 0) FROM animations) AS animations,
-        (SELECT coalesce(max(rowid), 0) FROM images) AS images,
-        (SELECT coalesce(group_concat(id || ':' || name || ':' || coalesce(description, ''), char(31)), '') FROM collections) AS collections,
-        (SELECT count(*) || '|' || coalesce(max(rowid), 0) FROM reference_collections) AS rc,
-        (SELECT count(*) || '|' || coalesce(max(rowid), 0) FROM page_collections) AS pc,
-        (SELECT count(*) || '|' || coalesce(max(rowid), 0) FROM image_collections) AS ic`,
-    )
-    .first<Record<string, string>>()
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(row)))
-  return [...new Uint8Array(digest).slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("")
+  const row = await db.prepare(`SELECT max(n) AS n FROM library_revision`).first<{ n: number | null }>()
+  return String(row?.n ?? 0)
 }
 
 export async function createReference(
@@ -1368,9 +1354,9 @@ export async function hasPasskeys(db: D1Database): Promise<boolean> {
 }
 
 // Tables a move copies as schema but never as rows, named in the manifest so the engine can skip them.
-// owner_nonces and webauthn_challenges are single-use secrets that must not cross a trust boundary; d1_migrations is
-// written by the destination itself (contracts §4.5). `owners` and `passkeys` must survive a move, so they are absent.
-const EPHEMERAL_TABLES = new Set(["owner_nonces", "webauthn_challenges", "d1_migrations"])
+// owner_nonces and webauthn_challenges are single-use secrets that must not cross a trust boundary; d1_migrations and
+// library_revision are written by the destination itself (contracts §4.5). `owners` and `passkeys` must survive a move, so they are absent.
+const EPHEMERAL_TABLES = new Set(["owner_nonces", "webauthn_challenges", "d1_migrations", "library_revision"])
 
 export type TableCounts = { tables: Record<string, number>; excluded: string[] }
 

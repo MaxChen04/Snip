@@ -100,14 +100,21 @@ function NoteField({ r, onSaved, onCancel }: { r: Reference; onSaved: (notes: st
   typed.current = value
   const kept = useRef(mine)
   kept.current = mine
+  const mounted = useRef(true)
   // A newer note read from the library replaces the field only while nothing typed here is unsaved.
   useEffect(() => {
-    if (typed.current.trim() !== base.current) return
+    if (typed.current !== base.current) return
     base.current = r.notes ?? ""
     setValue(base.current)
   }, [r.notes])
   // Closing with the person's text still beside a newer note keeps it where they can still use it.
-  useEffect(() => () => void (kept.current !== null && keepMineInToast(r.id, kept.current, base.current, onSaved)), [r.id])
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      if (kept.current !== null) keepMineInToast(r.id, kept.current, base.current, onSaved)
+    }
+  }, [r.id])
   const save = async () => {
     if (cancelling.current) {
       cancelling.current = false
@@ -118,13 +125,17 @@ function NoteField({ r, onSaved, onCancel }: { r: Reference; onSaved: (notes: st
     try {
       await api.setNotes(r.id, next, base.current)
       base.current = next
+      if (mounted.current) setValue(next)
       onSaved(next || null)
     } catch (e) {
       if (!(e instanceof NoteConflictError)) return void toast.error((e as Error).message)
+      const latest = keepBoth(kept.current, typed.current.trim())
       base.current = e.notes ?? ""
-      setMine((m) => keepBoth(m, typed.current.trim()))
-      setValue(base.current)
       onSaved(e.notes)
+      // Closed while the save was on its way (a click outside): the text stays in a toast instead.
+      if (!mounted.current) return keepMineInToast(r.id, latest, e.notes, onSaved)
+      setMine(latest)
+      setValue(base.current)
     }
   }
   const useMine = () => {

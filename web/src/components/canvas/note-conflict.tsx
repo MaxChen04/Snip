@@ -33,7 +33,7 @@ export function keepMineInToast(referenceId: string, mine: string, base: string 
   toast("Your note wasn't saved: it changed elsewhere", {
     id: `note-${referenceId}`,
     duration: Infinity,
-    description: mine.length > 140 ? `${mine.slice(0, 140)}…` : mine,
+    description: <p className="max-h-32 overflow-auto whitespace-pre-wrap">{mine}</p>,
     action: {
       label: "Use mine",
       onClick: () =>

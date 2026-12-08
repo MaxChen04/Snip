@@ -92,7 +92,7 @@ test("pages captured before page text keep their section labels searchable", asy
     const dir = new URL("../migrations/", import.meta.url)
     const apply = async (name: string) => {
       const sql = await readFile(new URL(name, dir), "utf8")
-      const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
+      const statements = sql.replace(/^--.*$/gm, "").split(/;(?!\s*END\b)/).map((s) => s.trim()).filter(Boolean)
       await database.batch(statements.map((s) => database.prepare(s)))
     }
     const all = (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()
