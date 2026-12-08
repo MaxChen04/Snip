@@ -112,13 +112,15 @@ test("crawls offer Cancel beside Pause or Resume and retain completed pages in t
     await card(t).getByRole("button", { name: status === "paused" ? "Resume" : "Pause" }).waitFor()
     await card(t).getByRole("button", { name: "Cancel", exact: true }).waitFor()
     t.on("POST", "/api/references/ref1/cancel", () => {
-      t.state.references.ref1 = { ...ref, status: "ready", progress: null }
+      t.state.references.ref1 = { ...ref, status: "ready", progress: null, cancelled: true, stopped: true }
       return { json: t.state.references.ref1 }
     })
     await t.goto("/?site=ref1")
     assert.equal(await t.page.getByRole("button", { name: "Cancel", exact: true }).getAttribute("title"), status === "paused" ? "Stop now and keep the 2 pages saved so far." : "Stop now. Keeps the 2 pages saved so far and discards the page in progress.")
     await t.page.getByRole("button", { name: "Cancel", exact: true }).click()
-    await t.page.getByText("Cancelled. Kept 2 pages", { exact: true }).waitFor()
+    await t.page.getByText("Stopped · 2 pages kept", { exact: true }).first().waitFor()
+    // Stopping is not finishing: the website keeps saying so under search.
+    await t.page.getByRole("status").filter({ hasText: "Stopped · 2 pages kept" }).first().waitFor()
     assert.equal(await t.page.getByRole("button", { name: "Cancel", exact: true }).count(), 0)
     assert.equal(t.state.references.ref1!.pageCount, 2)
   }
@@ -282,6 +284,38 @@ test("a stopped capture is a neutral state with Re-capture, not a red failure", 
   f.on("GET", "/api/references", (req) => (req.query.get("status") === "queued" ? { json: { items: [{ ...failed, status: "queued" }], nextCursor: null } } : undefined))
   await f.goto("/")
   await f.page.getByRole("alert").waitFor()
+})
+
+test("a capture that stopped or failed with pages says what it kept and stays; a recapture names what it saved again", async () => {
+  const cases: [Partial<Reference>, string, boolean][] = [
+    [{ stopped: true, cancelled: true, pageCount: 1 }, "Stopped · 1 page kept", false],
+    [{ stopped: true, pageCount: 2, keptPages: 1, captureRun: 2 }, "Stopped · 1 page saved again, 1 page kept from before", false],
+    [{ stopped: true, pageCount: 2, keptPages: 2, captureRun: 2 }, "Stopped · nothing new, 2 pages kept as before", false],
+    [{ error: "Timeout 30000ms exceeded", pageCount: 2, keptPages: 2, captureRun: 2 }, "Couldn't capture example.com again", true],
+  ]
+  for (const [o, text, failed] of cases) {
+    const ended = reference({ status: "ready", mode: "crawl", maxPages: 10, ...o })
+    const t = await app.session({ state: { references: { ref1: ended } } })
+    t.on("GET", "/api/references", (req) => (req.query.get("status") === "queued" ? { json: { items: [{ ...ended, status: "queued" }], nextCursor: null } } : undefined))
+    await t.goto("/")
+    await card(t).getByText(text, { exact: !failed }).waitFor()
+    if (failed) {
+      await card(t).getByText("Kept its 2 pages from before.", { exact: false }).waitFor()
+      await card(t).getByRole("button", { name: "Retry" }).waitFor()
+    }
+    // Not a finish: the receipt outlasts the six seconds a finished capture's does, until dismissed.
+    await sleep(7000)
+    await card(t).getByText(text, { exact: !failed }).waitFor({ timeout: 100 })
+    await card(t).getByRole("button", { name: "Dismiss" }).click()
+    assert.equal(await card(t).count(), 0)
+    await t.page.close()
+  }
+  // A finished recapture that could not reach a page says so beside what it saved, then goes like any finish.
+  const done = reference({ status: "ready", mode: "crawl", pageCount: 2, keptPages: 1, captureRun: 2 })
+  const t = await app.session({ state: { references: { ref1: done } } })
+  t.on("GET", "/api/references", (req) => (req.query.get("status") === "queued" ? { json: { items: [{ ...done, status: "queued" }], nextCursor: null } } : undefined))
+  await t.goto("/")
+  await card(t).getByText("Saved 1 page from example.com · 1 page kept from before").waitFor()
 })
 
 test("website tiles say Queued while waiting and Stopped once the user stopped them", async () => {

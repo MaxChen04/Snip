@@ -58,6 +58,9 @@ export const reference = (o: Partial<Reference> = {}): Reference => ({
   claimedAt: null,
   quietSince: null,
   captureRun: 1,
+  cancelled: false,
+  stopped: false,
+  keptPages: 0,
   ...o,
 })
 

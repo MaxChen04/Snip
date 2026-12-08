@@ -4,7 +4,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { notify } from "@/components/notify"
 import { api, type Reference } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { STOPPED_EMPTY } from "../../shared/capture-errors"
+import { diagnoseCaptureError, STOPPED_EMPTY } from "../../shared/capture-errors"
 
 type Action = "pause" | "resume" | "cancel"
 
@@ -19,6 +19,7 @@ const pages = (n: number) => `${n} ${n === 1 ? "page" : "pages"}`
 /** What Cancel keeps and what it throws away, for the capture as it stands. */
 export function cancelTitle(r: Reference) {
   if (!r.pageCount) return "Stop now. Nothing has been saved yet, so nothing is kept."
+  if (r.keptPages) return `Stop now. Keeps the website's ${pages(r.pageCount)} as they are: any page saved again so far, and the rest from before.`
   return r.status === "paused" ? `Stop now and keep the ${pages(r.pageCount)} saved so far.` : `Stop now. Keeps the ${pages(r.pageCount)} saved so far and discards the page in progress.`
 }
 
@@ -60,10 +61,11 @@ export function CaptureControls({ r, onChange, className }: { r: Reference; onCh
       const next = await api.captureControl(r, action)
       // What the response says happened: a capture with no page in flight pauses at once.
       notify(
-        action === "cancel" && (next?.status === "ready" || next?.status === "failed")
-          ? next.status === "ready" ? `Cancelled. Kept ${pages(next.pageCount)}` : "Cancelled. Nothing was saved"
-          : next?.status === "ready"
-          ? `Stopped with ${pages(next.pageCount)}`
+        // The same words as the receipt the capture card and the website keep.
+        next?.status === "ready"
+          ? readyReceipt(next).text
+          : action === "cancel" && next?.status === "failed"
+          ? "Cancelled. Nothing was saved"
           : next?.status === "failed"
             ? "Capture stopped"
             : next?.status === "paused"
@@ -109,4 +111,29 @@ export function CaptureControls({ r, onChange, className }: { r: Reference; onCh
       })}
     </span>
   )
+}
+
+/**
+ * What a capture that ended with pages says: finished, stopped before it finished, or failed after a recapture that kept the
+ * earlier pages. A recapture names the pages it saved again apart from those kept from before.
+ */
+export function readyReceipt(r: Reference, n = r.pageCount): { kind: "done" | "stopped" | "failed"; text: string } {
+  const fresh = n - r.keptPages
+  const kept = r.keptPages ? `${pages(r.keptPages)} kept from before` : null
+  // A page added to the saved site, or a crawl from one of its pages, is named by that page rather than as the site again.
+  const from = r.runUrl ? r.runUrl.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "") : null
+  if (from && r.error) {
+    const why = diagnoseCaptureError(r.error)?.summary ?? r.error
+    return { kind: "failed", text: `Couldn't save ${from}: ${why.replace(/\.$/, "")}. ${fresh ? `${pages(fresh)} saved, ` : ""}${r.domain} keeps its ${pages(n - fresh)} from before.` }
+  }
+  if (from && !r.stopped) return { kind: "done", text: `Saved ${pages(fresh)} from ${from}${kept ? ` · ${kept}` : ""}` }
+  if (r.error) {
+    const why = diagnoseCaptureError(r.error)?.summary ?? r.error
+    return { kind: "failed", text: `Couldn't capture ${r.domain} again: ${why.replace(/\.$/, "")}. ${fresh ? `${pages(fresh)} saved again, ${kept ?? "none kept from before"}` : `Kept its ${pages(n)} from before`}.` }
+  }
+  if (r.stopped) {
+    if (!kept) return { kind: "stopped", text: `Stopped · ${pages(n)} kept` }
+    return { kind: "stopped", text: fresh ? `Stopped · ${pages(fresh)} saved again, ${kept}` : `Stopped · nothing new, ${pages(n)} kept as before` }
+  }
+  return { kind: "done", text: kept ? `Saved ${pages(fresh)} from ${r.domain} · ${kept}` : `Saved ${pages(n)} from ${r.domain}` }
 }
