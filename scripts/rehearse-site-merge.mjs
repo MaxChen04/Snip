@@ -3,44 +3,70 @@
 //
 //   node scripts/rehearse-site-merge.mjs <library>
 //
-// <library> is the library's data folder, its .wrangler/state folder, or its D1 .sqlite file. The database file is copied to a
-// temporary folder and only the copy is migrated: the library itself is never opened for writing. The script prints table counts
-// before and after, every website it merges (with what each held), every board tile, membership and library position that
-// collapsed into the kept website's, and checks that every page, recording, asset, page text, board page tile and saved-image
-// back-link is still there and that every merged id resolves. It exits 1 when a check fails.
+// <library> is the library's data folder (the one holding .snip, web/.wrangler/state and backups), its web/.wrangler/state
+// folder, or the D1 .sqlite file in it. The library is found by its layout alone: no file in it is opened. Its D1 folder
+// (web/.wrangler/state/v3/d1) and the storage identity the app migrates it by (.snip/storage-identities.json, else the web/
+// wrangler config) are copied to a temporary folder, and only the copy is opened and migrated. Its backups are never read.
 //
-// Pending migrations are applied the way `wrangler d1 migrations apply` applies them: each file in its own transaction with its
-// row in d1_migrations, foreign keys enforced as D1 enforces them.
+// The copy is migrated by the app's own code (storageConfig and migrate in desktop/local-server.cjs): `wrangler d1 migrations
+// apply --local` with this checkout's migrations, on wrangler's local D1, the engine Snip migrates a real library with. The
+// script prints table counts before and after, every website it merges (with what each held), every board tile, membership
+// and library position that collapsed into the kept website's, and checks that every page, recording, asset, page text,
+// board page tile and saved-image back-link is still there and that every merged id resolves. It exits 1 when a check fails.
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { spawnSync } from "node:child_process"
+import { createRequire } from "node:module"
 import { DatabaseSync } from "node:sqlite"
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..")
 const MIGRATIONS = path.join(ROOT, "web/migrations")
+const require = createRequire(import.meta.url)
+const { storageConfig, migrate } = require(path.join(ROOT, "desktop/local-server.cjs"))
+const { unstable_readConfig } = createRequire(path.join(ROOT, "package.json"))("wrangler")
+const STATE = path.join("web", ".wrangler", "state")
+const D1 = path.join(STATE, "v3", "d1")
 
-function findDatabase(input) {
-  const stat = fs.statSync(input)
-  if (stat.isFile()) return input
+/** The library's data folder and, when a .sqlite was named, that file inside its D1 folder: from the path alone. */
+function findLibrary(input) {
+  const at = input.lastIndexOf(`${path.sep}${STATE}`)
+  const root = at >= 0 ? input.slice(0, at) : input
+  const named = fs.statSync(input).isFile() ? path.relative(path.join(root, D1), input) : null
+  if (!fs.existsSync(path.join(root, D1)) || (named && (named.startsWith("..") || !named.endsWith(".sqlite"))))
+    throw new Error(`${input} is not a Snip library: expected its data folder, its ${STATE} folder or the .sqlite in ${D1}`)
+  return { root, named }
+}
+
+/** Copies what migrating the library reads, and nothing else, into a temporary data folder. */
+function copyLibrary(root) {
+  const copy = fs.mkdtempSync(path.join(os.tmpdir(), "snip-rehearsal-"))
+  for (const file of [".snip/storage-identities.json", "web/wrangler.local.jsonc", "web/wrangler.jsonc"])
+    if (fs.existsSync(path.join(root, file))) fs.cpSync(path.join(root, file), path.join(copy, file))
+  fs.cpSync(path.join(root, D1), path.join(copy, D1), { recursive: true })
+  return copy
+}
+
+/** The library's database in the copy: the one named, else the only one holding Snip's tables. */
+function copiedDatabase(copy, named) {
+  const dir = path.join(copy, D1)
+  if (named) return path.join(dir, named)
   const found = []
-  const walk = (dir) => {
-    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-      const full = path.join(dir, entry.name)
-      // The app's own backups (library/backups/d1-*) are copies of the library, not the library.
-      if (entry.isDirectory()) entry.name !== "backups" && walk(full)
-      else if (entry.name.endsWith(".sqlite") && full.includes(`${path.sep}d1${path.sep}`)) found.push(full)
-    }
+  const walk = (at) => {
+    for (const entry of fs.readdirSync(at, { withFileTypes: true }))
+      if (entry.isDirectory()) walk(path.join(at, entry.name))
+      else if (entry.name.endsWith(".sqlite") && entry.name !== "metadata.sqlite") found.push(path.join(at, entry.name))
   }
-  walk(input)
+  walk(dir)
   const libraries = found.filter((file) => {
     const db = new DatabaseSync(file, { readOnly: true })
     try {
-      return !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'refs'").get()
+      return table(db, "refs")
     } finally {
       db.close()
     }
   })
-  if (libraries.length !== 1) throw new Error(`Expected one Snip database under ${input}, found ${libraries.length}: ${libraries.join(", ") || "none"}`)
+  if (libraries.length !== 1) throw new Error(`Expected one Snip database in ${D1}, found ${libraries.length}: ${libraries.map((f) => path.relative(dir, f)).join(", ") || "none"}. Name its .sqlite file instead.`)
   return libraries[0]
 }
 
@@ -92,21 +118,18 @@ function seen(db) {
   }
 }
 
-function main(argv) {
+async function main(argv) {
   if (argv.length !== 1 || argv[0].startsWith("-")) {
     console.error("Usage: node scripts/rehearse-site-merge.mjs <library data folder, .wrangler/state folder or D1 .sqlite file>")
     process.exit(2)
   }
-  const source = findDatabase(path.resolve(argv[0]))
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "snip-rehearsal-"))
-  const copy = path.join(dir, "library.sqlite")
-  for (const suffix of ["", "-wal", "-shm"]) if (fs.existsSync(source + suffix)) fs.copyFileSync(source + suffix, copy + suffix)
-  console.log(`Library: ${source}\nCopy:    ${copy} (only the copy is changed)\n`)
+  const { root, named } = findLibrary(path.resolve(argv[0]))
+  const dataCopy = copyLibrary(root)
+  const copy = copiedDatabase(dataCopy, named)
+  console.log(`Library: ${root}\nCopy:    ${dataCopy} (only the copy is opened and migrated)\n`)
 
-  const db = new DatabaseSync(copy)
-  db.exec("PRAGMA foreign_keys = ON")
-  db.exec(`CREATE TABLE IF NOT EXISTS d1_migrations (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT UNIQUE, applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP NOT NULL)`)
-  const applied = new Set(rows(db, "SELECT name FROM d1_migrations").map((r) => r.name))
+  let db = new DatabaseSync(copy)
+  const applied = new Set(table(db, "d1_migrations") ? rows(db, "SELECT name FROM d1_migrations").map((r) => r.name) : [])
   const pending = fs.readdirSync(MIGRATIONS).filter((f) => f.endsWith(".sql") && !applied.has(f)).sort()
 
   const countsBefore = counts(db)
@@ -123,18 +146,25 @@ function main(argv) {
   const placesBefore = keyed("SELECT id, x, y FROM library_positions WHERE kind = 'website'")
   const aliasesBefore = new Set(table(db, "ref_aliases") ? rows(db, "SELECT id FROM ref_aliases").map((r) => r.id) : [])
 
-  console.log(pending.length ? `Applying ${pending.length} pending migration(s): ${pending.join(", ")}` : "No pending migrations.")
-  for (const name of pending) {
-    db.exec("BEGIN")
-    try {
-      db.exec(fs.readFileSync(path.join(MIGRATIONS, name), "utf8"))
-      db.prepare("INSERT INTO d1_migrations (name) VALUES (?)").run(name)
-      db.exec("COMMIT")
-    } catch (error) {
-      db.exec("ROLLBACK")
-      console.error(`\n${name} failed and was rolled back on the copy: ${error.message}`)
-      process.exit(1)
-    }
+  db.close()
+
+  console.log(pending.length ? `Applying ${pending.length} pending migration(s) the way Snip does (wrangler's local D1): ${pending.join(", ")}` : "No pending migrations.")
+  const runtime = unstable_readConfig({ config: path.join(ROOT, "web/wrangler.jsonc") })
+  const migrationConfig = await storageConfig(ROOT, dataCopy, unstable_readConfig, runtime)
+  try {
+    await migrate(ROOT, dataCopy, new AbortController().signal, migrationConfig)
+  } catch (error) {
+    // migrate only says it failed; the same command again shows wrangler's error.
+    const again = spawnSync(process.execPath, [path.join(ROOT, "node_modules/wrangler/bin/wrangler.js"), "d1", "migrations", "apply", "DB", "--local", "--config", migrationConfig, "--persist-to", path.join(dataCopy, STATE)],
+      { cwd: ROOT, env: { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false", WRANGLER_WRITE_LOGS: "false" }, encoding: "utf8" })
+    console.error(`\nThe migration failed on the copy: ${error.message}\n${again.stdout}${again.stderr}`)
+    process.exit(1)
+  }
+  db = new DatabaseSync(copy)
+  const unapplied = pending.filter((name) => !db.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").get(name))
+  if (unapplied.length) {
+    console.error(`\nWrangler migrated another database than ${path.relative(dataCopy, copy)}: ${unapplied.join(", ")} not applied to it.`)
+    process.exit(1)
   }
 
   const merged = rows(db, "SELECT id, reference_id FROM ref_aliases").filter((a) => !aliasesBefore.has(a.id))
@@ -209,4 +239,7 @@ function main(argv) {
   process.exit(failures.length ? 1 : 0)
 }
 
-main(process.argv.slice(2))
+await main(process.argv.slice(2)).catch((error) => {
+  console.error(error.message)
+  process.exit(1)
+})

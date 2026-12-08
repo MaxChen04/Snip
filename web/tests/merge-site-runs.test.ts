@@ -1,4 +1,9 @@
-import { test } from "node:test"
+import { after, test } from "node:test"
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs"
+import { tmpdir } from "node:os"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { execFileSync, spawnSync } from "node:child_process"
 import assert from "node:assert/strict"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { app } from "../worker/app"
@@ -12,6 +17,14 @@ import type { JobComplete, PageAssetUpload, PageUpload } from "../shared/types"
 // merged ids keep answering for that website.
 
 const MERGE = "0035_merge_site_runs.sql"
+// The merge runs on D1, the way the app migrates a library (wrangler's local D1), and on stock SQLite, which rejects some SQL
+// local D1 accepts (node:sqlite's SQLite depends on the Node version; the sqlite3 command line, where installed, is another):
+// the same library, saved through the app, merged by each.
+const ENGINES = ["D1", "stock SQLite", "sqlite3 CLI"] as const
+const CLI = spawnSync("sqlite3", ["-version"]).status === 0
+type Engine = (typeof ENGINES)[number]
+const folders: string[] = []
+after(() => { for (const folder of folders) rmSync(folder, { recursive: true, force: true }) })
 const env = (database: D1Database, files?: R2Bucket) => ({ DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max" }) as unknown as Env
 const ctx = { waitUntil() {}, passThroughOnException() {}, props: { ownerId: "max" } } as unknown as ExecutionContext
 
@@ -38,8 +51,10 @@ const asset = (id: string, attempt: string, name: string): PageAssetUpload => ({
   width: 10, height: 10, role: "image", source: "img", url: `https://w3.org/${name}.png`, alt: null, section: null, rect: null, visible: true, uses: 1,
 })
 
-async function setup() {
-  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', d1Databases: ["DB"], r2Buckets: ["FILES"] }))
+async function setup(engine: Engine) {
+  const persist = mkdtempSync(join(tmpdir(), "snip-merge-"))
+  folders.push(persist)
+  const mf = new Miniflare({ ...convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', d1Databases: ["DB"], r2Buckets: ["FILES"] }), resourcePersistencePath: persist })
   const database = (await mf.getD1Database("DB")) as unknown as D1Database
   const files = (await mf.getR2Bucket("FILES")) as unknown as R2Bucket
   // The library is migrated, then saved into the way Snip saved before (db.createReference makes a website per capture), and
@@ -79,11 +94,33 @@ async function setup() {
       files: (await files.list()).objects.map((o) => o.key).sort(),
     }
   }
-  const merge = () => applyMigrations(database, (f) => f === MERGE)
+  const merge = async () => {
+    if (engine === "D1") return applyMigrations(database, (f) => f === MERGE)
+    const dir = join(persist, "d1/miniflare-D1DatabaseObject")
+    const file = join(dir, readdirSync(dir).find((f) => f.endsWith(".sqlite") && f !== "metadata.sqlite")!)
+    const text = readFileSync(new URL(`../migrations/${MERGE}`, import.meta.url), "utf8")
+    if (engine === "sqlite3 CLI") return void execFileSync("sqlite3", ["-bail", file], { input: `BEGIN;\n${text}\nCOMMIT;\n`, stdio: ["pipe", "ignore", "pipe"] })
+    const library = new DatabaseSync(file)
+    try {
+      library.exec("BEGIN")
+      try {
+        library.exec(text)
+        library.exec("COMMIT")
+      } catch (error) {
+        library.exec("ROLLBACK")
+        throw error
+      }
+    } finally { library.close() }
+  }
   return { mf, database, files, sql, all, ts, capture, seen, merge }
 }
 
-test("a site saved several times becomes one website holding every page, with nothing a person sees lost", async () => {
+/** One test on each engine. */
+function each(name: string, run: (setup: () => ReturnType<typeof setup>) => Promise<void>) {
+  for (const engine of ENGINES) test(`${name} (${engine})`, { skip: engine === "sqlite3 CLI" && !CLI && "no sqlite3 command" }, () => run(() => setup(engine)))
+}
+
+each("a site saved several times becomes one website holding every page, with nothing a person sees lost", async (setup) => {
   const { mf, database, files, sql, all, ts, capture, seen, merge } = await setup()
   try {
     const home = await capture("https://www.w3.org/", ["/", "/about"], { notes: "Why W3C" })
@@ -144,7 +181,7 @@ test("a site saved several times becomes one website holding every page, with no
   }
 })
 
-test("capturing one merged page again removes only that page's old files, never another merged page's, and deleting the website clears every prefix", async () => {
+each("capturing one merged page again removes only that page's old files, never another merged page's, and deleting the website clears every prefix", async (setup) => {
   const { mf, database, files, capture, merge, all } = await setup()
   try {
     const home = await capture("https://w3.org/", ["/"])
@@ -177,7 +214,7 @@ test("capturing one merged page again removes only that page's old files, never 
   }
 })
 
-test("a capture of a site still running or waiting keeps going; another one is asked for again on the kept website with its pages kept", async () => {
+each("a capture of a site still running or waiting keeps going; another one is asked for again on the kept website with its pages kept", async (setup) => {
   const { mf, database, capture, merge, all } = await setup()
   try {
     const home = await capture("https://w3.org/", ["/"])
@@ -192,7 +229,7 @@ test("a capture of a site still running or waiting keeps going; another one is a
   }
 })
 
-test("two captures of a site still waiting: the first saved is kept and the waiting one runs next on it", async () => {
+each("two captures of a site still waiting: the first saved is kept and the waiting one runs next on it", async (setup) => {
   const { mf, database, capture, merge } = await setup()
   try {
     const home = await capture("https://w3.org/", ["/"])
@@ -213,7 +250,7 @@ test("two captures of a site still waiting: the first saved is kept and the wait
   }
 })
 
-test("signed-in pages stay withheld unless every merged capture holding some allowed agents to read them", async () => {
+each("signed-in pages stay withheld unless every merged capture holding some allowed agents to read them", async (setup) => {
   const { mf, database, capture, merge, sql } = await setup()
   try {
     const shared = await capture("https://docs.google.com/", ["/"], { signedIn: true })
@@ -244,7 +281,7 @@ test("signed-in pages stay withheld unless every merged capture holding some all
   }
 })
 
-test("a path two captures both saved keeps both pages; the board shows one tile for it, the newest page, where it was", async () => {
+each("a path two captures both saved keeps both pages; the board shows one tile for it, the newest page, where it was", async (setup) => {
   const { mf, database, capture, merge, sql, all, ts } = await setup()
   try {
     const home = await capture("https://w3.org/", ["/", "/pricing"])
@@ -264,7 +301,7 @@ test("a path two captures both saved keeps both pages; the board shows one tile 
   }
 })
 
-test("the kept website is the first saved that holds pages; a paused capture isn't started again; a rerun takes a number no run had", async () => {
+each("the kept website is the first saved that holds pages; a paused capture isn't started again; a rerun takes a number no run had", async (setup) => {
   const { mf, database, capture, merge, sql, all } = await setup()
   try {
     // A first capture that failed with nothing saved, then one that saved a page: the one with pages is kept, as its start.
@@ -294,7 +331,7 @@ test("the kept website is the first saved that holds pages; a paused capture isn
   }
 })
 
-test("what a merged capture still running had uploaded but not saved as a page is queued for cleanup", async () => {
+each("what a merged capture still running had uploaded but not saved as a page is queued for cleanup", async (setup) => {
   const { mf, database, capture, merge, all } = await setup()
   try {
     const home = await capture("https://w3.org/", ["/"])

@@ -25,14 +25,17 @@ CREATE TABLE IF NOT EXISTS site_merge (
 );
 DELETE FROM site_merge;
 INSERT INTO site_merge (id, survivor)
-  SELECT r.id, (
-    SELECT k.id FROM refs k WHERE k.domain = r.domain
-    ORDER BY CASE WHEN k.status IN ('queued', 'capturing') AND coalesce(k.capture_control, '') != 'paused'
-        AND (SELECT count(*) FROM refs a WHERE a.domain = r.domain AND a.status IN ('queued', 'capturing') AND coalesce(a.capture_control, '') != 'paused') = 1 THEN 0 ELSE 1 END,
-      CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.reference_id = k.id) THEN 0 ELSE 1 END,
-      k.created_at, k.id
-    LIMIT 1)
-  FROM refs r WHERE r.domain IN (SELECT domain FROM refs GROUP BY domain HAVING count(*) > 1);
+  WITH running AS (
+    SELECT domain, count(*) AS n FROM refs WHERE status IN ('queued', 'capturing') AND coalesce(capture_control, '') != 'paused' GROUP BY domain
+  ), ranked AS (
+    SELECT k.id, k.domain, row_number() OVER (PARTITION BY k.domain ORDER BY
+        CASE WHEN k.status IN ('queued', 'capturing') AND coalesce(k.capture_control, '') != 'paused' AND running.n = 1 THEN 0 ELSE 1 END,
+        CASE WHEN EXISTS (SELECT 1 FROM pages p WHERE p.reference_id = k.id) THEN 0 ELSE 1 END,
+        k.created_at, k.id) AS place
+    FROM refs k LEFT JOIN running ON running.domain = k.domain
+    WHERE k.domain IN (SELECT domain FROM refs GROUP BY domain HAVING count(*) > 1)
+  )
+  SELECT r.id, s.id FROM ranked r JOIN ranked s ON s.domain = r.domain AND s.place = 1;
 DELETE FROM site_merge WHERE id = survivor;
 
 -- What the kept website is called, says and shows: its own, else the newest merged capture's. Signed-in sharing is read before
