@@ -71,7 +71,7 @@ test("a signed-out account offers Sign in again; a Mac without Chrome is told so
 test("without the app's bridge (a plain browser) there is no Accounts section", async () => {
   const { page, close } = await openSettings(browser, server, { mode: "local", search: "?accounts=none" })
   try {
-    await page.getByRole("heading", { name: "Search" }).waitFor()
+    await page.getByText("This Mac", { exact: true }).waitFor()
     assert.equal(await page.getByRole("heading", { name: "Accounts" }).count(), 0)
   } finally {
     await close()

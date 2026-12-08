@@ -81,6 +81,6 @@ export function searchProblem(state: ModelsState | null | undefined): string | n
   if (!state.running) return !state.starting && state.error ? "Search models aren’t running, so search is matching page text only." : null
   const progress = modelsProgress(state)
   if (state.search?.reachable === false && Object.values(state.models ?? {}).some(model => model.state === "ready")) return "Search can’t reach its models right now, so it’s matching page text only."
-  if (progress?.phase === "error") return "A search model didn’t download. Snip tries again by itself."
+  if (progress?.phase === "error") return "A search model isn’t working right now. Restarting Snip tries again."
   return null
 }

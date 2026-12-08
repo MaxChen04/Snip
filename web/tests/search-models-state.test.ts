@@ -48,7 +48,7 @@ test("the account menu's line appears only while search can't use its models", (
   assert.equal(searchProblem(service("downloading", "downloading", "downloading", 0, { search: { reachable: false } })), null, "nothing ready yet: nothing to reach")
   assert.equal(searchProblem({ available: true, running: false, starting: false, error: "The model service stopped." }), "Search models aren’t running, so search is matching page text only.")
   assert.equal(searchProblem({ available: true, running: false, starting: true }), null)
-  assert.equal(searchProblem(service("ready", "error", "ready")), "A search model didn’t download. Snip tries again by itself.")
+  assert.equal(searchProblem(service("ready", "error", "ready")), "A search model isn’t working right now. Restarting Snip tries again.")
   assert.equal(searchProblem({ available: false }), null, "cloud mode and browsers have no local models")
   assert.equal(searchProblem(null), null)
 })

@@ -271,7 +271,7 @@ export class ModelStore extends EventEmitter {
         this.changed()
       } catch (error) {
         if (signal.aborted) return
-        // Repeated checksum failures are not a network blip: wait for Retry or the next launch.
+        // Repeated checksum failures are not a network blip: wait for the next launch.
         const giveUp = error instanceof ChecksumError && entry.checksumFailures >= MAX_CHECKSUM_FAILURES
         this.fail(entry, error instanceof Error ? error.message : String(error), { retry: !giveUp })
       } finally {

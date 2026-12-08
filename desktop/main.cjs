@@ -1101,9 +1101,8 @@ async function setup() {
     loadCloud()
     const endpoint = await endpointFor(models, layout.dataRoot)
     // Before the model service rewrites state.json: an earlier "More accurate theme search" switch becomes config.json.
-    try {
-      if (carryModelChoices({ userData: app.getPath("userData"), modelsDir: endpoint.dir })) config = readConfig(app.getPath("userData"))
-    } catch (error) { console.error(`Snip couldn’t carry the search model choice into config.json: ${error.message}`) }
+    const carried = carryModelChoices({ userData: app.getPath("userData"), modelsDir: endpoint.dir })
+    config = carried === "failed" ? { ...readConfig(app.getPath("userData")), accurateThemeSearch: true } : readConfig(app.getPath("userData"))
     // A service started for another library holds that library's endpoint; stop it before the new one starts.
     if (endpoint !== models && services.models.proc) await stopModels()
     models = endpoint
