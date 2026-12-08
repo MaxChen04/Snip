@@ -1,4 +1,6 @@
 import { memo } from "react"
+import { SearchAddIcon } from "@hugeicons/core-free-icons"
+import { HugeiconsIcon } from "@hugeicons/react"
 import { SiteIcon } from "@/components/site-icon"
 import { boundsOf } from "./gallery-editing"
 import { MAX_ZOOM, type InfiniteCanvasHandle, type WorldRect } from "./infinite-canvas"
@@ -51,7 +53,7 @@ export function gallerySitePins(tiles: readonly Placement[], items: readonly Can
     const main = clustersOf(tiles).reduce((a, b) => (b.length > a.length ? b : a))
     const top = main.reduce((a, b) => b.y < a.y ? b : a)
     const area = boundsOf(main)!
-    pins.push({ key, name, domain, icon, count: main.length, tile: top.key, keys: main.map((t) => t.key), anchorX: top.x + top.w / 2, width: Math.min(164, Math.max(64, 44 + name.length * 7)), area })
+    pins.push({ key, name, domain, icon, count: main.length, tile: top.key, keys: main.map((t) => t.key), anchorX: top.x + top.w / 2, width: Math.min(184, Math.max(84, 64 + name.length * 7)), area })
   }
   return pins.sort((a, b) => b.count - a.count || a.key.localeCompare(b.key))
 }
@@ -135,7 +137,7 @@ export const GallerySiteLabels = memo(function GallerySiteLabels({ labels, zoom,
   zoom: number
   height: number
   visible: WorldRect
-  /** Look inside the disc of a label's site (by one of its tiles). */
+  /** Zoom to the disc of a label's site (by one of its tiles). */
   onFrame: (tile: string, animate: boolean) => void
 }) {
   return labels.filter(({ box }) => intersects(box, visible)).map(({ key, name, domain, icon, box, width, tile, count }) => (
@@ -143,8 +145,8 @@ export const GallerySiteLabels = memo(function GallerySiteLabels({ labels, zoom,
       key={key}
       type="button"
       data-no-pan
-      aria-label={`Look inside ${name}, ${count} ${count === 1 ? "save" : "saves"}`}
-      title={domain && domain !== name ? `${name} · ${domain}` : name}
+      aria-label={`Zoom to ${name}, ${count} ${count === 1 ? "save" : "saves"}`}
+      title={`Zoom to ${domain && domain !== name ? `${name} · ${domain}` : name}`}
       onClick={(event) => onFrame(tile, event.detail > 0)}
       className="tactile press absolute z-20 flex items-center gap-1.5 rounded-full px-2 text-xs text-foreground peer-data-reflowing:hidden peer-data-settling:hidden"
       style={{
@@ -159,6 +161,8 @@ export const GallerySiteLabels = memo(function GallerySiteLabels({ labels, zoom,
     >
       <SiteIcon domain={domain} icon={icon} className="size-3.5 shrink-0" />
       <span className="truncate">{name}</span>
+      {/* A camera move, not a way into the website: the magnifier says so, beside the chip's chevron that opens one. */}
+      <HugeiconsIcon icon={SearchAddIcon} aria-hidden className="ml-auto size-3.5 shrink-0 text-ink-10" />
     </button>
   ))
 })

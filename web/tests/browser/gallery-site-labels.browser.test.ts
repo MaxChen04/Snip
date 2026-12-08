@@ -40,7 +40,7 @@ test("zoomed-out site labels frame the main cluster's disc, and F frames a selec
   const { page } = t
   const canvas = page.locator('[aria-roledescription="canvas"]')
   const tile = (id: string) => canvas.locator(`[data-gallery-tile="page:${id}"]`)
-  const label = canvas.getByRole("button", { name: "Look inside Atlas Studio, 2 saves" })
+  const label = canvas.getByRole("button", { name: "Zoom to Atlas Studio, 2 saves" })
   const view = () => canvas.locator(":scope > div").first().evaluate((el) => {
     const { a, e, f } = new DOMMatrix(getComputedStyle(el).transform)
     return { zoom: a, x: e, y: f }
@@ -121,7 +121,7 @@ test("overview labels have phone-sized text and hit areas at 700px", async () =>
   t.on("GET", /^\/api\//, mockLibrary(oneSite(ref, [savedPage()])))
   await t.page.emulateMedia({ reducedMotion: "reduce" })
   await t.goto("/")
-  const label = t.page.getByRole("button", { name: "Look inside Atlas, 1 save" })
+  const label = t.page.getByRole("button", { name: "Zoom to Atlas, 1 save" })
   await t.page.locator("[data-gallery-tile]").first().waitFor()
   for (let i = 0; i < 6; i++) await t.page.getByRole("button", { name: "Zoom out" }).click()
   await label.waitFor()
@@ -159,7 +159,7 @@ test("stacked sites use clear sides at overview zoom without covering tiles or a
   await t.goto("/")
   const canvas = t.page.locator('[aria-roledescription="canvas"]')
   const tiles = canvas.locator("[data-gallery-tile]")
-  const labels = canvas.getByRole("button", { name: /^Look inside .*, \d+ saves?$/ })
+  const labels = canvas.getByRole("button", { name: /^Zoom to .*, \d+ saves?$/ })
   await tiles.first().waitFor()
   const zoomOut = t.page.getByRole("button", { name: "Zoom out" })
   for (let i = 0; i < 6; i++) await zoomOut.click()
@@ -213,7 +213,7 @@ test("a site whose save was moved in among uploaded images keeps its place: its 
   await t.page.getByRole("button", { name: "Zoom 26%, reset to 100%" }).waitFor()
   await until("the enclosed page and its obstacles are rendered", async () => (await tiles.count()) === 9)
   // The far view draws the save where it was put, so with no clear side next to it the site has no label.
-  const label = canvas.getByRole("button", { name: "Look inside Enclosed site, 1 save" })
+  const label = canvas.getByRole("button", { name: "Zoom to Enclosed site, 1 save" })
   if (await label.count()) assert.equal(await drawnUnder(t.page, (await label.boundingBox())!), 0, "the label covers no drawn save")
   const box = (await canvas.locator('[data-gallery-tile="page:page1"]').boundingBox())!
   await t.page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
