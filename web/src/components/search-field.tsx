@@ -434,17 +434,26 @@ function resultOptions(o: {
     if (match.failed)
       return { caption: "Couldn't check your library, so this site may already be saved.", options: [{ key: "new", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, run: () => o.openCreate({ url: intent.url, again: false }) }], preferred: -1 }
     const same = match.site?.exact ? match.site.reference : undefined
+    const saved = match.saved
     // An address that isn't saved is a capture: adding it is the first row, above anything that only mentions it.
     const options: Option[] = []
+    if (intent.path && saved?.page) {
+      // A saved address opens its page: the same check that would answer "Already saved" to an add.
+      const p = saved.page
+      const where = `${saved.reference.domain.replace(/^www\./, "")}${p.path}`
+      options.push({ key: "page", icon: <FileIcon />, label: "Open saved page", ...flagged(p, `${pageLabel(p, saved.reference)} · ${where}`, where), trail: hasWarning(p) ? <><TriangleAlertIcon aria-hidden className="size-3.5" /> Open</> : "Open", run: () => (leave(), enterSite(saved.reference.id, `page:${p.id}`)) })
+      options.push(siteOption(same ?? saved.reference, leave))
+      options.push(...libraryOptions(match, leave, (same ?? saved.reference).id, p.id))
+      return { caption: correctedLine(match, o.searchInstead), options, preferred: 0 }
+    }
     if (same) {
       const site = siteOption(same, leave)
-      const addPage: Option | null = intent.path && match.page === null ? { key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) } : null
+      const addPage: Option | null = intent.path && !saved ? { key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) } : null
       // While the site is still capturing, its crawl may yet reach this path, so the site stays first.
       if (addPage) options.push(...(isRunning(same) ? [site, addPage] : [addPage, site]))
       else options.push(site)
-      if (intent.path && match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: hasWarning(match.page) ? warningText(match.page) : pageLabel(match.page, same), trail: hasWarning(match.page) ? <><TriangleAlertIcon aria-hidden className="size-3.5" /> Open</> : "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
-      else if (!intent.path && !isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
-      options.push(...libraryOptions(match, leave, same.id, match.page?.id))
+      if (!intent.path && !isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
+      options.push(...libraryOptions(match, leave, same.id))
       return { caption: correctedLine(match, o.searchInstead), options, preferred: 0 }
     }
     const mentions = libraryOptions(match, leave)
