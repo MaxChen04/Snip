@@ -101,7 +101,7 @@ export function AddReferenceDialog({
     let lastError = ""
     for (const u of links) {
       try {
-        onCreated?.(await api.addReference(body(u)))
+        onCreated?.((await api.addReference(body(u))).reference)
         added++
       } catch (err) {
         if (err instanceof DuplicateError) saved++
@@ -131,7 +131,7 @@ export function AddReferenceDialog({
     setRefused(null)
     try {
       if (bulk.length || links.length > 1) return await submitBulk()
-      const ref = await api.addReference(body(links[0], allowDuplicate))
+      const { reference: ref } = await api.addReference(body(links[0], allowDuplicate))
       onCreated?.(ref)
       window.dispatchEvent(new Event("rs:reload"))
       if (!gone.current) onOpenChange(false)

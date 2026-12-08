@@ -4,6 +4,7 @@
 // desktop model service runs. Vectors are derived: each row records the model and version it came from. A model change
 // re-indexes in the background, and until the new index covers the library, search keeps using the old one.
 
+import { START_PAGE } from "./start-page"
 import { encodeTexts, forgetModelStatus, serviceModel, type ModelsEnv } from "./models"
 
 export interface ModelFile {
@@ -440,7 +441,7 @@ export function summaryLine(p: { title: string | null; description: string | nul
 }
 
 export const SUMMARY = "summary"
-const DESCRIPTION = "coalesce(x.description, CASE WHEN p.ord = 0 THEN r.description END)"
+const DESCRIPTION = `coalesce(x.description, CASE WHEN ${START_PAGE("p")} THEN r.description END)`
 
 /**
  * Embeds pages that have no summary vector from the current model (new captures, and every page after a model
