@@ -8,7 +8,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { reloadCanvas } from "@/components/canvas/types"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
-import { api, DuplicateError, fileUrl, type CaptureMode, type Page, type Reference } from "@/lib/api"
+import { api, DuplicateError, fileUrl, type CaptureMode, type Page, type Reference, type SavedPage } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { cn } from "@/lib/utils"
 import { hasWarning, warningText } from "@/lib/page-warnings"
@@ -64,9 +64,9 @@ type CaptureOpts = { mode: CaptureMode; maxPages?: number; boardId?: string; all
  * Start capturing one link and show its progress on the capture card. A link that is already saved gets an
  * "Already saved" toast (Open / Capture again) and resolves null; any other failure throws.
  */
-export async function captureLink(url: URL, opts: CaptureOpts): Promise<Reference | null> {
+export async function captureLink(url: URL, opts: CaptureOpts): Promise<SavedPage | null> {
   try {
-    const ref = await api.addReference({
+    const saved = await api.addReference({
       url: url.href,
       mode: opts.mode,
       maxPages: opts.mode === "crawl" ? (opts.maxPages ?? 25) : 1,
@@ -75,9 +75,9 @@ export async function captureLink(url: URL, opts: CaptureOpts): Promise<Referenc
       // A Google page is captured with the Google account once one is added (the Add dialog can untick it).
       ...(signsInByDefault(url) ? { options: { signedIn: true } } : {}),
     })
-    track(ref.id)
+    track(saved.reference.id)
     reloadCanvas()
-    return ref
+    return saved
   } catch (err) {
     if (!(err instanceof DuplicateError)) throw err
     const { existing, page } = err

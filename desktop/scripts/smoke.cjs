@@ -189,7 +189,7 @@ async function main() {
       })
       const result = await fetch(`${ready}/api/references/${slow.id}`).then(r => r.json())
       assert.equal(result.reference.status, "ready")
-      assert.ok(result.pages.length)
+      assert.ok(result.pages.some(p => p.path === "/slow"), "the slow page itself was saved")
       backend.send({ type: "snip:stop" })
       await new Promise(resolve => backend.once("exit", resolve))
     } finally { if (backend.exitCode === null) backend.kill("SIGKILL") }
