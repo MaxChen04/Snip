@@ -834,37 +834,48 @@ const keyAttemptPrefix = (key: string, id: string) => {
 const pageAttemptPrefix = (p: string) =>
   keyAttemptPrefix(`coalesce(${p}.desktop_key, ${p}.snapshot_key, ${p}.mobile_key, ${p}.desktop_thumb_key, ${p}.mobile_thumb_key)`, `${p}.reference_id`)
 
+/** A stored file key under the swept prefix ?1. */
+const underPrefix = (key: string) => `substr(${key}, 1, length(?1)) = ?1`
 /**
- * Removes the files of a retired attempt prefix that nothing saved uses any more. Kept: the page folders (clips, snapshots
- * and fonts included) of the website's pages saved in that attempt, their assets, and the website's icon and cover. So the
- * same sweep serves a cancelled capture's unfinished uploads, a recapture's replaced pages and a deleted website (refs/<id>/).
+ * Every stored file key under the prefix ?1, whichever website's row holds it: a page's files (its folder is kept whole), its
+ * recordings, assets, and any website's icon and cover. Newline-joined in order, so one value tells whether any of them changed.
+ */
+const KEPT_KEYS = `SELECT group_concat(k, char(10)) FROM (SELECT DISTINCT k FROM (
+  SELECT 'page ' || j.value AS k FROM pages, json_each(json_array(desktop_key, snapshot_key, mobile_key, desktop_thumb_key, mobile_thumb_key, styles_key)) j WHERE ${underPrefix("j.value")}
+  UNION ALL SELECT 'file ' || j.value FROM animations, json_each(json_array(gif_key, sheet_key)) j WHERE ${underPrefix("j.value")}
+  UNION ALL SELECT 'file ' || j.value FROM page_assets, json_each(json_array(file_key, thumb_key)) j WHERE ${underPrefix("j.value")}
+  UNION ALL SELECT 'file ' || j.value FROM refs, json_each(json_array(favicon, cover_key)) j WHERE ${underPrefix("j.value")}
+) ORDER BY k)`
+/** The folder holding a page's files (clips, snapshots and fonts included): refs/<id>/<attempt>/p<ord>/, or refs/<id>/p<ord>/ from before attempts. */
+const pageFolder = (key: string) => key.match(/^refs\/[^/]+\/(?:[^/]+\/)?p\d+\//)?.[0] ?? key
+
+/**
+ * Removes the files of a retired prefix that nothing saved uses any more. What is kept is read from the stored keys, not from
+ * which website a row belongs to, so files stay wherever their rows went (a page merged into another website keeps its files
+ * under its old prefix). The same sweep serves a cancelled capture's unfinished uploads, a recapture's replaced pages and a
+ * deleted website (refs/<id>/).
  */
 export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
   const tasks = await db.prepare(`SELECT prefix, attempts FROM capture_cleanup WHERE next_attempt IS NULL OR next_attempt <= ? LIMIT 20`)
     .bind(now()).all<{ prefix: string; attempts: number }>()
   for (const { prefix, attempts } of tasks.results) {
     try {
-      const scoped = prefix.match(/^refs\/([^/]+)\/(?:([^/]+)\/|p)$/)
-      const id = scoped?.[1] ?? null
-      const attempt = scoped?.[2] ?? null
-      const savedPages = `SELECT ord FROM pages p WHERE p.reference_id = ?1 AND ${pageAttemptPrefix("p")} = ?3`
-      const saved = await db.prepare(savedPages).bind(id, attempt, prefix).all<{ ord: number }>()
-      const pagePrefixes = saved.results.map(({ ord }) => attempt ? `${prefix}p${ord}/` : `${prefix}${ord}/`)
-      // Asset files sit beside the pages in the attempt (one file however many pages use it), so the website's saved
-      // assets are kept by name rather than by page prefix.
-      const assets = await db.prepare(`SELECT file_key AS f, thumb_key AS t FROM page_assets WHERE reference_id = ?1`).bind(id).all<{ f: string | null; t: string | null }>()
-      const ref = await db.prepare(`SELECT favicon, cover_key FROM refs WHERE id = ?`).bind(id).first<{ favicon: string | null; cover_key: string | null }>()
-      const keep = new Set([...assets.results.flatMap(({ f, t }) => [f, t]), ref?.favicon, ref?.cover_key].filter(Boolean))
+      const kept = await db.prepare(`SELECT (${KEPT_KEYS}) AS keys`).bind(prefix).first<{ keys: string | null }>()
+      const keep = new Set<string>()
+      const folders: string[] = []
+      for (const entry of kept?.keys?.split("\n") ?? []) {
+        const key = entry.slice(5)
+        keep.add(key)
+        if (entry.startsWith("page ")) folders.push(pageFolder(key))
+      }
       // Sweep even with unresolved writers, but never discard the tombstone while
       // one may still put an object after this listing.
-      await deletePrefix(files, prefix, (key) => keep.has(key) || pagePrefixes.some((p) => key.startsWith(p)))
-      const deleted = await db.prepare(`DELETE FROM capture_cleanup WHERE prefix = ?3 AND NOT EXISTS
-        (SELECT 1 FROM capture_uploads WHERE substr(object_key, 1, length(?3)) = ?3)
-        AND (SELECT count(*) FROM (${savedPages})) = ?4
-        AND coalesce((SELECT favicon IS ?5 AND cover_key IS ?6 FROM refs WHERE id = ?1), 1)`)
-        // If pages, the icon or the cover changed during the sweep, sweep again, so files we just kept for them
-        // are removed once nothing uses them. New attempts have distinct prefixes.
-        .bind(id, attempt, prefix, saved.results.length, ref?.favicon ?? null, ref?.cover_key ?? null).run()
+      await deletePrefix(files, prefix, (key) => keep.has(key) || folders.some((f) => key.startsWith(f)))
+      const deleted = await db.prepare(`DELETE FROM capture_cleanup WHERE prefix = ?1 AND NOT EXISTS
+        (SELECT 1 FROM capture_uploads WHERE ${underPrefix("object_key")}) AND (${KEPT_KEYS}) IS ?2`)
+        // If what is kept changed during the sweep, sweep again, so files we just kept are removed once nothing uses them.
+        // New attempts have distinct prefixes.
+        .bind(prefix, kept?.keys ?? null).run()
       if (deleted.meta.changes) continue
     } catch (error) {
       console.error("capture cleanup failed", error)

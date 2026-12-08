@@ -317,3 +317,29 @@ test("a website saved before attempts keeps its files through a recapture until 
     assert.ok(await t.files.head(home.desktopKey!))
   } finally { await t.mf.dispose() }
 })
+
+test("files are kept for whichever website's rows use them: a page merged into another website keeps its files under its old prefix", async () => {
+  const t = await setup()
+  try {
+    const { ref, job } = await t.savedSite()
+    const before = await t.library(ref.id)
+    const other = await db.createReference(t.database, { url: "https://site.example/merged", mode: "single" })
+    const favicon = `refs/${ref.id}/${job.attempt}/favicon.png`
+    // A merge moves the rows and leaves the files where they are.
+    await t.database.batch(["pages", "animations", "page_assets"].map((table) =>
+      t.database.prepare(`UPDATE ${table} SET reference_id = ?2 WHERE reference_id = ?1`).bind(ref.id, other.id)))
+    await t.database.prepare("UPDATE refs SET favicon = ?2, cover_key = ?3 WHERE id = ?1").bind(other.id, favicon, before.ref!.cover_key).run()
+    await t.database.prepare("INSERT INTO capture_cleanup (prefix) VALUES (?)").bind(`refs/${ref.id}/${job.attempt}/`).run()
+    await t.sweep()
+    assert.deepEqual((await t.library(ref.id)).files, before.files)
+    await db.deleteReference(t.database, ref.id)
+    await t.sweep()
+    assert.deepEqual((await t.files.list({ prefix: `refs/${ref.id}/` })).objects.map((o) => o.key).sort(), before.files)
+    assert.equal((await t.database.prepare("SELECT count(*) AS n FROM capture_cleanup").first<{ n: number }>())!.n, 0)
+    // Once the merged website lets go of them, the next sweep of that prefix removes them.
+    await t.database.prepare("DELETE FROM refs WHERE id = ?").bind(other.id).run()
+    await t.database.prepare("INSERT INTO capture_cleanup (prefix) VALUES (?)").bind(`refs/${ref.id}/`).run()
+    await t.sweep()
+    assert.deepEqual((await t.files.list({ prefix: `refs/${ref.id}/` })).objects, [])
+  } finally { await t.mf.dispose() }
+})
