@@ -1,8 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
 import { toast } from "sonner"
 import { ArrowRight, FileIcon, GlobeIcon, ImageIcon, PlusIcon, SearchIcon, TriangleAlertIcon, XIcon } from "@/components/icons"
-import { currentBoard, useAddFlow } from "@/components/add-flow"
-import { captureLink, uploadFailureText } from "@/components/canvas/capture-card"
+import { currentBoard, SEARCH_LINK, useAddFlow } from "@/components/add-flow"
+import { captureLink, trackCapture, uploadFailureText } from "@/components/canvas/capture-card"
 import { reloadCanvas } from "@/components/canvas/types"
 import { notify } from "@/components/notify"
 import { SiteIcon } from "@/components/site-icon"
@@ -14,7 +14,7 @@ import { IMAGE_TYPES, uploadImages } from "@/lib/images"
 import { hasWarning, warningText } from "@/lib/page-warnings"
 import { enterSite } from "@/lib/scope"
 import { isRunning, readQuery, type Intent } from "@/lib/search-intent"
-import { CRAWL_LIMITS, extractUrls } from "@/lib/site-url"
+import { extractUrls } from "@/lib/site-url"
 import { cn } from "@/lib/utils"
 import { pageLabel, siteNameOf } from "../../shared/labels"
 import { signsInByDefault, useAccounts } from "@/lib/accounts"
@@ -22,8 +22,7 @@ import { signsInByDefault, useAccounts } from "@/lib/accounts"
 /** The website the canvas is scoped to: a removable chip at the front of search. */
 export type SearchScope = { domain: string; icon: string | null; details?: ReactNode; onLeave: () => void }
 
-type Option = { key: string; icon: ReactNode; label: ReactNode; detail?: ReactNode; trail?: ReactNode; pill?: boolean; before?: ReactNode; run: () => void }
-type Create = { url: URL; again: boolean }
+type Option = { key: string; icon: ReactNode; label: ReactNode; detail?: ReactNode; trail?: ReactNode; before?: ReactNode; run: () => void }
 
 /**
  * The field Escape just left, and when. A letter or digit typed straight after (as typing runs on) goes back to the field
@@ -58,13 +57,16 @@ if (typeof window !== "undefined") {
 
 /** The row Enter picks before the arrows move: the add row when the address isn't saved, else the first. */
 const AUTO = -2
+/** How many pages "Save linked pages" saves; More options (the Add dialog) asks for any other count. */
+const LINKED_PAGES = 25
 const pill = "flex h-10 items-center rounded-full bg-control/90 shadow-button backdrop-blur-md"
 const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 const shortUrl = (u: URL) => `${u.hostname.replace(/^www\./, "")}${u.pathname === "/" ? "" : u.pathname}${u.search}`
 
 /**
- * Search, and the one way to add: a web address offers its saved site, or a capture when it isn't saved. Results sit on
- * one surface with the field. The width never changes while typing; hover and focus grow it a little on the spring.
+ * Search, and the one way to add: a web address saves that page with Enter, or opens it when it is saved; saving the pages
+ * it links to is the row below. Results sit on one surface with the field. The width never changes while typing; hover
+ * and focus grow it a little on the spring.
  */
 export function SearchField({ query, onQuery, scope }: { query: string; onQuery: (q: string) => void; scope?: SearchScope }) {
   const inputId = useId()
@@ -76,9 +78,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const [focused, setFocused] = useState(false)
   const [recent, setRecent] = useState<Reference[] | null>(null)
   const [found, setFound] = useState<{ query: string; match: SiteMatch } | null>(null)
-  const [create, setCreate] = useState<Create | null>(null)
   const [active, setActive] = useState(-1)
-  const [maxPages, setMaxPages] = useState(25)
   const [busy, setBusy] = useState(false)
   const accounts = useAccounts()
   const [error, setError] = useState<string | null>(null)
@@ -91,7 +91,6 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
 
   // Typing goes back to the results, with the first one ready for Enter when the query is an address.
   useEffect(() => {
-    setCreate(null)
     setError(null)
     setPending(null)
     setActive(intent.kind === "link" || intent.kind === "links" ? AUTO : -1)
@@ -112,16 +111,15 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
 
   const done = () => {
     onQuery("")
-    setCreate(null)
     input.current?.blur()
   }
 
-  const capture = async (url: URL, mode: "single" | "crawl") => {
+  const start = async (fn: () => Promise<unknown>) => {
     if (busy) return
     setBusy(true)
     setError(null)
     try {
-      await captureLink(url, { mode, maxPages, boardId: board, allowDuplicate: create?.again })
+      await fn()
       done()
     } catch (err) {
       setError((err as Error).message)
@@ -129,6 +127,25 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
       setBusy(false)
     }
   }
+  const capture = (url: URL, mode: "single" | "crawl") => void start(() => captureLink(url, { mode, maxPages: LINKED_PAGES, boardId: board }))
+  const recapture = (r: Reference) =>
+    void start(async () => {
+      await api.recapture(r.id)
+      trackCapture(r.id)
+      reloadCanvas()
+    })
+
+  // A link pasted anywhere else in the app comes here (add-flow), so it gets the same rows as one typed in.
+  useEffect(() => {
+    if (scope) return
+    const onLink = (e: Event) => {
+      e.preventDefault()
+      onQuery((e as CustomEvent<string>).detail)
+      input.current?.focus()
+    }
+    window.addEventListener(SEARCH_LINK, onLink)
+    return () => window.removeEventListener(SEARCH_LINK, onLink)
+  }, [scope, onQuery])
 
   const upload = async (files: File[]) => {
     if (!files.length) return
@@ -143,34 +160,38 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   }
 
   const match = found?.query === query ? found.match : null
-  const { caption, options, preferred = 0 } = create
-    ? createOptions(create, maxPages, capture, signsInByDefault(create.url, accounts))
-    : resultOptions({ intent, scope, match, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })
-  const open = focused && (!!caption || options.length > 0 || !!create)
+  const { caption, options, preferred = 0 } = resultOptions({
+    intent,
+    scope,
+    match,
+    recent,
+    uploading,
+    boardName,
+    signedIn: intent.kind === "link" && signsInByDefault(intent.url, accounts),
+    capture,
+    recapture,
+    addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")),
+    pickFiles: () => filePicker.current?.click(),
+    leave: () => input.current?.blur(),
+    searchInstead: onQuery,
+  })
+  const open = focused && (!!caption || options.length > 0)
   const at = active === AUTO ? (options.length ? preferred : -1) : Math.min(active, options.length - 1)
-  const crawlAt = create ? options.findIndex((o) => o.key === "crawl") : -1
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
     if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === "Escape") {
       e.preventDefault()
-      if (create) setCreate(null)
-      else {
-        e.currentTarget.blur()
-        resumeTo = { field: e.currentTarget, at: performance.now() }
-      }
+      e.currentTarget.blur()
+      resumeTo = { field: e.currentTarget, at: performance.now() }
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && options.length) {
       e.preventDefault()
       const step = e.key === "ArrowDown" ? 1 : -1
       setActive(at < 0 ? (step > 0 ? 0 : options.length - 1) : (at + step + options.length) % options.length)
-    } else if ((e.key === "ArrowLeft" || e.key === "ArrowRight") && create && at === crawlAt) {
-      e.preventDefault()
-      const i = CRAWL_LIMITS.indexOf(maxPages) + (e.key === "ArrowRight" ? 1 : -1)
-      setMaxPages(CRAWL_LIMITS[Math.max(0, Math.min(CRAWL_LIMITS.length - 1, i))]!)
     } else if (e.key === "Enter" && at >= 0) {
       e.preventDefault()
       options[at]!.run()
-    } else if (e.key === "Enter" && intent.kind === "link" && !match && !create) {
+    } else if (e.key === "Enter" && intent.kind === "link" && !match) {
       e.preventDefault()
       setPending(query)
     }
@@ -194,15 +215,8 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
         {open && (
           <div className="absolute inset-x-0 top-0 rounded-[20px] bg-popover pt-10 shadow-menu motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150" onMouseDown={(e) => e.preventDefault()}>
             <div className="flex flex-col gap-0.5 p-1.5 pt-1">
-              {create && (
-                <div className="flex h-9 items-center gap-2.5 px-2.5 text-xs">
-                  <SiteIcon domain={create.url.hostname} />
-                  <span className="min-w-0 truncate text-ink-12">{shortUrl(create.url)}</span>
-                  <span className="ml-auto shrink-0 text-2xs text-ink-10">{boardName ? `Saves to ${boardName}` : create.again ? "Already saved" : "New website"}</span>
-                </div>
-              )}
               {caption && <p className="px-2.5 py-1.5 text-2xs text-ink-10">{caption}</p>}
-              <div role="listbox" id={listId} aria-label={create ? "What to capture" : "Search results"} className="flex flex-col gap-0.5">
+              <div role="listbox" id={listId} aria-label="Search results" className="flex flex-col gap-0.5">
                 {options.map((o, i) => [
                   o.before && (
                     <p key={`${o.key}-before`} role="none" className="px-2.5 pt-1.5 pb-0.5 text-2xs text-ink-10">
@@ -216,40 +230,20 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
                     aria-selected={i === at}
                     onMouseEnter={() => setActive(i)}
                     onClick={o.run}
-                    className={cn(
-                      "flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[14px] px-2.5 py-1.5 text-xs text-ink-12",
-                      o.pill && "my-0.5 min-h-9 max-w-full self-start rounded-[18px] bg-ink-3 pr-3.5",
-                      i === at && (o.pill ? "bg-ink-5" : "bg-ink-3"),
-                    )}
+                    className={cn("flex min-h-10 cursor-pointer items-center gap-2.5 rounded-[14px] px-2.5 py-1.5 text-xs text-ink-12", i === at && "bg-ink-3")}
                   >
                     <span className="grid size-5 shrink-0 place-items-center text-ink-11 [&_svg]:size-4">{o.icon}</span>
                     <span className="flex min-w-0 flex-col">
-                      <span className={o.pill ? undefined : "truncate"}>{o.label}</span>
+                      <span className="truncate">{o.label}</span>
                       {o.detail && <span title={typeof o.detail === "string" ? o.detail : undefined} className="truncate text-2xs text-ink-10">{o.detail}</span>}
                     </span>
                     {o.trail && <span className="ml-auto flex shrink-0 items-center gap-1.5 pl-2 text-2xs text-ink-10">{o.trail}</span>}
                   </div>,
                 ])}
               </div>
-              {create && (
-                <div className="flex items-center gap-2 px-2.5 pt-1 pb-0.5 text-2xs text-ink-10">
-                  Crawl up to
-                  <div role="group" aria-label="Pages to crawl" className="tactile-track flex h-7 items-center">
-                    {CRAWL_LIMITS.map((n) => (
-                      <button
-                        key={n}
-                        type="button"
-                        tabIndex={-1}
-                        aria-label={`Up to ${n} pages`}
-                        aria-pressed={maxPages === n}
-                        onClick={() => setMaxPages(n)}
-                        className={cn("press h-6 min-w-8 rounded-full px-2 text-2xs text-ink-11 tabular-nums hover:text-foreground", maxPages === n && "tactile-chosen")}
-                      >
-                        {n}
-                      </button>
-                    ))}
-                  </div>
-                  <button type="button" tabIndex={-1} onClick={() => addReference(board, create.url.href)} className="ml-auto underline decoration-ink-7 underline-offset-2 hover:text-foreground">
+              {intent.kind === "link" && options.some((o) => o.key === "save-linked") && (
+                <div className="flex justify-end px-2.5 pt-1 pb-0.5 text-2xs text-ink-10">
+                  <button type="button" tabIndex={-1} onClick={() => addReference(board, intent.url.href)} className="underline decoration-ink-7 underline-offset-2 hover:text-foreground">
                     More options
                   </button>
                 </div>
@@ -300,10 +294,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
               setFocused(true)
               if (!scope) loadRecent()
             }}
-            onBlur={() => {
-              setFocused(false)
-              setCreate(null)
-            }}
+            onBlur={() => setFocused(false)}
             onChange={(e) => onQuery(e.target.value)}
             onPaste={(e) => {
               // Pasted text with links in it (a sentence, a list) gives up just its links.
@@ -419,7 +410,10 @@ function resultOptions(o: {
   match: SiteMatch | null
   recent: Reference[] | null
   uploading: { done: number; total: number } | null
-  openCreate: (c: Create) => void
+  boardName?: string
+  signedIn: boolean
+  capture: (url: URL, mode: "single" | "crawl") => void
+  recapture: (r: Reference) => void
   addLinks: (urls: URL[]) => void
   pickFiles: () => void
   leave: () => void
@@ -431,45 +425,42 @@ function resultOptions(o: {
 
   if (intent.kind === "link") {
     if (!match) return { caption: "Checking your library…", options: [] }
-    if (match.failed)
-      return { caption: "Couldn't check your library, so this site may already be saved.", options: [{ key: "new", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, run: () => o.openCreate({ url: intent.url, again: false }) }], preferred: -1 }
+    const url = intent.url
+    const where = o.boardName ? `To ${o.boardName}` : undefined
+    const savePage: Option = { key: "save-page", icon: <PlusIcon />, label: "Save page", detail: shortUrl(url), trail: where, run: () => o.capture(url, "single") }
+    const saveLinked: Option = { key: "save-linked", icon: <GlobeIcon />, label: "Save linked pages", detail: `From ${shortUrl(url)}, up to ${LINKED_PAGES}`, trail: where, run: () => o.capture(url, "crawl") }
+    const signedIn = o.signedIn ? "Saved signed in with your Google account" : null
+    if (match.failed) return { caption: "Couldn't check your library, so this page may already be saved.", options: [savePage, saveLinked], preferred: -1 }
     const same = match.site?.exact ? match.site.reference : undefined
     const saved = match.saved
-    // An address that isn't saved is a capture: adding it is the first row, above anything that only mentions it.
-    const options: Option[] = []
     if (intent.path && saved?.page) {
       // A saved address opens its page: the same check that would answer "Already saved" to an add.
       const p = saved.page
-      const where = `${saved.reference.domain.replace(/^www\./, "")}${p.path}`
-      options.push({ key: "page", icon: <FileIcon />, label: "Open saved page", ...flagged(p, `${pageLabel(p, saved.reference)} · ${where}`, where), trail: hasWarning(p) ? <><TriangleAlertIcon aria-hidden className="size-3.5" /> Open</> : "Open", run: () => (leave(), enterSite(saved.reference.id, `page:${p.id}`)) })
-      options.push(siteOption(same ?? saved.reference, leave))
-      options.push(...libraryOptions(match, leave, (same ?? saved.reference).id, p.id))
+      const at = `${saved.reference.domain.replace(/^www\./, "")}${p.path}`
+      const site = same ?? saved.reference
+      const options: Option[] = [
+        { key: "page", icon: <FileIcon />, label: "Open saved page", ...flagged(p, `${pageLabel(p, saved.reference)} · ${at}`, at), trail: hasWarning(p) ? <><TriangleAlertIcon aria-hidden className="size-3.5" /> Open</> : "Open", run: () => (leave(), enterSite(saved.reference.id, `page:${p.id}`)) },
+        saveLinked,
+        siteOption(site, leave),
+        ...libraryOptions(match, leave, site.id, p.id),
+      ]
       return { caption: correctedLine(match, o.searchInstead), options, preferred: 0 }
     }
     if (same) {
       const site = siteOption(same, leave)
-      const addPage: Option | null = intent.path && !saved ? { key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) } : null
+      const options: Option[] = []
       // While the site is still capturing, its crawl may yet reach this path, so the site stays first.
-      if (addPage) options.push(...(isRunning(same) ? [site, addPage] : [addPage, site]))
-      else options.push(site)
-      if (!intent.path && !isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
+      if (intent.path) options.push(...(isRunning(same) ? [site, savePage] : [savePage, site]), saveLinked)
+      else {
+        options.push(site, saveLinked)
+        if (!isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.recapture(same) })
+      }
       options.push(...libraryOptions(match, leave, same.id))
-      return { caption: correctedLine(match, o.searchInstead), options, preferred: 0 }
+      return { caption: correctedLine(match, o.searchInstead) ?? signedIn, options, preferred: 0 }
     }
     const mentions = libraryOptions(match, leave)
     if (mentions[0]) mentions[0] = { ...mentions[0], before: "In your library" }
-    options.push(
-      {
-        key: "new",
-        pill: true,
-        before: "Do you want to add this new website?",
-        icon: <PlusIcon />,
-        label: "Website not found. Click to scrape it here.",
-        run: () => o.openCreate({ url: intent.url, again: false }),
-      },
-      ...mentions,
-    )
-    return { caption: correctedLine(match, o.searchInstead), options, preferred: 0 }
+    return { caption: correctedLine(match, o.searchInstead) ?? signedIn, options: [savePage, saveLinked, ...mentions], preferred: 0 }
   }
 
   if (intent.kind === "refused") return { caption: intent.error, options: [] }
@@ -494,12 +485,4 @@ function resultOptions(o: {
     caption: "Search by site, page title, path or section. Paste a link to save a new site.",
     options: [...(o.recent ?? []).map((s) => siteOption(s, leave)), upload],
   }
-}
-
-function createOptions(c: Create, maxPages: number, capture: (url: URL, mode: "single" | "crawl") => void, signedIn: boolean): { caption: ReactNode; options: Option[]; preferred?: number } {
-  const landing = new URL("/", c.url)
-  const options: Option[] = [{ key: "landing", icon: <FileIcon />, label: "Scrape the landing page", detail: shortUrl(landing), run: () => capture(landing, "single") }]
-  if (c.url.href !== landing.href) options.push({ key: "page", icon: <FileIcon />, label: "Scrape this page", detail: shortUrl(c.url), run: () => capture(c.url, "single") })
-  options.push({ key: "crawl", icon: <GlobeIcon />, label: "Crawl the site", detail: `Follows its links and saves up to ${maxPages} pages`, run: () => capture(landing, "crawl") })
-  return { caption: signedIn ? "Captured signed in with your Google account" : null, options }
 }
