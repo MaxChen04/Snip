@@ -18,11 +18,11 @@ after(async () => {
 })
 
 /** Home, with a real library behind search: by default stripe.com saved with its start page and /pricing. */
-async function home(o: { board?: boolean; lib?: typeof library } = {}) {
+async function home(o: { board?: boolean; lib?: typeof library; references?: () => unknown[] } = {}) {
   const lib = o.lib ?? library
   const references = Object.fromEntries(lib.references.map((r) => [r.id, r]))
   const t = await app.session({ state: { references, boards: { board1: boardOf() } } })
-  t.on("GET", "/api/references", () => ({ json: { items: lib.references, nextCursor: null } }))
+  t.on("GET", "/api/references", () => ({ json: { items: o.references?.() ?? lib.references, nextCursor: null } }))
   lib.serve(t)
   await t.goto(o.board ? "/b/board1" : "/")
   const field = searchField(t.page)
@@ -309,6 +309,43 @@ test("keys that pick an input-method candidate don't run a search result", async
   assert.equal(await page.getByRole("option", { selected: true }).count(), 0, "arrows while composing move the candidate, not the results")
 })
 
+test("an open lookup row follows the library: a capture that finishes and is renamed stops saying Capturing without typing", async () => {
+  const lib = await realLibrary([{ url: "https://northstar.test/", title: "Northstar", status: "capturing", pages: [{ path: "/", title: "Northstar" }] }])
+  try {
+    const { page, field } = await home({ lib })
+    await field.fill("northstar.test")
+    const row = page.getByRole("option", { name: /northstar\.test/ }).first()
+    await page.getByRole("option", { name: /northstar\.test.*Capturing/ }).waitFor()
+    // Choose the page row under the site; the rows reorder when the capture finishes.
+    await page.keyboard.press("ArrowDown")
+    const chosen = page.getByRole("option", { selected: true })
+    assert.doesNotMatch((await chosen.textContent()) ?? "", /Capturing|again/, "the page row is chosen")
+    await lib.finish("https://northstar.test/", "Northstar Ledger")
+    await until("the row says the capture is done", async () => /Open$/.test((await row.textContent()) ?? ""), 8000)
+    await until("the row shows the new name", async () => /Northstar Ledger/.test((await row.textContent()) ?? ""), 8000)
+    assert.equal(await field.inputValue(), "northstar.test", "the query is untouched")
+    assert.ok(await field.evaluate((el) => el === document.activeElement), "focus stays in search")
+    assert.doesNotMatch((await chosen.textContent()) ?? "", /Open$|again/, "the same page row stays chosen, not whatever row took its place")
+  } finally {
+    await lib.dispose()
+  }
+})
+
+test("a capture nothing else on screen follows (started elsewhere) still stops saying Capturing in an open lookup", async () => {
+  const lib = await realLibrary([{ url: "https://northstar.test/", title: "Northstar", status: "capturing", pages: [{ path: "/", title: "Northstar" }] }])
+  try {
+    // The capture card never adopts it, so no library reload comes from there: only the open row's own rereads.
+    const { page, field } = await home({ lib, references: () => [] })
+    await field.fill("northstar.test")
+    const row = page.getByRole("option", { name: /northstar\.test/ }).first()
+    await page.getByRole("option", { name: /northstar\.test.*Capturing/ }).waitFor()
+    await lib.finish("https://northstar.test/", "Northstar Ledger")
+    await until("the row says the capture is done", async () => /Northstar Ledger.*Open$/.test((await row.textContent()) ?? ""), 10000)
+  } finally {
+    await lib.dispose()
+  }
+})
+
 test("an exact saved page URL opens that page first, even when another record of the site was saved first; Add is never offered for it", async () => {
   const lib = await realLibrary([
     { url: "https://www.w3.org/", title: "W3C", pages: [{ path: "/", title: "W3C" }] },
@@ -346,6 +383,51 @@ test("a page a crawl saved counts as saved: its URL opens it, and an unsaved pat
     assert.equal(await page.getByRole("option").first().getAttribute("aria-selected"), "true")
     assert.match((await page.getByRole("option").first().textContent()) ?? "", /Add acme\.test\/careers/)
     assert.equal(await page.getByRole("option", { name: /Open saved page/ }).count(), 0)
+  } finally {
+    await lib.dispose()
+  }
+})
+
+test("an open lookup reads the library again when it changes, and on coming back to search after a change while closed", async () => {
+  const lib = await realLibrary([{ url: "https://northstar.test/", title: "Northstar", pages: [{ path: "/", title: "Northstar" }] }])
+  try {
+    const { page, field } = await home({ lib })
+    await field.fill("northstar.test")
+    const row = page.getByRole("option", { name: /northstar\.test/ }).first()
+    await row.waitFor()
+    await lib.rename("https://northstar.test/", "Northstar Ledger")
+    await page.evaluate(() => window.dispatchEvent(new Event("rs:reload")))
+    await until("the open row shows the new name", async () => /Northstar Ledger/.test((await row.textContent()) ?? ""), 5000)
+    await field.blur()
+    await lib.rename("https://northstar.test/", "Northstar Atlas")
+    await page.evaluate(() => window.dispatchEvent(new Event("rs:reload")))
+    await field.focus()
+    await until("the rows are read again on focus", async () => /Northstar Atlas/.test((await row.textContent()) ?? ""), 5000)
+  } finally {
+    await lib.dispose()
+  }
+})
+
+test("a reread that fails keeps the rows on screen, and the highlighted row stays the one Enter runs", async () => {
+  const lib = await realLibrary([{ url: "https://northstar.test/", title: "Northstar", status: "capturing", pages: [{ path: "/", title: "Northstar" }] }])
+  try {
+    const { t, page, field } = await home({ lib, references: () => [] })
+    let failing = false
+    t.on("GET", "/api/search", async () => (failing ? { status: 500, json: { error: "down" } } : undefined))
+    await field.fill("northstar.test/missing")
+    await page.getByRole("option", { name: /northstar\.test.*Capturing/ }).waitFor()
+    const chosen = page.getByRole("option", { selected: true })
+    const before = (await chosen.textContent()) ?? ""
+    failing = true
+    const searches = t.count("GET", "/api/search")
+    await until("a reread was tried", () => t.count("GET", "/api/search") > searches, 8000)
+    assert.equal(await page.getByText(/Couldn.t check your library/).count(), 0, "a failed reread is not shown as a failed lookup")
+    assert.equal((await chosen.textContent()) ?? "", before, "the rows stay as they were")
+    failing = false
+    await lib.finish("https://northstar.test/", "Northstar Ledger")
+    await until("the row says the capture is done", async () => !/Capturing/.test((await page.getByRole("option", { name: /northstar\.test/ }).first().textContent()) ?? ""), 10000)
+    assert.match((await chosen.textContent()) ?? "", /northstar\.test/, "the highlighted site row stays highlighted")
+    assert.doesNotMatch((await chosen.textContent()) ?? "", /^Add /, "not the add row that moved into its place")
   } finally {
     await lib.dispose()
   }
