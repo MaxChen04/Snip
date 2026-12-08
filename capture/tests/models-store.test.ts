@@ -132,6 +132,7 @@ test("a model that is off without an explicit false keeps its files, and turning
   await until(first, "ready")
   await first.close()
   const requests = files.ranges.length
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8")).models, { "minilm-rerank": { ready: "test-1", on: true } }, "on beyond the defaults is recorded")
 
   // config.json no longer sets accurateThemeSearch (the key removed, or the file deleted).
   const off = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
@@ -140,6 +141,7 @@ test("a model that is off without an explicit false keeps its files, and turning
   assert.deepEqual(await fs.readFile(path.join(dir, "minilm-rerank/onnx/model_int8.onnx")), weights, "its files stay")
   await off.close()
 
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8")).models, { "minilm-rerank": { ready: "test-1" } }, "recorded as off: a later config.json Snip can't use keeps it off")
   const back = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) }, extra: ["minilm-rerank"] })
   await back.init()
   assert.equal(back.statusOf("minilm-rerank").state, "ready", "ready at once, from the kept files")

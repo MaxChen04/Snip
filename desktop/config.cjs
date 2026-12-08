@@ -66,14 +66,21 @@ function carryModelChoices({ userData, modelsDir }) {
 /**
  * What config.json asks of the model service: `extra` models to keep on beyond its defaults (SNIP_MODELS_EXTRA) and
  * `remove`, models whose files to delete (SNIP_MODELS_REMOVE). Only an explicit false deletes a downloaded model; a key
- * that isn't set leaves its files alone, unused. A file Snip can't use keeps the last known state: Gemma's folder in the
- * library is only ever there because it was turned on, so it stays on while that folder exists.
+ * that isn't set leaves its files alone, unused. A file Snip can't use keeps the last known state: the model service
+ * marks a model it ran beyond its defaults `on` in the library's models/state.json, so Gemma stays on only if it was on.
  */
 function modelChoices(config, modelsDir) {
   if (config.accurateThemeSearch === true) return { extra: [GEMMA], remove: [] }
   if (config.accurateThemeSearch === false) return { extra: [], remove: [GEMMA] }
-  const kept = config.error && modelsDir && fs.existsSync(path.join(modelsDir, GEMMA))
-  return { extra: kept ? [GEMMA] : [], remove: [] }
+  return { extra: config.error && modelsDir && lastOn(modelsDir, GEMMA) ? [GEMMA] : [], remove: [] }
+}
+
+function lastOn(modelsDir, id) {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(modelsDir, "state.json"), "utf8"))?.models?.[id]?.on === true
+  } catch {
+    return false
+  }
 }
 
 /** The one line the account menu shows while config.json can't be used, or null. */

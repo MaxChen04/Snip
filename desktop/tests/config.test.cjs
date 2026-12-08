@@ -42,7 +42,7 @@ test("true turns EmbeddingGemma on and only an explicit false deletes it; unknow
   assert.deepEqual(modelChoices(readConfig(userData), modelsDir), { extra: [], remove: [] })
 })
 
-test("a config.json Snip can't use changes nothing: a downloaded Gemma stays on, and the account menu says why", t => {
+test("a config.json Snip can't use changes nothing: Gemma stays on only if it was on, and the account menu says why", t => {
   const { userData, modelsDir } = dirs(t)
   const file = path.join(userData, "config.json")
   for (const broken of ['{"accurateThemeSearch": true,,, not json', "[true]", "null", JSON.stringify({ accurateThemeSearch: "yes" })]) {
@@ -51,11 +51,16 @@ test("a config.json Snip can't use changes nothing: a downloaded Gemma stays on,
     assert.equal(config.accurateThemeSearch, null, broken)
     assert.equal(typeof config.error, "string", broken)
     assert.match(configProblem(config), /couldn’t use config\.json, so More accurate theme search stays as it was/)
-    assert.deepEqual(modelChoices(config, modelsDir), { extra: [], remove: [] }, "nothing on disk: nothing starts")
+    assert.deepEqual(modelChoices(config, modelsDir), { extra: [], remove: [] }, "never on: nothing starts")
   }
+  // Turned off by removing the key: its files stay, but a broken file later must not turn it back on.
   gemmaOnDisk(modelsDir)
+  write(path.join(modelsDir, "state.json"), { models: { "gemma2-text": { ready: "embeddinggemma-2-int8-1" } } })
   write(file, "{ broken")
-  assert.deepEqual(modelChoices(readConfig(userData), modelsDir), { extra: ["gemma2-text"], remove: [] }, "on disk: it stays on")
+  assert.deepEqual(modelChoices(readConfig(userData), modelsDir), { extra: [], remove: [] }, "off at the last launch: it stays off")
+  // On at the last launch (the model service marked it on): it stays on, and nothing is deleted.
+  write(path.join(modelsDir, "state.json"), { models: { "gemma2-text": { ready: "embeddinggemma-2-int8-1", on: true } } })
+  assert.deepEqual(modelChoices(readConfig(userData), modelsDir), { extra: ["gemma2-text"], remove: [] }, "on at the last launch: it stays on")
   fs.rmSync(file)
   fs.mkdirSync(file)
   assert.match(readConfig(userData).error, /couldn't be read/, "a config.json that can't be read")
@@ -114,5 +119,7 @@ test("main.cjs carries the old choice before the model service can rewrite state
   assert.ok(carry > 0 && applied > carry, "the carry runs before applyMode starts the model service")
   assert.match(source, /const choices = modelChoices\(config, models\?\.dir\)/)
   assert.match(source, /modelsExtra: choices\.extra, modelsRemove: choices\.remove/)
+  assert.match(source, /if \(config\.error && config\.error !== loggedConfigError\) reportMainError\("config\.json"/, "a config.json Snip can't use is logged, once per error")
+  assert.match(source, /config: \(\) => configProblem\(config\)/, "and reaches the account menu")
   assert.match(source, /config = carried === "failed" \? \{ \.\.\.readConfig\(app\.getPath\("userData"\)\), accurateThemeSearch: true \}/, "a failed carry keeps Gemma on for the launch")
 })

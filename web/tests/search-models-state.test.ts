@@ -66,4 +66,5 @@ test("the account menu's line appears only while search can't use its models", (
   const config = "Snip couldn’t use config.json, so More accurate theme search stays as it was. Fix the file and restart Snip."
   assert.equal(searchProblem(service("ready", "ready", "ready", 0, { config })), config, "a config.json Snip can't use")
   assert.equal(searchProblem({ available: true, running: false, starting: false, error: "stopped", config }), "Search models aren’t running, so search is matching page text only.", "a stopped service comes first")
+  assert.equal(searchProblem(service("ready", "error", "ready", 0, { config })), "A search model isn’t working right now. Restarting Snip tries again.", "so does a broken model")
 })
