@@ -200,7 +200,7 @@ export interface ListFilter {
 }
 
 export const REF_SELECT = `SELECT r.*, (SELECT group_concat(collection_id) FROM reference_collections rc WHERE rc.reference_id = r.id) AS collection_ids,
-  (SELECT count(*) FROM pages k WHERE k.reference_id = r.id AND ${pageAttemptPrefix("k")} IS NOT ${attemptPrefix("r.id", "r.capture_attempt")}) AS kept_pages,
+  CASE WHEN r.capture_run > 1 THEN (SELECT count(*) FROM pages k WHERE k.reference_id = r.id AND ${pageAttemptPrefix("k")} IS NOT ${attemptPrefix("r.id", "r.capture_attempt")}) ELSE 0 END AS kept_pages,
   (SELECT group_concat(k, '|') FROM (SELECT coalesce(p.desktop_thumb_key, p.mobile_thumb_key) AS k FROM pages p
     WHERE p.reference_id = r.id AND coalesce(p.desktop_thumb_key, p.mobile_thumb_key) IS NOT NULL ORDER BY p.ord LIMIT 3)) AS preview_keys
   FROM refs r`
@@ -941,7 +941,7 @@ const settleStopped = (db: D1Database, where: string, args: unknown[], ts: strin
     title = coalesce(json_extract(crawl_state, '$.meta.title'), title), name_version = 0, description = coalesce(json_extract(crawl_state, '$.meta.description'), description),
     favicon = coalesce(${CHECKPOINT_ICON}, favicon), tokens_json = coalesce(json_extract(crawl_state, '$.tokens'), tokens_json), crawl_state = NULL, stopped_run = capture_run, updated_at = ?
     WHERE ${where} AND ${HAS_PAGES}`).bind(ts, ...args),
-  db.prepare(`UPDATE refs SET status = 'failed', progress = NULL, error = ?, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, updated_at = ? WHERE ${where}`).bind(STOPPED_EMPTY, ts, ...args),
+  db.prepare(`UPDATE refs SET status = 'failed', progress = NULL, error = ?, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, stopped_run = capture_run, updated_at = ? WHERE ${where}`).bind(STOPPED_EMPTY, ts, ...args),
 ]
 
 /** A capture whose agent has not renewed its claim since the bound time. */
@@ -1182,11 +1182,12 @@ export async function completeJob(db: D1Database, id: string, lease: string, c: 
 }
 
 export async function failJob(db: D1Database, id: string, lease: string, error: string) {
-  // An agent that was stopped before saving a page says STOPPED_EMPTY. A recapture keeps the pages it had, so it ends stopped, not failed.
-  const stopped = error === STOPPED_EMPTY ? 1 : 0
-  const result = await db.prepare(`UPDATE refs SET status = ${FAILED_STATUS}, progress = NULL, error = CASE WHEN ?5 AND ${FAILED_STATUS} = 'ready' THEN NULL ELSE ?1 END,
-    stopped_run = CASE WHEN ?5 THEN capture_run ELSE stopped_run END, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, updated_at = ?2
-    WHERE id = ?3 AND status = 'capturing' AND capture_lease = ?4`).bind(error.slice(0, 1000), now(), id, lease, stopped).run()
+  // An agent that was stopped before saving a page says STOPPED_EMPTY, and only a requested stop counts as one. A recapture keeps
+  // the pages it had, so it ends stopped, not failed.
+  const stopped = `(?5 AND capture_control = 'stop')`
+  const result = await db.prepare(`UPDATE refs SET status = ${FAILED_STATUS}, progress = NULL, error = CASE WHEN ${stopped} AND ${FAILED_STATUS} = 'ready' THEN NULL ELSE ?1 END,
+    stopped_run = CASE WHEN ${stopped} THEN capture_run ELSE stopped_run END, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, updated_at = ?2
+    WHERE id = ?3 AND status = 'capturing' AND capture_lease = ?4`).bind(error.slice(0, 1000), now(), id, lease, error === STOPPED_EMPTY ? 1 : 0).run()
   return result.meta.changes > 0
 }
 

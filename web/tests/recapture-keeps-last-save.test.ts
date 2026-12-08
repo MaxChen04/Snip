@@ -340,6 +340,7 @@ test("a stopped capture reads as stopped, not finished, and a recapture counts t
     await db.requeueReference(t.database, ref.id)
     job = (await db.claimJob(t.database))!
     assert.equal((await read()).stopped, false, "a new run is not stopped")
+    assert.ok(await db.requestStop(t.database, ref.id))
     assert.ok(await db.failJob(t.database, ref.id, job.lease, STOPPED_EMPTY))
     r = await read()
     assert.deepEqual([r.status, r.stopped, r.pageCount, r.keptPages, r.error], ["ready", true, 2, 2, null])
@@ -362,6 +363,28 @@ test("a stopped capture reads as stopped, not finished, and a recapture counts t
     assert.ok(await db.completeJob(t.database, ref.id, job.lease, done))
     r = await read()
     assert.deepEqual([r.stopped, r.keptPages], [false, 0])
+  } finally { await t.mf.dispose() }
+})
+
+test("an agent's stopped-empty error counts as a stop only when a stop was asked for, and a first capture keeps nothing from before", async () => {
+  const t = await setup()
+  try {
+    const ref = await db.createReference(t.database, { url: "https://site.example", mode: "crawl", maxPages: 2 })
+    let job = (await db.claimJob(t.database))!
+    const read = async () => (await db.getReference(t.database, ref.id))!.reference
+    // A first capture's restart without a checkpoint starts a new attempt; its earlier pages are not "from before".
+    const home = sitePage(ref.id, job.attempt, 0, "/")
+    await t.putPage(home, [])
+    assert.ok(await db.addPage(t.database, ref.id, job.lease, home))
+    await t.database.prepare("UPDATE refs SET capture_attempt = 'restarted' WHERE id = ?").bind(ref.id).run()
+    assert.equal((await read()).keptPages, 0)
+    assert.ok(await db.completeJob(t.database, ref.id, job.lease, done))
+    // On a recapture nobody stopped, STOPPED_EMPTY is a failure that keeps the pages, not a quiet stop.
+    await db.requeueReference(t.database, ref.id)
+    job = (await db.claimJob(t.database))!
+    assert.ok(await db.failJob(t.database, ref.id, job.lease, STOPPED_EMPTY))
+    const r = await read()
+    assert.deepEqual([r.status, r.stopped, r.error, r.pageCount], ["ready", false, STOPPED_EMPTY, 1])
   } finally { await t.mf.dispose() }
 })
 

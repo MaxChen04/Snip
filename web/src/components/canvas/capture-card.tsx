@@ -319,8 +319,7 @@ function Status({
           <CheckIcon className="size-3" />
         </span>
         <span className={cn("min-w-0 text-ink-12", !warning && "truncate")}>
-          {receipt.text}
-          {warning && `. ${warning}`}
+          {warning && !r.keptPages ? `Saved ${plural(n, "page")}. ${warning}` : warning ? `${receipt.text}. ${warning}` : receipt.text}
         </span>
         {moreNote}
         <button type="button" onClick={() => onOpen(r.id)} className="tactile press ml-auto h-7 shrink-0 rounded-full px-3 text-xs">
