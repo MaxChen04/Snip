@@ -131,6 +131,8 @@ test("sites are found by name, misspelled name and domain, start page first", as
     await capture(database, SITES)
     for (const q of ["stripe", "stirpe", "stripe.test", "Stripe"]) assert.equal(where((await searchPages(database, { q })).items)[0], "stripe.test/", q)
     assert.equal(where((await searchPages(database, { q: "judgement labs" })).items)[0], "judgmentlabs.test/")
+    assert.deepEqual((await search(database, "judgement labs")).corrected, { judgement: "judgment" }, "a name read through a typo says so")
+    assert.deepEqual((await search(database, "judgment labs")).corrected, {}, "and the name as typed says nothing")
     const all = await search(database, "stripe.test")
     assert.equal(all.site?.reference.domain, "stripe.test")
     assert.equal(all.site?.exact, true, "exact domain")

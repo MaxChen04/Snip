@@ -156,15 +156,12 @@ interface SiteMatch {
 
 const TYPO = 0.7
 
-/**
- * How well a typed word names a site token: exact, a prefix of it, or within the typos its length allows. A real word
- * or one in quotes is never a typo for a name ("black" is not "Block").
- */
+/** How well a typed word names a site token: exact, a prefix of it, or within the typos its length allows unless quoted. */
 function nameScore(w: string, token: string, asTyped = false) {
   if (w === token) return 1
   if (w.length >= 3 && token.startsWith(w)) return 0.8
   const max = maxEdits(w.length)
-  return max && !asTyped && !isKnownWord(w) && editDistance(w, token, max) <= max ? TYPO : 0
+  return max && !asTyped && editDistance(w, token, max) <= max ? TYPO : 0
 }
 
 const boundary = (text: string, t: string) => new RegExp(`(^|[^\\p{L}\\p{N}])${t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`, "u").test(text)
@@ -221,15 +218,17 @@ async function matchSites(db: D1Database, p: Parsed, scope?: Where) {
             ;[best, label, read, joined] = [s, name, token, true]
           }
         }
-      if (best) take(i, "name", best, label)
-      if (best === TYPO) {
-        const spelled = label.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
-        if (joined && next && spelled.length === 2) {
-          if (spelled[0] !== w) m.read.set(i, spelled[0]!)
-          if (spelled[1] !== next) m.read.set(i + 1, spelled[1]!)
-        } else m.read.set(i, read)
-      }
-      else if (r.notes && boundary(r.notes.toLowerCase(), p.terms[i]!)) take(i, "notes", 0.5)
+      if (best) {
+        take(i, "name", best, label)
+        if (best === TYPO) {
+          // Two typed words read as a two-word name are read word for word ("judgement labs" as "judgment labs").
+          const spelled = label.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? []
+          if (joined && next && spelled.length === 2 && spelled.join("") === read) {
+            if (spelled[0] !== w) m.read.set(i, spelled[0]!)
+            if (spelled[1] !== next) m.read.set(i + 1, spelled[1]!)
+          } else m.read.set(i, read)
+        }
+      } else if (r.notes && boundary(r.notes.toLowerCase(), p.terms[i]!)) take(i, "notes", 0.5)
       else if (boundary(`${r.title ?? ""} ${r.description ?? ""}`.toLowerCase(), p.terms[i]!)) take(i, "about", 0.25)
     })
     if (!m.terms.size) continue
@@ -255,13 +254,13 @@ async function siteList(db: D1Database, sites: Map<string, SiteMatch>, scope: Wh
 
 /**
  * Page types the query names, and the terms that name them; misspellings of a type word count from five letters, and
- * say which type word they were read as. A real word or one in quotes is never a misspelling.
+ * say which type word they were read as. A real word ("plant" is not "plans") or one in quotes is never a misspelling.
  */
 function queryTags(p: Parsed) {
   const tags = new Map<PageTag, number[]>()
   const read = new Map<number, string>()
   p.words.forEach((w, i) => {
-    let tag = TAG_WORDS[w] ?? TAG_WORDS[p.terms[i]!]
+    let tag: PageTag | undefined = TAG_WORDS[w] ?? TAG_WORDS[p.terms[i]!]
     // The word still being typed names the type it starts.
     if (!tag && w.length >= 5 && p.open && i === p.words.length - 1) tag = Object.entries(TAG_WORDS).find(([word]) => word.startsWith(w))?.[1]
     if (!tag && w.length >= 5 && !p.quoted.has(w) && !isKnownWord(w))
@@ -513,10 +512,12 @@ async function rank(
     const read = strongest.find((s) => s.read.has(i))?.read.get(i)
     if (read) corrected[parsed.words[i]!] = read
   }
+  // The words the full-text index searched, and how its corrections read.
+  const spelled: Record<string, string> = {}
   const textWords = parsed.words.map((w, i) => {
     const fix = siteNames.includes(i) ? undefined : fixes.get(w)
     if (!fix || fix.term === w) return w
-    corrected[w] = fix.word
+    corrected[w] = spelled[w] = fix.word
     return fix.term
   })
   for (const [i, word] of tagRead) corrected[parsed.words[i]!] ??= word
@@ -597,7 +598,7 @@ async function rank(
     const textWorth = (i: number) => (seeing && route.design.has(i) ? QUALITY.designText : QUALITY.text)
     const inText = [...(text.get(row.id) ?? [])].filter((i) => (worth.get(i) ?? 0) < textWorth(i))
     inText.forEach((i) => credit(i, textWorth(i)))
-    if (inText.length) reasons.push(`text: ${inText.map((i) => corrected[parsed.words[i]!] ?? textWords[i]).join(", ")}`)
+    if (inText.length) reasons.push(`text: ${inText.map((i) => spelled[parsed.words[i]!] ?? textWords[i]).join(", ")}`)
     // Looking like the query or being about it lifts a page like a weak match of the words it lacks, but is not a
     // match: it stays out of `covered`, so match.matched and the feeds' filters still mean the words were found.
     const lift = new Map<number, number>()

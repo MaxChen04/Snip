@@ -72,6 +72,12 @@ test("a site's name, a page type or a path word read through a typo says so, and
     assert.deepEqual(typeAsTyped.corrected, {})
     assert.deepEqual(typeAsTyped.pages, [], "a quoted word is not read as a page type")
 
+    // A site's name tolerates typos even from a real word ("judgement" for Judgment Labs), so the reading is shown.
+    const word = await search(database, "fork")
+    assert.deepEqual(word.corrected, { fork: "folk" })
+    assert.equal(word.site?.reference.domain, "folk.test")
+    assert.deepEqual((await search(database, '"fork"')).corrected, {})
+
     const path = await search(database, "manifsto")
     assert.deepEqual(path.corrected, { manifsto: "manifesto" })
     assert.equal(path.pages[0]?.page.path, "/manifesto")
@@ -80,7 +86,7 @@ test("a site's name, a page type or a path word read through a typo says so, and
   }
 })
 
-test("a word matched as typed shows no correction: a name or page type it starts, or a real word near a name", async () => {
+test("a word matched as typed shows no correction: a name or page type it starts", async () => {
   const { mf, database } = await migratedDatabase()
   try {
     await loadSpellingLibrary(database)
@@ -92,9 +98,6 @@ test("a word matched as typed shows no correction: a name or page type it starts
     const typing = await search(database, "pricin")
     assert.deepEqual(typing.corrected, {}, "a page type still being typed")
     assert.equal(typing.pages[0]?.page.path, "/pricing")
-    const real = await search(database, "fork")
-    assert.deepEqual(real.corrected, {})
-    assert.equal(real.site, null, "fork is a word, not a typo for Folk")
   } finally {
     await mf.dispose()
   }
