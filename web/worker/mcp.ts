@@ -1328,7 +1328,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
         const state = taskStatus(ref, status)
         if (isOver(state)) {
           // done goes into the payload before it is serialized, so text-only clients see it too.
-          return captureResult(ref, max_images, ref.cancelled ? { done: true, cancelled: true } : { done: true })
+          return captureResult(ref, max_images, ref.cancelled ? { done: true, cancelled: true } : ref.stopped ? { done: true, stopped: true } : { done: true })
         }
         const left = deadline - Date.now()
         if (state === "input_required" || left <= 0)
