@@ -88,7 +88,7 @@ test("inside a site, a Motion preview opens that recording in place, and closing
   await opened.getByRole("tab", { name: "Motion" }).click()
   await opened.getByRole("link", { name: "Open recording: Get started button" }).waitFor()
   assert.equal(await opened.getByRole("link", { name: "Open recording: Hero scroll" }).count(), 0, "the recording in view offers to open itself")
-  assert.equal(await t.page.evaluate(() => (history.state as { opened?: boolean } | null)?.opened), true, "the recording opened as a new site scope entry")
+  assert.equal(await t.page.evaluate(() => (history.state as { opened?: boolean } | null)?.opened), true, "the recording opened in place, so closing it goes back")
   await opened.getByRole("button", { name: "Close" }).click()
   await t.page.getByRole("dialog", { name: "Home" }).waitFor()
   assert.equal(new URL(t.page.url()).searchParams.get("open"), "page:page1")
