@@ -231,7 +231,7 @@ test("site details hold the note, Visit, Organize and More, and deleting the sit
   await note.fill("Warm serif type")
   await note.blur()
   await until("note saved", () => t.list("PATCH", "/api/references/ando").length)
-  assert.deepEqual(t.list("PATCH", "/api/references/ando")[0]!.body, { notes: "Warm serif type" })
+  assert.deepEqual(t.list("PATCH", "/api/references/ando")[0]!.body, { notes: "Warm serif type", notesBase: "" }, "the save names the note it was written over")
   assert.equal(await page.getByRole("link", { name: "Visit" }).getAttribute("href"), "https://ando.so/")
   await page.getByRole("button", { name: "Organize" }).waitFor()
   await page.getByRole("button", { name: "More" }).click()

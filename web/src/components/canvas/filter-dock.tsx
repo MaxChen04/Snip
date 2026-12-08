@@ -63,7 +63,12 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
   boardId?: string
 }) {
   const [boards, setBoards] = useState(false)
-  const { collections } = useCollections()
+  const { collections, refresh } = useCollections()
+  // Opening Boards reads them again: one may have been made elsewhere (an agent) since the app last read them.
+  const openBoards = (open: boolean) => {
+    setBoards(open)
+    if (open) void refresh().catch(() => {})
+  }
   const place = boardId ? (collections.find((c) => c.id === boardId)?.name ?? "Board") : "All saves"
   const filters = (site ? SITE_FILTERS : FILTERS).map(({ value: f, label, icon }) => ({
     value: f as F,
@@ -100,7 +105,7 @@ export function FilterDock<F extends CanvasFilter | SiteFilter>({
         )
       })}
       <IslandDivider />
-      <Popover open={boards} onOpenChange={setBoards}>
+      <Popover open={boards} onOpenChange={openBoards}>
         <Tooltip>
           <TooltipTrigger render={<PopoverTrigger render={<button type="button" aria-label={`Boards, in ${place}`} tabIndex={-1} className={cn(islandButton, "data-popup-open:bg-ink-3 data-popup-open:text-foreground")} />} />}>
             <LayersIcon />
