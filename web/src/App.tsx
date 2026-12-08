@@ -5,6 +5,7 @@ import { Spinner } from "@/components/ui/spinner"
 import { api, SIGNED_OUT, UnauthorizedError, type Me } from "@/lib/api"
 import { signInHref } from "@/lib/site"
 import { CollectionsProvider } from "@/lib/collections"
+import { LibraryWatch } from "@/lib/library-watch"
 import { CanvasHome } from "@/components/canvas/canvas-home"
 import { BoardCanvas } from "@/components/canvas/board-canvas"
 import { AddFlowProvider } from "@/components/add-flow"
@@ -119,6 +120,7 @@ export function App() {
 
   return (
     <CollectionsProvider>
+      <LibraryWatch />
       <AddFlowProvider>
       <Switch>
         <Route path="/guide">
