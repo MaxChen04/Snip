@@ -1,7 +1,8 @@
 // Model files on disk: fetched on demand into <dir>/<id>/, resumable, checked against the registry's sha256
 // before a model counts as ready. Which models are on comes from the registry's defaults plus `extra` (config.json's
 // choices); <dir>/state.json remembers what is on disk, so a download resumes after a restart. A model that is on and
-// fails retries with backoff; a model that is off has its files deleted.
+// fails retries with backoff. A model that is off keeps its files, unused, unless it is in `remove` (config.json set it
+// to false): no config read deletes a downloaded model otherwise. A new model version still replaces the old files.
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { createReadStream } from "node:fs"
@@ -43,7 +44,8 @@ interface Entry {
 }
 
 interface SavedState {
-  models?: Record<string, { ready?: string; downloading?: string }>
+  /** `on`: a model beyond the defaults that config.json had on at this launch, so a later config.json Snip can't use keeps it. */
+  models?: Record<string, { ready?: string; downloading?: string; on?: true }>
 }
 
 export interface StoreOptions {
@@ -51,6 +53,8 @@ export interface StoreOptions {
   specs?: Partial<Record<ModelId, ModelSpec>>
   /** Models to keep on beyond the registry's defaults (config.json's accurateThemeSearch adds gemma2-text). */
   extra?: readonly ModelId[]
+  /** Models that are off whose files to delete (config.json's accurateThemeSearch: false removes gemma2-text). */
+  remove?: readonly ModelId[]
   fetch?: typeof globalThis.fetch
   /** Called after a model stops serving and before its files are deleted, so its sessions can be released. */
   onUnload?: (id: ModelId) => Promise<void> | void
@@ -145,7 +149,7 @@ export class ModelStore extends EventEmitter {
   /** Writes state.json. A failed write rejects this call only; the next one still runs. */
   private save() {
     const state: SavedState = {
-      models: Object.fromEntries([...this.entries].map(([id, e]) => [id, { ...(e.readyVersion ? { ready: e.readyVersion } : {}), ...(e.downloadingVersion ? { downloading: e.downloadingVersion } : {}) }])),
+      models: Object.fromEntries([...this.entries].map(([id, e]) => [id, { ...(e.readyVersion ? { ready: e.readyVersion } : {}), ...(e.downloadingVersion ? { downloading: e.downloadingVersion } : {}), ...(e.enabled && !e.spec.enabledByDefault ? { on: true as const } : {}) }])),
     }
     const file = path.join(this.options.dir, "state.json")
     const write = this.saving.catch(() => {}).then(async () => {
@@ -181,11 +185,17 @@ export class ModelStore extends EventEmitter {
         const record = saved.models?.[id]
         const current = record?.ready === entry.spec.version
         const stale = (record?.ready && !current) || (record?.downloading && record.downloading !== entry.spec.version)
-        if (!entry.enabled || stale) await fs.rm(this.dirFor(id), { recursive: true, force: true })
+        const removed = !entry.enabled && !!this.options.remove?.includes(id)
+        if (removed || stale) await fs.rm(this.dirFor(id), { recursive: true, force: true })
         if (entry.enabled && current && (await this.complete(entry))) {
           entry.state = "ready"
           entry.readyVersion = entry.spec.version
         } else if (entry.enabled) this.download(entry)
+        else if (!removed && !stale) {
+          // Off but kept: state.json still records its files, so turning it back on reuses them.
+          if (current) entry.readyVersion = entry.spec.version
+          if (record?.downloading) entry.downloadingVersion = record.downloading
+        }
       }
       await this.save()
     } catch (error) {

@@ -31,6 +31,7 @@ export function SearchModelsNotice() {
     let hidden = false
     let showing = false
     let live = true
+    const fetching = new Set<string>()
     const close = () => {
       showing = false
       toast.dismiss(ID)
@@ -41,7 +42,7 @@ export function SearchModelsNotice() {
     }
     const update = (state: ModelsState) => {
       if (!live || hidden) return
-      const notice = downloadNotice(state)
+      const notice = downloadNotice(state, fetching)
       if (!notice) {
         if (showing) hide()
         return

@@ -15,7 +15,7 @@ const { prepareRuntimeLayout, selectExistingLibrary } = require("./runtime-layou
 const windowOrigin = require("./window-origin.cjs")
 const { cloudPaths, readCloud, modeServices, runsModels, modePlan, selectCaptureEnvFile, serviceEnv, keepLocalCaptureEnv } = require("./cloud-state.cjs")
 const { endpointFor, modelsBridge } = require("./models.cjs")
-const { readConfig, carryModelChoices, extraModels } = require("./config.cjs")
+const { readConfig, carryModelChoices, modelChoices, configProblem } = require("./config.cjs")
 const { engineAvailable, runEngine, setupFlags, retryArgs, CANCELLATION_GRACE_MS } = require("./cloud-engine.cjs")
 const { sessionCookie, externalUrl } = require("./cloud-session.cjs")
 const { snapshotFlags } = require("./cloud-confirm.cjs")
@@ -81,7 +81,7 @@ const idleMs = Number.isFinite(idleSeconds) && idleSeconds >= 0 ? idleSeconds * 
 const services = { web: new Service("web"), capture: new Service("capture", { restart: () => { if (autoCapture) start("capture") } }), models: new Service("models", { restart: () => start("models") }) }
 const labels = { web: "Web app", capture: "Capture agent", models: "Search models" }
 // The model service's port and bearer for this launch; the local Worker gets both, the renderer neither.
-let models = null, config = readConfig(app.getPath("userData"))
+let models = null, config = readConfig(app.getPath("userData")), loggedConfigError
 let tray, win, node, idleTimer, readyTimer, layout, updates, sourceUpdates
 let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true
 let startupError = "", lastUrl = null, position = null
@@ -194,7 +194,8 @@ function start(key) {
       // A small young generation keeps the agent's memory near its live data; screenshots churn hundreds of MB.
       args = ["--max-semi-space-size=4", "--import", fromRepo.resolve("tsx"), path.join(cwd, "src/index.ts")]
     }
-    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path, models, modelsExtra: extraModels(config), accountsDir: ACCOUNTS_DIR })
+    const choices = modelChoices(config, models?.dir)
+    const env = serviceEnv({ key, base: node.env, port: PORT, mode: mode(), captureEnvFile: captureEnvFile()?.path, models, modelsExtra: choices.extra, modelsRemove: choices.remove, accountsDir: ACCOUNTS_DIR })
     services[key].start({ executable: node.executable, args, cwd, env, log: makeLog(key) })
     if (key === "web" && services.web.proc) {
       clearTimeout(readyTimer)
@@ -782,7 +783,7 @@ registerCloudIpc()
 
 // ---------- Search models ----------
 
-const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, web: () => (services.web.stopping ? null : services.web.url) })
+const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, web: () => (services.web.stopping ? null : services.web.url), config: () => configProblem(config) })
 // The main window reads the models' state for its download notice and the search line in its account menu; nothing acts on them.
 function registerModelsIpc() {
   ipcMain.handle("snip:models-state", event => (trustedSender(event) ? modelsCalls.state() : { error: "untrusted" }))
@@ -794,7 +795,7 @@ function sendModelsProgress(state) {
   if (pin?.role === "local" && pin.origin === services.web.url && isGallery(win.webContents.getURL())) win.webContents.send("snip:models-progress", state)
 }
 services.models.on("message", message => {
-  if (message?.type === "snip:models-status" && message.models && typeof message.models === "object") sendModelsProgress({ available: true, running: true, models: message.models })
+  if (message?.type === "snip:models-status" && message.models && typeof message.models === "object") sendModelsProgress({ available: true, running: true, models: message.models, ...(configProblem(config) ? { config: configProblem(config) } : {}) })
 })
 services.models.on("change", () => void modelsCalls.state().then(sendModelsProgress))
 
@@ -1111,6 +1112,8 @@ async function setup() {
     // Before the model service rewrites state.json: an earlier "More accurate theme search" switch becomes config.json.
     const carried = carryModelChoices({ userData: app.getPath("userData"), modelsDir: endpoint.dir })
     config = carried === "failed" ? { ...readConfig(app.getPath("userData")), accurateThemeSearch: true } : readConfig(app.getPath("userData"))
+    if (config.error && config.error !== loggedConfigError) reportMainError("config.json", `${path.join(app.getPath("userData"), "config.json")} was not used: ${config.error}. More accurate theme search keeps its last state.`)
+    loggedConfigError = config.error
     // A service started for another library holds that library's endpoint; stop it before the new one starts.
     if (endpoint !== models && services.models.proc) await stopModels()
     models = endpoint
