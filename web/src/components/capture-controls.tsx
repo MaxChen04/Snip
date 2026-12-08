@@ -120,6 +120,13 @@ export function CaptureControls({ r, onChange, className }: { r: Reference; onCh
 export function readyReceipt(r: Reference, n = r.pageCount): { kind: "done" | "stopped" | "failed"; text: string } {
   const fresh = n - r.keptPages
   const kept = r.keptPages ? `${pages(r.keptPages)} kept from before` : null
+  // A page added to the saved site, or a crawl from one of its pages, is named by that page rather than as the site again.
+  const from = r.runUrl ? r.runUrl.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "") : null
+  if (from && r.error) {
+    const why = diagnoseCaptureError(r.error)?.summary ?? r.error
+    return { kind: "failed", text: `Couldn't save ${from}: ${why.replace(/\.$/, "")}. ${fresh ? `${pages(fresh)} saved, ` : ""}${r.domain} keeps its ${pages(n - fresh)} from before.` }
+  }
+  if (from && !r.stopped) return { kind: "done", text: `Saved ${pages(fresh)} from ${from}${kept ? ` · ${kept}` : ""}` }
   if (r.error) {
     const why = diagnoseCaptureError(r.error)?.summary ?? r.error
     return { kind: "failed", text: `Couldn't capture ${r.domain} again: ${why.replace(/\.$/, "")}. ${fresh ? `${pages(fresh)} saved again, ${kept ?? "none kept from before"}` : `Kept its ${pages(n)} from before`}.` }

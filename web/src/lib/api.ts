@@ -22,6 +22,7 @@ import type {
   Reference,
   RefSummary,
   SavedImage,
+  SavedPage,
   SectionItem,
   StorageUsage,
 } from "../../shared/types"
@@ -50,6 +51,7 @@ export type {
   Reference,
   RefSummary,
   SavedImage,
+  SavedPage,
   SectionItem,
   StorageUsage,
 }
@@ -178,8 +180,8 @@ export const api = {
   /** Save positions (and optionally width and group) for up to 200 items at once. */
   placeBoardItems: (id: string, items: BoardItemPlacement[]) =>
     request<{ ok: true }>(`/api/boards/${id}/items`, { method: "PUT", body: JSON.stringify({ items }) }),
-  /** `z` is the stacking order (a whole number); omitted, the note goes on top. */
-  addBoardNote: (id: string, note: { text: string; x: number; y: number; z?: number; w?: number | null; groupId?: string | null }) =>
+  /** `z` is the stacking order (a whole number); omitted, the note goes on top. `id` brings a deleted note back as itself. */
+  addBoardNote: (id: string, note: { id?: string; text: string; x: number; y: number; z?: number; w?: number | null; groupId?: string | null }) =>
     request<BoardItem>(`/api/boards/${id}/notes`, { method: "POST", body: JSON.stringify(note) }),
   updateBoardNote: (id: string, noteId: string, text: string) =>
     request<{ ok: true }>(`/api/boards/${id}/notes/${noteId}`, { method: "PATCH", body: JSON.stringify({ text }) }),
@@ -202,9 +204,9 @@ export const api = {
     /** Capture again even if the URL is already saved. Otherwise a DuplicateError carries the saved one. */
     allowDuplicate?: boolean
   }) => {
-    const result = await request<Reference>("/api/references", { method: "POST", body: JSON.stringify(body) })
+    const { run, pageUrl, ...reference } = await request<Reference & { run: number; pageUrl: string }>("/api/references", { method: "POST", body: JSON.stringify(body) })
     window.snipDesktop?.checkQueue()
-    return result
+    return { reference, run, url: pageUrl } satisfies SavedPage
   },
   recapture: async (id: string) => {
     const result = await request<{ ok: true }>(`/api/references/${id}/recapture`, { method: "POST" })

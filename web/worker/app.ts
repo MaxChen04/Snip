@@ -284,7 +284,9 @@ api.post("/references", async (c) => {
       const saved = await db.findSaved(c.env.DB, body.url, body.mode === "crawl" ? "crawl" : "single")
       if (saved) return c.json({ error: "This URL is already saved", existing: saved.reference, page: saved.page }, 409)
     }
-    const ref = await db.createReference(c.env.DB, {
+    // The page joins its site's one website (a new one for a new site). The answer stays that website, with the capture run that
+    // saves the page (`run`) and the page's own address (`pageUrl`) added.
+    const saved = await db.saveToSite(c.env.DB, {
       url: body.url,
       mode: body.mode === "crawl" ? "crawl" : "single",
       maxPages: body.maxPages,
@@ -292,7 +294,7 @@ api.post("/references", async (c) => {
       notes: body.notes,
       options: db.cleanOptions(body.options),
     })
-    return c.json(ref, 201)
+    return c.json({ ...saved.reference, run: saved.run, pageUrl: saved.url }, 201)
   } catch (e) {
     return c.json({ error: (e as Error).message }, 400)
   }

@@ -137,6 +137,13 @@ export interface Reference {
   captureRun: number
   /** This run was cancelled; any pages it had are kept. */
   cancelled: boolean
+  /**
+   * The page the current (or last) run saves when it isn't the website's own capture: a page added to the saved site, or the page a
+   * crawl of it started from. Null for the website's own capture. Absent from Workers before one website per site.
+   */
+  runUrl?: string | null
+  /** Pages asked for while the website was busy, in the order they will be saved. */
+  pending?: string[]
   /** This run was stopped (Stop or Cancel) before it finished; any pages it had are kept. False in summary rows, which don't read it. */
   stopped: boolean
   /** Pages kept from an earlier capture that this run has not saved again: a recapture replaces a page only once it saves it. 0 in summary rows. */
@@ -189,6 +196,11 @@ export interface Page {
   assetsStatus?: AssetsStatus | null
   /** How many assets were kept for it. */
   assetCount?: number
+  /**
+   * The capture run of its website (Reference.captureRun) that saved this page: a crawl's own pages have its run, the website's
+   * older pages an earlier one. Null for pages saved before Snip recorded it; absent from Workers before one website per site.
+   */
+  savedRun?: number | null
   createdAt: string
 }
 
@@ -429,6 +441,23 @@ export interface Collection {
   /** Covers of the most recently added websites, pages and images, newest first (max 3). */
   coverKeys: string[]
   createdAt: string
+}
+
+/** What saving a page answers: its site's one website, the capture run that saves the page, and the page's address. */
+export interface SavedPage {
+  reference: Reference
+  run: number
+  url: string
+}
+
+/** A run of a saved website that isn't its own capture: a page added to the site, or a crawl from one of its pages. */
+export interface SiteRun {
+  url: string
+  mode: CaptureMode
+  maxPages: number
+  options: CaptureOptions | null
+  /** The capture run number it starts as, on a run still waiting its turn. */
+  run?: number
 }
 
 export interface Job {

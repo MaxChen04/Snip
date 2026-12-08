@@ -80,6 +80,14 @@ export function usePageLook(page: Page | undefined, desktop: boolean, savedSchem
             },
           }
         : null,
+    /** Live for this view without saving it as the preference. Returns the captured scheme Live pulls back to, if any. */
+    play: (): Scheme | undefined => {
+      setLiveState(true)
+      setClipsLoaded(true)
+      if (!prefersAlt) return undefined
+      setHeldFor(page!.id)
+      return captured
+    },
     live:
       hasClips
         ? {

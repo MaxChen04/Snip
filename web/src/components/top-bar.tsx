@@ -22,7 +22,6 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn, formatBytes } from "@/lib/utils"
-import { useGridSize, useHomeView, type GridSize, type HomeView } from "@/lib/prefs"
 import { searchProblem, type ModelsState } from "@/lib/search-models"
 
 // Balanced toolbar lanes keep search centered on the window, not between unequal controls.
@@ -179,8 +178,6 @@ function SearchProblem() {
 
 function AccountMenu({ login }: { login: string }) {
   const { theme, setTheme } = useTheme()
-  const [grid, setGrid] = useGridSize()
-  const [view, setView] = useHomeView()
   const [usage, setUsage] = useState<StorageUsage | null | "error">(null)
   const [assets, setAssets] = useState<AssetStorage | null | "error">(null)
   const [bookmarklet, setBookmarklet] = useState(false)
@@ -226,29 +223,6 @@ function AccountMenu({ login }: { login: string }) {
             ]}
           />
         </div>
-        <div className="flex items-center justify-between px-2 py-1.5 text-xs">
-          Gallery
-          <Segmented<HomeView>
-            value={view}
-            onChange={setView}
-            options={[
-              { value: "canvas", label: "Canvas", title: "Infinite canvas you can drag around" },
-              { value: "grid", label: "Grid", title: "Scrolling grid" },
-            ]}
-          />
-        </div>
-        <div className="flex items-center justify-between px-2 py-1.5 text-xs">
-          Grid size
-          <Segmented<GridSize>
-            value={grid}
-            onChange={setGrid}
-            options={[
-              { value: "s", label: <GridGlyph n={3} />, title: "Small" },
-              { value: "m", label: <GridGlyph n={2} />, title: "Medium" },
-              { value: "l", label: <GridGlyph n={1} />, title: "Large" },
-            ]}
-          />
-        </div>
         <DropdownMenuSeparator />
         <StorageMeter usage={usage} />
         <AssetStorageRow storage={assets} onChange={() => setAssetLimit(true)} />
@@ -272,16 +246,6 @@ function AccountMenu({ login }: { login: string }) {
       </DropdownMenuContent>
     </DropdownMenu>
     </>
-  )
-}
-
-function GridGlyph({ n }: { n: number }) {
-  return (
-    <span className="flex h-3 gap-[2px]">
-      {Array.from({ length: n }, (_, i) => (
-        <span key={i} className="w-[3px] rounded-[1px] bg-current" />
-      ))}
-    </span>
   )
 }
 
