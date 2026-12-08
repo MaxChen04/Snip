@@ -61,11 +61,9 @@ test("a model downloads with byte progress, verifies, and stays ready across res
   const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
   t.after(files.close)
   const progress: number[] = []
-  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) }, progressIntervalMs: 0 })
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) }, extra: ["minilm-rerank"], progressIntervalMs: 0 })
   store.on("change", status => progress.push(status["minilm-rerank"].received))
   await store.init()
-  assert.equal(store.statusOf("minilm-rerank").state, "off")
-  await store.enable("minilm-rerank")
   const ready = await until(store, "ready")
   assert.equal(ready.received, ready.total)
   assert.ok(progress.some(n => n > 0 && n < ready.total), "reports partial progress")
@@ -74,7 +72,7 @@ test("a model downloads with byte progress, verifies, and stays ready across res
   await store.close()
 
   files.close()
-  const again = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
+  const again = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) }, extra: ["minilm-rerank"] })
   await again.init()
   assert.equal(again.statusOf("minilm-rerank").state, "ready")
   await again.close()
@@ -84,30 +82,12 @@ test("a checksum mismatch deletes the file and reports an error", async t => {
   const dir = await tempDir(t)
   const files = await server({ "/onnx/model_int8.onnx": Buffer.from(weights).fill(1, 0, 10), "/tokenizer.json": tokenizer })
   t.after(files.close)
-  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) } })
   await store.init()
-  await store.enable("minilm-rerank")
   const failed = await until(store, "error")
   assert.match(failed.error ?? "", /onnx\/model_int8\.onnx failed its checksum/)
   assert.equal(await exists(path.join(dir, "minilm-rerank/onnx/model_int8.onnx.part")), false)
   assert.equal(await exists(path.join(dir, "minilm-rerank/onnx/model_int8.onnx")), false)
-  await store.close()
-})
-
-test("cancel stops a download and deletes its partial files", async t => {
-  const dir = await tempDir(t)
-  const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer }, { stall: true })
-  t.after(files.close)
-  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) }, progressIntervalMs: 0 })
-  await store.init()
-  await store.enable("minilm-rerank")
-  await new Promise<void>(resolve => store.on("change", s => { if (s["minilm-rerank"].received > 0) resolve() }))
-  assert.equal(await exists(path.join(dir, "minilm-rerank/onnx/model_int8.onnx.part")), true)
-  const status = await store.cancel("minilm-rerank")
-  assert.equal(status.state, "off")
-  assert.equal(await exists(path.join(dir, "minilm-rerank")), false)
-  const saved = JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8"))
-  assert.equal(saved.models["minilm-rerank"].enabled, false)
   await store.close()
 })
 
@@ -117,8 +97,8 @@ test("an interrupted download resumes with an HTTP Range request on the next sta
   t.after(files.close)
   await fs.mkdir(path.join(dir, "minilm-rerank/onnx"), { recursive: true })
   await fs.writeFile(path.join(dir, "minilm-rerank/onnx/model_int8.onnx.part"), weights.subarray(0, 120_000))
-  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { enabled: true } } }))
-  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { downloading: "test-1" } } }))
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) } })
   await store.init()
   await until(store, "ready")
   assert.equal(files.ranges[0], "bytes=120000-")
@@ -126,23 +106,20 @@ test("an interrupted download resumes with an HTTP Range request on the next sta
   await store.close()
 })
 
-test("a model on by default fetches on first start; turning it off frees it and deletes its files", async t => {
+test("a model on by default fetches on first start; one that is no longer on has its files deleted at the next start", async t => {
   const dir = await tempDir(t)
   const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
   t.after(files.close)
-  const unloaded: string[] = []
-  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) }, onUnload: id => { unloaded.push(id) } })
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) } })
   await store.init()
   await until(store, "ready")
-  const status = await store.disable("minilm-rerank")
-  assert.equal(status.state, "off")
-  assert.deepEqual(unloaded, ["minilm-rerank"])
-  assert.equal(await exists(path.join(dir, "minilm-rerank")), false)
   await store.close()
 
-  const again = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) } })
+  // config.json no longer asks for it (accurateThemeSearch set back to false).
+  const again = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
   await again.init()
-  assert.equal(again.statusOf("minilm-rerank").state, "off", "off survives a restart")
+  assert.equal(again.statusOf("minilm-rerank").state, "off")
+  assert.equal(await exists(path.join(dir, "minilm-rerank")), false)
   await again.close()
 })
 
@@ -166,14 +143,17 @@ test("a failed state write rejects that call only; the next write still lands", 
   const dir = await tempDir(t)
   const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
   t.after(files.close)
-  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) } })
   await store.init()
+  await until(store, "ready")
+  // save() runs after each download step; call it directly to block one write.
+  const save = () => (store as unknown as { save(): Promise<void> }).save()
   await fs.rm(path.join(dir, "state.json"))
   await fs.mkdir(path.join(dir, "state.json"))
-  await assert.rejects(store.enable("minilm-rerank"))
+  await assert.rejects(save())
   await fs.rm(path.join(dir, "state.json"), { recursive: true })
-  await store.disable("minilm-rerank")
-  assert.equal(JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8")).models["minilm-rerank"].enabled, false)
+  await save()
+  assert.equal(JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8")).models["minilm-rerank"].ready, "test-1")
   await store.close()
 })
 
@@ -214,8 +194,8 @@ test("partial files from an older version are discarded, not resumed", async t =
   t.after(files.close)
   await fs.mkdir(path.join(dir, "minilm-rerank/onnx"), { recursive: true })
   await fs.writeFile(path.join(dir, "minilm-rerank/onnx/model_int8.onnx.part"), Buffer.alloc(1000, 9))
-  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { enabled: true, downloading: "test-0" } } }))
-  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { downloading: "test-0" } } }))
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) } })
   await store.init()
   await until(store, "ready")
   assert.equal(files.ranges[0], undefined)
@@ -247,7 +227,7 @@ test("a ready model whose files changed on disk and won't load is fetched again,
   await store.close()
 })
 
-test("repeated checksum failures stop the automatic retries until the user retries", async t => {
+test("repeated checksum failures stop the automatic retries until the next launch", async t => {
   const dir = await tempDir(t)
   const files = await server({ "/onnx/model_int8.onnx": Buffer.from(weights).fill(1, 0, 10), "/tokenizer.json": tokenizer })
   t.after(files.close)
@@ -258,11 +238,12 @@ test("repeated checksum failures stop the automatic retries until the user retri
   assert.equal(store.statusOf("minilm-rerank").state, "error")
   // Three attempts: the first fetches both files, the next two only the model (the tokenizer part is complete).
   assert.equal(attempts, 4)
-  await store.enable("minilm-rerank")
-  await until(store, "error")
-  await new Promise(resolve => setTimeout(resolve, 50))
-  assert.ok(files.ranges.length > attempts, "Retry tries again")
   await store.close()
+  const next = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }) }, retryDelaysMs: [] })
+  await next.init()
+  await until(next, "error")
+  assert.ok(files.ranges.length > attempts, "the next launch tries again")
+  await next.close()
 })
 
 test("an unusable models folder leaves enabled models in error instead of crashing", async t => {
@@ -276,38 +257,26 @@ test("an unusable models folder leaves enabled models in error instead of crashi
   await store.close()
 })
 
-test("turning both default models off keeps them off, and unfetched, across restarts", async t => {
+test("a model someone turned off in the old Settings comes back on: the saved choice no longer counts", async t => {
   const dir = await tempDir(t)
   const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
   t.after(files.close)
-  const specs = () => ({
-    "minilm-rerank": spec(files.url, { enabledByDefault: true }),
-    "bge-small": spec(files.url, { id: "bge-small", enabledByDefault: true }),
-  })
-  const store = new ModelStore({ dir, specs: specs() })
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { enabled: false }, "bge-small": { enabled: false } } }))
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url, { enabledByDefault: true }), "bge-small": spec(files.url, { id: "bge-small", enabledByDefault: true }) } })
   await store.init()
-  await store.disable("minilm-rerank")
-  await store.disable("bge-small")
+  await until(store, "ready")
+  await new Promise<void>(resolve => { const check = () => { if (store.statusOf("bge-small").state === "ready") resolve(); else setTimeout(check, 10) }; check() })
+  const saved = JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8"))
+  assert.deepEqual(saved.models, { "minilm-rerank": { ready: "test-1" }, "bge-small": { ready: "test-1" } }, "state.json records what is on disk, not a choice")
   await store.close()
-  const fetched = files.ranges.length
-
-  for (let launch = 0; launch < 2; launch++) {
-    const again = new ModelStore({ dir, specs: specs() })
-    await again.init()
-    assert.deepEqual([again.statusOf("minilm-rerank").state, again.statusOf("bge-small").state], ["off", "off"])
-    await again.close()
-  }
-  assert.equal(files.ranges.length, fetched, "nothing is fetched on the next launches")
-  assert.equal(await exists(path.join(dir, "bge-small")), false)
 })
 
 test("no status is reported before the saved state is read, so a model on by default never reads as turned off", async t => {
   const dir = await tempDir(t)
   const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
   t.after(files.close)
-  // Search by look was turned on earlier and comes first, so its download starts while init is still going.
-  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "clip-b32": { enabled: true } } }))
-  const store = new ModelStore({ dir, specs: { "clip-b32": spec(files.url, { id: "clip-b32" }), "minilm-rerank": spec(files.url, { enabledByDefault: true }) } })
+  // Search by look comes first, so its download starts while init is still going.
+  const store = new ModelStore({ dir, specs: { "clip-b32": spec(files.url, { id: "clip-b32", enabledByDefault: true }), "minilm-rerank": spec(files.url, { enabledByDefault: true }) } })
   const seen: string[] = []
   store.on("change", (status: Record<string, ModelStatus>) => seen.push(status["minilm-rerank"]!.state))
   await store.init()

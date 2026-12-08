@@ -27,7 +27,7 @@ The guard does not throttle discovery, OPTIONS preflights, `/mcp`, galleries, si
 
 ## Apply the configuration to an existing install
 
-Cloud deploys (`npm run update` in cloud mode, `npm run setup:cloudflare -- deploy`, or Settings) build the Worker config from the tracked `web/wrangler.jsonc` every time, so the `ratelimits` bindings ship with the next deploy. There is nothing to copy. See [Cloud mode](deploy.md#updating-a-cloud-install).
+Cloud deploys (`npm run update` in cloud mode, `npm run setup:cloudflare -- deploy`, or the Cloud library window) build the Worker config from the tracked `web/wrangler.jsonc` every time, so the `ratelimits` bindings ship with the next deploy. There is nothing to copy. See [Cloud mode](deploy.md#updating-a-cloud-install).
 
 1. Update and deploy the Worker as usual. Migrations run before the deploy.
 2. Keep any `web/wrangler.local.jsonc` with its existing local storage identities. No new bindings are required for loopback use. Do not copy hosted storage IDs into the local config.

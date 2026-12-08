@@ -1,4 +1,4 @@
-// The main window reads the search models' state for its first-download notice; only Settings can turn models on or off.
+// The main window reads the search models' state for its download notice and account-menu line; nothing turns models on or off.
 const { test } = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
@@ -44,14 +44,12 @@ test("the main window's preload exposes the models' state and progress, and no a
 })
 
 function setup() {
-  const handlers = new Map(), sent = [], calls = []
+  const handlers = new Map(), sent = []
   const win = { isDestroyed: () => false, webContents: { getURL: () => "http://localhost:5199/", send: (channel, payload) => sent.push({ to: "main", channel, payload }) } }
   const context = vm.createContext({
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-    trustedSettingsSender: event => event?.from === "settings",
     trustedSender: event => event?.from === "main",
-    modelsCalls: { state: async () => ({ available: true, running: true, models: {} }), action: async (id, verb) => { calls.push([id, verb]); return { state: "off" } } },
-    sendToSettings: (channel, payload) => sent.push({ to: "settings", channel, payload }),
+    modelsCalls: { state: async () => ({ available: true, running: true, models: {} }) },
     win,
     services: { web: { url: "http://localhost:5199" } },
     isGallery: url => url.startsWith("http://localhost:5199/"),
@@ -59,33 +57,29 @@ function setup() {
   })
   for (const name of ["registerModelsIpc", "sendModelsProgress"]) vm.runInContext(functionSource(name), context)
   context.registerModelsIpc()
-  return { context, handlers, sent, calls, win }
+  return { context, handlers, sent, win }
 }
 
-test("the main window may read the models' state but not act on them; Settings may do both", async () => {
-  const { handlers, calls } = setup()
+test("only the main window may read the models' state, and no channel acts on them", async () => {
+  const { handlers } = setup()
   assert.deepEqual(plain(await handlers.get("snip:models-state")({ from: "main" }, {})), { available: true, running: true, models: {} })
-  assert.deepEqual(plain(await handlers.get("snip:models-state")({ from: "settings" }, {})), { available: true, running: true, models: {} })
+  assert.deepEqual(plain(await handlers.get("snip:models-state")({ from: "cloud-library" }, {})), { error: "untrusted" })
   assert.deepEqual(plain(await handlers.get("snip:models-state")({ from: "elsewhere" }, {})), { error: "untrusted" })
-  for (const verb of ["enable", "cancel", "disable"]) {
-    assert.deepEqual(plain(await handlers.get(`snip:models-${verb}`)({ from: "main" }, { id: "bge-small" })), { error: "untrusted" }, verb)
-    assert.deepEqual(plain(await handlers.get(`snip:models-${verb}`)({ from: "settings" }, { id: "bge-small" })), { state: "off" }, verb)
-  }
-  assert.deepEqual(plain(calls), [["bge-small", "enable"], ["bge-small", "cancel"], ["bge-small", "disable"]])
+  assert.deepEqual([...handlers.keys()], ["snip:models-state"])
+  assert.doesNotMatch(source, /snip:models-(enable|cancel|disable)/)
 })
 
-test("model progress reaches Settings and the local main window on the gallery, never a cloud window", () => {
+test("model progress reaches the local main window on the gallery, never a cloud window", () => {
   const { context, sent, win } = setup()
   context.sendModelsProgress({ available: true, running: true })
-  assert.deepEqual(sent.map(entry => `${entry.to}:${entry.channel}`), ["settings:snip:models-progress", "main:snip:models-progress"])
+  assert.deepEqual(sent.map(entry => `${entry.to}:${entry.channel}`), ["main:snip:models-progress"])
   sent.length = 0
   win.webContents.getURL = () => "http://localhost:5199/elsewhere"
   context.isGallery = () => false
   context.sendModelsProgress({ available: true, running: true })
-  assert.deepEqual(sent.map(entry => entry.to), ["settings"], "not off the gallery")
-  sent.length = 0
+  assert.deepEqual(sent, [], "not off the gallery")
   context.isGallery = url => url.startsWith("http://localhost:5199/")
   context.pins.set(win, { role: "cloud", origin: "https://library.test" })
   context.sendModelsProgress({ available: true, running: true })
-  assert.deepEqual(sent.map(entry => entry.to), ["settings"])
+  assert.deepEqual(sent, [])
 })

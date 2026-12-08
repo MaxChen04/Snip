@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 'use strict';
-// Runs the REAL provisioning engine against a fake Cloudflare, for the Settings smoke and local demos.
+// Runs the REAL provisioning engine against a fake Cloudflare, for the Cloud library smoke and local demos.
 // Point SNIP_CLOUD_ENGINE at this file: it takes cli.cjs's flags and emits the same NDJSON.
 //
 // The fake account persists in <dataRoot>/.harness/account.json because Electron starts one process per command.
