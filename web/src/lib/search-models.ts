@@ -23,6 +23,8 @@ export interface ModelsState {
   models?: Record<string, ModelStatus>
   /** Whether the library's search reaches the service; absent when the local Worker couldn't say. */
   search?: { reachable: boolean }
+  /** The line to show while Snip can't use config.json; absent otherwise. */
+  config?: string
 }
 
 export interface ModelsBridge {
@@ -68,10 +70,16 @@ export function progressText({ received, total }: { received: number; total: num
   return `${whole(received / scale)} of ${total / scale >= 10 ? Math.round(total / scale) : (total / scale).toFixed(1)} ${unit}`
 }
 
-/** The main window's notice: the models while they download. */
-export function downloadNotice(state: ModelsState | null | undefined): ModelsProgress | null {
+/**
+ * The main window's notice: the models while they download. `fetching` collects every model seen downloading or
+ * verifying (pass the same set for the notice's lifetime), so the total counts what this download fetches, never models
+ * already on disk, and one that finishes early still counts as done.
+ */
+export function downloadNotice(state: ModelsState | null | undefined, fetching = new Set<string>()): ModelsProgress | null {
   if (!state?.running) return null
-  const progress = modelsProgress(state)
+  const models = Object.entries(state.models ?? {})
+  for (const [id, model] of models) if (model.state === "downloading" || model.state === "verifying") fetching.add(id)
+  const progress = modelsProgress({ ...state, models: Object.fromEntries(models.filter(([id]) => fetching.has(id))) })
   return progress && (progress.phase === "downloading" || progress.phase === "verifying") ? progress : null
 }
 
@@ -79,6 +87,7 @@ export function downloadNotice(state: ModelsState | null | undefined): ModelsPro
 export function searchProblem(state: ModelsState | null | undefined): string | null {
   if (!state?.available) return null
   if (!state.running) return !state.starting && state.error ? "Search models aren’t running, so search is matching page text only." : null
+  if (state.config) return state.config
   const progress = modelsProgress(state)
   if (state.search?.reachable === false && Object.values(state.models ?? {}).some(model => model.state === "ready")) return "Search can’t reach its models right now, so it’s matching page text only."
   if (progress?.phase === "error") return "A search model isn’t working right now. Restarting Snip tries again."

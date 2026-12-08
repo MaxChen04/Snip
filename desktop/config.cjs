@@ -1,18 +1,32 @@
 // config.json in the app's data folder (Electron's userData: ~/Library/Application Support/snip-desktop for Snip, .../Snip Dev for
-// Snip Dev): the few choices that have no place in the app. Read at launch; unknown keys and a missing or unreadable file are ignored.
+// Snip Dev): the few choices that have no place in the app. Read at launch; unknown keys are ignored and a missing file
+// sets nothing. A file Snip can't use (unreadable, not JSON, a value of the wrong type) sets nothing either and carries
+// `error`, so nothing that was on is turned off because of a typo.
 const fs = require("node:fs")
 const path = require("node:path")
 
 const CONFIG_FILE = "config.json"
-const DEFAULTS = Object.freeze({ accurateThemeSearch: false })
+const GEMMA = "gemma2-text"
 
+/** accurateThemeSearch is true, false, or null when config.json doesn't set it (or can't be used: then `error` says why). */
 function readConfig(userData) {
-  let saved = {}
+  const unset = error => ({ accurateThemeSearch: null, ...(error ? { error } : {}) })
+  let text
   try {
-    saved = JSON.parse(fs.readFileSync(path.join(userData, CONFIG_FILE), "utf8"))
-  } catch {}
-  if (!saved || typeof saved !== "object" || Array.isArray(saved)) saved = {}
-  return { accurateThemeSearch: typeof saved.accurateThemeSearch === "boolean" ? saved.accurateThemeSearch : DEFAULTS.accurateThemeSearch }
+    text = fs.readFileSync(path.join(userData, CONFIG_FILE), "utf8")
+  } catch (error) {
+    return error.code === "ENOENT" ? unset() : unset(`it couldn't be read (${error.code ?? error.message})`)
+  }
+  let saved
+  try {
+    saved = JSON.parse(text)
+  } catch (error) {
+    return unset(`it isn't valid JSON (${error.message})`)
+  }
+  if (!saved || typeof saved !== "object" || Array.isArray(saved)) return unset("it isn't a JSON object")
+  if (!("accurateThemeSearch" in saved)) return unset()
+  if (typeof saved.accurateThemeSearch !== "boolean") return unset("accurateThemeSearch must be true or false")
+  return { accurateThemeSearch: saved.accurateThemeSearch }
 }
 
 /**
@@ -49,7 +63,20 @@ function carryModelChoices({ userData, modelsDir }) {
   return "written"
 }
 
-/** The models the service keeps on beyond its defaults, for SNIP_MODELS_EXTRA. */
-const extraModels = config => (config.accurateThemeSearch ? ["gemma2-text"] : [])
+/**
+ * What config.json asks of the model service: `extra` models to keep on beyond its defaults (SNIP_MODELS_EXTRA) and
+ * `remove`, models whose files to delete (SNIP_MODELS_REMOVE). Only an explicit false deletes a downloaded model; a key
+ * that isn't set leaves its files alone, unused. A file Snip can't use keeps the last known state: Gemma's folder in the
+ * library is only ever there because it was turned on, so it stays on while that folder exists.
+ */
+function modelChoices(config, modelsDir) {
+  if (config.accurateThemeSearch === true) return { extra: [GEMMA], remove: [] }
+  if (config.accurateThemeSearch === false) return { extra: [], remove: [GEMMA] }
+  const kept = config.error && modelsDir && fs.existsSync(path.join(modelsDir, GEMMA))
+  return { extra: kept ? [GEMMA] : [], remove: [] }
+}
 
-module.exports = { CONFIG_FILE, readConfig, carryModelChoices, extraModels }
+/** The one line the account menu shows while config.json can't be used, or null. */
+const configProblem = config => (config.error ? "Snip couldn’t use config.json, so More accurate theme search stays as it was. Fix the file and restart Snip." : null)
+
+module.exports = { CONFIG_FILE, readConfig, carryModelChoices, modelChoices, configProblem }
