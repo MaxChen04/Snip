@@ -40,6 +40,12 @@ test("on a board, words search that board: its website and pages, under the boar
   assert.match(shown, /crumb\.test/)
   assert.doesNotMatch(shown, /loaf\.test|Loaf/, "a bakery that isn't on the board is not offered")
   assert.equal(asked.at(-1), "board1")
+  // A change to the library reads the rows again on the same board.
+  const before = asked.length
+  await page.evaluate(() => window.dispatchEvent(new Event("rs:reload")))
+  await until("the rows are read again", async () => asked.length > before)
+  assert.equal(asked.at(-1), "board1")
+  assert.doesNotMatch(await rows(page), /loaf\.test|Loaf/, "a reread stays on the board")
   // A link still asks the whole library whether it is saved.
   await field.fill("loaf.test")
   await page.getByRole("option", { name: /loaf\.test/ }).first().waitFor()
