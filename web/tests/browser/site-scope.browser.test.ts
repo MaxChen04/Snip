@@ -55,7 +55,7 @@ test("the seed journey takes two actions: the inspector's site link enters the s
   const dock = page.getByRole("toolbar", { name: "Filter saves" })
   assert.deepEqual(
     await dock.getByRole("button").evaluateAll((bs) => bs.map((b) => b.getAttribute("aria-label")).filter((l) => l && !/Add|Boards/.test(l))),
-    ["All, 27", "Pages, 15", "Sections, 12", "Animations, 3", "Tokens"],
+    ["All, 30", "Pages, 15", "Sections, 12", "Animations, 3", "Tokens"],
     "the dock filters within the site, with its counts",
   )
   assert.equal(await dock.getByRole("button", { name: "Pages, 15" }).getAttribute("aria-pressed"), "true")
@@ -144,9 +144,9 @@ test("inside a site, the dock and search ask for that site's material only", asy
 test("inside a site, each dock tooltip reads its plain filter name and count, never the site", async () => {
   const { page } = await open("/?site=judgment")
   const dock = page.getByRole("toolbar", { name: "Filter saves" })
-  await dock.getByRole("button", { name: "All, 27" }).waitFor()
+  await dock.getByRole("button", { name: "All, 30" }).waitFor()
   const tips: string[] = []
-  for (const name of ["All, 27", "Pages, 15", "Sections, 12", "Animations, 3", "Tokens"]) {
+  for (const name of ["All, 30", "Pages, 15", "Sections, 12", "Animations, 3", "Tokens"]) {
     await dock.getByRole("button", { name, exact: true }).hover()
     const tip = page.locator('[data-slot="tooltip-content"]').filter({ visible: true })
     await tip.waitFor()
@@ -154,7 +154,7 @@ test("inside a site, each dock tooltip reads its plain filter name and count, ne
     await page.mouse.move(0, 0)
     await tip.waitFor({ state: "hidden" })
   }
-  assert.deepEqual(tips, ["All 27", "Pages 15", "Sections 12", "Animations 3", "Tokens"])
+  assert.deepEqual(tips, ["All 30", "Pages 15", "Sections 12", "Animations 3", "Tokens"])
 })
 
 test("site details and clear scope are separate stops, and Escape dismisses details before leaving the site", async () => {

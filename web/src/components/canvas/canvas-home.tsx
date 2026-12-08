@@ -83,9 +83,9 @@ const FEEDS: Record<CanvasFilter, (f: Filters) => Promise<CanvasItem[]>> = {
   sections: (f) => loadAll((c) => api.sections(f, c, PAGE)).then((ss) => ss.map((section): CanvasItem => ({ kind: "section", id: section.id, section }))),
   animations: (f) => loadAll((c) => api.animations(f, c, PAGE)).then((as) => as.map((animation): CanvasItem => ({ kind: "animation", id: animation.id, animation }))),
   images: (f) => loadAll((c) => api.images(f, c, PAGE)).then((is) => is.map((image): CanvasItem => ({ kind: "image", id: image.id, image }))),
-  // Animations stay out of All: hover recordings are small element crops that crowd the field as stills.
+  // Every kind the dock filters, so All's count adds up with theirs (a website is its pages, already here).
   all: (f) =>
-    Promise.all([FEEDS.pages(f), FEEDS.sections(f), FEEDS.images(f)]).then((lists) => lists.flat().sort((a, b) => createdAt(b).localeCompare(createdAt(a)))),
+    Promise.all([FEEDS.pages(f), FEEDS.sections(f), FEEDS.animations(f), FEEDS.images(f)]).then((lists) => lists.flat().sort((a, b) => createdAt(b).localeCompare(createdAt(a)))),
 }
 
 // The last few feeds and counts, so Back to a place shows it at once while it refreshes, and each place's slots, so its

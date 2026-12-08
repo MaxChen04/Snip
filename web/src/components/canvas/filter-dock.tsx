@@ -27,7 +27,7 @@ const SITE_FILTERS: { value: SiteFilter; label: string; icon: Icon }[] = [
   { value: "tokens", label: "Tokens", icon: PaletteIcon },
 ]
 
-export const countOf = (counts: LibraryTypeCounts, f: CanvasFilter) => (f === "all" ? counts.pages + counts.sections + counts.images : counts[f])
+export const countOf = (counts: LibraryTypeCounts, f: CanvasFilter) => (f === "all" ? counts.pages + counts.sections + counts.animations + counts.images : counts[f])
 
 const tipClass = "h-8 gap-1.5 rounded-md bg-primary px-2.5 text-xs text-primary-foreground shadow-menu"
 
