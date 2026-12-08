@@ -20,6 +20,7 @@ test("nothing actionable is shown until the first snapshot has loaded", async ()
   const { page, close } = await openCloudLibrary(browser, server, { mode: "cloud", stateDelayMs: 1500, awaitFirstPaint: false })
   try {
     await page.getByText("Cloud library", { exact: true }).waitFor() // the app has rendered
+    assert.equal((await page.locator("header").innerText()).replace(/\s+/g, " ").trim(), "Snip · Cloud library")
     const main = page.locator("main")
     assert.deepEqual(
       { buttons: await main.getByRole("button").count(), headings: await main.getByRole("heading").count() },

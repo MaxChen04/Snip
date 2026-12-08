@@ -10,7 +10,7 @@ const { Service } = require("../service.cjs")
 const { serviceEnv, runsModels } = require("../cloud-state.cjs")
 const { launchVars } = require("../local-server.cjs")
 const { modelsEndpoint, modelsBridge } = require("../models.cjs")
-const { extraModels } = require("../config.cjs")
+const { modelChoices } = require("../config.cjs")
 
 const ROOT = path.resolve(__dirname, "../..")
 const models = { url: "http://127.0.0.1:5999", token: "launch-token", port: 5999, dir: "/library/models" }
@@ -23,6 +23,8 @@ test("the endpoint reaches the local Worker and the model service only, and neve
   const service = serviceEnv({ key: "models", base, port: 5173, mode: "local", models })
   assert.deepEqual([service.SNIP_MODELS_PORT, service.SNIP_MODELS_TOKEN, service.SNIP_MODELS_DIR, service.SNIP_MODELS_EXTRA, service.SNIP_MODELS_URL], ["5999", "launch-token", "/library/models", "", undefined])
   assert.equal(serviceEnv({ key: "models", base, port: 5173, mode: "local", models, modelsExtra: ["gemma2-text"] }).SNIP_MODELS_EXTRA, "gemma2-text")
+  assert.equal(service.SNIP_MODELS_REMOVE, "", "nothing is deleted unless config.json says false")
+  assert.equal(serviceEnv({ key: "models", base, port: 5173, mode: "local", models, modelsRemove: ["gemma2-text"] }).SNIP_MODELS_REMOVE, "gemma2-text")
   const capture = serviceEnv({ key: "capture", base, port: 5173, mode: "local", models })
   assert.equal(capture.SNIP_MODELS_TOKEN, undefined)
   const cloud = serviceEnv({ key: "web", base, port: 5173, mode: "cloud", models })
@@ -82,6 +84,9 @@ test("the model service starts as a Service, answers only with its token, and st
   assert.deepEqual([state.models["gemma2-text"].state, state.models["gemma2-text"].dims, state.models["gemma2-text"].total], ["off", 768, 346390603])
   assert.equal((await fetch(`${endpoint.url}/models/clip-b32/disable`, { method: "POST", headers: { authorization: `Bearer ${endpoint.token}` } })).status, 404, "nothing turns a model off")
   assert.deepEqual(await modelsBridge({ service, endpoint: () => endpoint, available: () => false }).state(), { available: false })
+  const line = "Snip couldn’t use config.json, so More accurate theme search stays as it was. Fix the file and restart Snip."
+  assert.equal((await modelsBridge({ service, endpoint: () => endpoint, available: () => true, config: () => line }).state()).config, line, "a config.json Snip can't use reaches the account menu")
+  assert.equal("config" in state, false)
 
   await service.stop()
   assert.equal(service.status, "stopped")
@@ -94,7 +99,7 @@ test("config.json's accurateThemeSearch reaches the model service and turns Embe
   fs.mkdirSync(endpoint.dir, { recursive: true })
   for (const id of ["clip-b32", "minilm-rerank", "bge-small", "gemma2-text"]) fs.writeFileSync(path.join(endpoint.dir, id), "")
   const service = new Service("models")
-  const env = serviceEnv({ key: "models", base: { ...process.env }, port: 5173, mode: "local", models: endpoint, modelsExtra: extraModels({ accurateThemeSearch: true }) })
+  const env = serviceEnv({ key: "models", base: { ...process.env }, port: 5173, mode: "local", models: endpoint, modelsExtra: modelChoices({ accurateThemeSearch: true }, endpoint.dir).extra })
   service.start({ executable: process.execPath, args: ["--import", createRequire(path.join(ROOT, "package.json")).resolve("tsx"), path.join(ROOT, "capture/src/models/index.ts")], cwd: path.join(ROOT, "capture"), env, log: { write() {}, end: async () => {} } })
   t.after(() => service.forceStop())
   await new Promise((resolve, reject) => service.on("change", () => (service.status === "running" ? resolve() : service.status === "crashed" ? reject(new Error(service.detail)) : null)))

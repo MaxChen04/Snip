@@ -285,6 +285,7 @@ function Header() {
     >
       <img src={logo} alt="" draggable={false} className="size-4 object-contain opacity-90" />
       <span className="text-xs font-medium">Snip</span>
+      <span className="text-xs text-ink-9" aria-hidden>·</span>
       <span className="text-xs text-ink-9">Cloud library</span>
     </header>
   )
