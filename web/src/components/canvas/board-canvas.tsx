@@ -18,7 +18,7 @@ import { frameCountLabel, GroupFrame } from "@/components/canvas/group-frame"
 import { InfiniteCanvas, type CanvasView, type InfiniteCanvasHandle } from "@/components/canvas/infinite-canvas"
 import { ItemInspector } from "@/components/canvas/item-inspector"
 import { isAdjust, LAYER_ADJ, layerLabel, LayerFrame, LayerLock, LayerMenu, layerShortcut, type AdjustId, type LayerActionId, type LayerTarget } from "@/components/canvas/layer-menu"
-import { SelectionToolbar } from "@/components/canvas/selection-toolbar"
+import { removeLabel, SelectionToolbar } from "@/components/canvas/selection-toolbar"
 import { StickyNote } from "@/components/canvas/sticky-note"
 import { CanvasTile, tileLabel } from "@/components/canvas/tiles"
 import { filterOf, itemAspect, RELOAD_EVENT, type CanvasFilter, type CanvasItem } from "@/components/canvas/types"
@@ -33,8 +33,8 @@ import { entry, landedByHistory, providePosition } from "@/lib/scope"
 import { cn } from "@/lib/utils"
 import { MAX_NAME, type BoardItemStyle } from "../../../shared/types"
 
-// Only the layer menu and the canvas handles are undoable; everything else saves straight away, and removing an item
-// only takes it off the board.
+// The layer menu, the canvas handles and taking things off the board are undoable; everything else saves straight away.
+// Removing a website, page or image only takes it off the board; a note exists only here, so it is deleted.
 
 /** A member (website, page, image) or note, where it sits and how it looks. `key` is `${kind}:${id}`. */
 /** `z` is the stored stacking order; a board's nodes are kept sorted by it, bottom to top. */
@@ -309,7 +309,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
   const [menu, setMenu] = useState<Menu>({ open: false, at: { clientX: 0, clientY: 0 }, session: 0, keys: [] })
   const [said, setSaid] = useState<{ text: string; id: number; undo?: boolean } | null>(null)
   const say = (text: string, undo = true) => setSaid((t) => ({ text, id: (t?.id ?? 0) + 1, undo }))
-  // Undo steps for the layer menu and the handles, newest last.
+  // Undo steps for the layer menu, the handles and removals, newest last.
   const undos = useRef<(() => void | Promise<void>)[]>([])
   const remember = (undo: () => void | Promise<void>) => {
     undos.current.push(undo)
@@ -573,27 +573,49 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
   // ---- Selection actions ----
   const selectedNodes = nodes.filter((n) => selected.has(n.key))
   const members = selectedNodes.filter((n) => n.item)
+  const removable = selectedNodes.filter((n) => !n.style.locked)
 
-  // Several items at once ask first; `open` closes it while the rest stays, so the text does not blank during the exit.
-  const [removing, setRemoving] = useState({ open: false, keys: new Set<string>(), count: 0, notes: 0 })
-  const removeNodes = async (keys: Set<string>, confirmed = false) => {
+  // Asks nothing: one undo step puts everything back.
+  const removeNodes = async (keys: Set<string>) => {
     const b = live.current
     const gone = b?.nodes.filter((n) => keys.has(n.key) && !n.style.locked) ?? []
     if (b && !gone.length && b.nodes.some((n) => keys.has(n.key))) return say(LOCKED, false)
     if (!b || !gone.length) return
     const notes = gone.filter((n) => n.kind === "note")
-    if (gone.length > 1 && !confirmed) return setRemoving({ open: true, keys, count: gone.length, notes: notes.length })
     const goneKeys = new Set(gone.map((n) => n.key))
     apply({ ...b, nodes: b.nodes.filter((n) => !goneKeys.has(n.key)) })
     setSelected(new Set([...sel.current].filter((k) => !goneKeys.has(k))))
+    const step = () => putBack(gone)
+    remember(step) // at once, so Cmd-Z while it is sent undoes this removal (its first flush waits for it)
     try {
       await sent(Promise.all([setMembers(id, gone, false), ...notes.map((n) => api.deleteBoardNote(id, n.id))]))
       void refresh().catch(() => {})
-      if (gone.length > 1) notify(`Removed ${gone.length} items`)
+      say(removeLabel(gone.length - notes.length, notes.length, true))
     } catch (e) {
+      undos.current = undos.current.filter((s) => s !== step)
       toast.error(message(e))
       void load()
     }
+  }
+
+  /** Undoes a removal: members rejoin the board and notes are made again under their old ids, each in its old place, size, stack, look and group. */
+  const putBack = async (gone: Node[]) => {
+    await flush()
+    const frames = new Set(live.current!.groups.map((g) => g.id))
+    const all = gone.map((n) => ({ ...n, groupId: n.groupId && frames.has(n.groupId) ? n.groupId : null }))
+    await sent(
+      (async () => {
+        await setMembers(id, all, true)
+        const note = (n: Node) => ({ id: n.id, text: n.text ?? "", x: Math.round(n.x), y: Math.round(n.y), z: n.z, w: n.w, groupId: n.groupId })
+        await Promise.all(all.filter((n) => n.kind === "note").map((n) => api.addBoardNote(id, note(n))))
+        await Promise.all(chunks(all.map(placement)).map((c) => api.placeBoardItems(id, c)))
+      })(),
+    )
+    const keys = new Set(all.map((n) => n.key))
+    const now = live.current!
+    apply({ ...now, nodes: [...now.nodes.filter((n) => !keys.has(n.key)), ...all].sort((a, b) => a.z - b.z) })
+    setSelected(keys)
+    void refresh().catch(() => {})
   }
 
   /** A frame around these items, saved; returns it. */
@@ -1037,8 +1059,8 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
     else return
     e.preventDefault()
   }
-  const shortcuts = useRef({ removeNodes, group, runAction })
-  shortcuts.current = { removeNodes, group, runAction }
+  const shortcuts = useRef({ removeNodes, group, runAction, undoLast })
+  shortcuts.current = { removeNodes, group, runAction, undoLast }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const b = live.current
@@ -1052,6 +1074,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
         void shortcuts.current.runAction(layer, keys)
       } else if (e.altKey) return
       else if (mod && e.key.toLowerCase() === "a") setSelected(new Set(b.nodes.map((n) => n.key)))
+      else if (mod && !e.shiftKey && e.key.toLowerCase() === "z") void shortcuts.current.undoLast()
       else if (mod) return
       else if (e.key === "Escape" && sel.current.size) setSelected(new Set())
       else if ((e.key === "Delete" || e.key === "Backspace") && sel.current.size) void shortcuts.current.removeNodes(sel.current)
@@ -1190,6 +1213,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
           count={selected.size}
           canShare={members.length > 0}
           inBoards={members.length ? members.map((n) => boardsOf(n.item!)).reduce((a, s) => a.filter((x) => s.includes(x))) : []}
+          removes={removable.length ? removable : selectedNodes}
           onToggleBoard={toggleBoard}
           onGroup={() => void group()}
           onMakeBoard={() => void makeBoard()}
@@ -1319,28 +1343,6 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
           onClose={closeMenu}
         />
       )}
-      <Dialog open={removing.open} onOpenChange={(open) => setRemoving((r) => ({ ...r, open }))}>
-        <DialogContent className="sm:max-w-sm">
-          <DialogHeader>
-            <DialogTitle>Remove {removing.count} items from this board?</DialogTitle>
-            <DialogDescription>
-              {removing.notes ? "Notes are deleted for good. This can't be undone. Everything else stays in All saves." : "They stay in All saves."}
-            </DialogDescription>
-          </DialogHeader>
-          <DialogFooter>
-            <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-            <Button
-              variant="destructive-confirm"
-              onClick={() => {
-                setRemoving((r) => ({ ...r, open: false }))
-                void removeNodes(removing.keys, true)
-              }}
-            >
-              Remove
-            </Button>
-          </DialogFooter>
-        </DialogContent>
-      </Dialog>
       {openItem && (
         <ItemInspector
           item={openItem}
