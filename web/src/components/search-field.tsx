@@ -116,11 +116,13 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
 
   const start = async (fn: () => Promise<unknown>) => {
     if (busy) return
+    const asked = query
     setBusy(true)
     setError(null)
     try {
       await fn()
-      done()
+      // Something typed meanwhile is the next thing to find or save, so it stays.
+      if (input.current?.value === asked) done()
     } catch (err) {
       setError((err as Error).message)
     } finally {

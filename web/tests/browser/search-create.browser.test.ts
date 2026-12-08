@@ -421,3 +421,20 @@ test("a page a crawl saved counts as saved: its URL opens it, and an unsaved pat
     await lib.dispose()
   }
 })
+
+test("an address typed while a save is starting stays in search when that save returns", async () => {
+  const { t, page, field } = await home()
+  let release!: () => void
+  const gate = new Promise<void>((r) => (release = r))
+  t.on("POST", "/api/references", async () => (await gate, undefined))
+  await field.fill("figma.com/community")
+  await page.getByRole("option", { name: /Save page/ }).waitFor()
+  await field.press("Enter")
+  await page.getByText("Starting…").waitFor()
+  await field.fill("linear.app/pricing")
+  release()
+  await until("POST answered", () => t.count("POST", "/api/references") === 1)
+  await sleep(300)
+  assert.equal(await field.inputValue(), "linear.app/pricing")
+  assert.ok(await field.evaluate((el) => el === document.activeElement), "search keeps focus")
+})
