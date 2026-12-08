@@ -44,9 +44,16 @@ test("on a board, words search that board: its website and pages, under the boar
   await field.fill("loaf.test")
   await page.getByRole("option", { name: /loaf\.test/ }).first().waitFor()
   assert.equal(asked.at(-1), null)
+
+  // The board's own type filter narrows them too, and the header says both.
+  const filtered = await open("/b/board1?filter=pages")
+  await filtered.field.fill("bakery")
+  await filtered.page.getByText("Pages on Bakeries", { exact: true }).waitFor()
+  await filtered.page.getByRole("option", { name: /Crumb/ }).first().waitFor()
+  assert.equal(await filtered.page.getByRole("option", { name: /Open$/ }).count(), 0, "Pages on a board lists no websites")
 })
 
-test("the gallery's type filter narrows word results the same way, and Images says where its matches are", async () => {
+test("the gallery's type filter narrows word results the same way, and Images points to the gallery with one way back to all", async () => {
   const { page, field } = await open("/?filter=websites")
   await field.fill("bakery")
   await page.getByText("Websites", { exact: true }).waitFor()
@@ -61,6 +68,9 @@ test("the gallery's type filter narrows word results the same way, and Images sa
 
   const images = await open("/?filter=images")
   await images.field.fill("bakery")
-  await images.page.getByText(/Images match by their title/).waitFor()
-  await until("no rows", async () => (await images.page.getByRole("option").count()) === 0)
+  await images.page.getByText("Matching images are in the gallery.").waitFor()
+  assert.deepEqual(await images.page.getByRole("option").allTextContents(), ["Search websites and pages"], "one way out, and no word results")
+  await images.page.getByRole("option", { name: "Search websites and pages" }).click()
+  await until("the filter is cleared", async () => !new URL(images.page.url()).searchParams.has("filter"))
+  await images.page.getByRole("option", { name: /crumb\.test/ }).first().waitFor()
 })

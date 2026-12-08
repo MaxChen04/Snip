@@ -452,7 +452,7 @@ test("a word on hundreds of pages finds every one of them, in the feeds and acro
   }
 })
 
-test("on a board, search ranks only what is on it, and a domain the query names is still found", async () => {
+test("on a board, search ranks only what is on it, a domain typed among words included", async () => {
   const { mf, database } = await migratedDatabase()
   try {
     await capture(database, SITES)
@@ -464,7 +464,10 @@ test("on a board, search ranks only what is on it, and a domain the query names 
     const scoped = await search(database, "blog", { collectionId: board })
     assert.deepEqual([...new Set(scoped.pages.map((h) => h.reference.domain))], ["bakery.test"], "only the board's website and its pages")
     assert.deepEqual(scoped.sites.map((h) => h.reference.domain).filter((d) => d !== "bakery.test"), [])
-    assert.equal((await search(database, "stripe.test", { collectionId: board })).site?.reference.domain, "stripe.test", "a named domain is found off the board too")
+    const mixed = await search(database, "stripe.test payments", { collectionId: board })
+    assert.equal(mixed.site, null, "a website off the board is not named on it")
+    assert.deepEqual(mixed.sites.map((h) => h.reference.domain), [])
+    assert.equal((await search(database, "bakery.test blog", { collectionId: board })).site?.reference.domain, "bakery.test", "the board's own website is")
   } finally {
     await mf.dispose()
   }

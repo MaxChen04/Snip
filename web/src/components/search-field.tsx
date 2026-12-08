@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react"
-import { useSearch } from "wouter"
+import { useLocation, useSearch } from "wouter"
 import { toast } from "sonner"
 import { ArrowRight, FileIcon, GlobeIcon, ImageIcon, PlusIcon, SearchIcon, TriangleAlertIcon, XIcon } from "@/components/icons"
 import { currentBoard, useAddFlow } from "@/components/add-flow"
@@ -76,7 +76,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const { collections } = useCollections()
   const [focused, setFocused] = useState(false)
   const [recent, setRecent] = useState<Reference[] | null>(null)
-  const [found, setFound] = useState<{ query: string; match: SiteMatch } | null>(null)
+  const [found, setFound] = useState<{ query: string; board: string | null; match: SiteMatch } | null>(null)
   const [create, setCreate] = useState<Create | null>(null)
   const [active, setActive] = useState(-1)
   const [maxPages, setMaxPages] = useState(25)
@@ -88,10 +88,17 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const [uploading, setUploading] = useState<{ done: number; total: number } | null>(null)
   const intent = useMemo(() => readQuery(query), [query])
   const board = currentBoard()
-  const boardName = board ? collections.find((c) => c.id === board)?.name : undefined
-  // The gallery's type filter (home only: a site scope has its own) narrows the word results the same way.
+  const boardName = board ? (collections.find((c) => c.id === board)?.name ?? "this board") : undefined
+  // The gallery's type filter (at home or on a board: a site scope has its own) narrows the word results the same way.
   const search = new URLSearchParams(useSearch())
-  const filter = (!scope && !board && (search.get("filter") as ResultFilter | null)) || "all"
+  const filter = (!scope && (search.get("filter") as ResultFilter | null)) || "all"
+  const [, navigate] = useLocation()
+  const showAll = () => {
+    const next = new URLSearchParams(location.search)
+    next.delete("filter")
+    const qs = next.toString()
+    navigate(`${location.pathname}${qs ? `?${qs}` : ""}`, { replace: true, state: history.state })
+  }
 
   // Typing goes back to the results, with the first one ready for Enter when the query is an address.
   useEffect(() => {
@@ -104,7 +111,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   useEffect(() => {
     if (intent.kind !== "link" && (intent.kind !== "words" || scope)) return
     const ctl = new AbortController()
-    const t = setTimeout(() => findSites(intent, query, ctl.signal, board).catch(() => NO_MATCH).then((match) => !ctl.signal.aborted && setFound({ query, match })), 120)
+    const t = setTimeout(() => findSites(intent, query, ctl.signal, board).catch(() => NO_MATCH).then((match) => !ctl.signal.aborted && setFound({ query, board: board ?? null, match })), 120)
     return () => {
       clearTimeout(t)
       ctl.abort()
@@ -146,10 +153,10 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     if (failed.length) toast.error(uploadFailureText(failed))
   }
 
-  const match = found?.query === query ? found.match : null
+  const match = found?.query === query && found.board === (board ?? null) ? found.match : null
   const { caption, options, preferred = 0 } = create
     ? createOptions(create, maxPages, capture, signsInByDefault(create.url, accounts))
-    : resultOptions({ intent, scope, match, board: boardName, filter, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })
+    : resultOptions({ intent, scope, match, board: boardName, filter, showAll, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? 1 : 0)), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })
   const open = focused && (!!caption || options.length > 0 || !!create)
   const at = active === AUTO ? (options.length ? preferred : -1) : Math.min(active, options.length - 1)
   const crawlAt = create ? options.findIndex((o) => o.key === "crawl") : -1
@@ -425,6 +432,7 @@ function resultOptions(o: {
   scope?: SearchScope
   board?: string
   filter: ResultFilter
+  showAll: () => void
   match: SiteMatch | null
   recent: Reference[] | null
   uploading: { done: number; total: number } | null
@@ -488,10 +496,13 @@ function resultOptions(o: {
   if (intent.kind === "words") {
     if (!match) return { caption: null, options: [] }
     if (match.failed) return { caption: "Couldn't search your library. Try again in a moment.", options: [] }
-    if (o.filter === "images") return { caption: "Images match by their title: the gallery shows them. Choose All to search websites and pages.", options: [] }
+    if (o.filter === "images")
+      return { caption: "Matching images are in the gallery.", options: [{ key: "show-all", icon: <SearchIcon />, label: "Search websites and pages", run: o.showAll }] }
     const sites = o.filter === "pages" ? { ...match, sites: [] } : match
     const options = libraryOptions(o.filter === "websites" ? { ...sites, pages: [] } : sites, leave)
-    if (options[0] && (o.board || o.filter === "websites" || o.filter === "pages")) options[0] = { ...options[0], before: o.board ? `On ${o.board}` : o.filter === "websites" ? "Websites" : "Pages" }
+    const kind = o.filter === "websites" ? "Websites" : o.filter === "pages" ? "Pages" : null
+    const header = kind && o.board ? `${kind} on ${o.board}` : kind ?? (o.board && `On ${o.board}`)
+    if (options[0] && header) options[0] = { ...options[0], before: header }
     const none = o.board ? `Nothing on ${o.board} matches.` : "Nothing saved matches. To save a new site, type its address, like stripe.com."
     return { caption: options.length ? correctedLine(match, o.searchInstead) : none, options }
   }

@@ -802,6 +802,14 @@ export async function withSearch<F extends ListFilter>(db: D1Database, f: F, env
   return match ? { ...f, match } : f
 }
 
+/** The sites among these that are on this board: on a board, a domain typed among words names only its websites. */
+async function onBoard(db: D1Database, collectionId: string, sites: Reference[]): Promise<Reference[]> {
+  if (!sites.length) return sites
+  const { results } = await db.prepare(`SELECT reference_id FROM reference_collections WHERE collection_id = ?`).bind(collectionId).all<{ reference_id: string }>()
+  const members = new Set(results.map((r) => r.reference_id))
+  return sites.filter((r) => members.has(r.id))
+}
+
 /** Saved sites whose domain is one of these hosts (with or without www.), oldest first. */
 async function sitesByHost(db: D1Database, hosts: string[]): Promise<Reference[]> {
   if (!hosts.length) return []
@@ -827,7 +835,7 @@ export async function search(db: D1Database, q: string, { limit = 20, sites: sit
   const [refs, pages, saved, known] = await Promise.all([
     searchReferences(db, { q, limit: siteLimit, collectionId }, env, { top: true }),
     searchPages(db, { q, limit, collectionId }, env, { debug, top: true }),
-    sitesByHost(db, hosts),
+    sitesByHost(db, hosts).then((saved) => (collectionId ? onBoard(db, collectionId, saved) : saved)),
     "url" in link ? findSaved(db, q) : null,
   ])
   let site: SearchAll["site"] = null
