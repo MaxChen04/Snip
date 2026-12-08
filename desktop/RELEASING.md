@@ -42,8 +42,8 @@ Snip Dev is a separate app, not a renamed stable installation:
 | Library | Existing stable library | `~/Library/Application Support/Snip Dev/library` |
 
 Snip Dev has its own Electron profile, cookies, settings, logs and update cache.
-It creates a fresh local test library, with new credentials, on first launch and
-does not import or follow a stable library pointer. It retains the test library
+It creates a fresh local library, with new credentials, on first launch and
+does not import or follow a stable library pointer. It retains that library
 across updates. Source builds of Snip keep their current library behavior.
 Cloud settings start empty too; only explicitly connect a separate test deployment.
 
@@ -63,7 +63,7 @@ the old draft is not offered to clients.
 Nightlies are ad-hoc signed and installed by hand. Snip Dev checks for newer nightlies
 on launch (after a short delay) and at most every six hours, and offers a download.
 Download and unzip, quit Snip Dev, and replace **Snip Dev.app** in Applications.
-The test library stays outside the app. macOS may require allowing the download
+The library stays outside the app. macOS may require allowing the download
 in **System Settings → Privacy & Security**. Do not replace **Snip.app**.
 
 ### Local development
@@ -71,7 +71,7 @@ in **System Settings → Privacy & Security**. Do not replace **Snip.app**.
 ```sh
 npm ci
 npm run app:dev:build   # build/install a repo-backed Snip Dev.app with test data
-npm run app:dev         # hot reload, same isolated test library
+npm run app:dev         # hot reload, same isolated library
 ```
 
 Quit the installed Snip Dev before starting hot reload; they deliberately share
@@ -103,7 +103,7 @@ The assets are `Snip-Dev-X.Y.Z-darwin-arm64.zip` and its SHA-256 checksum.
 This uses `node desktop/release.mjs --beta`: the actual app version
 comes from the manifest, while the app name, bundle ID and test-library isolation
 remain Snip Dev's. It is ad-hoc signed, not Developer ID signed or notarized.
-Install it manually alongside Snip; it uses the existing Snip Dev test library if
+Install it manually alongside Snip; it uses the existing Snip Dev library if
 one exists. Update checks are disabled for this beta so
 its version cannot mix with the independent `0.0.N` nightly sequence. Future beta
 updates are manual too. Stable source releases and nightly behavior are
