@@ -55,6 +55,23 @@ if (nightly || process.env.SNIP_DESKTOP_PROFILE) {
   app.setPath("sessionData", app.getPath("userData"))
   app.setPath("logs", path.join(app.getPath("userData"), "logs"))
 }
+/**
+ * An error nothing catches in the main process is written to errors.log and the app keeps running. Without a listener,
+ * Electron reports it in a native message box run app-modal inside the JS stack, which freezes the main process
+ * (children unreaped, quit refused) until someone answers it, and in an unattended app nobody does.
+ */
+function reportMainError(kind, error) {
+  try {
+    const line = `${new Date().toISOString()} ${kind}: ${error?.stack ?? require("node:util").inspect(error)}\n`
+    console.error(line)
+    const file = path.join(app.getPath("logs"), "errors.log")
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    // An error repeating on a timer stops being recorded at 1 MB rather than filling the disk.
+    if ((fs.statSync(file, { throwIfNoEntry: false })?.size ?? 0) < 1024 * 1024) fs.appendFileSync(file, line)
+  } catch {}
+}
+process.on("uncaughtException", error => reportMainError("uncaught exception", error))
+process.on("unhandledRejection", reason => reportMainError("unhandled rejection", reason))
 if (!app.requestSingleInstanceLock()) app.exit(0)
 app.commandLine.appendSwitch("disk-cache-size", String(64 * 1024 * 1024))
 const PORT = Number(process.env.SNIP_DESKTOP_PORT || identity.port)
@@ -418,7 +435,7 @@ function sendToSettings(channel, payload) {
 async function localLibraryStatus() {
   const cached = localLibrary.value
   if (cached && Date.now() - localLibrary.at < 5000) return cached
-  const origin = services.web.url
+  const origin = services.web.stopping ? null : services.web.url
   if (mode() === "cloud" || !origin) return { reachable: false, empty: null, refs: null }
   let value = { reachable: false, empty: null, refs: null }
   try {
@@ -769,7 +786,7 @@ registerCloudIpc()
 
 // ---------- Search models ----------
 
-const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, web: () => services.web.url })
+const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, web: () => (services.web.stopping ? null : services.web.url) })
 // The main window reads the models' state for its download notice and the search line in its account menu; nothing acts on them.
 function registerModelsIpc() {
   ipcMain.handle("snip:models-state", event => (trustedSender(event) ? modelsCalls.state() : { error: "untrusted" }))

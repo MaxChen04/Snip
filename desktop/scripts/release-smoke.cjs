@@ -6,7 +6,7 @@ const path = require('node:path')
 const http = require('node:http')
 const { _electron } = require('playwright')
 const { prepareRuntimeLayout } = require('../runtime-layout.cjs')
-const { within, closeApp, watchdog } = require('./bounded.cjs')
+const { within, closeApp, watchdog, noMainErrors } = require('./bounded.cjs')
 const { execFile } = require('node:child_process')
 const run = require('node:util').promisify(execFile)
 
@@ -85,6 +85,7 @@ async function main() {
     await within(application.evaluate(({ app }) => app.quit()), 30000, 'the app did not take the quit request')
     await closed
     application = null
+    await noMainErrors(profile)
     await fs.rm(libraryConfig) // A release must no longer need the old source config.
     // A replacement bundle location must use the same external library/settings.
     await fs.rename(bundle, movedBundle); moved = true
@@ -97,6 +98,8 @@ async function main() {
     assert.equal(await fs.readFile(layout.webEnvPath, 'utf8'), originalSettings)
     assert.equal(await fs.readFile(identityPath, 'utf8'), identities)
     assert.equal(JSON.parse(await fs.readFile(path.join(profile, 'library-location.json'), 'utf8')).path, layout.dataRoot)
+    await closeApp(application); application = null
+    await noMainErrors(profile)
     console.log('PASS bundled Node/Chromium captures into custom external storage; moving/restarting the bundle preserves library, identities, credentials and the website route')
     console.log(`Evidence profile: ${profile}`)
   } catch (error) {
@@ -108,7 +111,7 @@ async function main() {
         console.error('WINDOW', page.url(), JSON.stringify(state), await page.locator('body').innerText({ timeout: 5000 }).catch(() => 'unavailable'))
       }
     }
-    for (const name of ['web', 'capture']) console.error(await fs.readFile(path.join(profile, 'logs', `${name}.log`), 'utf8').catch(() => ''))
+    for (const name of ['errors', 'quit', 'web', 'capture']) console.error(await fs.readFile(path.join(profile, 'logs', `${name}.log`), 'utf8').catch(() => ''))
     throw error
   } finally {
     if (application) await closeApp(application).catch(error => { process.exitCode = 1; console.error(error.message) })
