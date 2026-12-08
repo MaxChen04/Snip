@@ -13,7 +13,7 @@ import { addGoogleAccount, useAccounts } from "@/lib/accounts"
 
 export { diagnoseCaptureError }
 
-type TrackedRecapture = { count: number; paused: boolean }
+type TrackedRecapture = { count: number; paused: boolean; updatedAt?: string }
 let recaptures = new Map<string, TrackedRecapture>()
 const recaptureListeners = new Set<() => void>()
 const subscribe = (listener: () => void) => {
@@ -35,9 +35,11 @@ export function useRecaptureProgress(signedIn: boolean) {
       const { reference } = await api.reference(id)
       if (recaptures.get(id) !== entry) return
       const done = reference.status === "ready" || reference.status === "failed"
-      const current = { count: reference.pageCount, paused: reference.status === "paused" }
-      if (done || current.count !== entry.count || current.paused !== entry.paused) changeRecapture(id, done ? undefined : current)
-      if (done || current.count !== entry.count) reloadCanvas()
+      // A page saved again replaces the earlier one without changing the count; the website's update time says it landed.
+      const current = { count: reference.pageCount, paused: reference.status === "paused", updatedAt: reference.updatedAt }
+      const landed = current.count !== entry.count || (entry.updatedAt !== undefined && current.updatedAt !== entry.updatedAt)
+      if (done || landed || current.paused !== entry.paused || entry.updatedAt === undefined) changeRecapture(id, done ? undefined : current)
+      if (done || landed) reloadCanvas()
     } catch (e) {
       if (e instanceof NotFoundError && recaptures.get(id) === entry) {
         changeRecapture(id)
@@ -120,7 +122,7 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
   )
 }
 
-/** Asks before a re-capture replaces a website's captured pages. */
+/** Asks before capturing a website again, and says that what it has stays until each page is saved again. */
 export function RecaptureDialog({ domain, pageCount, open, onOpenChange, onConfirm }: {
   domain: string
   pageCount: number
@@ -132,9 +134,9 @@ export function RecaptureDialog({ domain, pageCount, open, onOpenChange, onConfi
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-sm">
         <DialogHeader>
-          <DialogTitle>Re-capture {domain}?</DialogTitle>
+          <DialogTitle className="[overflow-wrap:anywhere]">Re-capture {domain}?</DialogTitle>
           <DialogDescription>
-            Its {pageCount} captured {pageCount === 1 ? "page" : "pages"} will be replaced.
+            Snip captures the whole website again. {pageCount === 1 ? "Its page stays" : `Each of its ${pageCount} pages stays`} as it is, on its boards, until its new capture is saved, so stopping or a failure keeps {pageCount === 1 ? "it" : "them"}.
           </DialogDescription>
         </DialogHeader>
         <DialogFooter>

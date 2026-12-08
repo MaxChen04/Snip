@@ -14,7 +14,7 @@ import {
   StopIcon,
   Trash2Icon,
 } from "@/components/icons"
-import { captureActions, CaptureControls, captureLabel, isStopped } from "@/components/capture-controls"
+import { captureActions, CaptureControls, captureLabel, isStopped, readyReceipt } from "@/components/capture-controls"
 import { diagnoseCaptureError, RecaptureDialog, RetryCaptureButton } from "@/components/capture-retry"
 import { CollectionPicker } from "@/components/collection-picker"
 import { notify } from "@/components/notify"
@@ -349,7 +349,28 @@ function captureShare(r: Reference) {
  */
 export function CapturePill({ r, onChange }: { r: Reference; onChange: () => void }) {
   const [deleting, setDeleting] = useState(false)
-  if (r.status === "ready") return null
+  if (r.status === "ready") {
+    // A capture that stopped or failed says what the website kept, for as long as it is the last one; a finished one says nothing.
+    const receipt = readyReceipt(r)
+    if (receipt.kind === "done") return null
+    if (receipt.kind === "stopped")
+      return (
+        <div className="flex max-w-full items-center gap-2 rounded-full bg-control/90 px-3 py-1.5 text-xs shadow-button backdrop-blur-md">
+          <StopIcon className="size-3.5 shrink-0 text-ink-10" />
+          <span role="status" className="min-w-0">{receipt.text}</span>
+        </div>
+      )
+    return (
+      <div role="alert" className="flex max-w-xl items-start gap-2.5 rounded-2xl bg-(--red-3) px-3.5 py-2.5 text-left text-xs text-(--red-11) shadow-badge">
+        <AlertCircleIcon className="mt-0.5 size-3.5 shrink-0" />
+        <div className="min-w-0 flex-1 space-y-1">
+          <p className="font-medium">{receipt.text}</p>
+          {r.error && <p className="font-mono text-2xs break-words text-(--red-11)/70">{r.error}</p>}
+        </div>
+        <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} />
+      </div>
+    )
+  }
   if (isStopped(r))
     return (
       <div className="flex flex-wrap items-center justify-center gap-2 rounded-full bg-control/90 p-1 pl-3 text-xs shadow-button backdrop-blur-md">

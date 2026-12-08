@@ -137,6 +137,10 @@ export interface Reference {
   captureRun: number
   /** This run was cancelled; any pages it had are kept. */
   cancelled: boolean
+  /** This run was stopped (Stop or Cancel) before it finished; any pages it had are kept. */
+  stopped: boolean
+  /** Pages kept from an earlier capture that this run has not saved again: a recapture replaces a page only once it saves it. */
+  keptPages: number
 }
 
 export interface Page {
