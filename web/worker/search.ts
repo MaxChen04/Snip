@@ -775,8 +775,9 @@ export async function searchReferences(db: D1Database, f: ListFilter & { q: stri
 }
 
 /**
- * What the app's feeds keep for a query: the pages that answer the most query terms (every term, when any page does),
- * counting a term a page's look or subject stands in for, so the gallery keeps what the search field and agents are shown;
+ * What the app's feeds keep for a query: the bar is the most query words any page covers (every word, when any page has
+ * them all), and a page is kept when its words, look or subject answer at least that many terms, so the gallery keeps the
+ * pages the search field and agents are shown for the same reason;
  * and the websites whose own name, notes or description cover the most, with the websites of those pages (as search
  * lists a website by its best page). Inside one website (referenceId), its name is left out of the word ranking, so
  * "stripe" within Stripe matches no page by words. Pages agents may not read are left out before ranking, so they
@@ -793,8 +794,8 @@ export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilte
     return { refs, pages: results.map((p) => p.id) }
   }
   const best = (sizes: number[]) => Math.max(0, ...sizes)
-  // The bar is set by words (every word, when any page has them all); a look or subject then adds the pages it answers
-  // as fully, so the gallery only ever gains what search shows.
+  // The bar is set by words (every word, when any page has them all); a page whose look or subject answers as many
+  // terms is kept too.
   const pageTop = best(r.pages.map((p) => p.covered.size)) || best(r.pages.map((p) => p.answered.size))
   const siteTop = best([...r.sites.values()].map((s) => s.terms.size))
   const pages = pageTop ? r.pages.filter((p) => p.answered.size >= pageTop) : []
