@@ -630,7 +630,8 @@ async function rank(
       if (about.length) reasons.push(`about: ${about.join(" ")}`)
     }
     const score = parsed.terms.reduce((sum, _, i) => sum + best(i), 0) / n + fused.get(row.id)! + start
-    const answered = new Set([...covered, ...lift.keys()])
+    // A look or subject answers words only alongside the site and page-type words the page does match.
+    const answered = filters.every((i) => covered.has(i)) ? new Set([...covered, ...lift.keys()]) : covered
     return { id: row.id, referenceId: row.reference_id, score, covered, answered, reasons, ranks: placed.get(row.id) ?? {}, ord: row.ord, created: row.created }
   })
   pages.sort((a, b) => b.score - a.score || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || a.ord - b.ord || (a.id < b.id ? -1 : 1))
@@ -776,12 +777,13 @@ export async function searchReferences(db: D1Database, f: ListFilter & { q: stri
 /**
  * What the app's feeds keep for a query: the pages that answer the most query terms (every term, when any page does),
  * counting a term a page's look or subject stands in for, so the gallery keeps what the search field and agents are shown;
- * and the websites whose own name, notes or description cover the most. Inside one website (referenceId), its name is
- * left out of the page ranking, so "stripe" within Stripe matches no page. Null when the query has no searchable words,
- * and the feeds fall back to their plain filter.
+ * and the websites whose own name, notes or description cover the most, with the websites of those pages (as search
+ * lists a website by its best page). Inside one website (referenceId), its name is left out of the word ranking, so
+ * "stripe" within Stripe matches no page by words. Pages agents may not read are left out before ranking, so they
+ * never set the bar. Null when the query has no searchable words, and the feeds fall back to their plain filter.
  */
-export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilter, "collectionId" | "referenceId"> = {}, env?: SearchEnv): Promise<{ pages: string[]; refs: string[] } | null> {
-  const r = await rank(db, q, childWhere("pages", f), undefined, { bySite: !f.referenceId, env })
+export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilter, "collectionId" | "referenceId" | "excludeWithheld"> = {}, env?: SearchEnv): Promise<{ pages: string[]; refs: string[] } | null> {
+  const r = await rank(db, q, childWhere("pages", f), undefined, { bySite: !f.referenceId, env, excludeWithheld: f.excludeWithheld })
   if (!r.parsed.terms.length) {
     // A query that is only a domain (x.com) means that saved site and its pages.
     const saved = await sitesByHost(db, r.parsed.domains.map((d) => d.host))
@@ -791,18 +793,19 @@ export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilte
     return { refs, pages: results.map((p) => p.id) }
   }
   const best = (sizes: number[]) => Math.max(0, ...sizes)
-  const pageTop = best(r.pages.map((p) => p.answered.size))
+  // The bar is set by words (every word, when any page has them all); a look or subject then adds the pages it answers
+  // as fully, so the gallery only ever gains what search shows.
+  const pageTop = best(r.pages.map((p) => p.covered.size)) || best(r.pages.map((p) => p.answered.size))
   const siteTop = best([...r.sites.values()].map((s) => s.terms.size))
-  return {
-    pages: pageTop ? r.pages.filter((p) => p.answered.size === pageTop).map((p) => p.id) : [],
-    refs: siteTop ? [...r.sites].filter(([, s]) => s.terms.size === siteTop).map(([id]) => id) : [],
-  }
+  const pages = pageTop ? r.pages.filter((p) => p.answered.size >= pageTop) : []
+  const named = siteTop ? [...r.sites].filter(([, s]) => s.terms.size === siteTop).map(([id]) => id) : []
+  return { pages: pages.map((p) => p.id), refs: [...new Set([...named, ...pages.map((p) => p.referenceId)])] }
 }
 
 /** A feed filter with q resolved by search, so the app's websites, pages, sections and counts agree with it. */
 export async function withSearch<F extends ListFilter>(db: D1Database, f: F, env?: SearchEnv): Promise<F> {
   if (!f.q?.trim()) return f
-  const match = await searchMatches(db, f.q, { collectionId: f.collectionId, referenceId: f.referenceId }, env)
+  const match = await searchMatches(db, f.q, { collectionId: f.collectionId, referenceId: f.referenceId, excludeWithheld: f.excludeWithheld }, env)
   return match ? { ...f, match } : f
 }
 

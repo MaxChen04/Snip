@@ -36,9 +36,9 @@ const SITES = [
   { url: "https://pay.test", title: "Pay", description: "Payments for the internet", pages: [{ path: "/", title: "Pay", headings: ["Payments"] }] },
 ]
 
-async function library(env: Record<string, unknown> = {}) {
+async function library(env: Record<string, unknown> = {}, sites = SITES) {
   const { mf, database, files } = await migratedDatabase()
-  for (const site of SITES) {
+  for (const site of sites) {
     const ref = await db.createReference(database, { url: site.url, mode: "crawl", notes: null })
     const job = (await db.claimJob(database))!
     for (const [ord, p] of site.pages.entries())
@@ -104,7 +104,21 @@ test("being about a query ranks a page without claiming its words matched", asyn
     const ai = await search(database, "ai", { env })
     assert.deepEqual(ai.pages.map((p) => p.reference.domain), ["lab.test"], "a bakery at cosine 0.2 to AI is below the floor")
     assert.deepEqual(ai.pages[0]!.match.matched, [])
-    assert.deepEqual(await searchMatches(database, "ai", {}, env), { pages: [ai.pages[0]!.page.id], refs: [] }, "the gallery keeps the page search shows for it")
+    assert.deepEqual(await searchMatches(database, "ai", {}, env), { pages: [ai.pages[0]!.page.id], refs: [ai.pages[0]!.reference.id] }, "the gallery keeps the page search shows for it, and its website")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a site's name keeps meaning that site in the gallery: a page only about something like it from another site stays out", async () => {
+  const cafe = { url: "https://cafe.test", title: "Cafe", description: "Coffee", pages: [{ path: "/", title: "Cafe", headings: ["Coffee"] }] }
+  const { mf, database, env } = await library({}, [...SITES, cafe])
+  try {
+    await fetchTextModel(env, fetcher)
+    await indexSummaries(database, env)
+    const m = (await searchMatches(database, "cafe", {}, env))!
+    const domains = (await db.listPages(database, { match: m })).items.map((p) => new URL(p.url).hostname)
+    assert.deepEqual(domains, ["cafe.test"])
   } finally {
     await mf.dispose()
   }

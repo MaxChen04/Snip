@@ -101,6 +101,9 @@ test("the feeds keep what search shows: a page found by its look is in the galle
     const feed = await db.listPages(t.database, await withSearch(t.database, { q: "dark minimal" }, t.env))
     assert.ok(feed.items.some((p) => p.id === night.page.id), "and the pages feed lists it")
     assert.deepEqual(night.match.matched, [], "a look is still not a word match")
+    // Looks add to what words find; they never push out the page that says a word.
+    const torn = (await search(t.database, "dark receipts", { env: t.env })).pages.find((p) => p.reference.domain === "torn.test")!
+    assert.ok((await searchMatches(t.database, "dark receipts", {}, t.env))!.pages.includes(torn.page.id), "the page that says receipts stays")
   } finally {
     await t.close()
   }
