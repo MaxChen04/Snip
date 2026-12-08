@@ -133,3 +133,13 @@ test("a different library gets a fresh endpoint; the same library keeps its own"
   assert.equal(moved.dir, path.join("/library-b", "models"))
   assert.notEqual(moved.token, first.token)
 })
+
+test("a stopping model service is not called: the state says it is not running and an action asks to retry", async () => {
+  const { EventEmitter } = require("node:events")
+  const service = Object.assign(new EventEmitter(), { url: "http://127.0.0.1:5999", status: "stopping", stopping: true })
+  const seen = []
+  const bridge = modelsBridge({ service, endpoint: () => models, available: () => true, start: () => {}, web: () => "http://localhost:8787", fetch: async url => { seen.push(url); return new Response("{}") } })
+  assert.deepEqual(await bridge.state(), { available: true, running: false, starting: false, error: null })
+  assert.match((await bridge.action("clip-b32", "enable")).error, /restarting/)
+  assert.deepEqual(seen, [])
+})

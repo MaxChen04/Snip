@@ -8,7 +8,7 @@ const http = require("node:http")
 const { execFile } = require("node:child_process")
 const { promisify } = require("node:util")
 const { _electron } = require("playwright")
-const { within, processTree, killTree, closeApp, watchdog } = require("./bounded.cjs")
+const { within, processTree, killTree, closeApp, watchdog, noMainErrors, mainThreadStack } = require("./bounded.cjs")
 const run = promisify(execFile)
 const ROOT = path.resolve(__dirname, "../..")
 const desktop = path.join(ROOT, "desktop")
@@ -48,7 +48,7 @@ async function main() {
     }
     for (const name of ["package.json", "web/wrangler.jsonc"]) await fs.copyFile(path.join(ROOT, name), path.join(root, name))
     await fs.symlink(path.join(ROOT, "node_modules"), path.join(root, "node_modules"), "dir")
-    for (const name of await fs.readdir(desktop)) if (name.endsWith(".cjs") || ["loading.html", "cloud-unreachable.html", "build.mjs", "install.mjs"].includes(name)) await fs.copyFile(path.join(desktop, name), path.join(appDir, name))
+    for (const name of await fs.readdir(desktop)) if (name.endsWith(".cjs") || name.endsWith(".html") || ["build.mjs", "install.mjs"].includes(name)) await fs.copyFile(path.join(desktop, name), path.join(appDir, name))
     await fs.cp(path.join(desktop, "assets"), path.join(appDir, "assets"), { recursive: true })
     await fs.symlink(path.join(desktop, "node_modules"), path.join(appDir, "node_modules"), "dir")
     await fs.writeFile(path.join(appDir, "repo.json"), JSON.stringify({ root }))
@@ -169,11 +169,13 @@ async function main() {
     assert.equal(appProcess.signalCode, null, "quit killed an in-flight capture with a signal")
     releaseSlowPage()
     await within(closing, 60000, "quit did not finish once the slow page was released").catch(async error => {
+      console.error(`main thread:\n${await mainThreadStack(appProcess.pid).catch(sampled => `(sample failed: ${sampled.message})`)}`)
       console.error("KILLED, STILL RUNNING", JSON.stringify(await killTree(appProcess.pid)))
       application = null
       throw error
     })
     application = null
+    await noMainErrors(temp)
     assert.ok(Date.now() - quitStart >= 5500)
     await until(() => tracked.every(({ pid }) => { try { process.kill(pid, 0); return false } catch { return true } }), "child processes survived quit", 10000)
     // Read the persisted DB through the same no-watch server after app exit.
@@ -205,7 +207,7 @@ async function main() {
         console.error("WINDOW", page.url(), await within(page.evaluate(() => ({ visibility: document.visibilityState, focused: document.hasFocus() })), 5000, "window").catch(() => "unavailable"), await page.locator("body").innerText({ timeout: 5000 }).catch(() => "unavailable"))
       }
     }
-    for (const name of ["web", "capture"]) console.error(await fs.readFile(path.join(temp, "logs", `${name}.log`), "utf8").catch(() => ""))
+    for (const name of ["errors", "quit", "web", "capture"]) console.error(await fs.readFile(path.join(temp, "logs", `${name}.log`), "utf8").catch(() => ""))
     throw error
   } finally {
     releaseSlowPage()

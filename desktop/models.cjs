@@ -72,7 +72,9 @@ function modelsBridge({ service, endpoint, available, start, web = () => null, f
   return {
     async state() {
       if (!available()) return { available: false }
-      if (!service.url) return { available: true, running: false, starting: service.status === "starting", error: service.status === "crashed" ? service.detail || "The model service stopped." : null }
+      // A service that is stopping is not asked anything: a request racing its shutdown can make Node's fetch throw
+      // outside its promise (setTypeOfService EINVAL), an error nothing can catch.
+      if (!service.url || service.stopping) return { available: true, running: false, starting: service.status === "starting", error: service.status === "crashed" ? service.detail || "The model service stopped." : null }
       try {
         const [{ models }, search] = await Promise.all([call("GET", "/status"), searchReach()])
         return { available: true, running: true, models, ...(search ? { search } : {}) }
@@ -83,6 +85,7 @@ function modelsBridge({ service, endpoint, available, start, web = () => null, f
     async action(id, verb) {
       if (!available()) return { error: "Search by look works with the library on this Mac." }
       if (typeof id !== "string" || !MODEL_ID.test(id) || !ACTIONS.has(verb)) return { error: "Unknown model." }
+      if (service.stopping) return { error: "The model service is restarting. Try again in a moment." }
       if (!service.url) {
         start()
         if (!(await waitForReady())) return { error: service.detail || "The model service didn’t start. Check its log." }
