@@ -101,7 +101,7 @@ Google pages behind a sign-in can be captured with your Google account, added on
 
 ## Using it
 
-Choose an **infinite canvas** or a **scrolling grid** in the account menu's **Gallery: Canvas | Grid** switch. Search your saves or use the dock to filter by websites, pages, sections, animations or uploaded images.
+Choose an **infinite canvas** or a **scrolling grid** with the **Canvas | Grid** switch at the bottom left of the gallery; Grid's tile size sits beside it. Search your saves or use the dock to filter by websites, pages, sections, animations or uploaded images.
 
 On the canvas, **Arrow** opens a tile with one click or tap. Shift-click, Command-click, or drag across empty canvas to select tiles. **Hand** pans, even over a tile. Scroll to pan and pinch or Ctrl-scroll to zoom. **All saves** shows each item once and groups captures by site; a long page's tile shows up to its first two screens. Zoom out and each site gathers into a disc; click a disc to frame it, and zoom out again to return to the overview. With the lens on (<kbd>L</kbd>, or **Lens** by the zoom controls), the save under the pointer grows while you are zoomed out. Press <kbd>F</kbd> to frame selected tiles (or recenter with nothing selected). Drag a tile edge to move it, or drag an edge of a selected group to move it together. The library saves your arrangement, and Command-Z undoes your last move. Filters, search and site scopes have their own compact layouts and don’t change your arrangement.
 

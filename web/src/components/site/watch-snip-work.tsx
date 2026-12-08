@@ -994,7 +994,7 @@ function Inspector({ t }: { t: number }) {
             </AnimatePresence>
           </div>
           <div className="flex shrink-0 flex-col gap-2 border-t p-5 [border-color:var(--line)]">
-            <span className="text-[12px] [color:var(--ink-10)]">Why you saved this</span>
+            <span className="text-[12px] [color:var(--ink-10)]">Website note</span>
             <div className="min-h-16 rounded-md p-3 leading-snug [background-color:var(--ink-3)] [color:var(--ink-10)]">What to borrow from it</div>
           </div>
         </aside>

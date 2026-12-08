@@ -24,17 +24,20 @@ import { InfiniteCanvas, type CanvasView, type InfiniteCanvasHandle, type WorldR
 import type { GalleryTool } from "@/components/canvas/gallery-gestures"
 import { ItemInspector, type PagePrompt } from "@/components/canvas/item-inspector"
 import { CapturePill, isBusy, SiteScopeDetails, useSite, type SiteDetail } from "@/components/canvas/site-scope"
+import { readyReceipt } from "@/components/capture-controls"
 import { CanvasTile, HomeTile, homeImage } from "@/components/canvas/tiles"
 import { keepPageScreens, pageScreensVersion, subscribePageScreens } from "@/components/canvas/page-screens"
 import { itemAspect, RELOAD_EVENT, reloadCanvas, type CanvasFilter, type CanvasItem, type SiteFilter } from "@/components/canvas/types"
+import { ViewSwitch } from "@/components/canvas/view-switch"
 import { Zoom } from "@/components/canvas/zoom-controls"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { api, type Filters, type LibraryTypeCounts, type Page, type Paged, type RefSummary, type SectionItem } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
-import { masonryCols, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
+import { masonry, useGridColumns, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
 import { readQuery } from "@/lib/search-intent"
+import { revealed, seenLanded, useWantedSave } from "@/lib/landed"
 import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
 import { cn } from "@/lib/utils"
@@ -305,6 +308,30 @@ const Ghosts = memo(function Ghosts({ loading, plaza }: { loading: boolean; plaz
   )
 })
 
+/**
+ * The Grid: items in feed order, placed by masonry (see prefs.ts) so the newest fill the top row left to right, and Tab
+ * follows the same order.
+ */
+function MasonryGrid({ aspects, columns, children }: { aspects: number[]; columns: number; children: (index: number, style: CSSProperties) => ReactElement }) {
+  const [width, setWidth] = useState(0)
+  const measure = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return
+    // Measured before the first paint, so Grid never shows a frame without its tiles.
+    setWidth(el.clientWidth)
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const column = Math.max(0, (width - GRID_GAP * (columns - 1)) / columns)
+  const { at, height } = masonry(aspects, columns, column, GRID_GAP)
+  return (
+    <div ref={measure} data-grid className="relative" style={{ height }}>
+      {width > 0 && at.map((p, i) => children(i, { position: "absolute", left: p.column * (column + GRID_GAP), top: p.top, width: column, aspectRatio: aspects[i] }))}
+    </div>
+  )
+}
+const GRID_GAP = 16
+
 /** Bottom-left island: the Arrow and Hand tools and the lens toggle. */
 function CanvasTools({ tool, onToolChange, movable, lens }: {
   tool: GalleryTool
@@ -324,7 +351,7 @@ function CanvasTools({ tool, onToolChange, movable, lens }: {
           aria-label={name === "arrow" ? "Arrow" : "Hand"}
           aria-pressed={tool === name}
           aria-keyshortcuts={name === "arrow" ? "V" : "H"}
-          title={name === "arrow" ? movable ? "Arrow (V) · Open a tile or drag its edge" : "Arrow (V) · Open a tile or select with Shift" : "Hand (H) · Pan"}
+          title={name === "arrow" ? movable ? "Arrow (V) · Open a tile or drag its edge" : "Arrow (V) · Open a tile or select with Shift. Tiles move in All saves with no search" : "Hand (H) · Pan"}
           className={pressable}
           onClick={() => onToolChange?.(name)}
         >
@@ -390,6 +417,10 @@ export function useCanvasRoute(title: string) {
   }, [])
 
   const onOpen = useCallback((item: CanvasItem) => setParams({ open: keyOf(item) }, false), [setParams])
+  // However a save is opened (a tile, prev and next, a link), it is found, so it stops saying New.
+  useEffect(() => {
+    if (open) seenLanded(open)
+  }, [open])
   // An inspector this entry opened closes by going back to the entry before it; one opened by a link replaces.
   const close = () => (entry().opened ? history.back() : setParams({ open: null }))
   return { filter, open, params, navigate, setParams, onOpen, close }
@@ -438,6 +469,7 @@ export function CanvasHome({ login }: { login: string }) {
 
   const [view] = useHomeView()
   const [gridSize] = useGridSize()
+  const gridColumns = useGridColumns(gridSize)
   // A capture saving pages into this site refreshes what it shows.
   const version = reference ? `${reference.status}|${reference.pageCount}|${reference.animationCount}|${reference.captureRun}` : ""
   const counts = useCounts(q, site, version)
@@ -718,7 +750,7 @@ export function CanvasHome({ login }: { login: string }) {
   // Each feed stops at CAP items. Say so, or a big library looks like it lost its older saves.
   const inFilter = counts && feedFilter ? countOf(counts, feedFilter) : 0
   const capped = !firstRun && !q && !!total && list.length >= CAP && list.length < inFilter ? `Showing the newest ${list.length} of ${inFilter}. Search to find older saves.` : undefined
-  const caption = capped ?? (firstRun || q || !total || site ? undefined : `${total} saved`)
+  const caption = capped ?? (firstRun || q || !total || site ? undefined : `${total} saved · newest first`)
   const index = open ? list.findIndex((it) => keyOf(it) === open) : -1
   // A page asked for by link (an old /r/:id?tab=…&page= link, or Tokens with a page open) may be outside this feed:
   // the site's own pages have it.
@@ -726,11 +758,14 @@ export function CanvasHome({ login }: { login: string }) {
   // So may a section: an asset's "Found in" and a saved image's "From" link to one.
   const sectionMatch = index < 0 && !sitePage && detail ? /^section:(.+):(\d+)$/.exec(open ?? "") : null
   const sectionPage = sectionMatch ? detail?.pages.find((p) => p.id === sectionMatch[1] && p.sections[Number(sectionMatch[2])]) : undefined
+  // And a recording: a page's Motion tab opens any of its recordings.
+  const siteAnimation = index < 0 && !sitePage && !sectionMatch && detail ? detail.animations.find((a) => `animation:${a.id}` === open) : undefined
   const siteRef = detail ? { id: detail.reference.id, title: detail.reference.title, name: detail.reference.name ?? null, domain: detail.reference.domain, favicon: detail.reference.favicon } : undefined
   const openItem: CanvasItem | undefined =
     index >= 0 ? list[index]
     : sitePage && siteRef ? { kind: "page", id: sitePage.id, page: { ...sitePage, reference: siteRef } }
     : sectionPage && sectionMatch && siteRef ? sectionItem(sectionPage, Number(sectionMatch[2]), siteRef)
+    : siteAnimation && siteRef ? { kind: "animation", id: siteAnimation.id, animation: { ...siteAnimation, reference: siteRef } }
     : undefined
   // The open item left the list (deleted from the inspector, or filtered away): close, so ?open= and the
   // history entry don't outlive it. In a site, only once its pages are known.
@@ -902,6 +937,45 @@ export function CanvasHome({ login }: { login: string }) {
     setPositioned(place)
   }, [canvasPlace, ready, positioned, place])
 
+  // "Show page" on a capture's receipt: bring that save into view where it sits, never moving the camera on its own. A place
+  // that doesn't hold it (a filter, a search, another site) goes back to All saves first, and the save shows once loaded.
+  const wanted = useWantedSave()
+  const wantedHere = !!wanted && !!items?.some((it) => keyOf(it) === wanted)
+  // Back to All saves once per request: a place the person moves to afterwards is theirs.
+  const redirected = useRef<string | null>(null)
+  useEffect(() => {
+    if (!wanted) return
+    if (!wantedHere) {
+      if ((site || q || feedFilter !== "all") && redirected.current !== wanted) {
+        redirected.current = wanted
+        go("/")
+      }
+      return
+    }
+    if (open) close()
+    if (view === "grid") {
+      document.querySelector<HTMLElement>(`[data-save="${CSS.escape(wanted)}"]`)?.scrollIntoView({ block: "center", behavior: reducedMotion ? "auto" : "smooth" })
+      document.querySelector<HTMLElement>(`[data-save="${CSS.escape(wanted)}"] button`)?.focus({ preventScroll: true })
+      revealed(wanted)
+      return
+    }
+    const tile = layout.tiles.find((t) => t.key === wanted)
+    if (!tile || !canvas.current || !ready) return
+    const { zoom } = canvas.current.getView()
+    canvas.current.setView({ x: tile.x + tile.w / 2, y: tile.y + tile.h / 2, zoom: Math.max(zoom, 1) }, { animate: !reducedMotion })
+    if (disc) setDisc(null)
+    // The receipt that had the focus is gone: the page it showed takes it, once its tile mounts.
+    const key = wanted
+    let tries = 0
+    const focus = () => {
+      const el = fieldEl?.querySelector<HTMLElement>(`[data-gallery-tile="${CSS.escape(key)}"]`)
+      if (el) el.focus({ preventScroll: true })
+      else if (++tries < 30) requestAnimationFrame(focus)
+    }
+    requestAnimationFrame(focus)
+    revealed(wanted)
+  }, [wanted, wantedHere, site, q, feedFilter, open, close, view, layout, ready, reducedMotion, disc, fieldEl])
+
   const tokens = reference?.tokens ?? null
   const selectedPages = detail ? detail.pages.filter((p) => sel.pages.includes(p.id)) : []
   const setPageCollections = (pageIds: string[], cid: string, member: boolean) =>
@@ -944,7 +1018,7 @@ export function CanvasHome({ login }: { login: string }) {
       {/* Under the top bar (z-40, below its z-50) so search results open over a running capture's status. */}
       <div ref={measureStatus} className="pointer-events-none absolute inset-x-0 top-16 z-40 flex flex-col items-center gap-2 px-4 max-sm:top-28">
         {!site && <CaptureStatus className="pointer-events-auto" />}
-        {reference && reference.status !== "ready" && (
+        {reference && (reference.status !== "ready" || readyReceipt(reference).kind !== "done") && (
           <div className="pointer-events-auto max-w-full">
             <CapturePill r={reference} onChange={() => void siteData.reload()} />
           </div>
@@ -955,6 +1029,7 @@ export function CanvasHome({ login }: { login: string }) {
       </div>
       {/* The dock is the way to every board and filter: it never waits on the counts, which fill in when they arrive. */}
       <BottomBar
+        wide={view === "canvas" && !!feedFilter && chrome && !firstRun}
         note={chrome && view === "canvas" ? capped : undefined}
         dock={
           site ? (
@@ -963,7 +1038,12 @@ export function CanvasHome({ login }: { login: string }) {
             <FilterDock<CanvasFilter> value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} />
           )
         }
-        tools={chrome && view === "canvas" && feedFilter && <CanvasTools tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />}
+        tools={feedFilter && chrome && (
+          <div className="flex flex-wrap items-end gap-2">
+            {!firstRun && <ViewSwitch />}
+            {chrome && view === "canvas" && <CanvasTools tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />}
+          </div>
+        )}
         view={chrome && view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} min={farView.floor} />}
         above={
           <>
@@ -1051,24 +1131,25 @@ export function CanvasHome({ login }: { login: string }) {
               {!site && <div className="flex justify-center empty:hidden"><CaptureLanding /></div>}
               {(messages || caption) && <div className="flex flex-col items-center gap-2 text-2xs text-ink-10">{messages ?? caption}</div>}
               {!items ? (
-                <div className={cn(masonryCols[gridSize], "gap-4 [&>*]:mb-4")}>
-                  {GHOST_ITEMS.map((g) => (
-                    <Skeleton key={g.key} className="rounded-md" style={{ aspectRatio: g.aspect }} />
-                  ))}
-                </div>
+                <MasonryGrid aspects={GHOST_ITEMS.map((g) => g.aspect)} columns={gridColumns}>
+                  {(i, style) => <Skeleton key={GHOST_ITEMS[i]!.key} className="rounded-md" style={style} />}
+                </MasonryGrid>
               ) : (
-                <div className={cn(masonryCols[gridSize], "gap-4 [&>*]:mb-4 [&>*]:break-inside-avoid")}>
-                  {items.map((it) => (
-                    <div key={keyOf(it)} style={{ aspectRatio: itemAspect(it) }} className={cn(picking && !pickable(it) && "opacity-35")}>
-                      <CanvasTile item={it} onOpen={tileOpen} scoped={!!site} checked={picking && pickable(it) ? isPicked(sel, it) : undefined} />
-                    </div>
-                  ))}
-                  {pending.map((p, i) => (
-                    <div key={`${PENDING_KEY}${i}`} className="relative" style={{ aspectRatio: 16 / 10 }}>
-                      <PendingTile p={p} style={{ inset: 0 }} />
-                    </div>
-                  ))}
-                </div>
+                <MasonryGrid aspects={[...items.map((it) => itemAspect(it)), ...pending.map(() => 16 / 10)]} columns={gridColumns}>
+                  {(i, style) => {
+                    const it = items[i]
+                    if (!it) return (
+                      <div key={`${PENDING_KEY}${i - items.length}`} style={style}>
+                        <PendingTile p={pending[i - items.length]!} style={{ inset: 0 }} />
+                      </div>
+                    )
+                    return (
+                      <div key={keyOf(it)} data-save={keyOf(it)} style={style} className={cn(picking && !pickable(it) && "opacity-35")}>
+                        <CanvasTile item={it} onOpen={tileOpen} scoped={!!site} checked={picking && pickable(it) ? isPicked(sel, it) : undefined} />
+                      </div>
+                    )
+                  }}
+                </MasonryGrid>
               )}
             </div>
           )}
