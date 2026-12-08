@@ -22,11 +22,11 @@ export const NOT_A_GOOGLE_PAGE = "Your Google account signs in to Google pages o
 const KNOWN: { match: RegExp; diagnosis: CaptureDiagnosis }[] = [
   {
     match: /^Your saved Google sign-in has expired or was signed out$/,
-    diagnosis: { summary: "Signed out of Google. Nothing was saved.", fix: "Choose Google account in Snip's account menu, sign in again, then retry." },
+    diagnosis: { summary: "Signed out of Google. Nothing was saved.", fix: "Sign in again from Google account in Snip's account menu, then retry." },
   },
   {
     match: /^This capture uses your Google account, but no Google account is saved in Snip$/,
-    diagnosis: { summary: "This capture uses your Google account, but none is added to Snip.", fix: "Choose Add Google account in Snip's account menu, then retry." },
+    diagnosis: { summary: "This capture uses your Google account, but none is added to Snip.", fix: "Add your Google account from Snip's account menu, then retry." },
   },
   {
     match: /^Your Google account signs in to Google pages only, and this isn't one$/,
