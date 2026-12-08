@@ -142,11 +142,11 @@ test("a resize leaves focus in search alone", async () => {
   const field = t.page.getByRole("combobox", { name: /^Search your saves/ })
   await field.click()
   await field.pressSequentially("orbit.example")
-  await t.page.getByRole("option", { name: /Website not found/ }).click()
+  await t.page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
   await t.page.setViewportSize({ width: 900, height: HEIGHT })
   await t.page.waitForTimeout(200)
   assert.ok(await field.evaluate((el) => el === document.activeElement), "search keeps focus")
-  assert.ok(await t.page.getByRole("option", { name: /Scrape the landing page/ }).isVisible(), "the capture choices stay open")
+  assert.ok(await t.page.getByRole("option", { name: /^\W*Save page/ }).isVisible(), "the save rows stay open")
 })
 
 test("each filter's tooltip names it and its count", async () => {

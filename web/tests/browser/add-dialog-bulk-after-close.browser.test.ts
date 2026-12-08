@@ -2,7 +2,7 @@
 // reports the true counts, failures included. (A newer dialog is still left alone: see add-dialog-stale-submit.)
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
-import { boardOf, closeDialog, gate, pasteOnPage, startApp, until, type App } from "./harness.ts"
+import { boardOf, closeDialog, gate, pasteOnPage, searchField, startApp, until, type App } from "./harness.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -12,7 +12,10 @@ const submitThree = async (t: Awaited<ReturnType<App["session"]>>) => {
   const { page } = t
   await t.goto("/b/board1")
   await page.getByRole("button", { name: "Add website" }).first().waitFor()
+  // Pasted links land in search; its Save 3 links row hands them all to the Add dialog.
   await pasteOnPage(page, "https://one.example.com\nhttps://two.example.com\nhttps://three.example.com")
+  await page.getByRole("option", { name: /Save 3 links/ }).waitFor()
+  await searchField(page).press("Enter")
   const dialog = page.getByRole("dialog", { name: "New reference" })
   await dialog.getByText("3 websites", { exact: true }).waitFor()
   await dialog.getByRole("button", { name: "Save 3 websites" }).click()

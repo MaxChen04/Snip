@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import type { Locator, Page } from "playwright"
-import { boardOf, openCreateFromSearch, pasteOnPage, reference, savedPage, startApp, type App } from "./harness.ts"
+import { boardOf, typeAddress, pasteOnPage, searchField, reference, savedPage, startApp, type App } from "./harness.ts"
 
 const SEARCH = "INPUT:Search your saves by site, page title, path or section, or enter a link to save"
 
@@ -53,8 +53,8 @@ const DIALOGS = [
     title: "New reference",
     opener: SEARCH,
     open: async (page: Page) => {
-      await openCreateFromSearch(page, "example.org")
-      await page.getByRole("button", { name: "More options" }).click()
+      await typeAddress(page, "example.org")
+      await page.getByRole("option", { name: /More options/ }).click()
     },
   },
   {
@@ -116,9 +116,9 @@ test("the Add dialog opens with its URL field focused, every time it opens", asy
   const t = await withRef()
   const { page } = t
   await t.goto("/")
-  const more = page.getByRole("button", { name: "More options" })
+  const more = page.getByRole("option", { name: /More options/ })
   for (let i = 0; i < 2; i++) {
-    await openCreateFromSearch(page, "example.org")
+    await typeAddress(page, "example.org")
     await more.click()
     const dialog = page.getByRole("dialog", { name: "New reference" })
     await dialog.waitFor()
@@ -131,16 +131,30 @@ test("the Add dialog opens with its URL field focused, every time it opens", asy
   }
 })
 
-test("a link pasted while a control has focus opens the Add dialog, and Escape returns focus to that control", async () => {
+test("a link pasted while a control has focus goes into search, which takes focus, and opens no dialog", async () => {
   const t = await withRef()
   const { page } = t
   await t.goto("/b/board1")
   const add = page.getByRole("button", { name: "Add website" }).first()
   await add.focus()
   await pasteOnPage(page, "https://linear.app")
+  await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
+  assert.equal(await searchField(page).inputValue(), "https://linear.app/")
+  assert.equal(await focused(page), SEARCH)
+  assert.equal(await page.getByRole("dialog").count(), 0)
+})
+
+test("where no search field takes a pasted link (a site's scoped search), it opens the Add dialog, and Escape returns focus to the control", async () => {
+  const t = await withRef()
+  const { page } = t
+  await t.goto("/?site=ref1")
+  const leave = page.getByRole("button", { name: "Leave example.com" })
+  await leave.focus()
+  await pasteOnPage(page, "https://linear.app")
   const dialog = page.getByRole("dialog", { name: "New reference" })
   await dialog.waitFor()
+  assert.equal(await dialog.getByRole("textbox", { name: "Website URL" }).inputValue(), "https://linear.app/")
   await page.keyboard.press("Escape")
   await dialog.waitFor({ state: "detached" })
-  assert.equal(await focused(page), "BUTTON:Add website")
+  assert.equal(await focused(page), "BUTTON:Leave example.com")
 })

@@ -1,7 +1,7 @@
 // Toasts: removing several items and creating a board in the popover say so, and the same news twice replaces its toast.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
-import { boardOf, gate, noteItem, openCreateFromSearch, reference, searchField, sleep, startApp, until, type App } from "./harness.ts"
+import { boardOf, gate, noteItem, typeAddress, reference, searchField, sleep, startApp, until, type App } from "./harness.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -48,7 +48,7 @@ test("asking to add a saved site again replaces its Already saved toast", async 
   await t.goto("/")
   const field = searchField(page)
   for (let i = 1; i <= 3; i++) {
-    await openCreateFromSearch(page, "example.org")
+    await typeAddress(page, "example.org")
     await field.press("Enter")
     await until("POST sent", () => t.count("POST", "/api/references") === i)
     await page.getByRole("status").filter({ hasText: "Starting" }).waitFor()

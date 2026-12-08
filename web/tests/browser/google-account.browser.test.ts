@@ -43,8 +43,9 @@ test("with an account, a Google page in the Add dialog is captured with it unles
   await t.goto("/")
   const page = t.page
   await page.getByText("Start your library").waitFor()
-  // Two sites pasted together open the Add dialog: one Google page, one other.
+  // Two sites pasted together go to search, whose Save 2 links row opens the Add dialog: one Google page, one other.
   await pasteOnPage(page, "https://docs.google.com/document/d/1 https://example.com/")
+  await page.getByRole("option", { name: /Save 2 links/ }).click()
   const dialog = page.getByRole("dialog", { name: "New reference" })
   const box = dialog.getByRole("checkbox", { name: /Use my Google account/ })
   await box.waitFor()
@@ -60,6 +61,7 @@ test("with an account, a Google page in the Add dialog is captured with it unles
   await u.goto("/")
   await u.page.getByText("Start your library").waitFor()
   await pasteOnPage(u.page, "https://mail.google.com/")
+  await u.page.getByRole("option", { name: /More options/ }).click()
   const d2 = u.page.getByRole("dialog", { name: "New reference" })
   await d2.getByRole("checkbox", { name: /Use my Google account/ }).uncheck()
   await d2.getByRole("button", { name: /Save reference/ }).click()
@@ -70,6 +72,7 @@ test("with an account, a Google page in the Add dialog is captured with it unles
   await v.goto("/")
   await v.page.getByText("Start your library").waitFor()
   await pasteOnPage(v.page, "https://example.com/")
+  await v.page.getByRole("option", { name: /More options/ }).click()
   await v.page.getByRole("dialog", { name: "New reference" }).getByRole("textbox", { name: "Website URL" }).waitFor()
   assert.equal(await v.page.getByRole("checkbox", { name: /Use my Google account/ }).count(), 0, "nothing to choose on another site")
 })
@@ -79,11 +82,14 @@ test("adding from search captures a Google page with the account, and says so", 
   await t.goto("/")
   const field = searchField(t.page)
   await field.fill("https://myaccount.google.com/")
-  await t.page.getByRole("option", { name: /Website not found/ }).click()
-  await t.page.getByText("Captured signed in with your Google account").waitFor()
-  await t.page.getByRole("option", { name: /Scrape the landing page/ }).click()
+  await t.page.getByText("Saves signed in with your Google account", { exact: true }).waitFor()
+  await field.press("Enter")
   await until("saved", () => t.count("POST", "/api/references") === 1)
   assert.deepEqual(posted(t), [{ url: "https://myaccount.google.com/", signedIn: true }])
+
+  await field.fill("https://example.com/")
+  await t.page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
+  assert.equal(await t.page.getByText("Saves signed in with your Google account").count(), 0, "another site says nothing about the account")
 })
 
 test("without the Mac app's bridge nothing offers or uses the account", async () => {
@@ -93,10 +99,10 @@ test("without the Mac app's bridge nothing offers or uses the account", async ()
   assert.equal(await t.page.getByRole("button", { name: "Add Google account" }).count(), 0)
   const field = searchField(t.page)
   await field.fill("https://myaccount.google.com/")
-  await t.page.getByRole("option", { name: /Website not found/ }).click()
-  await t.page.getByRole("option", { name: /Scrape the landing page/ }).click()
+  await t.page.getByRole("option", { name: /^\W*Save page/ }).click()
   await until("saved", () => t.count("POST", "/api/references") === 1)
   assert.deepEqual(posted(t), [{ url: "https://myaccount.google.com/", signedIn: false }])
+  assert.equal(await t.page.getByText(/signed in with your Google account/).count(), 0)
 })
 
 test("the empty library offers the Google account as an optional step", async () => {

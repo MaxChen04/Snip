@@ -18,6 +18,8 @@ const typing = (target: EventTarget | null) => {
   return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
 }
 const dialogOpen = () => !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')
+/** A link pasted outside any field, for the search field to show (it cancels the event when it does). */
+export const SEARCH_LINK = "snip:search-link"
 /** The board being viewed (/b/:id, or the older /?collection=:id), so new material lands on it. */
 export const currentBoard = () =>
   window.location.pathname.match(/^\/b\/([^/]+)/)?.[1] ?? new URLSearchParams(window.location.search).get("collection") ?? undefined
@@ -37,7 +39,7 @@ export function AddFlowProvider({ children }: { children: ReactNode }) {
     open(undefined, url)
   }, [location, navigate])
 
-  // Paste a URL anywhere in the app to add it; "/" jumps to search.
+  // Paste a URL anywhere in the app to put it in search; "/" jumps to search.
   useEffect(() => {
     const onPaste = (e: ClipboardEvent) => {
       // The canvas capture card takes its own pastes (data-capture-input).
@@ -46,7 +48,9 @@ export function AddFlowProvider({ children }: { children: ReactNode }) {
       const found = extractUrls(text)
       if (!found.length) return
       e.preventDefault()
-      open(currentBoard(), found.map((u) => u.href).join(" "))
+      const links = found.map((u) => u.href).join(" ")
+      // The search field takes it (and says it did), so a pasted link gets the same rows as one typed there.
+      if (window.dispatchEvent(new CustomEvent(SEARCH_LINK, { detail: links, cancelable: true }))) open(currentBoard(), links)
     }
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey || typing(e.target) || dialogOpen()) return

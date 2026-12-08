@@ -3,7 +3,7 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import { checkSiteUrl } from "../../shared/site-url.ts"
-import { boardOf, openAddDialog, openCreateFromSearch, pasteOnPage, searchField, startApp, until, type App } from "./harness.ts"
+import { boardOf, openAddDialog, typeAddress, pasteOnPage, searchField, startApp, until, type App } from "./harness.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -42,7 +42,7 @@ const home = async () => {
 
 test("search captures localhost with a port, as the Worker does", async () => {
   const { t, field } = await home()
-  await openCreateFromSearch(t.page, "localhost:3000")
+  await typeAddress(t.page, "localhost:3000")
   await field.press("Enter")
   await until("POST sent", () => t.count("POST", "/api/references") === 1)
   assert.deepEqual(posted(t), ["https://localhost:3000/"])
@@ -55,7 +55,7 @@ test("what the shared rule refuses is only ever a search: no capture is offered 
     // Written as an address, the pill says why it can't be captured; stray words stay a search.
     if (input === part) await t.page.getByText(says(part), { exact: true }).waitFor()
     else await t.page.waitForTimeout(250)
-    assert.equal(await t.page.getByRole("option", { name: /Website not found|Scrape|Add / }).count(), 0, input)
+    assert.equal(await t.page.getByRole("option", { name: /Save page|Save linked pages/ }).count(), 0, input)
     await field.press("Enter")
   }
   assert.equal(t.count("POST", "/api/references"), 0)
@@ -79,7 +79,7 @@ test("a sentence pasted into search gives up just its links", async () => {
     document.activeElement!.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }))
   })
   assert.equal(await field.inputValue(), "https://aside.com/")
-  await t.page.getByRole("option", { name: /Website not found/ }).click()
+  await t.page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
   await field.press("Enter")
   await until("POST sent", () => t.count("POST", "/api/references") === 1)
   assert.deepEqual(posted(t), ["https://aside.com/"])
@@ -87,8 +87,8 @@ test("a sentence pasted into search gives up just its links", async () => {
 
 test("More options hands the address to the dialog", async () => {
   const { t } = await home()
-  await openCreateFromSearch(t.page, "example.org/a")
-  await t.page.getByRole("button", { name: "More options" }).click()
+  await typeAddress(t.page, "example.org/a")
+  await t.page.getByRole("option", { name: /More options/ }).click()
   const dialog = t.page.getByRole("dialog", { name: "New reference" })
   assert.equal(await dialog.getByRole("textbox", { name: "Website URL" }).inputValue(), "https://example.org/a")
 })
@@ -141,11 +141,16 @@ test("a refusal from the Worker shows in the dialog, not only in a toast, and cl
   await dialog.getByText("That site is not allowed here").waitFor({ state: "detached" })
 })
 
-test("a sentence pasted on the page still puts just its links in the dialog", async () => {
+test("a sentence pasted on the page puts just its links in search, whose Save 2 links row hands both to the dialog", async () => {
   const t = await app.session({ state: { boards: { board1: boardOf() } } })
   await t.goto("/b/board1")
   await t.page.getByRole("button", { name: "Add website" }).first().waitFor()
   await pasteOnPage(t.page, "compare stripe.com and linear.app/pricing please")
+  const field = searchField(t.page)
+  await t.page.getByRole("option", { name: /Save 2 links/ }).waitFor()
+  assert.equal(await field.inputValue(), "https://stripe.com/ https://linear.app/pricing")
+  assert.equal(await t.page.getByRole("dialog").count(), 0, "the paste alone opens no dialog")
+  await field.press("Enter")
   const dialog = t.page.getByRole("dialog", { name: "New reference" })
   await dialog.getByText("2 websites", { exact: true }).waitFor()
 })

@@ -119,8 +119,8 @@ export const install: DocPage = {
           t: "actions",
           items: [
             ["Type or paste a site’s address in the search bar at the top. For example, ", { b: "linear.app" }, "."],
-            ["Click ", { b: "Website not found. Click to scrape it here." }],
-            ["Select ", { b: "Scrape the landing page" }, " to save one page, ", { b: "Scrape this page" }, " for the exact page you typed, or ", { b: "Crawl the site" }, " to follow its links and save up to 10, 25, 50 or 100 pages."],
+            ["Press Enter, or select ", { b: "Save page" }, ", to save the page you typed."],
+            ["To save more of the site, select ", { b: "Save linked pages" }, " instead. Snip follows the page’s links and saves up to 25 pages. ", { b: "More options" }, " lets you save 10, 50 or 100."],
           ],
         },
         { t: "result", text: "The capture card shows the progress. Each page shows in your library when it is done." },

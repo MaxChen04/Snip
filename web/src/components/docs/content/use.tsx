@@ -76,7 +76,7 @@ export const use: DocPage = {
           cols: "150px minmax(0,1fr)",
           strong: [0],
           rows: [
-            ["Search", "Type or paste a link in the search bar. A site you saved before opens; a new one offers Scrape the landing page, Scrape this page or Crawl the site. Several links at once open the Add dialog."],
+            ["Search", "Type or paste a link in the search bar. Press Enter to save that page, or to open it if you saved it before. Select Save linked pages to also save up to 25 pages it links to, or More options for other settings. Several links at once open the Add dialog."],
             ["Bookmarklet", "Open the account menu and select Browser bookmarklet. Drag it to your bookmarks bar. Click it on any page to save that page."],
             ["Your agent", "Ask your agent: “Use Snip to capture linear.app.” Connect your agent shows how."],
             ["Images", "Click the search bar, then Upload images. Or drop PNG, JPEG, WebP, GIF or AVIF files on Snip."],
