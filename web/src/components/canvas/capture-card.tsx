@@ -14,6 +14,7 @@ import { cn } from "@/lib/utils"
 import { hasWarning, warningText } from "@/lib/page-warnings"
 import { WAITING } from "../../../shared/capture-errors"
 import { enterSite } from "@/lib/scope"
+import { markLanded, revealSave, saveOnScreen } from "@/lib/landed"
 import { siteNameOf } from "../../../shared/labels"
 import { addGoogleAccount, cancelSignIn, signsInByDefault, useAccounts } from "@/lib/accounts"
 
@@ -187,15 +188,19 @@ export function CaptureStatus({ className }: { className?: string }) {
   const cur = shown(ids, details)
   const more = ids.length - 1
   const seen = useRef(new Map<string, Reference>())
+  // The pages each capture's website already had when the card first saw it waiting: the rest are the ones it landed.
+  const before = useRef(new Map<string, Set<string>>())
   const view = cur ? details[cur] : undefined
   const r = view?.reference
   const running = !!cur && (!r || RUNNING.includes(r.status))
 
-  /** Reload the canvas when a capture lands a page or finishes; drop finished captures the card is not showing. */
-  const note = (ref: Reference, front: string | undefined) => {
-    const before = seen.current.get(ref.id) ?? { pageCount: 0, status: "queued" }
+  /** Reload the canvas when a capture lands a page or finishes, and mark the pages it landed; drop finished captures the card is not showing. */
+  const note = ({ reference: ref, pages }: Detail, front: string | undefined) => {
+    const last = seen.current.get(ref.id) ?? { pageCount: 0, status: "queued" }
     seen.current.set(ref.id, ref)
-    if (ref.pageCount > before.pageCount || (ref.status === "ready" && before.status !== "ready")) reloadCanvas()
+    if (!before.current.has(ref.id)) before.current.set(ref.id, new Set(ref.status === "queued" ? pages.map((p) => p.id) : []))
+    markLanded(landedPages(pages, before.current.get(ref.id)!).map((p) => `page:${p.id}`))
+    if (ref.pageCount > last.pageCount || (ref.status === "ready" && last.status !== "ready")) reloadCanvas()
     if (ref.id === front || RUNNING.includes(ref.status)) return
     untrack(ref.id)
     if (ref.status === "ready" && ref.error)
@@ -220,7 +225,7 @@ export function CaptureStatus({ className }: { className?: string }) {
       if (d) fresh[ids[i]] = d
     })
     const front = shown(ids, fresh)
-    for (const d of Object.values(fresh)) note(d.reference, front)
+    for (const d of Object.values(fresh)) note(d, front)
     setDetails((prev) => ({ ...prev, ...fresh }))
   }
 
@@ -233,20 +238,41 @@ export function CaptureStatus({ className }: { className?: string }) {
   useEffect(() => setFront(view ?? null), [view])
   useEffect(() => () => setFront(null), [])
 
-  // A finished capture stays for a moment with its result, then the card goes back to idle.
+  // A finished capture whose page is on the screen stays for a moment with its result, then the card goes back to idle.
+  // One that landed out of view (the person moved on) keeps its receipt, with Show page, until they show or dismiss it.
   // One that stopped or failed keeps its receipt until dismissed: what it kept is not a finish.
   const finished = r?.status === "ready" && readyReceipt(r).kind === "done"
+  const newest = cur ? landedPages(view?.pages ?? [], before.current.get(cur) ?? new Set()).at(-1) : undefined
+  const newestKey = newest ? `page:${newest.id}` : undefined
   useEffect(() => {
     if (!finished || !r) return
-    const t = setTimeout(() => untrack(r.id), 6000)
-    return () => clearTimeout(t)
-  }, [finished, r?.id])
+    let dismiss: ReturnType<typeof setTimeout> | undefined
+    // The gallery reloads when the capture finishes: give the new tile a moment to mount before looking for it.
+    const look = setTimeout(() => {
+      if (!newestKey || saveOnScreen(newestKey)) dismiss = setTimeout(() => untrack(r.id), 4500)
+    }, 1500)
+    return () => {
+      clearTimeout(look)
+      clearTimeout(dismiss)
+    }
+  }, [finished, r?.id, newestKey])
 
   if (!cur) return null
 
   return (
     <div data-no-pan data-capture-status className={cn("surface-raised w-[520px] max-w-[calc(100vw-2rem)] rounded-3xl bg-card p-2 shadow-modal", className)}>
-      <Status r={r} pages={view?.pages ?? []} more={more} onChange={() => poll().catch(() => {})} onOpen={(id) => enterSite(id)} />
+      <Status
+        r={r}
+        pages={view?.pages ?? []}
+        more={more}
+        onChange={() => poll().catch(() => {})}
+        onShow={newestKey && r ? () => {
+          revealSave(newestKey)
+          untrack(r.id)
+        } : undefined}
+        onOpen={(id) => enterSite(id)}
+        onDismiss={r ? () => untrack(r.id) : undefined}
+      />
     </div>
   )
 }
@@ -257,18 +283,26 @@ export function CaptureLanding() {
   return d ? <Landing r={d.reference} pages={d.pages} /> : null
 }
 
+/** The pages a capture saved that its website did not have before (`had`), oldest first. */
+const landedPages = (pages: Page[], had: Set<string>) => pages.filter((p) => !had.has(p.id))
+
 function Status({
   r,
   pages,
   more,
   onChange,
+  onShow,
   onOpen,
+  onDismiss,
 }: {
   r: Reference | undefined
   pages: Page[]
   more: number
   onChange: () => void | Promise<void>
+  /** Brings the newest page it landed into view in the gallery. */
+  onShow?: () => void
   onOpen: (id: string) => void
+  onDismiss?: () => void
 }) {
   const moreNote = more > 0 ? <span className="shrink-0 text-ink-10">+{more} more</span> : null
   if (!r) {
@@ -323,9 +357,22 @@ function Status({
           {warning && !r.keptPages ? `Saved ${plural(n, "page")}. ${warning}` : warning ? `${receipt.text}. ${warning}` : receipt.text}
         </span>
         {moreNote}
-        <button type="button" onClick={() => onOpen(r.id)} className="tactile press ml-auto h-7 shrink-0 rounded-full px-3 text-xs">
-          View
-        </button>
+        <span className="ml-auto flex shrink-0 items-center gap-1">
+          {onShow ? (
+            <button type="button" onClick={onShow} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs">
+              {n === 1 ? "Show page" : "Show newest page"}
+            </button>
+          ) : (
+            <button type="button" onClick={() => onOpen(r.id)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs">
+              Open website
+            </button>
+          )}
+          {onDismiss && (
+            <button type="button" aria-label="Dismiss" onClick={onDismiss} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92]">
+              <XIcon className="size-3.5" />
+            </button>
+          )}
+        </span>
       </div>
     )
   }

@@ -17,7 +17,7 @@ const lib = library()
 const site = lib.references[0]!
 const ref = reference({ id: "ref-b", domain: "board.example" })
 const board = collection({ id: "board1", name: "Moodboard" })
-const ISLANDS = '[data-bottom-bar] :is([aria-label="Filter saves"], [aria-label="Canvas tools"], [aria-label="Zoom"])'
+const ISLANDS = '[data-bottom-bar] :is([aria-label="Filter saves"], [aria-label="Canvas tools"], [aria-label="View"], [aria-label="Zoom"])'
 
 async function open(width: number, url: string, opts: { reducedMotion?: boolean } = {}) {
   const t = await app.session({ viewport: { width, height: HEIGHT }, state: { collections: [board], boards: { board1: boardOf([websiteItem(ref, 0, 0)], [], board) } } })
@@ -160,7 +160,7 @@ test("each filter's tooltip names it and its count", async () => {
   assert.equal(await t.page.getByRole("button", { name: /^Sections\b/ }).getAttribute("aria-pressed"), "true")
 })
 
-test("at the Mac window's minimum width the tools, the dock and the zoom controls share one row", async () => {
+test("at the Mac window's minimum width the canvas corners share the top row and the dock sits below; a board keeps one row", async () => {
   for (const theme of ["light", "dark"]) {
     const t = await open(720, "/")
     await t.page.evaluate((x) => localStorage.setItem("theme", x), theme)
@@ -168,8 +168,14 @@ test("at the Mac window's minimum width the tools, the dock and the zoom control
     await t.page.locator('[data-bottom-bar] [aria-label="Zoom"]').waitFor()
     const boxes = await islands(t.page)
     assertLaidOut(boxes, 720, `720 ${theme}`)
-    assert.deepEqual(boxes.map((b) => b.name), ["Canvas tools", "Filter saves", "Zoom"])
-    assert.equal(new Set(boxes.map((b) => Math.round(b.y + b.h))).size, 1, "one row")
+    assert.deepEqual(boxes.map((b) => b.name), ["View", "Canvas tools", "Filter saves", "Zoom"])
+    const bottom = (name: string) => Math.round(boxes.find((b) => b.name === name)!.y + boxes.find((b) => b.name === name)!.h)
+    assert.equal(new Set(["View", "Canvas tools", "Zoom"].map(bottom)).size, 1, "the corners share a row")
+    assert.ok(boxes.find((b) => b.name === "Filter saves")!.y >= bottom("Zoom"), "the dock is below them")
     await t.page.context().close()
   }
+  const t = await open(720, "/b/board1")
+  const boxes = await islands(t.page)
+  assertLaidOut(boxes, 720, "board at 720")
+  assert.equal(new Set(boxes.map((b) => Math.round(b.y + b.h))).size, 1, "a board's islands share one row")
 })
