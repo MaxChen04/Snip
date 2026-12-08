@@ -73,8 +73,11 @@ test("hits say what matched, carry the note, and follow recaptures and note edit
     assert.equal((await searchReferences(database, { q: "équipe" })).items[0]?.reference.domain, "kiln.test")
     assert.equal((await searchReferences(database, { q: "ÉQUIPE" })).items[0]?.reference.domain, "kiln.test")
 
-    // A recapture removes the old pages' text with them.
+    // A recapture keeps the pages, and their text, until it saves them again.
     await db.requeueReference(database, plainleaf)
+    assert.ok((await searchPages(database, { q: "ledger" })).items.length > 0)
+    // Deleting a website removes its pages' text with them.
+    await db.deleteReference(database, plainleaf)
     const orphans = await database.prepare(`SELECT count(*) AS n FROM page_text WHERE page_id NOT IN (SELECT id FROM pages)`).first<{ n: number }>()
     assert.equal(orphans?.n, 0)
     assert.equal((await searchPages(database, { q: "ledger" })).items.length, 0)

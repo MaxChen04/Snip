@@ -41,6 +41,18 @@ test("the notice shows while any model that is on downloads, Search by look incl
   assert.equal(downloadNotice({ available: false }), null)
 })
 
+test("the notice counts only what this download fetches, never models already on disk", () => {
+  const fetching = new Set<string>()
+  const gemmaOnly = service("ready", "ready", "ready")
+  gemmaOnly.models!["gemma2-text"] = { state: "downloading", received: 100_000_000, total: GEMMA, version: "gemma" }
+  assert.deepEqual(downloadNotice(gemmaOnly, fetching), { phase: "downloading", received: 100_000_000, total: GEMMA })
+  assert.equal(progressText(downloadNotice(gemmaOnly, new Set())!), "100 of 346 MB")
+  // A model that finishes while another still downloads keeps counting, as done, so the total never shrinks.
+  const first = new Set<string>()
+  downloadNotice(service("downloading", "downloading", "ready", 50_000_000), first)
+  assert.deepEqual(downloadNotice(service("downloading", "ready", "ready", 90_000_000), first), { phase: "downloading", received: 90_000_000 + BGE, total: CLIP + BGE })
+})
+
 test("the account menu's line appears only while search can't use its models", () => {
   assert.equal(searchProblem(service("ready", "ready", "ready", 0, { search: { reachable: true } })), null)
   assert.equal(searchProblem(service("downloading", "ready", "ready")), null, "a download in progress is the notice's, not a problem")
@@ -51,4 +63,8 @@ test("the account menu's line appears only while search can't use its models", (
   assert.equal(searchProblem(service("ready", "error", "ready")), "A search model isn’t working right now. Restarting Snip tries again.")
   assert.equal(searchProblem({ available: false }), null, "cloud mode and browsers have no local models")
   assert.equal(searchProblem(null), null)
+  const config = "Snip couldn’t use config.json, so More accurate theme search stays as it was. Fix the file and restart Snip."
+  assert.equal(searchProblem(service("ready", "ready", "ready", 0, { config })), config, "a config.json Snip can't use")
+  assert.equal(searchProblem({ available: true, running: false, starting: false, error: "stopped", config }), "Search models aren’t running, so search is matching page text only.", "a stopped service comes first")
+  assert.equal(searchProblem(service("ready", "error", "ready", 0, { config })), "A search model isn’t working right now. Restarting Snip tries again.", "so does a broken model")
 })

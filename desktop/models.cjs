@@ -32,7 +32,7 @@ async function endpointFor(current, dataRoot) {
  * The models' state for the main window. `available()` says whether this library runs the service at all (local mode);
  * `service` is the desktop Service; `web()` is the local Worker's origin, asked whether search itself reaches the service.
  */
-function modelsBridge({ service, endpoint, available, web = () => null, fetch = globalThis.fetch }) {
+function modelsBridge({ service, endpoint, available, web = () => null, config = () => null, fetch = globalThis.fetch }) {
   const call = async (method, pathname, timeoutMs = 5000) => {
     const { token } = endpoint()
     const response = await fetch(`${service.url}${pathname}`, { method, headers: { authorization: `Bearer ${token}`, accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) })
@@ -52,18 +52,22 @@ function modelsBridge({ service, endpoint, available, web = () => null, fetch = 
       return null
     }
   }
+  const serviceState = async () => {
+    // A service that is stopping is not asked anything: a request racing its shutdown can make Node's fetch throw
+    // outside its promise (setTypeOfService EINVAL), an error nothing can catch.
+    if (!service.url || service.stopping) return { available: true, running: false, starting: service.status === "starting", error: service.status === "crashed" ? service.detail || "The model service stopped." : null }
+    try {
+      const [{ models }, search] = await Promise.all([call("GET", "/status"), searchReach()])
+      return { available: true, running: true, models, ...(search ? { search } : {}) }
+    } catch (error) {
+      return { available: true, running: false, starting: false, error: error.message }
+    }
+  }
   return {
     async state() {
       if (!available()) return { available: false }
-      // A service that is stopping is not asked anything: a request racing its shutdown can make Node's fetch throw
-      // outside its promise (setTypeOfService EINVAL), an error nothing can catch.
-      if (!service.url || service.stopping) return { available: true, running: false, starting: service.status === "starting", error: service.status === "crashed" ? service.detail || "The model service stopped." : null }
-      try {
-        const [{ models }, search] = await Promise.all([call("GET", "/status"), searchReach()])
-        return { available: true, running: true, models, ...(search ? { search } : {}) }
-      } catch (error) {
-        return { available: true, running: false, starting: false, error: error.message }
-      }
+      const problem = config()
+      return { ...(await serviceState()), ...(problem ? { config: problem } : {}) }
     },
   }
 }

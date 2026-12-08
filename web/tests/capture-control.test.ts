@@ -106,7 +106,7 @@ test("Cancel preserves committed pages and their icon, and retries cleanup past 
   } finally { await mf.dispose() }
 })
 
-test("a recapture during cancellation cleanup cannot strand retained files or erase the next attempt", async () => {
+test("a recapture that replaces a page during cancellation cleanup cannot strand its old files or erase the next attempt", async () => {
   const { mf, database } = await setup()
   const files = await mf.getR2Bucket("FILES") as unknown as R2Bucket
   try {
@@ -123,6 +123,8 @@ test("a recapture during cancellation cleanup cannot strand retained files or er
         const next = (await db.claimJob(database))!
         replacement = page(ref.id, next.attempt, 0).desktopKey!
         await files.put(replacement, "new")
+        // The kept page is replaced only once the recapture saves its path again.
+        assert.ok(await db.addPage(database, ref.id, next.lease, page(ref.id, next.attempt, 0)))
       }
       return files.list(options)
     }, delete: files.delete.bind(files) } as R2Bucket
@@ -384,16 +386,22 @@ test("a website's saved icon survives pause, resume and stop, and only an icon f
     await db.requestStop(database, f.ref.id)
     assert.equal(await icon(f.ref.id), null, "a checkpoint cannot point the website at another capture's file")
 
-    // A recapture clears the icon with the retired attempt, and the old key cannot come back under the new one.
+    // A recapture keeps the icon it has until it saves another, and the old key cannot be sent back as the new capture's.
     await db.requeueReference(database, b.ref.id)
-    assert.equal(await icon(b.ref.id), null)
-    const retired = (await database.prepare("SELECT group_concat(prefix) AS p FROM capture_cleanup").first<{ p: string }>())!.p
-    assert.ok(retired.includes(`refs/${b.ref.id}/${b.job.attempt}/`), "the old attempt's files, icon included, are retired")
+    assert.equal(await icon(b.ref.id), b.key)
     const next = (await db.claimJob(database))!
     assert.notEqual(next.attempt, b.job.attempt)
     assert.equal(next.resume, null, "a recapture starts over, with no checkpoint to restore an icon from")
     assert.equal((await finish(b.ref.id, next.lease, b.key)).status, 200)
-    assert.equal(await icon(b.ref.id), null)
+    assert.equal(await icon(b.ref.id), b.key, "the earlier icon, kept because the recapture saved none")
+    const retired = await database.prepare("SELECT count(*) AS n FROM capture_cleanup WHERE prefix = ?").bind(`refs/${b.ref.id}/${next.attempt}/`).first<{ n: number }>()
+    assert.equal(retired!.n, 0)
+    const newer = (await db.requeueReference(database, b.ref.id), (await db.claimJob(database))!)
+    const newKey = `refs/${b.ref.id}/${newer.attempt}/icon.png`
+    assert.equal((await finish(b.ref.id, newer.lease, newKey)).status, 200)
+    assert.equal(await icon(b.ref.id), newKey)
+    const old = await database.prepare("SELECT count(*) AS n FROM capture_cleanup WHERE prefix = ?").bind(`refs/${b.ref.id}/${b.job.attempt}/`).first<{ n: number }>()
+    assert.equal(old!.n, 1, "the replaced icon's attempt is swept")
   } finally {
     await mf.dispose()
   }

@@ -83,7 +83,7 @@ export class NoteConflictError extends Error {
 
 /** The URL is already in the library. */
 export class DuplicateError extends Error {
-  constructor(readonly existing: Reference) {
+  constructor(readonly existing: Reference, readonly page: Page | null = null) {
     super("This URL is already saved")
   }
 }
@@ -95,8 +95,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (res.status === 401) throw signedOut()
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string; existing?: Reference; notes?: string | null }
-    if (res.status === 409 && body.existing) throw new DuplicateError(body.existing)
+    const body = (await res.json().catch(() => ({}))) as { error?: string; existing?: Reference; page?: Page | null; notes?: string | null }
+    if (res.status === 409 && body.existing) throw new DuplicateError(body.existing, body.page ?? null)
     if (res.status === 409 && "notes" in body) throw new NoteConflictError(body.notes ?? null)
     const message = body.error ?? `Request failed (${res.status})`
     throw res.status === 404 ? new NotFoundError(message) : new ApiError(res.status, message)

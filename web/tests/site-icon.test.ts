@@ -50,9 +50,10 @@ test("a website's icon is saved with its capture and served from Snip's files; a
     assert.equal((await db.getReference(database, legacy.ref.id))!.reference.favicon, null)
     assert.equal((await db.listReferences(database, {})).items.find((r) => r.id === legacy.ref.id)!.favicon, null)
 
-    // A recapture starts without the old icon, whose file is cleaned up with the old attempt.
+    // A recapture keeps the icon until it saves another.
+    const kept = await database.prepare("SELECT favicon FROM refs WHERE id = ?").bind(saved.ref.id).first("favicon")
     await db.requeueReference(database, saved.ref.id)
-    assert.equal(await database.prepare("SELECT favicon FROM refs WHERE id = ?").bind(saved.ref.id).first("favicon"), null)
+    assert.equal(await database.prepare("SELECT favicon FROM refs WHERE id = ?").bind(saved.ref.id).first("favicon"), kept)
   } finally {
     await Promise.allSettled(pending)
     await mf.dispose()

@@ -106,7 +106,7 @@ test("an interrupted download resumes with an HTTP Range request on the next sta
   await store.close()
 })
 
-test("a model on by default fetches on first start; one that is no longer on has its files deleted at the next start", async t => {
+test("a model on by default fetches on first start; one config.json turns off explicitly has its files deleted at the next start", async t => {
   const dir = await tempDir(t)
   const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
   t.after(files.close)
@@ -115,12 +115,38 @@ test("a model on by default fetches on first start; one that is no longer on has
   await until(store, "ready")
   await store.close()
 
-  // config.json no longer asks for it (accurateThemeSearch set back to false).
-  const again = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
+  // config.json turns it off (accurateThemeSearch: false).
+  const again = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) }, remove: ["minilm-rerank"] })
   await again.init()
   assert.equal(again.statusOf("minilm-rerank").state, "off")
   assert.equal(await exists(path.join(dir, "minilm-rerank")), false)
   await again.close()
+})
+
+test("a model that is off without an explicit false keeps its files, and turning it back on reuses them", async t => {
+  const dir = await tempDir(t)
+  const files = await server({ "/onnx/model_int8.onnx": weights, "/tokenizer.json": tokenizer })
+  t.after(files.close)
+  const first = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) }, extra: ["minilm-rerank"] })
+  await first.init()
+  await until(first, "ready")
+  await first.close()
+  const requests = files.ranges.length
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8")).models, { "minilm-rerank": { ready: "test-1", on: true } }, "on beyond the defaults is recorded")
+
+  // config.json no longer sets accurateThemeSearch (the key removed, or the file deleted).
+  const off = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) } })
+  await off.init()
+  assert.equal(off.statusOf("minilm-rerank").state, "off")
+  assert.deepEqual(await fs.readFile(path.join(dir, "minilm-rerank/onnx/model_int8.onnx")), weights, "its files stay")
+  await off.close()
+
+  assert.deepEqual(JSON.parse(await fs.readFile(path.join(dir, "state.json"), "utf8")).models, { "minilm-rerank": { ready: "test-1" } }, "recorded as off: a later config.json Snip can't use keeps it off")
+  const back = new ModelStore({ dir, specs: { "minilm-rerank": spec(files.url) }, extra: ["minilm-rerank"] })
+  await back.init()
+  assert.equal(back.statusOf("minilm-rerank").state, "ready", "ready at once, from the kept files")
+  assert.equal(files.ranges.length, requests, "nothing downloaded again")
+  await back.close()
 })
 
 test("a new model version replaces the old files", async t => {
