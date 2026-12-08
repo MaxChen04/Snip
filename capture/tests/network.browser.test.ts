@@ -23,7 +23,6 @@ test("browser redirects, frames, styles and API downloads cannot reach private a
     for (const kind of ["redirect", "frame", "stylesheet", "api", "https"] as const) {
       const network = await createCaptureNetwork()
       const context = await browser.newContext({proxy:network.proxy, serviceWorkers:"block"})
-      network.watch(context)
       try {
         await context.route("http://8.8.8.8/**", route => route.fulfill(kind === "redirect"
           ? {status:302, headers:{location:target.url}}
@@ -32,6 +31,7 @@ test("browser redirects, frames, styles and API downloads cannot reach private a
           await context.request.get(kind === "https" ? target.url.replace("http:", "https:") : target.url, {timeout:5000}).catch(() => {})
         } else {
           const page = await context.newPage()
+          network.watch(page)
           await page.goto("http://8.8.8.8/", {waitUntil:"networkidle",timeout:8000}).catch(() => {})
           // Browser local-network policy may also block a frame before it reaches the proxy.
           if (kind === "frame" || kind === "stylesheet") await context.request.get(target.url, {timeout:5000}).catch(() => {})
@@ -109,10 +109,10 @@ test("HTTP and CONNECT dial the validated IP without a second DNS lookup", {time
   })
   const browser = await chromium.launch({headless:true})
   const context = await browser.newContext({proxy:network.proxy})
-  network.watch(context)
   await context.route("**/favicon.ico", route=>route.abort())
   try {
     const page = await context.newPage()
+    network.watch(page)
     await page.goto(`http://fixture.example:${target.port}/`)
     assert.match(await page.textContent("body") ?? "",new RegExp(target.marker))
     await context.request.get(`http://fixture.example:${target.port}/api`)
@@ -123,6 +123,33 @@ test("HTTP and CONNECT dial the validated IP without a second DNS lookup", {time
     await page.goto(`http://fixture.example:${target.port}/rebound`).catch(()=>{})
     assert.ok(dialed.every(ip=>ip === "8.8.8.8"))
     assert.throws(()=>network.assertAllowed(),PrivateAddressError)
+  } finally { await context.close(); await browser.close(); await network.close(); await target.close() }
+})
+
+test("a frame, a popup or a socket at a sinkholed name is left out; the page navigating there is refused", {timeout:30000}, async () => {
+  const target = await fixture()
+  const network = await createCaptureNetwork({
+    resolve: async host => [{address: host === "ads.example" ? "0.0.0.0" : "8.8.8.8", family:4}],
+    connect: (_address, port) => connect({host:"127.0.0.1", port}),
+  })
+  const browser = await chromium.launch({headless:true})
+  const context = await browser.newContext({proxy:network.proxy, serviceWorkers:"block"})
+  try {
+    const ad = `http://ads.example:${target.port}/gtm.js`
+    await context.route("http://public.example/", route => route.fulfill({contentType:"text/html",
+      body:`<html><body>Public<iframe src="${ad}"></iframe><script src="${ad}"></script><script>window.open(${JSON.stringify(ad)}); try { new WebSocket("ws://ads.example:${target.port}/") } catch {}</script></body></html>`}))
+    const page = await context.newPage()
+    network.watch(page)
+    await page.goto("http://public.example/", {waitUntil:"load"})
+    await page.waitForTimeout(1500)
+    network.assertAllowed()
+    assert.deepEqual(network.skipped(), ["ads.example"])
+    assert.equal(target.hits(), 0)
+    // The page itself now goes there: that is the page Snip would save, so the capture fails.
+    await page.evaluate(url => { location.href = url }, ad)
+    await page.waitForTimeout(1500)
+    assert.throws(() => network.assertAllowed(), (error: PrivateAddressError) => error.blocked && error.message === "Your network blocks ads.example")
+    assert.equal(target.hits(), 0)
   } finally { await context.close(); await browser.close(); await network.close(); await target.close() }
 })
 

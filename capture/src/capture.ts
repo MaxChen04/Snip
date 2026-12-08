@@ -1398,8 +1398,6 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
     const common: BrowserContextOptions = { colorScheme, storageState, locale: "en-US", proxy: network?.proxy, serviceWorkers: "block" as const }
     const desktop = await newContext({ ...common, viewport: { ...DESKTOP, width: options.desktopWidth ?? DESKTOP.width }, deviceScaleFactor: 1 })
     const mobile = await newContext({ ...common, viewport: MOBILE, deviceScaleFactor: MOBILE_DPR, isMobile: true, hasTouch: true, userAgent: MOBILE_UA })
-    network?.watch(desktop)
-    network?.watch(mobile)
     await Promise.all(contexts.flatMap((context) => [context.addInitScript(HOLD_RESIZE_JS), context.addInitScript(OBSERVED_JS)]))
     // Motion is logged on desktop only, from before the page's scripts run, so entrance animations are seen.
     await desktop.addInitScript(`(${MOTION_JS})({ "op": "install" })`)
@@ -1560,6 +1558,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     const newPage = async (context: BrowserContext) => {
       const page = await context.newPage()
       open.push(page)
+      network?.watch(page)
       // A page opened after the deadline gave up on this one (the mobile page, still starting) is closed here: nothing else would.
       if (deadline.expired) {
         await page.close().catch(() => {})

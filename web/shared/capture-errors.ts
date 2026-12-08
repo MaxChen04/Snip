@@ -50,9 +50,9 @@ const KNOWN: { match: RegExp; diagnosis: CaptureDiagnosis }[] = [
     diagnosis: { summary: "This address is on a private network, and Snip captures only public websites.", fix: "Check the address, then add the site again." },
   },
   {
-    // Before Snip left blocked scripts out of a page, one of them failed the whole capture with this text.
+    // The text before Snip left refused scripts out of a page: the site, or something it loads, was refused.
     match: /^Snip doesn't capture private network addresses/,
-    diagnosis: { summary: "A blocked script on the page stopped this capture.", fix: "Retry captures it again; Snip now leaves blocked scripts out." },
+    diagnosis: { summary: "This site, or something it loads, was at a private or blocked address.", fix: "Retry captures it again and leaves out anything blocked." },
   },
   {
     match: /Browser install failed/i,

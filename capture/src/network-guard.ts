@@ -1,7 +1,7 @@
 import { lookup } from "node:dns/promises"
 import { Agent, createServer, request as httpRequest, type IncomingHttpHeaders } from "node:http"
 import { connect, isIP, type Socket } from "node:net"
-import type { BrowserContext } from "playwright"
+import type { Page } from "playwright"
 
 export const allowPrivateUrls = () => process.env.ALLOW_PRIVATE_URLS === "true"
 
@@ -73,9 +73,9 @@ export async function assertPublicUrl(url: string) {
  * A per-job egress proxy shared by Chromium and BrowserContext.request (CSS/fonts/sitemaps).
  * CONNECT keeps TLS end-to-end. Every socket uses the exact validated IP, closing DNS-rebinding
  * races as well as redirect/subresource bypasses. No cached permission or direct fallback.
- * A refused host gets a 403 and nothing is fetched from it. Only a refused page fails the capture: a host that a
- * watched context's main frame navigated to, the start URL and each redirect it followed. A refused script, frame,
- * image or font (a tag manager an ad blocker sinkholes) is left out of the page, which is captured without it.
+ * A refused host gets a 403 and nothing is fetched from it. Only a refused page fails the capture: a host the main
+ * frame of a page Snip opened navigated to, the start URL and each redirect it followed. A refused script, frame,
+ * image, font or popup (a tag manager an ad blocker sinkholes) is left out of the page, which is captured without it.
  */
 export async function createCaptureNetwork(deps: {
   resolve?: Resolver
@@ -177,12 +177,10 @@ export async function createCaptureNetwork(deps: {
   return {
     // Chromium otherwise implicitly bypasses proxies for loopback and link-local addresses.
     proxy: { server: `http://127.0.0.1:${(server.address() as { port: number }).port}`, bypass: "<-loopback>" },
-    /** Counts the hosts the context's pages navigate their main frame to (redirects included) as pages, not subresources. */
-    watch(context: BrowserContext) {
-      context.on("request", request => {
-        if (!request.isNavigationRequest()) return
-        try { if (request.frame().parentFrame()) return } catch { return } // a request with no frame is not a page
-        documents.add(bare(new URL(request.url()).hostname))
+    /** Counts the hosts a page Snip opened navigates its main frame to (redirects included) as pages, not subresources. */
+    watch(page: Page) {
+      page.on("request", request => {
+        if (request.isNavigationRequest() && request.frame() === page.mainFrame()) documents.add(bare(new URL(request.url()).hostname))
       })
     },
     /** Throws when a page itself was refused; refused subresources were only left out. */
