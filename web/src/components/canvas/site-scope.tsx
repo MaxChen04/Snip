@@ -27,7 +27,8 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
-import { api, NotFoundError, type Animation, type Page, type Reference } from "@/lib/api"
+import { keepBoth, keepMineInToast, NoteConflict } from "@/components/canvas/note-conflict"
+import { api, NoteConflictError, NotFoundError, type Animation, type Page, type Reference } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
 import { exportReference } from "@/lib/export-reference"
@@ -85,26 +86,67 @@ export function useSite(id: string | null) {
   return { detail: current?.detail ?? null, error: current?.error ?? null, missing: current?.error instanceof NotFoundError, reload: load, update }
 }
 
-/** The owner's note on a website. Saved when the field loses focus; Escape discards the edit. */
+/**
+ * The owner's note on a website. Saved when the field loses focus, over the note as it was read; Escape discards the
+ * edit. A newer note another writer saved meanwhile is shown instead, with the person's text kept beside it to use.
+ */
 function NoteField({ r, onSaved, onCancel }: { r: Reference; onSaved: (notes: string | null) => void; onCancel: () => void }) {
   const [value, setValue] = useState(r.notes ?? "")
+  const [mine, setMine] = useState<string | null>(null)
   const cancelling = useRef(false)
-  useEffect(() => setValue(r.notes ?? ""), [r.notes])
+  /** The note as this field last read it: what a save goes over. */
+  const base = useRef(r.notes ?? "")
+  const typed = useRef(value)
+  typed.current = value
+  const kept = useRef(mine)
+  kept.current = mine
+  const mounted = useRef(true)
+  // A newer note read from the library replaces the field only while nothing typed here is unsaved.
+  useEffect(() => {
+    if (typed.current !== base.current) return
+    base.current = r.notes ?? ""
+    setValue(base.current)
+  }, [r.notes])
+  // Closing with the person's text still beside a newer note keeps it where they can still use it.
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+      if (kept.current !== null) keepMineInToast(r.id, kept.current, base.current, onSaved)
+    }
+  }, [r.id])
   const save = async () => {
     if (cancelling.current) {
       cancelling.current = false
       return
     }
-    const next = value.trim()
-    if (next === (r.notes ?? "")) return
+    const next = typed.current.trim()
+    if (next === base.current) return
     try {
-      await api.setNotes(r.id, next)
+      await api.setNotes(r.id, next, base.current)
+      base.current = next
+      if (mounted.current) setValue(next)
       onSaved(next || null)
     } catch (e) {
-      toast.error((e as Error).message)
+      if (!(e instanceof NoteConflictError)) return void toast.error((e as Error).message)
+      const latest = keepBoth(kept.current, typed.current.trim())
+      base.current = e.notes ?? ""
+      onSaved(e.notes)
+      // Closed while the save was on its way (a click outside): the text stays in a toast instead.
+      if (!mounted.current) return keepMineInToast(r.id, latest, e.notes, onSaved)
+      setMine(latest)
+      setValue(base.current)
     }
   }
+  const useMine = () => {
+    if (mine === null) return
+    typed.current = mine
+    setValue(mine)
+    setMine(null)
+    void save()
+  }
   return (
+    <>
     <textarea
       value={value}
       onChange={(e) => setValue(e.target.value)}
@@ -125,6 +167,8 @@ function NoteField({ r, onSaved, onCancel }: { r: Reference; onSaved: (notes: st
       placeholder="Add a note: what to borrow from it"
       className="field-sizing-content max-h-40 min-h-16 w-full resize-none rounded-lg bg-ink-2 px-3 py-2 text-xs text-foreground outline-none placeholder:text-ink-9 focus-visible:outline-2 focus-visible:outline-offset-2 dark:bg-ink-3"
     />
+    {mine !== null && <NoteConflict mine={mine} onUse={useMine} onDiscard={() => setMine(null)} />}
+    </>
   )
 }
 
