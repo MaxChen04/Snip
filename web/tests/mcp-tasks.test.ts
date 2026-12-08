@@ -424,3 +424,23 @@ test("add_reference answers 'is this URL saved?' like search: a page a crawl rea
     await mf.dispose()
   }
 })
+
+test("a recapture that fails keeps the website's pages, and wait_for_capture says it failed instead of reporting success", async () => {
+  const { mf, DB, call, finish } = await setup()
+  try {
+    const ref = await db.createReference(DB, { url: "https://example.com", mode: "single" })
+    await finish(ref.id)
+    assert.ok(await db.requeueReference(DB, ref.id))
+    const job = (await db.claimJob(DB))!
+    assert.ok(await db.failJob(DB, ref.id, job.lease, "net::ERR_NAME_NOT_RESOLVED"))
+    const waited = (await call("wait_for_capture", { reference_id: ref.id })).result!
+    assert.notEqual(waited.isError, true, "the website still has its pages")
+    assert.equal(waited.structuredContent.state, "ready")
+    assert.equal(waited.structuredContent.pageCount, 1)
+    assert.equal(waited.structuredContent.error, "net::ERR_NAME_NOT_RESOLVED")
+    assert.match(waited.structuredContent.message, /did not finish, so the website keeps the pages it had/)
+    assert.match((await call("get_capture_status", { reference_id: ref.id })).result!.structuredContent.advice, /^This capture failed/)
+  } finally {
+    await mf.dispose()
+  }
+})

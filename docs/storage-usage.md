@@ -116,9 +116,10 @@ per capture at `refs/<id>/<attempt>/assets/<sha256>.<ext>`, with an optional
   like the rest of the page. They follow the page's `signed_in` mark: the app
   shows them, and agents (MCP) and exports leave them out unless the owner allows
   that website (`refs.share_signed_in`).
-- **Lifecycle.** The files live under the capture's prefix, so deleting or
-  recapturing a website removes them with its other files, and `page_assets` rows
-  cascade with their pages. A move to cloud copies both, as plain D1 rows and
+- **Lifecycle.** The files live under the capture's prefix, so deleting a website
+  removes them with its other files, and `page_assets` rows cascade with their
+  pages. A recapture keeps a page, and its assets, until it saves that page again;
+  only then are the replaced page's files removed. A move to cloud copies both, as plain D1 rows and
   `refs/` objects. An image saved from an asset is a separate copy under
   `uploads/`, and stays when the website goes.
 - **Older pages.** Pages captured before this have `assets_status` NULL. Their

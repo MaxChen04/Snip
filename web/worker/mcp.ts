@@ -149,7 +149,7 @@ export function withholdProgress(ref: Reference): Reference {
   return { ...ref, progress, error: null }
 }
 
-/** Ids come from one capture: a recapture replaces them. A copied prompt carries what resolve_selection needs to find them again. */
+/** Ids come from the capture that saved them: a recapture replaces those of the pages it saves again. A copied prompt carries what resolve_selection needs to find them again. */
 const GONE_HINT = "If it came from a copied Snip prompt, the website was probably recaptured since: call resolve_selection with the prompt's Selection."
 
 const PAGE_CLIP_PX = 15_990 // capture clips full-page screenshots near 16,000 physical px
@@ -335,6 +335,8 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
         ...extra,
         referenceId: full.id,
         state: full.status,
+        // A recapture that failed keeps the pages the website had: they are listed, and the error says why it is not fresh.
+        ...(full.error ? { error: full.error, diagnosis: diagnoseCaptureError(full.error), message: `This capture did not finish, so the website keeps the pages it had; any page it saved again was replaced. Tell the user; they can retry it from the Snip app (${origin}/r/${full.id}).` } : {}),
         title: full.title,
         url: full.url,
         domain: full.domain,
@@ -1027,7 +1029,7 @@ Scroll timing is synthetic playback; hover offsets are measured. Treat easing an
     {
       title: "Find a copied selection in the current capture",
       description:
-        "Check items from a copied Snip prompt against the reference's current capture. Pass the prompt's Selection object as is. A recapture gives every page and animation a new id and new token values: this finds each item again by its key (pages by path, sections by kind and label, animations by page, kind, viewport, selector and label), never by position or nearest guess. Each item is unchanged, recaptured, missing, ambiguous (several items share the key; candidates listed, none chosen) or unavailable (found, but not in the picked viewport or color scheme). It also says whether copied token values are stale, and gives a next call only for items that were recovered exactly. Call it when a result's captureRun differs from the prompt's capture run, or when an id from the prompt is not found.",
+        "Check items from a copied Snip prompt against the reference's current capture. Pass the prompt's Selection object as is. A recapture gives every page it saves again, and its animations, a new id, and new token values: this finds each item again by its key (pages by path, sections by kind and label, animations by page, kind, viewport, selector and label), never by position or nearest guess. Each item is unchanged, recaptured, missing, ambiguous (several items share the key; candidates listed, none chosen) or unavailable (found, but not in the picked viewport or color scheme). It also says whether copied token values are stale, and gives a next call only for items that were recovered exactly. Call it when a result's captureRun differs from the prompt's capture run, or when an id from the prompt is not found.",
       inputSchema: z.object({
         reference_id: z.string(),
         capture_run: z.number().int().min(1).describe("The prompt's capture run"),
