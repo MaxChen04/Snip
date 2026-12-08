@@ -11,6 +11,7 @@ export type LibrarySite = { url: string; title: string; status?: "ready" | "capt
 export async function realLibrary(sites: LibrarySite[]) {
   const { mf, database, files } = await migratedDatabase()
   const pages = new Map<string, string>()
+  const leases = new Map<string, { id: string; lease: string }>()
   // A queued site keeps its job unclaimed, so it is saved after the ones that claim theirs.
   for (const site of [...sites.filter((s) => s.status !== "queued"), ...sites.filter((s) => s.status === "queued")]) {
     const ref = await db.createReference(database, { url: site.url, mode: "crawl" })
@@ -24,6 +25,7 @@ export async function realLibrary(sites: LibrarySite[]) {
       })
       pages.set(new URL(p.path, site.url).href, id!)
     }
+    if (site.status === "capturing") leases.set(site.url, { id: ref.id, lease: job.lease })
     if (site.status !== "capturing") await db.completeJob(database, ref.id, job.lease, { title: site.title, description: null, favicon: null, coverKey: null, tokens: null })
   }
   const env = { DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max" } as unknown as Env
@@ -43,6 +45,16 @@ export async function realLibrary(sites: LibrarySite[]) {
     pin: async (boardId: string, url: string) => {
       await database.prepare("INSERT OR IGNORE INTO collections (id, name, created_at) VALUES (?, ?, '2026-01-01')").bind(boardId, boardId).run()
       await db.setReferenceCollection(database, references.find((r) => r.url.replace(/\/$/, "") === url.replace(/\/$/, ""))!.id, boardId, true)
+    },
+    /** Finishes the capture of a site saved as capturing, under this title, as the capture agent would. */
+    finish: async (url: string, title: string) => {
+      const job = leases.get(url)!
+      await db.completeJob(database, job.id, job.lease, { title, description: null, favicon: null, coverKey: null, tokens: null })
+    },
+    /** Renames a saved site, as another writer would. */
+    rename: async (url: string, title: string) => {
+      const ref = references.find((r) => r.url.replace(/\/$/, "") === url.replace(/\/$/, ""))!
+      await database.prepare("UPDATE refs SET title = ?, name = NULL, site_name = NULL WHERE id = ?").bind(title, ref.id).run()
     },
     /** Answers the pill's lookups from this library. */
     serve(t: { on(method: string, path: string | RegExp, h: (req: Req) => Promise<Reply | undefined>): void }) {

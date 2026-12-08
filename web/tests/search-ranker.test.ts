@@ -3,6 +3,7 @@ import { test } from "node:test"
 import { migratedDatabase } from "../../qa/discovery/load"
 import type { SearchAll } from "../shared/search-types"
 import { app } from "../worker/app"
+import { mcpApiHandler } from "../worker/mcp"
 import * as db from "../worker/db"
 import { htmlMeta, pageTags } from "../worker/page-tags"
 import { search, searchMatches, searchPages, searchReferences, withSearch } from "../worker/search"
@@ -295,6 +296,36 @@ test("the app's feeds keep what search matched", async () => {
     const refs = await db.listReferences(database, await withSearch(database, { q: "judgemnt" }))
     assert.deepEqual(refs.items.map((r) => r.domain), ["judgmentlabs.test"])
     assert.equal(await searchMatches(database, "a the"), null, "no searchable words: the feed keeps its plain filter")
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a website agents may not read never decides which readable websites a query keeps, for the feeds or for agents", async () => {
+  const { mf, database, files } = await migratedDatabase()
+  try {
+    const ids = await capture(database, [
+      { url: "https://pay.test", title: "Pay", pages: [{ path: "/", title: "Pay", body: "Payments for shops." }] },
+      { url: "https://lab.test", title: "Lab", pages: [{ path: "/", title: "Lab", body: "Payments research notes." }] },
+      { url: "https://secret.test", title: "Secret", pages: [{ path: "/", title: "Secret", body: "Payments research archive." }] },
+    ])
+    await database.prepare(`UPDATE pages SET signed_in = 1 WHERE id = ?`).bind(ids.get("secret.test/")!).run()
+    const q = "payments archive"
+    const m = (await searchMatches(database, q, { excludeWithheld: true }))!
+    const domains = async (refs: string[]) => (await database.prepare(`SELECT domain FROM refs WHERE id IN (SELECT value FROM json_each(?)) ORDER BY domain`).bind(JSON.stringify(refs)).all<{ domain: string }>()).results.map((r) => r.domain)
+    assert.deepEqual(await domains(m.refs), ["lab.test", "pay.test"], "only the withheld page has both words, so it sets no bar")
+    const pending: Promise<unknown>[] = []
+    const env = { DB: database, FILES: files, SESSION_SECRET: "test-secret" } as unknown as Env
+    const request = new Request("http://localhost/mcp", {
+      method: "POST",
+      headers: { host: "localhost", "content-type": "application/json", accept: "application/json, text/event-stream" },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "search_references", arguments: { query: q, sort: "newest" } } }),
+    })
+    const body = await (await mcpApiHandler.fetch(request, env, { waitUntil(p: Promise<unknown>) { pending.push(p) }, props: { ownerId: "max" } } as unknown as ExecutionContext)).text()
+    await Promise.allSettled(pending)
+    const line = body.split("\n").find((l) => l.startsWith("data: "))
+    const res = JSON.parse(line ? line.slice(6) : body).result.structuredContent as { items: { domain: string }[] }
+    assert.deepEqual(res.items.map((r) => r.domain).sort(), ["lab.test", "pay.test"], "an agent listing by date still gets the same readable websites, and not the withheld one")
   } finally {
     await mf.dispose()
   }
