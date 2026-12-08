@@ -141,6 +141,22 @@ test("inside a site, the dock and search ask for that site's material only", asy
   await until("back in the site", () => search(page.url()).site === "judgment" && search(page.url()).q === "zzz")
 })
 
+test("inside a site, each dock tooltip reads its plain filter name and count, never the site", async () => {
+  const { page } = await open("/?site=judgment")
+  const dock = page.getByRole("toolbar", { name: "Filter saves" })
+  await dock.getByRole("button", { name: "All, 27" }).waitFor()
+  const tips: string[] = []
+  for (const name of ["All, 27", "Pages, 15", "Sections, 12", "Animations, 3", "Tokens"]) {
+    await dock.getByRole("button", { name, exact: true }).hover()
+    const tip = page.locator('[data-slot="tooltip-content"]').filter({ visible: true })
+    await tip.waitFor()
+    tips.push((await tip.innerText()).replace(/\s+/g, " ").trim())
+    await page.mouse.move(0, 0)
+    await tip.waitFor({ state: "hidden" })
+  }
+  assert.deepEqual(tips, ["All 27", "Pages 15", "Sections 12", "Animations 3", "Tokens"])
+})
+
 test("site details and clear scope are separate stops, and Escape dismisses details before leaving the site", async () => {
   const { page, consoleErrors } = await open("/?filter=pages&q=pricing", { width: 1024 })
   const start = page.url()
