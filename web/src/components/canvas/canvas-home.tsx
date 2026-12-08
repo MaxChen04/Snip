@@ -24,6 +24,7 @@ import { InfiniteCanvas, type CanvasView, type InfiniteCanvasHandle, type WorldR
 import type { GalleryTool } from "@/components/canvas/gallery-gestures"
 import { ItemInspector, type PagePrompt } from "@/components/canvas/item-inspector"
 import { CapturePill, isBusy, SiteScopeDetails, useSite, type SiteDetail } from "@/components/canvas/site-scope"
+import { readyReceipt } from "@/components/capture-controls"
 import { CanvasTile, HomeTile, homeImage } from "@/components/canvas/tiles"
 import { keepPageScreens, pageScreensVersion, subscribePageScreens } from "@/components/canvas/page-screens"
 import { itemAspect, RELOAD_EVENT, reloadCanvas, type CanvasFilter, type CanvasItem, type SiteFilter } from "@/components/canvas/types"
@@ -946,7 +947,7 @@ export function CanvasHome({ login }: { login: string }) {
       {/* Under the top bar (z-40, below its z-50) so search results open over a running capture's status. */}
       <div ref={measureStatus} className="pointer-events-none absolute inset-x-0 top-16 z-40 flex flex-col items-center gap-2 px-4 max-sm:top-28">
         {!site && <CaptureStatus className="pointer-events-auto" />}
-        {reference && reference.status !== "ready" && (
+        {reference && (reference.status !== "ready" || readyReceipt(reference).kind !== "done") && (
           <div className="pointer-events-auto max-w-full">
             <CapturePill r={reference} onChange={() => void siteData.reload()} />
           </div>
