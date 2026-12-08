@@ -631,19 +631,18 @@ export async function createReference(
   return (await getReference(db, id))!.reference
 }
 
-/** Recapture a finished reference. False when it does not exist or its capture is still waiting, running or paused. */
+/**
+ * Recapture a finished reference. False when it does not exist or its capture is still waiting, running or paused.
+ * Everything saved stays as it is: the claim starts a new attempt, and each page it saves replaces the page at its path (addPage).
+ */
 export async function requeueReference(db: D1Database, id: string) {
-  const finished = `id = ? AND status IN ('ready', 'failed')`
-  const results = await db.batch([
-    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT 'refs/' || id || '/' || coalesce(capture_attempt || '/', 'p') FROM refs WHERE ${finished}`).bind(id),
-    db.prepare(`DELETE FROM pages WHERE reference_id IN (SELECT id FROM refs WHERE ${finished})`).bind(id), // animations cascade
-    db
-      .prepare(
-        `UPDATE refs SET status = 'queued', progress = '${WAITING}', error = NULL, page_count = 0, animation_count = 0, cover_key = NULL, favicon = NULL, tokens_json = NULL, claimed_at = NULL, capture_control = NULL, crawl_state = NULL, stale_reclaims = 0, capture_run = capture_run + 1, updated_at = ? WHERE ${finished}`,
-      )
-      .bind(now(), id),
-  ])
-  return results[2]!.meta.changes > 0
+  const result = await db
+    .prepare(
+      `UPDATE refs SET status = 'queued', progress = '${WAITING}', error = NULL, claimed_at = NULL, capture_control = NULL, crawl_state = NULL, stale_reclaims = 0, capture_run = capture_run + 1, updated_at = ? WHERE id = ? AND status IN ('ready', 'failed')`,
+    )
+    .bind(now(), id)
+    .run()
+  return result.meta.changes > 0
 }
 
 export async function deleteReference(db: D1Database, id: string) {
@@ -799,33 +798,47 @@ export async function setPageCollection(db: D1Database, collectionId: string, pa
  */
 const AGENT_ALIVE_SECONDS = 90
 
+/** The file prefix of a capture attempt: refs/<id>/<attempt>/, or refs/<id>/p for a website saved before attempts (files under refs/<id>/p<ord>/). */
+const attemptPrefix = (id: string, attempt: string) => `'refs/' || ${id} || '/' || coalesce(${attempt} || '/', 'p')`
+/** The attempt prefix (attemptPrefix) a stored file key of website `id` sits under; NULL for a key outside its files. */
+const keyAttemptPrefix = (key: string, id: string) => {
+  const rest = `substr(${key}, length(${id}) + 7)`
+  return `CASE WHEN substr(${key}, 1, length(${id}) + 6) = 'refs/' || ${id} || '/' THEN
+    CASE WHEN ${rest} GLOB 'p[0-9]*/*' THEN 'refs/' || ${id} || '/p' WHEN instr(${rest}, '/') > 1 THEN substr(${key}, 1, length(${id}) + 6 + instr(${rest}, '/')) END END`
+}
+
+/**
+ * Removes the files of a retired attempt prefix that nothing saved uses any more. Kept: the page folders (clips, snapshots
+ * and fonts included) of the website's pages saved in that attempt, their assets, and the website's icon and cover. So the
+ * same sweep serves a cancelled capture's unfinished uploads, a recapture's replaced pages and a deleted website (refs/<id>/).
+ */
 export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
   const tasks = await db.prepare(`SELECT prefix, attempts FROM capture_cleanup WHERE next_attempt IS NULL OR next_attempt <= ? LIMIT 20`)
     .bind(now()).all<{ prefix: string; attempts: number }>()
   for (const { prefix, attempts } of tasks.results) {
     try {
-      // Cancellation retires only unfinished files in the current attempt. Completed pages
-      // (including their clips, snapshots and fonts) and their shared icon must survive.
-      const [, id, attempt] = prefix.match(/^refs\/([^/]+)\/([^/]+)\/$/) ?? []
-      const savedPages = `SELECT p.ord, r.favicon FROM refs r JOIN pages p ON p.reference_id = r.id
-        WHERE r.id = ? AND r.capture_attempt = ?`
-      const saved = await db.prepare(savedPages).bind(id ?? null, attempt ?? null).all<{ ord: number; favicon: string | null }>()
-      const pagePrefixes = saved.results.map(({ ord }) => `${prefix}p${ord}/`)
-      const icon = saved.results[0]?.favicon
-      // Asset files sit beside the pages in the attempt (one file however many pages use it), so a completed page's
+      const scoped = prefix.match(/^refs\/([^/]+)\/(?:([^/]+)\/|p)$/)
+      const id = scoped?.[1] ?? null
+      const attempt = scoped?.[2] ?? null
+      const savedPages = `SELECT ord FROM pages WHERE reference_id = ?1 AND capture_attempt IS ?2`
+      const saved = await db.prepare(savedPages).bind(id, attempt).all<{ ord: number }>()
+      const pagePrefixes = saved.results.map(({ ord }) => attempt ? `${prefix}p${ord}/` : `${prefix}${ord}/`)
+      // Asset files sit beside the pages in the attempt (one file however many pages use it), so a saved page's
       // assets are kept by name rather than by its page prefix.
       const assets = await db.prepare(`SELECT a.file_key AS f, a.thumb_key AS t FROM page_assets a JOIN pages p ON p.id = a.page_id
-        JOIN refs r ON r.id = p.reference_id WHERE r.id = ? AND r.capture_attempt = ?`).bind(id ?? null, attempt ?? null).all<{ f: string | null; t: string | null }>()
-      const keep = new Set(assets.results.flatMap(({ f, t }) => [f, t]).filter(Boolean))
+        WHERE p.reference_id = ?1 AND p.capture_attempt IS ?2`).bind(id, attempt).all<{ f: string | null; t: string | null }>()
+      const ref = await db.prepare(`SELECT favicon, cover_key FROM refs WHERE id = ?`).bind(id).first<{ favicon: string | null; cover_key: string | null }>()
+      const keep = new Set([...assets.results.flatMap(({ f, t }) => [f, t]), ref?.favicon, ref?.cover_key].filter(Boolean))
       // Sweep even with unresolved writers, but never discard the tombstone while
       // one may still put an object after this listing.
-      await deletePrefix(files, prefix, (key) => key === icon || keep.has(key) || pagePrefixes.some((p) => key.startsWith(p)))
-      const deleted = await db.prepare(`DELETE FROM capture_cleanup WHERE prefix = ? AND NOT EXISTS
-        (SELECT 1 FROM capture_uploads WHERE substr(object_key, 1, length(?)) = ?)
-        AND (SELECT count(*) FROM (${savedPages})) = ?`)
-        // If a recapture/deletion removed the saved pages during the sweep, retry so
-        // files we just retained are also removed. New attempts have distinct prefixes.
-        .bind(prefix, prefix, prefix, id ?? null, attempt ?? null, saved.results.length).run()
+      await deletePrefix(files, prefix, (key) => keep.has(key) || pagePrefixes.some((p) => key.startsWith(p)))
+      const deleted = await db.prepare(`DELETE FROM capture_cleanup WHERE prefix = ?3 AND NOT EXISTS
+        (SELECT 1 FROM capture_uploads WHERE substr(object_key, 1, length(?3)) = ?3)
+        AND (SELECT count(*) FROM (${savedPages})) = ?4
+        AND coalesce((SELECT favicon IS ?5 AND cover_key IS ?6 FROM refs WHERE id = ?1), 1)`)
+        // If pages, the icon or the cover changed during the sweep, sweep again, so files we just kept for them
+        // are removed once nothing uses them. New attempts have distinct prefixes.
+        .bind(id, attempt, prefix, saved.results.length, ref?.favicon ?? null, ref?.cover_key ?? null).run()
       if (deleted.meta.changes) continue
     } catch (error) {
       console.error("capture cleanup failed", error)
@@ -836,8 +849,17 @@ export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
   }
 }
 
-/** Whether a refs row has saved pages. A capture with pages is resumed in its attempt; one without starts fresh. */
+/** Whether a refs row has saved pages, of any attempt. A capture that stops or is cancelled with some ends ready with them. */
 const HAS_PAGES = `EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id)`
+/** Pages the capture in progress saved: those of the row's current attempt. Only they are resumed from (claimJob). */
+const ATTEMPT_PAGES = `EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id AND capture_attempt IS refs.capture_attempt)`
+/**
+ * Pages kept from an earlier capture that the one in progress has not saved again. A recapture that fails with some ends
+ * ready with them, its error kept beside them: the website stays as good as it was.
+ */
+const EARLIER_PAGES = `EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id AND capture_attempt IS NOT refs.capture_attempt)`
+/** The status a capture that failed ends in. */
+const FAILED_STATUS = `CASE WHEN ${EARLIER_PAGES} THEN 'ready' ELSE 'failed' END`
 /**
  * A refs row whose crawl checkpoint is missing (or is no object). Such a crawl is never resumed (claimJob): an agent given
  * an empty queue takes the crawl for finished.
@@ -845,13 +867,29 @@ const HAS_PAGES = `EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id)`
 const NO_CHECKPOINT = `coalesce(json_type(CASE WHEN json_valid(crawl_state) THEN crawl_state END), '') != 'object'`
 /** Reclaims in a row that saved no page in between. A page saved under the lease starts the count again (addPage), so a Mac that sleeps now and then is not abandoned. */
 const MAX_STALE_RECLAIMS = 3
+/** A claim that continues the capture in its attempt: it saved pages there and its checkpoint says where it was. */
+const RESUMES = `(${ATTEMPT_PAGES} AND NOT ${NO_CHECKPOINT})`
 
-/** Ends the captures matching `where` (its bound values in `args`) with what they have: ready with their pages, stopped-empty without. */
+/** The icon a stopped capture saved in its own files, from its checkpoint; NULL when it saved none. */
+const CHECKPOINT_ICON = `CASE WHEN instr(json_extract(crawl_state, '$.meta.favicon'), 'refs/' || id || '/' || capture_attempt || '/') = 1 THEN json_extract(crawl_state, '$.meta.favicon') END`
+
+/**
+ * Schedules the sweep of the earlier attempt whose file the website's `column` (icon or cover) points at, for a statement
+ * that replaces it with `next`. Nothing is scheduled while the file stays, or when it is the capture's own.
+ */
+const retireReplaced = (column: "favicon" | "cover_key", next: string, where: string) =>
+  `INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT ${keyAttemptPrefix(column, "id")} FROM refs
+    WHERE ${where} AND ${next} != ${column} AND ${keyAttemptPrefix(column, "id")} != ${attemptPrefix("id", "capture_attempt")}`
+
+/**
+ * Ends the captures matching `where` (its bound values in `args`) with what they have: ready with their pages, stopped-empty without.
+ * Pages kept from an earlier capture count: a recapture stopped or cancelled before saving anything leaves the website as it was.
+ */
 const settleStopped = (db: D1Database, where: string, args: unknown[], ts: string) => [
+  db.prepare(retireReplaced("favicon", CHECKPOINT_ICON, `${where} AND ${HAS_PAGES}`)).bind(...args),
   db.prepare(`UPDATE refs SET status = 'ready', progress = NULL, error = NULL, capture_control = NULL, capture_lease = NULL,
     title = coalesce(json_extract(crawl_state, '$.meta.title'), title), name_version = 0, description = coalesce(json_extract(crawl_state, '$.meta.description'), description),
-    favicon = CASE WHEN instr(json_extract(crawl_state, '$.meta.favicon'), 'refs/' || id || '/' || capture_attempt || '/') = 1 THEN json_extract(crawl_state, '$.meta.favicon') ELSE favicon END,
-    tokens_json = json_extract(crawl_state, '$.tokens'), crawl_state = NULL, updated_at = ?
+    favicon = coalesce(${CHECKPOINT_ICON}, favicon), tokens_json = coalesce(json_extract(crawl_state, '$.tokens'), tokens_json), crawl_state = NULL, updated_at = ?
     WHERE ${where} AND ${HAS_PAGES}`).bind(ts, ...args),
   db.prepare(`UPDATE refs SET status = 'failed', progress = NULL, error = ?, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, updated_at = ? WHERE ${where}`).bind(STOPPED_EMPTY, ts, ...args),
 ]
@@ -871,7 +909,7 @@ const settleAbandoned = (db: D1Database, ts: string, id: string | null = null) =
   return [
     ...settleStopped(db, `${abandoned} AND capture_control = 'stop'`, args, ts),
     db.prepare(`UPDATE refs SET status = 'queued', capture_control = 'paused', progress = 'Paused', claimed_at = NULL, capture_lease = NULL, updated_at = ? WHERE ${abandoned} AND capture_control = 'pause'`).bind(ts, ...args),
-    db.prepare(`UPDATE refs SET status = 'failed', progress = NULL, error = ?, crawl_state = NULL, capture_lease = NULL, updated_at = ? WHERE ${abandoned} AND stale_reclaims >= ${MAX_STALE_RECLAIMS}`).bind(ABANDONED, ts, ...args),
+    db.prepare(`UPDATE refs SET status = ${FAILED_STATUS}, progress = NULL, error = ?, crawl_state = NULL, capture_lease = NULL, updated_at = ? WHERE ${abandoned} AND stale_reclaims >= ${MAX_STALE_RECLAIMS}`).bind(ABANDONED, ts, ...args),
   ]
 }
 
@@ -890,8 +928,9 @@ function resumeState(base: CrawlState, pages: [url: string, ord: number][]): Cra
 }
 
 /**
- * Hands out the next capture. The Worker owns the resume rule: pages and a checkpoint continue in their attempt, pages and
- * no checkpoint start over as a fresh attempt, no pages start fresh. The agent follows `resume` as given.
+ * Hands out the next capture. The Worker owns the resume rule: pages of the current attempt and a checkpoint continue in that
+ * attempt; anything else starts a fresh attempt. Starting fresh deletes nothing: pages already saved stay until the new attempt
+ * saves their path again (addPage), and only files no page uses are swept from the old attempt. The agent follows `resume` as given.
  */
 export async function claimJob(db: D1Database): Promise<Job | null> {
   const ts = now()
@@ -901,21 +940,18 @@ export async function claimJob(db: D1Database): Promise<Job | null> {
   // D1 batches are transactions. Record the old namespace before the claim replaces the attempt.
   const results = await db.batch([
     ...settleAbandoned(db, ts),
-    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT 'refs/' || id || '/' || coalesce(capture_attempt || '/', 'p') FROM refs WHERE id = (${candidate}) AND (NOT ${HAS_PAGES} OR ${NO_CHECKPOINT})`).bind(stale),
-    // Pages and no checkpoint: start over. The pages go (animations cascade) and what was counted or chosen from them with them, before the claim sees them.
-    db.prepare(`UPDATE refs SET page_count = 0, animation_count = 0, cover_key = NULL, favicon = NULL, tokens_json = NULL WHERE id = (${candidate}) AND ${HAS_PAGES} AND ${NO_CHECKPOINT}`).bind(stale),
-    db.prepare(`DELETE FROM pages WHERE reference_id IN (SELECT id FROM refs WHERE id = (${candidate}) AND ${NO_CHECKPOINT})`).bind(stale),
+    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT ${attemptPrefix("id", "capture_attempt")} FROM refs WHERE id = (${candidate}) AND NOT ${RESUMES}`).bind(stale),
     // Every claim, a stale reclaim and a resume included, issues a new lease: the attempt only names the files.
     db.prepare(`UPDATE refs SET stale_reclaims = stale_reclaims + (status = 'capturing'), status = 'capturing', claimed_at = ?2, updated_at = ?2, capture_lease = ?4,
-      capture_attempt = CASE WHEN ${HAS_PAGES} THEN capture_attempt ELSE ?1 END, progress = CASE WHEN ${HAS_PAGES} THEN 'Resuming capture' ELSE 'Starting capture' END,
-      crawl_state = CASE WHEN ${HAS_PAGES} THEN crawl_state END
+      capture_attempt = CASE WHEN ${RESUMES} THEN capture_attempt ELSE ?1 END, progress = CASE WHEN ${RESUMES} THEN 'Resuming capture' ELSE 'Starting capture' END,
+      crawl_state = CASE WHEN ${RESUMES} THEN crawl_state END
       WHERE id = (${candidate.replace("?", "?3")}) RETURNING id, url, mode, max_pages, capture_attempt, capture_lease, capture_options, crawl_state,
-      (SELECT json_group_array(json_array(url, ord)) FROM (SELECT url, ord FROM pages WHERE reference_id = refs.id ORDER BY ord)) AS pages`).bind(token(), ts, stale, token()),
+      (SELECT json_group_array(json_array(url, ord)) FROM (SELECT url, ord FROM pages WHERE reference_id = refs.id AND capture_attempt IS refs.capture_attempt ORDER BY ord)) AS pages`).bind(token(), ts, stale, token()),
   ])
   const r = results[results.length - 1]?.results[0] as Row | undefined
   if (!r) return null
   const pages = parse<[string, number][]>(r.pages) ?? []
-  // Pages left here have a checkpoint: the statements above dropped those that had none.
+  // Pages here are the attempt's own, and come with its checkpoint: a claim without one started a new attempt, which has none.
   const checkpoint = parse<CrawlState>(r.crawl_state)
   return {
     id: r.id as string,
@@ -994,15 +1030,15 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
       .prepare(
         `INSERT INTO pages (id, reference_id, url, path, title, ord, desktop_key, desktop_thumb_key, desktop_width, desktop_height,
           mobile_key, mobile_thumb_key, mobile_width, mobile_height, snapshot_key, styles_key, tokens_json, sections_json, alt_scheme_json, warnings_json, styles_summary_json, created_at,
-          final_url, redirects_json, landing, signed_in)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT ${SIGNED_IN_OPTION} FROM refs WHERE id = ?) WHERE EXISTS (SELECT 1 FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?)`,
+          final_url, redirects_json, landing, signed_in, capture_attempt)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${SIGNED_IN_OPTION}, capture_attempt FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?`,
       )
       .bind(
         pageId, referenceId, p.url, p.path, p.title, p.ord,
         p.desktopKey, p.desktopThumbKey, p.desktopWidth, p.desktopHeight,
         p.mobileKey, p.mobileThumbKey, p.mobileWidth, p.mobileHeight,
         p.snapshotKey, p.stylesKey, p.tokens ? JSON.stringify(p.tokens) : null, Array.isArray(p.sections) ? JSON.stringify(p.sections) : null, p.altScheme ? JSON.stringify(p.altScheme) : null, p.warnings?.length ? JSON.stringify(p.warnings) : null, p.stylesSummary && p.stylesKey ? JSON.stringify(p.stylesSummary) : null, ts,
-        landed.finalUrl, landed.redirects.length ? JSON.stringify(landed.redirects) : null, p.landing ?? null, referenceId, referenceId, lease,
+        landed.finalUrl, landed.redirects.length ? JSON.stringify(landed.redirects) : null, p.landing ?? null, referenceId, lease,
       ),
   ]
   // What search reads besides the page row (see search.ts). Section labels come from the sections themselves,
@@ -1030,6 +1066,17 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
   if (orgName && !p.landing)
     stmts.push(db.prepare(`UPDATE refs SET org_name = ?, name_version = 0 WHERE id = ? AND (org_name IS NULL OR ? = 0) AND EXISTS (SELECT 1 FROM pages WHERE id = ?)`).bind(orgName, referenceId, p.ord, pageId))
   if (assets) stmts.push(...assetStatements(db, pageId, referenceId, assets.list, assets.status))
+  // The page saved at this path by an earlier capture is replaced now that this one is saved, and not before: its row goes (with
+  // its recordings, assets and text), its files are swept from the earlier attempt, and a cover that was its thumbnail becomes
+  // this page's. Boards and collections hold pages by path, so they hold this one. A trailing slash doesn't make another page.
+  const samePath = (path: string) => `coalesce(nullif(rtrim(${path}, '/'), ''), '/')`
+  const replaced = `SELECT id FROM pages WHERE reference_id = ?1 AND ${samePath("path")} = ${samePath("?2")} AND id != ?3
+    AND capture_attempt IS NOT (SELECT capture_attempt FROM refs WHERE id = ?1) AND EXISTS (SELECT 1 FROM pages WHERE id = ?3)`
+  stmts.push(
+    db.prepare(`UPDATE refs SET cover_key = ?4 WHERE id = ?1 AND cover_key IN (SELECT desktop_thumb_key FROM pages WHERE id IN (${replaced}))`).bind(referenceId, p.path, pageId, p.desktopThumbKey),
+    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT DISTINCT ${attemptPrefix("reference_id", "capture_attempt")} FROM pages WHERE id IN (${replaced})`).bind(referenceId, p.path, pageId),
+    db.prepare(`DELETE FROM pages WHERE id IN (${replaced})`).bind(referenceId, p.path, pageId),
+  )
   for (const a of p.animations) {
     stmts.push(
       db
@@ -1057,21 +1104,23 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
 }
 
 export async function completeJob(db: D1Database, id: string, lease: string, c: JobComplete) {
-  const result = await db
-    .prepare(
-      `UPDATE refs SET status = 'ready', progress = NULL, error = NULL, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, name_version = 0, title = coalesce(?, title), description = coalesce(?, description),
-        favicon = coalesce(?, favicon), cover_key = coalesce(?, cover_key), tokens_json = ?, updated_at = ? WHERE id = ? AND status = 'capturing' AND capture_lease = ?`,
-    )
-    .bind(c.title, c.description, c.favicon, c.coverKey, c.tokens ? JSON.stringify(c.tokens) : null, now(), id, lease)
-    .run()
-  if (!result.meta.changes) return false
+  const leased = `id = ?1 AND status = 'capturing' AND capture_lease = ?2`
+  const [, , result] = await db.batch([
+    db.prepare(retireReplaced("favicon", "?3", leased)).bind(id, lease, c.favicon),
+    db.prepare(retireReplaced("cover_key", "?3", leased)).bind(id, lease, c.coverKey),
+    db.prepare(
+      `UPDATE refs SET status = 'ready', progress = NULL, error = NULL, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, name_version = 0, title = coalesce(?3, title), description = coalesce(?4, description),
+        favicon = coalesce(?5, favicon), cover_key = coalesce(?6, cover_key), tokens_json = coalesce(?7, tokens_json), updated_at = ?8 WHERE ${leased}`,
+    ).bind(id, lease, c.title, c.description, c.favicon, c.coverKey, c.tokens ? JSON.stringify(c.tokens) : null, now()),
+  ])
+  if (!result!.meta.changes) return false
   // Labelled now rather than by the next background pass, so the finished website shows its name at once.
   await relabelSites(db, { ids: [id] }).catch((error) => console.error("site label", error))
   return true
 }
 
 export async function failJob(db: D1Database, id: string, lease: string, error: string) {
-  const result = await db.prepare(`UPDATE refs SET status = 'failed', progress = NULL, error = ?, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, updated_at = ? WHERE id = ? AND status = 'capturing' AND capture_lease = ?`).bind(error.slice(0, 1000), now(), id, lease).run()
+  const result = await db.prepare(`UPDATE refs SET status = ${FAILED_STATUS}, progress = NULL, error = ?, capture_control = NULL, capture_lease = NULL, crawl_state = NULL, updated_at = ? WHERE id = ? AND status = 'capturing' AND capture_lease = ?`).bind(error.slice(0, 1000), now(), id, lease).run()
   return result.meta.changes > 0
 }
 
@@ -1146,7 +1195,7 @@ export async function getControl(db: D1Database, id: string, lease: string): Pro
  */
 export async function pauseJob(db: D1Database, id: string, lease: string, state: CrawlState, release = false): Promise<"paused" | "changed" | "gone"> {
   const giveUp = `capture_control IS NULL AND stale_reclaims >= ${MAX_STALE_RECLAIMS}`
-  const result = await db.prepare(`UPDATE refs SET status = CASE WHEN ${giveUp} THEN 'failed' ELSE 'queued' END, error = CASE WHEN ${giveUp} THEN ?6 ELSE error END,
+  const result = await db.prepare(`UPDATE refs SET status = CASE WHEN ${giveUp} THEN ${FAILED_STATUS} ELSE 'queued' END, error = CASE WHEN ${giveUp} THEN ?6 ELSE error END,
     crawl_state = CASE WHEN ${giveUp} THEN NULL ELSE ?1 END, stale_reclaims = stale_reclaims + (capture_control IS NULL), claimed_at = NULL, capture_lease = NULL, updated_at = ?2,
     progress = CASE WHEN capture_control = 'pause' THEN 'Paused' WHEN ${giveUp} THEN NULL ELSE '${WAITING}' END, capture_control = CASE WHEN capture_control = 'pause' THEN 'paused' END
     WHERE id = ?3 AND status = 'capturing' AND capture_lease = ?4 AND (capture_control = 'pause' OR (?5 AND capture_control IS NULL))`).bind(JSON.stringify(state), now(), id, lease, release ? 1 : 0, ABANDONED).run()
@@ -1253,7 +1302,9 @@ export async function getCaptureStatus(db: D1Database, ref: Reference): Promise<
   let pollAfterSeconds: number | null = null
   switch (ref.status) {
     case "ready":
-      advice = ref.cancelled
+      advice = ref.error
+        ? `The recapture failed (${ref.error}), so the website keeps the ${ref.pageCount} ${ref.pageCount === 1 ? "page" : "pages"} it had, with any it saved again replaced. Use get_reference with part "overview" to see them.`
+        : ref.cancelled
         ? `Cancelled after ${ref.pageCount} ${ref.pageCount === 1 ? "page, which was" : "pages, which were"} kept. Use get_reference with part "overview" to see what was captured.`
         : "Capture finished. Use get_reference with part \"overview\" to see what was captured."
       break
