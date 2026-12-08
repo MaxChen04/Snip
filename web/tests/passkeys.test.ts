@@ -21,7 +21,7 @@ async function setup() {
   const dir = new URL("../migrations/", import.meta.url)
   for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL(migration, dir), "utf8")
-    const statements = sql.replace(/^--.*$/gm, "").split(/;(?!\s*END\b)/).map((s) => s.trim()).filter(Boolean)
+    const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
     await db.batch(statements.map((statement) => db.prepare(statement)))
   }
   await db.prepare(`INSERT INTO owners (id, label, created_at) VALUES ('max', 'Max', '2026-01-01T00:00:00Z')`).run()

@@ -17,7 +17,7 @@ const dir = new URL("../migrations/", import.meta.url)
 async function migrate(DB: D1Database, pick: (file: string) => boolean) {
   for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql") && pick(f)).sort()) {
     const sql = await readFile(new URL(migration, dir), "utf8")
-    const statements = sql.replace(/^--.*$/gm, "").split(/;(?!\s*END\b)/).map((s) => s.trim()).filter(Boolean)
+    const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
     await DB.batch(statements.map((statement) => DB.prepare(statement)))
   }
 }
@@ -105,7 +105,7 @@ test("older signed-in pages and recordings are marked by a backfill that can run
     assert.deepEqual(first.filter((m) => m.r === "signed").map((m) => m.s), [1, 1], "the signed-in website's page and recording")
     assert.deepEqual(first.filter((m) => m.r !== "signed").map((m) => m.s), [0, 0, 0, 0, 0, 0], "every other one, broken options included")
     // Running the backfill statements again changes nothing.
-    const sql = (await readFile(new URL(BACKFILL, dir), "utf8")).replace(/^--.*$/gm, "").split(/;(?!\s*END\b)/).map((s) => s.trim()).filter((s) => s.startsWith("UPDATE"))
+    const sql = (await readFile(new URL(BACKFILL, dir), "utf8")).replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter((s) => s.startsWith("UPDATE"))
     assert.equal(sql.length, 2)
     for (const statement of sql) await DB.prepare(statement).run()
     assert.deepEqual(await marks(), first)

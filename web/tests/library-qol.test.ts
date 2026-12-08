@@ -157,7 +157,16 @@ test("the library revision moves when another writer changes what the app shows,
     const r7 = await revision()
     assert.notEqual(r7, r6, "a website put on a board")
     await database.prepare("DELETE FROM reference_collections WHERE reference_id = ?").bind(ref.id).run()
-    assert.notEqual(await revision(), r7, "and taken off it")
+    const r8 = await revision()
+    assert.notEqual(r8, r7, "and taken off it")
+    const image = (id: string) => database.prepare("INSERT INTO images (id, title, file_key, thumb_key, width, height, mime, created_at) VALUES (?, 'Moodboard', 'f', 't', 1, 1, 'image/png', '2026-01-01')").bind(id).run()
+    await image("img1")
+    const r9 = await revision()
+    assert.notEqual(r9, r8, "an uploaded image")
+    // The newest image deleted and another uploaded takes its row id: still a change.
+    await database.prepare("DELETE FROM images WHERE id = 'img1'").run()
+    await image("img2")
+    assert.notEqual(await revision(), r9, "an image swapped for another")
   } finally {
     await mf.dispose()
   }

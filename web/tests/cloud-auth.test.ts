@@ -31,7 +31,7 @@ async function setup() {
   const dir = new URL("../migrations/", import.meta.url)
   for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL(migration, dir), "utf8")
-    const statements = sql.replace(/^--.*$/gm, "").split(/;(?!\s*END\b)/).map((s) => s.trim()).filter(Boolean)
+    const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
     await database.batch(statements.map((statement) => database.prepare(statement)))
   }
   const env = { ...SECRETS, DB: database, FILES: files } as unknown as Env
@@ -328,7 +328,7 @@ test("transfer status and manifest describe the library, and files round-trip", 
     assert.equal(manifest.tables.owner_nonces, undefined, "ephemeral tables are not counted")
     // `excluded` is computed from the database, so it names the short-lived tables that exist in
     // this fixture. d1_migrations has its own test, where the ledger is really there.
-    assert.deepEqual(manifest.excluded, ["library_revision", "owner_nonces", "webauthn_challenges"], "and the omission is named, not silent")
+    assert.deepEqual(manifest.excluded, ["owner_nonces", "webauthn_challenges"], "and the omission is named, not silent")
     assert.ok("owners" in manifest.tables && "passkeys" in manifest.tables, "owner data is part of the library")
 
     const head = await call(`/transfer/file/${key}`, { method: "HEAD", headers: bearer }, transfer)

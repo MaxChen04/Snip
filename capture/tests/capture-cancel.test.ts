@@ -23,7 +23,7 @@ for (const [mode, stall] of [["single", "navigation"], ["crawl", "navigation"], 
   const migrations = new URL("../../web/migrations/", import.meta.url)
   for (const name of (await readdir(migrations)).filter((f) => f.endsWith(".sql")).sort()) {
     const sql = await readFile(new URL(name, migrations), "utf8")
-    await database.batch(sql.replace(/^--.*$/gm, "").split(/;(?!\s*END\b)/).map((s) => s.trim()).filter(Boolean).map((s) => database.prepare(s)))
+    await database.batch(sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean).map((s) => database.prepare(s)))
   }
   const env = { DB: database, FILES: files, DEV_LOGIN: "tester", SESSION_SECRET: "test-secret", CAPTURE_TOKEN: "test-token" } as Env
   const pending: Promise<unknown>[] = []

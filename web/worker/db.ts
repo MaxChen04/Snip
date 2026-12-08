@@ -641,13 +641,30 @@ export async function setNotesOver(db: D1Database, id: string, notes: unknown, b
 }
 
 /**
- * Where the library is at, as far as the app shows it: a counter that triggers move on every change to websites (not a
- * running capture's progress), pages, recordings, images, boards and what is on them, whoever made it. An open app
- * compares it to tell its view is out of date.
+ * A short fingerprint of what the app shows of the library, so an open app can tell another writer (an agent through
+ * MCP, the capture agent, another window) changed it: websites (state, names, notes, cover; not a running capture's
+ * progress line), boards and what is on them, images, and the newest page and recording. The website, board and image
+ * tables are read in full; pages and recordings only by their newest row (an index lookup), so the cost stays flat as captures pile up.
+ * A page or recording deleted on its own is not noticed until something else moves; deleting a website or recapturing
+ * one changes the website itself. Not a trigger-kept counter: D1 counts trigger writes in every statement's
+ * `meta.changes`, which the API and MCP report back.
  */
 export async function libraryRevision(db: D1Database): Promise<string> {
-  const row = await db.prepare(`SELECT max(n) AS n FROM library_revision`).first<{ n: number | null }>()
-  return String(row?.n ?? 0)
+  const row = await db
+    .prepare(
+      `SELECT
+        (SELECT count(*) || '|' || coalesce(group_concat(id || ':' || status || ':' || coalesce(name, '') || ':' || coalesce(title, '') || ':' || coalesce(site_name, '') || ':' || coalesce(description, '') || ':' || coalesce(cover_key, '') || ':' || coalesce(notes, '') || ':' || share_signed_in, char(31)), '') FROM refs) AS refs,
+        (SELECT coalesce(max(rowid), 0) FROM pages) AS pages,
+        (SELECT coalesce(max(rowid), 0) FROM animations) AS animations,
+        (SELECT coalesce(group_concat(id || ':' || coalesce(title, ''), char(31)), '') FROM images) AS images,
+        (SELECT coalesce(group_concat(id || ':' || name || ':' || coalesce(description, ''), char(31)), '') FROM collections) AS collections,
+        (SELECT coalesce(group_concat(reference_id || ':' || collection_id, char(31)), '') FROM reference_collections) AS rc,
+        (SELECT coalesce(group_concat(collection_id || ':' || reference_id || ':' || page_path, char(31)), '') FROM page_collections) AS pc,
+        (SELECT coalesce(group_concat(image_id || ':' || collection_id, char(31)), '') FROM image_collections) AS ic`,
+    )
+    .first<Record<string, string>>()
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(row)))
+  return [...new Uint8Array(digest).slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("")
 }
 
 export async function createReference(
@@ -1460,9 +1477,9 @@ export async function hasPasskeys(db: D1Database): Promise<boolean> {
 }
 
 // Tables a move copies as schema but never as rows, named in the manifest so the engine can skip them.
-// owner_nonces and webauthn_challenges are single-use secrets that must not cross a trust boundary; d1_migrations and
-// library_revision are written by the destination itself (contracts §4.5). `owners` and `passkeys` must survive a move, so they are absent.
-const EPHEMERAL_TABLES = new Set(["owner_nonces", "webauthn_challenges", "d1_migrations", "library_revision"])
+// owner_nonces and webauthn_challenges are single-use secrets that must not cross a trust boundary; d1_migrations is
+// written by the destination itself (contracts §4.5). `owners` and `passkeys` must survive a move, so they are absent.
+const EPHEMERAL_TABLES = new Set(["owner_nonces", "webauthn_challenges", "d1_migrations"])
 
 export type TableCounts = { tables: Record<string, number>; excluded: string[] }
 
