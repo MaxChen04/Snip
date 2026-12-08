@@ -27,13 +27,14 @@ import { CapturePill, isBusy, SiteScopeDetails, useSite, type SiteDetail } from 
 import { CanvasTile, HomeTile, homeImage } from "@/components/canvas/tiles"
 import { keepPageScreens, pageScreensVersion, subscribePageScreens } from "@/components/canvas/page-screens"
 import { itemAspect, RELOAD_EVENT, reloadCanvas, type CanvasFilter, type CanvasItem, type SiteFilter } from "@/components/canvas/types"
+import { ViewSwitch } from "@/components/canvas/view-switch"
 import { Zoom } from "@/components/canvas/zoom-controls"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { api, type Filters, type LibraryTypeCounts, type Page, type Paged, type RefSummary, type SectionItem } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
-import { masonryCols, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
+import { masonry, useGridColumns, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
 import { readQuery } from "@/lib/search-intent"
 import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
@@ -305,6 +306,28 @@ const Ghosts = memo(function Ghosts({ loading, plaza }: { loading: boolean; plaz
   )
 })
 
+/**
+ * The Grid: items in feed order, placed by masonry (see prefs.ts) so the newest fill the top row left to right, and Tab
+ * follows the same order.
+ */
+function MasonryGrid({ aspects, columns, children }: { aspects: number[]; columns: number; children: (index: number, style: CSSProperties) => ReactElement }) {
+  const [width, setWidth] = useState(0)
+  const measure = useCallback((el: HTMLDivElement | null) => {
+    if (!el) return
+    const ro = new ResizeObserver(() => setWidth(el.clientWidth))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  const column = Math.max(0, (width - GRID_GAP * (columns - 1)) / columns)
+  const { at, height } = masonry(aspects, columns, column, GRID_GAP)
+  return (
+    <div ref={measure} data-grid className="relative" style={{ height }}>
+      {width > 0 && at.map((p, i) => children(i, { position: "absolute", left: p.column * (column + GRID_GAP), top: p.top, width: column, aspectRatio: aspects[i] }))}
+    </div>
+  )
+}
+const GRID_GAP = 16
+
 /** Bottom-left island: the Arrow and Hand tools and the lens toggle. */
 function CanvasTools({ tool, onToolChange, movable, lens }: {
   tool: GalleryTool
@@ -324,7 +347,7 @@ function CanvasTools({ tool, onToolChange, movable, lens }: {
           aria-label={name === "arrow" ? "Arrow" : "Hand"}
           aria-pressed={tool === name}
           aria-keyshortcuts={name === "arrow" ? "V" : "H"}
-          title={name === "arrow" ? movable ? "Arrow (V) · Open a tile or drag its edge" : "Arrow (V) · Open a tile or select with Shift" : "Hand (H) · Pan"}
+          title={name === "arrow" ? movable ? "Arrow (V) · Open a tile or drag its edge" : "Arrow (V) · Open a tile or select with Shift. Tiles move in All saves with no search" : "Hand (H) · Pan"}
           className={pressable}
           onClick={() => onToolChange?.(name)}
         >
@@ -438,6 +461,7 @@ export function CanvasHome({ login }: { login: string }) {
 
   const [view] = useHomeView()
   const [gridSize] = useGridSize()
+  const gridColumns = useGridColumns(gridSize)
   // A capture saving pages into this site refreshes what it shows.
   const version = reference ? `${reference.status}|${reference.pageCount}|${reference.animationCount}|${reference.captureRun}` : ""
   const counts = useCounts(q, site, version)
@@ -718,7 +742,7 @@ export function CanvasHome({ login }: { login: string }) {
   // Each feed stops at CAP items. Say so, or a big library looks like it lost its older saves.
   const inFilter = counts && feedFilter ? countOf(counts, feedFilter) : 0
   const capped = !firstRun && !q && !!total && list.length >= CAP && list.length < inFilter ? `Showing the newest ${list.length} of ${inFilter}. Search to find older saves.` : undefined
-  const caption = capped ?? (firstRun || q || !total || site ? undefined : `${total} saved`)
+  const caption = capped ?? (firstRun || q || !total || site ? undefined : `${total} saved · newest first`)
   const index = open ? list.findIndex((it) => keyOf(it) === open) : -1
   // A page asked for by link (an old /r/:id?tab=…&page= link, or Tokens with a page open) may be outside this feed:
   // the site's own pages have it.
@@ -954,6 +978,7 @@ export function CanvasHome({ login }: { login: string }) {
       </div>
       {/* The dock is the way to every board and filter: it never waits on the counts, which fill in when they arrive. */}
       <BottomBar
+        wide={view === "canvas" && !!feedFilter}
         note={chrome && view === "canvas" ? capped : undefined}
         dock={
           site ? (
@@ -962,7 +987,12 @@ export function CanvasHome({ login }: { login: string }) {
             <FilterDock<CanvasFilter> value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} />
           )
         }
-        tools={chrome && view === "canvas" && feedFilter && <CanvasTools tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />}
+        tools={feedFilter && (
+          <div className="flex flex-wrap items-end gap-2">
+            <ViewSwitch />
+            {chrome && view === "canvas" && <CanvasTools tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />}
+          </div>
+        )}
         view={chrome && view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} min={farView.floor} />}
         above={
           <>
@@ -1050,24 +1080,25 @@ export function CanvasHome({ login }: { login: string }) {
               {!site && <div className="flex justify-center empty:hidden"><CaptureLanding /></div>}
               {(messages || caption) && <div className="flex flex-col items-center gap-2 text-2xs text-ink-10">{messages ?? caption}</div>}
               {!items ? (
-                <div className={cn(masonryCols[gridSize], "gap-4 [&>*]:mb-4")}>
-                  {GHOST_ITEMS.map((g) => (
-                    <Skeleton key={g.key} className="rounded-md" style={{ aspectRatio: g.aspect }} />
-                  ))}
-                </div>
+                <MasonryGrid aspects={GHOST_ITEMS.map((g) => g.aspect)} columns={gridColumns}>
+                  {(i, style) => <Skeleton key={GHOST_ITEMS[i]!.key} className="rounded-md" style={style} />}
+                </MasonryGrid>
               ) : (
-                <div className={cn(masonryCols[gridSize], "gap-4 [&>*]:mb-4 [&>*]:break-inside-avoid")}>
-                  {items.map((it) => (
-                    <div key={keyOf(it)} style={{ aspectRatio: itemAspect(it) }} className={cn(picking && !pickable(it) && "opacity-35")}>
-                      <CanvasTile item={it} onOpen={tileOpen} scoped={!!site} checked={picking && pickable(it) ? isPicked(sel, it) : undefined} />
-                    </div>
-                  ))}
-                  {pending.map((p, i) => (
-                    <div key={`${PENDING_KEY}${i}`} className="relative" style={{ aspectRatio: 16 / 10 }}>
-                      <PendingTile p={p} style={{ inset: 0 }} />
-                    </div>
-                  ))}
-                </div>
+                <MasonryGrid aspects={[...items.map((it) => itemAspect(it)), ...pending.map(() => 16 / 10)]} columns={gridColumns}>
+                  {(i, style) => {
+                    const it = items[i]
+                    if (!it) return (
+                      <div key={`${PENDING_KEY}${i - items.length}`} style={style}>
+                        <PendingTile p={pending[i - items.length]!} style={{ inset: 0 }} />
+                      </div>
+                    )
+                    return (
+                      <div key={keyOf(it)} style={style} className={cn(picking && !pickable(it) && "opacity-35")}>
+                        <CanvasTile item={it} onOpen={tileOpen} scoped={!!site} checked={picking && pickable(it) ? isPicked(sel, it) : undefined} />
+                      </div>
+                    )
+                  }}
+                </MasonryGrid>
               )}
             </div>
           )}

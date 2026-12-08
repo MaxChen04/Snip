@@ -91,8 +91,38 @@ export function useReducedMotion() {
   return reduced
 }
 
-export const masonryCols: Record<GridSize, string> = {
-  s: "columns-2 sm:columns-3 lg:columns-5 2xl:columns-6",
-  m: "columns-1 sm:columns-2 lg:columns-4 2xl:columns-5",
-  l: "columns-1 md:columns-2 xl:columns-3",
+/** Grid columns per size, from the widest window down: [min window width, columns]. */
+const GRID_COLUMNS: Record<GridSize, [number, number][]> = {
+  s: [[1536, 6], [1024, 5], [640, 3], [0, 2]],
+  m: [[1536, 5], [1024, 4], [640, 2], [0, 1]],
+  l: [[1280, 3], [768, 2], [0, 1]],
+}
+
+const columnsAt = (size: GridSize, width: number) => GRID_COLUMNS[size].find(([min]) => width >= min)![1]
+
+/** How many columns the Grid shows at this size in this window. */
+export function useGridColumns(size: GridSize) {
+  const [width, setWidth] = useState(() => window.innerWidth)
+  useEffect(() => {
+    const on = () => setWidth(window.innerWidth)
+    window.addEventListener("resize", on)
+    return () => window.removeEventListener("resize", on)
+  }, [])
+  return columnsAt(size, width)
+}
+
+/**
+ * Masonry that reads left to right: each item goes to the shortest column so far (ties to the leftmost), so the newest
+ * saves fill the top row first instead of running down the first column. `aspects` are width / height; returns each
+ * item's column and top, and the tallest column's height, for columns `width` wide with `gap` between items.
+ */
+export function masonry(aspects: number[], columns: number, width: number, gap: number) {
+  const heights = Array.from({ length: Math.max(1, columns) }, () => 0)
+  const at = aspects.map((aspect) => {
+    const column = heights.indexOf(Math.min(...heights))
+    const top = heights[column]!
+    heights[column] = top + width / aspect + gap
+    return { column, top }
+  })
+  return { at, height: Math.max(0, Math.max(...heights) - gap) }
 }

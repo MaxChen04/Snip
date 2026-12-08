@@ -140,7 +140,7 @@ export const use: DocPage = {
             ["Open one website", "Click the site chip on a tile. To go back, click × in search."],
             ["Select tiles", "Shift-click or Command-click the tiles. Or drag across empty canvas."],
             ["Move tiles", "Drag a tile by its edge. Snip keeps your layout."],
-            ["Use a grid", "Open the account menu and set Gallery to Grid."],
+            ["Use a grid", "Choose Grid in the View switch at the bottom left. Grid shows newest first, in rows, with its tile size beside the switch."],
           ],
         },
         { t: "p", size: "body", text: [{ b: "Keys" }] },

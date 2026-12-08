@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, type ReactNode } from "react"
+import { cn } from "@/lib/utils"
 
 export const island = "pointer-events-auto flex h-12 shrink-0 items-center gap-0.5 rounded-full bg-control p-1 shadow-menu pointer-coarse:h-[52px]"
 export const islandButton =
@@ -14,9 +15,11 @@ export const IslandDivider = () => <span aria-hidden className="mx-1 h-5 w-px sh
  * The dock stays centred while the corners leave room and slides aside when they don't; in a narrow window the corners
  * move up a row. Toasts land above it.
  */
-export function BottomBar({ dock, tools, view, note, above }: {
+export function BottomBar({ dock, tools, view, note, above, wide }: {
   dock: ReactNode
   tools?: ReactNode
+  /** The corners hold more (the view switch beside the canvas tools), so they move up a row in a wider window. */
+  wide?: boolean
   view?: ReactNode
   note?: string
   above?: ReactNode
@@ -35,9 +38,9 @@ export function BottomBar({ dock, tools, view, note, above }: {
     <div ref={bar} data-bottom-bar className="@container pointer-events-none absolute inset-x-0 bottom-0 z-50 flex flex-col gap-3 px-4 pb-4 sm:px-6 sm:pb-6">
       {above}
       {note && <p className="pointer-events-auto max-w-full self-center rounded-3xl bg-control px-4 py-2.5 text-center text-xs leading-5 text-ink-11 shadow-menu pointer-coarse:text-[15px]">{note}</p>}
-      <div className="grid grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)] items-end gap-3 @max-[660px]:grid-cols-2">
+      <div className={cn("grid grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)] items-end gap-3", wide ? "@max-[760px]:grid-cols-2" : "@max-[660px]:grid-cols-2")}>
         <div className="flex justify-start">{tools}</div>
-        <div className="flex min-w-0 justify-center @max-[660px]:col-span-2 @max-[660px]:row-start-2">{dock}</div>
+        <div className={cn("flex min-w-0 justify-center", wide ? "@max-[760px]:col-span-2 @max-[760px]:row-start-2" : "@max-[660px]:col-span-2 @max-[660px]:row-start-2")}>{dock}</div>
         <div className="flex justify-end">{view}</div>
       </div>
     </div>
