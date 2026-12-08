@@ -675,8 +675,7 @@ test("reclaims that saved no page in between still end in ABANDONED after three,
     await quietFor(ref.id, 600)
     assert.equal(await db.claimJob(database), null, "the fourth silent claim in a row is refused")
     const after = (await row(ref.id))!
-    // The page it saved is kept: it ends ready with it, and says why it stopped.
-    assert.deepEqual({ status: after.status, error: after.error }, { status: "ready", error: ABANDONED })
+    assert.deepEqual({ status: after.status, error: after.error }, { status: "failed", error: ABANDONED })
   } finally {
     await mf.dispose()
   }
@@ -855,7 +854,7 @@ test("an in-flight crawl left by a protocol 3 agent, which saved pages but no ch
     assert.equal(await db.addPage(database, ref.id, old.lease, page(ref.id, old.attempt, 2)), null)
     for (let ord = 0; ord < 4; ord++) assert.ok(await db.addPage(database, ref.id, next.lease, agentPage(ref.id, next.attempt, ord)))
     assert.equal(await pageCount(ref.id), 4)
-    assert.equal((await database.prepare("SELECT count(*) AS n FROM pages WHERE reference_id = ? AND capture_attempt = ?").bind(ref.id, next.attempt).first<{ n: number }>())!.n, 4)
+    assert.equal((await database.prepare("SELECT count(*) AS n FROM pages WHERE reference_id = ? AND instr(desktop_key, ?) = 1").bind(ref.id, `refs/${ref.id}/${next.attempt}/`).first<{ n: number }>())!.n, 4)
     await database.prepare("UPDATE capture_cleanup SET next_attempt = NULL").run()
     await db.cleanupRetiredFiles(database, files)
     assert.equal(await files.head(first.desktopKey!), null)

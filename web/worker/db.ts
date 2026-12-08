@@ -806,6 +806,12 @@ const keyAttemptPrefix = (key: string, id: string) => {
   return `CASE WHEN substr(${key}, 1, length(${id}) + 6) = 'refs/' || ${id} || '/' THEN
     CASE WHEN ${rest} GLOB 'p[0-9]*/*' THEN 'refs/' || ${id} || '/p' WHEN instr(${rest}, '/') > 1 THEN substr(${key}, 1, length(${id}) + 6 + instr(${rest}, '/')) END END`
 }
+/**
+ * The attempt prefix a saved page's files sit under, read from the files themselves, so it travels with the page wherever its row
+ * goes (an import or a move included). NULL for a page with no files. `p` names the pages row.
+ */
+const pageAttemptPrefix = (p: string) =>
+  keyAttemptPrefix(`coalesce(${p}.desktop_key, ${p}.snapshot_key, ${p}.mobile_key, ${p}.desktop_thumb_key, ${p}.mobile_thumb_key)`, `${p}.reference_id`)
 
 /**
  * Removes the files of a retired attempt prefix that nothing saved uses any more. Kept: the page folders (clips, snapshots
@@ -820,13 +826,12 @@ export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
       const scoped = prefix.match(/^refs\/([^/]+)\/(?:([^/]+)\/|p)$/)
       const id = scoped?.[1] ?? null
       const attempt = scoped?.[2] ?? null
-      const savedPages = `SELECT ord FROM pages WHERE reference_id = ?1 AND capture_attempt IS ?2`
-      const saved = await db.prepare(savedPages).bind(id, attempt).all<{ ord: number }>()
+      const savedPages = `SELECT ord FROM pages p WHERE p.reference_id = ?1 AND ${pageAttemptPrefix("p")} = ?3`
+      const saved = await db.prepare(savedPages).bind(id, attempt, prefix).all<{ ord: number }>()
       const pagePrefixes = saved.results.map(({ ord }) => attempt ? `${prefix}p${ord}/` : `${prefix}${ord}/`)
-      // Asset files sit beside the pages in the attempt (one file however many pages use it), so a saved page's
-      // assets are kept by name rather than by its page prefix.
-      const assets = await db.prepare(`SELECT a.file_key AS f, a.thumb_key AS t FROM page_assets a JOIN pages p ON p.id = a.page_id
-        WHERE p.reference_id = ?1 AND p.capture_attempt IS ?2`).bind(id, attempt).all<{ f: string | null; t: string | null }>()
+      // Asset files sit beside the pages in the attempt (one file however many pages use it), so the website's saved
+      // assets are kept by name rather than by page prefix.
+      const assets = await db.prepare(`SELECT file_key AS f, thumb_key AS t FROM page_assets WHERE reference_id = ?1`).bind(id).all<{ f: string | null; t: string | null }>()
       const ref = await db.prepare(`SELECT favicon, cover_key FROM refs WHERE id = ?`).bind(id).first<{ favicon: string | null; cover_key: string | null }>()
       const keep = new Set([...assets.results.flatMap(({ f, t }) => [f, t]), ref?.favicon, ref?.cover_key].filter(Boolean))
       // Sweep even with unresolved writers, but never discard the tombstone while
@@ -851,15 +856,14 @@ export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
 
 /** Whether a refs row has saved pages, of any attempt. A capture that stops or is cancelled with some ends ready with them. */
 const HAS_PAGES = `EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id)`
-/** Pages the capture in progress saved: those of the row's current attempt. Only they are resumed from (claimJob). */
-const ATTEMPT_PAGES = `EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id AND capture_attempt IS refs.capture_attempt)`
+/** Pages of the refs row's current attempt (their files are under its prefix): the capture in progress saved them. Only they are resumed from (claimJob). */
+const IN_ATTEMPT = `${pageAttemptPrefix("p")} = ${attemptPrefix("refs.id", "refs.capture_attempt")}`
+const ATTEMPT_PAGES = `EXISTS (SELECT 1 FROM pages p WHERE p.reference_id = refs.id AND ${IN_ATTEMPT})`
 /**
- * Pages kept from an earlier capture that the one in progress has not saved again. A recapture that fails with some ends
- * ready with them, its error kept beside them: the website stays as good as it was.
+ * The status a capture that failed ends in. A recapture (or retry) of a website that has pages ends ready with them, its error
+ * kept beside them: the website stays as good as it was. A first capture with pages still reads failed, as it always has.
  */
-const EARLIER_PAGES = `EXISTS (SELECT 1 FROM pages WHERE reference_id = refs.id AND capture_attempt IS NOT refs.capture_attempt)`
-/** The status a capture that failed ends in. */
-const FAILED_STATUS = `CASE WHEN ${EARLIER_PAGES} THEN 'ready' ELSE 'failed' END`
+const FAILED_STATUS = `CASE WHEN capture_run > 1 AND ${HAS_PAGES} THEN 'ready' ELSE 'failed' END`
 /**
  * A refs row whose crawl checkpoint is missing (or is no object). Such a crawl is never resumed (claimJob): an agent given
  * an empty queue takes the crawl for finished.
@@ -946,7 +950,7 @@ export async function claimJob(db: D1Database): Promise<Job | null> {
       capture_attempt = CASE WHEN ${RESUMES} THEN capture_attempt ELSE ?1 END, progress = CASE WHEN ${RESUMES} THEN 'Resuming capture' ELSE 'Starting capture' END,
       crawl_state = CASE WHEN ${RESUMES} THEN crawl_state END
       WHERE id = (${candidate.replace("?", "?3")}) RETURNING id, url, mode, max_pages, capture_attempt, capture_lease, capture_options, crawl_state,
-      (SELECT json_group_array(json_array(url, ord)) FROM (SELECT url, ord FROM pages WHERE reference_id = refs.id AND capture_attempt IS refs.capture_attempt ORDER BY ord)) AS pages`).bind(token(), ts, stale, token()),
+      (SELECT json_group_array(json_array(url, ord)) FROM (SELECT url, ord FROM pages p WHERE p.reference_id = refs.id AND ${IN_ATTEMPT} ORDER BY ord)) AS pages`).bind(token(), ts, stale, token()),
   ])
   const r = results[results.length - 1]?.results[0] as Row | undefined
   if (!r) return null
@@ -980,6 +984,11 @@ export async function finishUpload(db: D1Database, upload: string) {
 
 export async function isCapturing(db: D1Database, id: string, lease: string) {
   return !!(await db.prepare(`SELECT 1 FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?`).bind(id, lease).first())
+}
+
+/** Whether a page the capture in progress saved kept no assets for want of room. Pages whose files show an earlier capture don't count. */
+export async function attemptHitAssetLimit(db: D1Database, id: string) {
+  return !!(await db.prepare(`SELECT 1 FROM refs JOIN pages p ON p.reference_id = refs.id WHERE refs.id = ? AND p.assets_status = 'limit' AND NOT coalesce(${pageAttemptPrefix("p")} != ${attemptPrefix("refs.id", "refs.capture_attempt")}, 0) LIMIT 1`).bind(id).first())
 }
 
 /** The file namespace of the capture this lease holds; null once another claim or a finish has taken it. */
@@ -1030,8 +1039,8 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
       .prepare(
         `INSERT INTO pages (id, reference_id, url, path, title, ord, desktop_key, desktop_thumb_key, desktop_width, desktop_height,
           mobile_key, mobile_thumb_key, mobile_width, mobile_height, snapshot_key, styles_key, tokens_json, sections_json, alt_scheme_json, warnings_json, styles_summary_json, created_at,
-          final_url, redirects_json, landing, signed_in, capture_attempt)
-         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${SIGNED_IN_OPTION}, capture_attempt FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?`,
+          final_url, redirects_json, landing, signed_in)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ${SIGNED_IN_OPTION} FROM refs WHERE id = ? AND status = 'capturing' AND capture_lease = ?`,
       )
       .bind(
         pageId, referenceId, p.url, p.path, p.title, p.ord,
@@ -1068,13 +1077,19 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
   if (assets) stmts.push(...assetStatements(db, pageId, referenceId, assets.list, assets.status))
   // The page saved at this path by an earlier capture is replaced now that this one is saved, and not before: its row goes (with
   // its recordings, assets and text), its files are swept from the earlier attempt, and a cover that was its thumbnail becomes
-  // this page's. Boards and collections hold pages by path, so they hold this one. A trailing slash doesn't make another page.
+  // this page's. Boards and collections hold pages by path, so they hold this one; a trailing slash doesn't make another page,
+  // so their entries move to this page's exact path.
   const samePath = (path: string) => `coalesce(nullif(rtrim(${path}, '/'), ''), '/')`
-  const replaced = `SELECT id FROM pages WHERE reference_id = ?1 AND ${samePath("path")} = ${samePath("?2")} AND id != ?3
-    AND capture_attempt IS NOT (SELECT capture_attempt FROM refs WHERE id = ?1) AND EXISTS (SELECT 1 FROM pages WHERE id = ?3)`
+  const replaced = `SELECT p.id FROM pages p JOIN refs ON refs.id = p.reference_id WHERE p.reference_id = ?1 AND ${samePath("p.path")} = ${samePath("?2")}
+    AND p.id != ?3 AND ${pageAttemptPrefix("p")} IS NOT ${attemptPrefix("refs.id", "refs.capture_attempt")} AND EXISTS (SELECT 1 FROM pages WHERE id = ?3)`
+  const replacedPaths = `SELECT path FROM pages WHERE id IN (${replaced}) AND path != ?2`
   stmts.push(
     db.prepare(`UPDATE refs SET cover_key = ?4 WHERE id = ?1 AND cover_key IN (SELECT desktop_thumb_key FROM pages WHERE id IN (${replaced}))`).bind(referenceId, p.path, pageId, p.desktopThumbKey),
-    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT DISTINCT ${attemptPrefix("reference_id", "capture_attempt")} FROM pages WHERE id IN (${replaced})`).bind(referenceId, p.path, pageId),
+    db.prepare(`UPDATE OR IGNORE page_collections SET page_path = ?2 WHERE reference_id = ?1 AND page_path IN (${replacedPaths})`).bind(referenceId, p.path, pageId),
+    db.prepare(`UPDATE OR IGNORE board_items SET page_path = ?2 WHERE item_id = ?1 AND kind = 'page' AND page_path IN (${replacedPaths})`).bind(referenceId, p.path, pageId),
+    db.prepare(`DELETE FROM page_collections WHERE reference_id = ?1 AND page_path IN (${replacedPaths})`).bind(referenceId, p.path, pageId),
+    db.prepare(`DELETE FROM board_items WHERE item_id = ?1 AND kind = 'page' AND page_path IN (${replacedPaths})`).bind(referenceId, p.path, pageId),
+    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT DISTINCT prefix FROM (SELECT ${pageAttemptPrefix("p")} AS prefix FROM pages p WHERE p.id IN (${replaced})) WHERE prefix IS NOT NULL`).bind(referenceId, p.path, pageId),
     db.prepare(`DELETE FROM pages WHERE id IN (${replaced})`).bind(referenceId, p.path, pageId),
   )
   for (const a of p.animations) {
@@ -1303,7 +1318,7 @@ export async function getCaptureStatus(db: D1Database, ref: Reference): Promise<
   switch (ref.status) {
     case "ready":
       advice = ref.error
-        ? `The recapture failed (${ref.error}), so the website keeps the ${ref.pageCount} ${ref.pageCount === 1 ? "page" : "pages"} it had, with any it saved again replaced. Use get_reference with part "overview" to see them.`
+        ? `This capture failed (${ref.error}). The website keeps the ${ref.pageCount} ${ref.pageCount === 1 ? "page" : "pages"} it has: any page it saved again was replaced, the rest are from before. Use get_reference with part "overview" to see them.`
         : ref.cancelled
         ? `Cancelled after ${ref.pageCount} ${ref.pageCount === 1 ? "page, which was" : "pages, which were"} kept. Use get_reference with part "overview" to see what was captured.`
         : "Capture finished. Use get_reference with part \"overview\" to see what was captured."

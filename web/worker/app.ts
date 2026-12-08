@@ -584,7 +584,7 @@ agent.post("/jobs/:id/pages", async (c) => {
   // made to fetch what a full library left out starts with room.
   // A page captured with the saved sign-in keeps its assets like the rest of it; they are withheld wherever the page is (pages.signed_in).
   const full = page.assets?.length
-    ? (await assetStorage(c.env.DB)).full || !!(await c.env.DB.prepare(`SELECT 1 FROM pages WHERE reference_id = ? AND capture_attempt = ? AND assets_status = 'limit' LIMIT 1`).bind(id, attempt).first())
+    ? (await assetStorage(c.env.DB)).full || (await db.attemptHitAssetLimit(c.env.DB, id))
     : false
   const assets = full ? { list: [], status: "limit" as const }
     : page.assetsStatus ? { list: page.assets ?? [], status: page.assetsStatus } : undefined

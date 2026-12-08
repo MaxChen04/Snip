@@ -196,6 +196,42 @@ test("a partly done recapture replaces only the pages it saved again, keeps the 
     assert.deepEqual(after.files.filter((k) => k.startsWith(oldDir)), [`${oldDir}favicon.png`, `${oldDir}p1/desktop-thumb.jpg`, `${oldDir}p1/desktop.jpg`, `${oldDir}p1/page.html`, `${oldDir}p1/scroll.webm`])
     assert.ok(after.files.includes(home.desktopKey!) && after.files.includes(assets[0]!.key!))
     assert.equal((await db.listPages(t.database, { collectionId: board })).items.length, 2)
+    // The replaced page's text, search entries, recordings and assets went with it.
+    for (const table of ["page_text", "animations", "page_assets", "search_vectors"]) {
+      const orphans = await t.database.prepare(`SELECT count(*) AS n FROM ${table} WHERE page_id NOT IN (SELECT id FROM pages)`).first<{ n: number }>()
+      assert.equal(orphans!.n, 0, table)
+    }
+  } finally { await t.mf.dispose() }
+})
+
+test("a page saved again with or without a trailing slash replaces the old one and keeps its boards and collections", async () => {
+  const t = await setup()
+  try {
+    const { ref, board } = await t.savedSite()
+    await db.requeueReference(t.database, ref.id)
+    const job = (await db.claimJob(t.database))!
+    const about = sitePage(ref.id, job.attempt, 1, "/about/")
+    await t.putPage(about, [])
+    assert.ok(await db.addPage(t.database, ref.id, job.lease, about))
+    const after = await t.library(ref.id)
+    assert.deepEqual(after.pages.map((p) => p.path), ["/", "/about/"])
+    assert.deepEqual(after.collections.map((c) => c.page_path), ["/", "/about/"])
+    assert.deepEqual(after.board.map((b) => [b.page_path, b.x, b.y]), [["/", 10, 20], ["/about/", 10, 20]])
+    assert.equal((await db.listPages(t.database, { collectionId: board })).items.length, 2)
+  } finally { await t.mf.dispose() }
+})
+
+test("pages whose rows came from a library copy keep their files: what a page owns is read from its stored keys", async () => {
+  const t = await setup()
+  try {
+    // A pull or a move copies rows as they are; nothing but the stored keys says which attempt a page belongs to.
+    const { ref } = await t.savedSite()
+    const before = await t.library(ref.id)
+    await db.requeueReference(t.database, ref.id)
+    const job = (await db.claimJob(t.database))!
+    assert.ok(await db.failJob(t.database, ref.id, job.lease, "boom"))
+    await t.sweep()
+    assert.deepEqual((await t.library(ref.id)).files, before.files)
   } finally { await t.mf.dispose() }
 })
 
