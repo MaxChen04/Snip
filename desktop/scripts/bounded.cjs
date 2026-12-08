@@ -25,6 +25,17 @@ async function processTree(pid) {
   return rows.filter(row => ids.has(row.pid))
 }
 
+/** Where a stuck app's main thread is, from macOS `sample`: the main thread's call graph, heaviest frames first. */
+async function mainThreadStack(pid) {
+  if (process.platform !== "darwin") return ""
+  const { stdout } = await run("/usr/bin/sample", [String(pid), "3", "-mayDie"], { maxBuffer: 64 * 1024 * 1024, timeout: 30000 }).catch(error => ({ stdout: error.stdout ?? "" }))
+  const lines = stdout.split("\n")
+  const start = lines.findIndex(line => /^\s+\d+ Thread_\d+\s+DispatchQueue_1: com\.apple\.main-thread/.test(line))
+  if (start < 0) return stdout.slice(0, 4000)
+  const end = lines.findIndex((line, index) => index > start && /^\s{4}\d+ Thread_\d+/.test(line))
+  return lines.slice(start, end < 0 ? start + 120 : Math.min(end, start + 120)).join("\n")
+}
+
 /** Kills `pid` and every process below it; returns what was still running. */
 async function killTree(pid) {
   const tree = await processTree(pid).catch(() => [])
@@ -42,8 +53,9 @@ async function closeApp(application, ms = 60000) {
   try {
     await within(application.close(), ms, "the app did not quit")
   } catch (error) {
+    console.error(`${error.message}; main thread:\n${await mainThreadStack(pid).catch(sampled => `(sample failed: ${sampled.message})`)}`)
     const tree = await killTree(pid)
-    console.error(`${error.message}; killed what was still running:\n${tree.map(p => `  ${p.pid} ${p.command}`).join("\n")}`)
+    console.error(`killed what was still running:\n${tree.map(p => `  ${p.pid} ${p.command}`).join("\n")}`)
     throw error
   }
 }
@@ -64,4 +76,10 @@ function watchdog(name, ms, current) {
   return () => clearTimeout(timer)
 }
 
-module.exports = { within, processTree, killTree, closeApp, watchdog }
+/** The app records every error nothing caught in its main process in logs/errors.log; a smoke fails on any of them. */
+async function noMainErrors(profile) {
+  const errors = await require("node:fs/promises").readFile(require("node:path").join(profile, "logs", "errors.log"), "utf8").catch(() => "")
+  if (errors.trim()) throw new Error(`the app's main process had errors nothing caught:\n${errors}`)
+}
+
+module.exports = { within, processTree, killTree, closeApp, watchdog, mainThreadStack, noMainErrors }
