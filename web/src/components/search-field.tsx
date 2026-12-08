@@ -116,13 +116,30 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const latest = useRef({ query, intent, searches })
   latest.current = { query, intent, searches }
   const rereading = useRef<Promise<void> | null>(null)
+  const again = useRef(false)
   const stale = useRef(false)
-  const reread = () => {
+  const shown = useRef<string | null>(null)
+  const reread = (): Promise<void> => {
     const { query: q, intent: i, searches: on } = latest.current
     if (!on) return Promise.resolve()
-    rereading.current ??= findSites(i, q)
-      .then((m) => void (!m.failed && latest.current.query === q && setFound({ query: q, match: m })), () => {})
-      .finally(() => (rereading.current = null))
+    if (rereading.current) {
+      again.current = true
+      return rereading.current
+    }
+    rereading.current = findSites(i, q)
+      .then((m) => {
+        if (latest.current.query !== q) return
+        // The row the person sees highlighted stays the one Enter runs, even when the rows reorder under it.
+        setActive((a) => (a === AUTO && shown.current ? shown.current : a))
+        setFound({ query: q, match: m })
+      }, () => {})
+      .finally(() => {
+        rereading.current = null
+        if (again.current) {
+          again.current = false
+          void reread()
+        }
+      })
     return rereading.current
   }
   const focusedRef = useRef(focused)
@@ -174,6 +191,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     : resultOptions({ intent, scope, match, recent, uploading, openCreate: (c) => (setCreate(c), setActive(c.url.pathname !== "/" ? "page" : "landing")), addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")), pickFiles: () => filePicker.current?.click(), leave: () => input.current?.blur(), searchInstead: onQuery })
   const open = focused && (!!caption || options.length > 0 || !!create)
   const at = active === AUTO ? (options.length ? preferred : -1) : active === null ? -1 : options.findIndex((o) => o.key === active)
+  shown.current = open && at >= 0 ? options[at]!.key : null
   // A row that says a capture is running is only true until it finishes, so it is read again while it is shown.
   usePoll(reread, focused && options.some((o) => o.running), LIVE_POLL)
   const crawlAt = create ? options.findIndex((o) => o.key === "crawl") : -1
@@ -467,17 +485,26 @@ function resultOptions(o: {
     if (match.failed)
       return { caption: "Couldn't check your library, so this site may already be saved.", options: [{ key: "new", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, run: () => o.openCreate({ url: intent.url, again: false }) }], preferred: -1 }
     const same = match.site?.exact ? match.site.reference : undefined
+    const saved = match.saved
     // An address that isn't saved is a capture: adding it is the first row, above anything that only mentions it.
     const options: Option[] = []
+    if (intent.path && saved?.page) {
+      // A saved address opens its page: the same check that would answer "Already saved" to an add.
+      const p = saved.page
+      const where = `${saved.reference.domain.replace(/^www\./, "")}${p.path}`
+      options.push({ key: "page", icon: <FileIcon />, label: "Open saved page", ...flagged(p, `${pageLabel(p, saved.reference)} · ${where}`, where), trail: hasWarning(p) ? <><TriangleAlertIcon aria-hidden className="size-3.5" /> Open</> : "Open", run: () => (leave(), enterSite(saved.reference.id, `page:${p.id}`)) })
+      options.push(siteOption(same ?? saved.reference, leave))
+      options.push(...libraryOptions(match, leave, (same ?? saved.reference).id, p.id))
+      return { caption: correctedLine(match, o.searchInstead), options, preferred: 0 }
+    }
     if (same) {
       const site = siteOption(same, leave)
-      const addPage: Option | null = intent.path && match.page === null ? { key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) } : null
+      const addPage: Option | null = intent.path && !saved ? { key: "add-page", icon: <PlusIcon />, label: `Add ${shortUrl(intent.url)}`, detail: `Not saved yet in ${same.domain}`, run: () => o.openCreate({ url: intent.url, again: false }) } : null
       // While the site is still capturing, its crawl may yet reach this path, so the site stays first.
       if (addPage) options.push(...(isRunning(same) ? [site, addPage] : [addPage, site]))
       else options.push(site)
-      if (intent.path && match.page) options.push({ key: "page", icon: <FileIcon />, label: `Open ${match.page.path}`, detail: hasWarning(match.page) ? warningText(match.page) : pageLabel(match.page, same), trail: hasWarning(match.page) ? <><TriangleAlertIcon aria-hidden className="size-3.5" /> Open</> : "Open", run: () => (leave(), enterSite(same.id, `page:${match.page!.id}`)) })
-      else if (!intent.path && !isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
-      options.push(...libraryOptions(match, leave, same.id, match.page?.id))
+      if (!intent.path && !isRunning(same)) options.push({ key: "again", icon: <PlusIcon />, label: `Capture ${same.domain} again`, detail: "Saves a fresh copy", run: () => o.openCreate({ url: intent.url, again: true }) })
+      options.push(...libraryOptions(match, leave, same.id))
       return { caption: correctedLine(match, o.searchInstead), options, preferred: 0 }
     }
     const mentions = libraryOptions(match, leave)

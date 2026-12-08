@@ -52,7 +52,7 @@ function CloudFlowFigure() {
 }
 
 const STEPS = [
-  { face: "var(--dev-sky)", title: "Open Settings › Cloud › Enable cloud", text: "Snip shows what it copies and what stays on this Mac. Nothing leaves your Mac before you approve." },
+  { face: "var(--dev-sky)", title: "Open Cloud library › Enable cloud", text: "Snip shows what it copies and what stays on this Mac. Nothing leaves your Mac before you approve." },
   { face: "var(--dev-butter)", title: "Sign in to Cloudflare and choose Allow", text: "Your browser opens on Cloudflare. If you have more than one account, select the account that will own the library." },
   { face: "var(--dev-leaf)", title: "Turn on R2 if Cloudflare asks", text: "Cloudflare asks for a card one time, even though storage is free up to 10 GB. Snip waits, then continues by itself." },
   {
@@ -127,7 +127,7 @@ export const cloud: DocPage = {
           strong: [0],
           rows: [
             ["What copies", "Every reference, page, animation, collection, note, token, screenshot, recording, HTML snapshot and style file."],
-            ["What stays", "Your local library stays on this Mac. Settings lists it as This Mac’s library."],
+            ["What stays", "Your local library stays on this Mac. the Cloud library window lists it as This Mac’s library."],
             ["What does not move", "Browser sessions and agent connections. Agents connect again at the new address."],
             ["Capture", "Capture stays on this Mac. After the copy, the capture agent uses the cloud library."],
             ["Address", "https://snip.<your-subdomain>.workers.dev. Custom domains are not supported."],
@@ -143,17 +143,17 @@ export const cloud: DocPage = {
       lede: "Do these four steps on the Mac that has your library. There are no IDs to copy and no secrets to paste.",
       blocks: [
         { t: "node", node: <TurnOnStepsFigure /> },
-        { t: "result", text: "The window opens on your cloud address. Settings › Cloud shows Connected and the address of your library." },
+        { t: "result", text: "The window opens on your cloud address. Cloud library shows Connected and the address of your library." },
         {
           t: "node",
           node: (
             <WindowFigure
-              src={docs("cloud-settings-v2.webp")}
-              alt="Snip Settings, Cloud tab, connected to a cloud library"
+              src={docs("cloud-library-v2.webp")}
+              alt="Snip's Cloud library window, connected to a cloud library"
               ratio="1"
               width={480}
               height={960}
-              caption="Settings › Cloud in cloud mode. This Mac’s library stays on your Mac, with one action: Switch back to it."
+              caption="Cloud library in cloud mode. This Mac’s library stays on your Mac, with one action: Switch back to it."
             />
           ),
         },
@@ -176,7 +176,7 @@ export const cloud: DocPage = {
         {
           t: "actions",
           items: [
-            ["On the Mac that owns the library, open ", { b: "Settings › Cloud › Sign in another browser › Create link…" }, "."],
+            ["On the Mac that owns the library, open ", { b: "Cloud library › Sign in another browser › Create link…" }, "."],
             "Open the link on the other device. The link works once and expires in 10 minutes.",
             ["Select ", { b: "Add a passkey for this device" }, "."],
           ],
@@ -228,7 +228,7 @@ export const cloud: DocPage = {
     {
       id: "turn-off",
       title: "Turn off cloud mode",
-      lede: "Settings › Cloud › Turn off cloud points this Mac back at its local library. It does not delete the cloud library.",
+      lede: "Cloud library › Turn off cloud points this Mac back at its local library. It does not delete the cloud library.",
       blocks: [
         {
           t: "table",

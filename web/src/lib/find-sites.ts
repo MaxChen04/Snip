@@ -1,4 +1,4 @@
-import { api, type Page, type Reference } from "@/lib/api"
+import type { Page, Reference } from "@/lib/api"
 import { searchLibrary, type PageHit } from "@/lib/search-api"
 import { bareHost, isRunning, type Intent } from "@/lib/search-intent"
 
@@ -15,8 +15,8 @@ export type SiteMatch = {
   corrected: string | null
   /** With a correction, the query as typed with the corrected words in quotes, which search keeps as typed. */
   instead?: string
-  /** For a link with a path on the named site: that page if it is saved, else null. */
-  page?: Page | null
+  /** For a link: what is saved at it (the check that refuses a duplicate add), else null. */
+  saved?: { reference: Reference; page: Page | null } | null
   /** The library could not be searched, so nothing is known about what is saved. */
   failed?: boolean
 }
@@ -42,11 +42,7 @@ export async function findSites(intent: Intent, query: string, signal?: AbortSig
   const read = q.replace(/[\p{L}\p{N}]+/gu, (w) => fix(w) ?? w)
   const corrected = read !== q ? read : null
   const instead = corrected ? q.replace(/"?([\p{L}\p{N}]+)"?/gu, (m, w: string) => (fix(w) ? `"${w}"` : m)) : undefined
-  const match: SiteMatch = { site, sites, pages: r.pages, corrected, instead }
-  if (intent.kind !== "link" || !intent.path || !named || !site?.exact) return match
-  const saved = await api.pages({ reference: named.id, path: intent.url.pathname }, null, 1, { signal }).catch(() => null)
-  if (signal?.aborted || !saved) return match
-  return { ...match, page: saved.items[0] ?? null }
+  return { site, sites, pages: r.pages, corrected, instead, ...(intent.kind === "link" ? { saved: r.saved ?? null } : {}) }
 }
 
 /** What search shows when the library search could not answer: nothing is known, but an address can still be added. */

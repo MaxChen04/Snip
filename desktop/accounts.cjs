@@ -1,4 +1,4 @@
-// Saved sign-ins ("accounts", Google only) as Settings and the gallery see them: list, add (the sign-in window in
+// Saved sign-ins ("accounts", Google only) as the gallery sees them: list, add (the sign-in window in
 // capture/src/sign-in-main.ts, run as a child process), the quiet refresh, cancel and remove. The saved copy (mode 600) and
 // Snip's Chrome profile for the provider stay in `dir` (userData/accounts, mode 700); nothing here returns a cookie.
 const fs = require("node:fs")
@@ -191,7 +191,7 @@ function accountsBridge({ dir, spawn, notify = () => {} }) {
     return left ? { removed: false, error: "Snip couldn’t delete everything. Try again." } : { removed: true }
   }
   return {
-    // signedOut: the last refresh found that Google ended this saved session; Settings asks to sign in again.
+    // signedOut: the last refresh found that Google ended this saved session; the account menu asks to sign in again.
     list: () => ({
       accounts: listAccounts(dir).map(a => (attempts.get(a.provider)?.signedOut && attempts.get(a.provider).savedAt === a.savedAt ? { ...a, signedOut: true } : a)),
       adding: running && running.mode !== "refresh" ? running.provider : null,

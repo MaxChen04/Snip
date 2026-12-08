@@ -1,6 +1,8 @@
 // Model files on disk: fetched on demand into <dir>/<id>/, resumable, checked against the registry's sha256
-// before a model counts as ready. <dir>/state.json remembers which models are on, so a download resumes after a
-// restart and a model the user turned off stays off. An enabled model that fails retries with backoff.
+// before a model counts as ready. Which models are on comes from the registry's defaults plus `extra` (config.json's
+// choices); <dir>/state.json remembers what is on disk, so a download resumes after a restart. A model that is on and
+// fails retries with backoff. A model that is off keeps its files, unused, unless it is in `remove` (config.json set it
+// to false): no config read deletes a downloaded model otherwise. A new model version still replaces the old files.
 import { createHash } from "node:crypto"
 import { EventEmitter } from "node:events"
 import { createReadStream } from "node:fs"
@@ -34,7 +36,7 @@ interface Entry {
   run?: Promise<void>
   retryTimer?: NodeJS.Timeout
   failures: number
-  /** Checksum failures since the user last turned the model on; automatic retries stop after a few. */
+  /** Checksum failures this launch; automatic retries stop after a few, until the next launch. */
   checksumFailures: number
   /** Whether this launch has already refetched the model because its files would not load. */
   refetched: boolean
@@ -42,12 +44,17 @@ interface Entry {
 }
 
 interface SavedState {
-  models?: Record<string, { enabled?: boolean; ready?: string; downloading?: string }>
+  /** `on`: a model beyond the defaults that config.json had on at this launch, so a later config.json Snip can't use keeps it. */
+  models?: Record<string, { ready?: string; downloading?: string; on?: true }>
 }
 
 export interface StoreOptions {
   dir: string
   specs?: Partial<Record<ModelId, ModelSpec>>
+  /** Models to keep on beyond the registry's defaults (config.json's accurateThemeSearch adds gemma2-text). */
+  extra?: readonly ModelId[]
+  /** Models that are off whose files to delete (config.json's accurateThemeSearch: false removes gemma2-text). */
+  remove?: readonly ModelId[]
   fetch?: typeof globalThis.fetch
   /** Called after a model stops serving and before its files are deleted, so its sessions can be released. */
   onUnload?: (id: ModelId) => Promise<void> | void
@@ -91,7 +98,7 @@ export class ModelStore extends EventEmitter {
     this.fetch = options.fetch ?? globalThis.fetch
     const specs = options.specs ?? MODELS
     for (const spec of Object.values(specs)) {
-      if (spec) this.entries.set(spec.id, { spec, state: "off", received: 0, enabled: spec.enabledByDefault, failures: 0, checksumFailures: 0, refetched: false, op: Promise.resolve() })
+      if (spec) this.entries.set(spec.id, { spec, state: "off", received: 0, enabled: spec.enabledByDefault || !!options.extra?.includes(spec.id), failures: 0, checksumFailures: 0, refetched: false, op: Promise.resolve() })
     }
   }
 
@@ -142,7 +149,7 @@ export class ModelStore extends EventEmitter {
   /** Writes state.json. A failed write rejects this call only; the next one still runs. */
   private save() {
     const state: SavedState = {
-      models: Object.fromEntries([...this.entries].map(([id, e]) => [id, { enabled: e.enabled, ...(e.readyVersion ? { ready: e.readyVersion } : {}), ...(e.downloadingVersion ? { downloading: e.downloadingVersion } : {}) }])),
+      models: Object.fromEntries([...this.entries].map(([id, e]) => [id, { ...(e.readyVersion ? { ready: e.readyVersion } : {}), ...(e.downloadingVersion ? { downloading: e.downloadingVersion } : {}), ...(e.enabled && !e.spec.enabledByDefault ? { on: true as const } : {}) }])),
     }
     const file = path.join(this.options.dir, "state.json")
     const write = this.saving.catch(() => {}).then(async () => {
@@ -176,14 +183,19 @@ export class ModelStore extends EventEmitter {
       } catch {}
       for (const [id, entry] of this.entries) {
         const record = saved.models?.[id]
-        if (typeof record?.enabled === "boolean") entry.enabled = record.enabled
         const current = record?.ready === entry.spec.version
         const stale = (record?.ready && !current) || (record?.downloading && record.downloading !== entry.spec.version)
-        if (!entry.enabled || stale) await fs.rm(this.dirFor(id), { recursive: true, force: true })
+        const removed = !entry.enabled && !!this.options.remove?.includes(id)
+        if (removed || stale) await fs.rm(this.dirFor(id), { recursive: true, force: true })
         if (entry.enabled && current && (await this.complete(entry))) {
           entry.state = "ready"
           entry.readyVersion = entry.spec.version
         } else if (entry.enabled) this.download(entry)
+        else if (!removed && !stale) {
+          // Off but kept: state.json still records its files, so turning it back on reuses them.
+          if (current) entry.readyVersion = entry.spec.version
+          if (record?.downloading) entry.downloadingVersion = record.downloading
+        }
       }
       await this.save()
     } catch (error) {
@@ -269,7 +281,7 @@ export class ModelStore extends EventEmitter {
         this.changed()
       } catch (error) {
         if (signal.aborted) return
-        // Repeated checksum failures are not a network blip: wait for Retry or the next launch.
+        // Repeated checksum failures are not a network blip: wait for the next launch.
         const giveUp = error instanceof ChecksumError && entry.checksumFailures >= MAX_CHECKSUM_FAILURES
         this.fail(entry, error instanceof Error ? error.message : String(error), { retry: !giveUp })
       } finally {
@@ -361,48 +373,10 @@ export class ModelStore extends EventEmitter {
     await entry.run?.catch(() => {})
   }
 
-  /** Turns a model on: fetches it (resuming partial files) unless it is ready or already on its way. */
-  enable(id: ModelId) {
-    const entry = this.entries.get(id)!
-    return this.serial(entry, async () => {
-      entry.enabled = true
-      entry.failures = 0
-      entry.checksumFailures = 0
-      await this.save()
-      if (entry.state !== "ready" && !entry.controller) this.download(entry)
-      return this.statusOf(entry)
-    })
-  }
-
-  /** Stops a download and deletes its partial files. A ready model is left alone. */
-  cancel(id: ModelId) {
-    const entry = this.entries.get(id)!
-    return this.serial(entry, async () => {
-      if (entry.state === "ready") return this.statusOf(entry)
-      return this.turnOff(entry)
-    })
-  }
-
-  /** Turns a model off: stops serving it at once, then stops any download, frees its sessions and deletes its files. */
-  disable(id: ModelId) {
-    const entry = this.entries.get(id)!
-    return this.serial(entry, () => this.turnOff(entry))
-  }
-
-  private async turnOff(entry: Entry) {
-    Object.assign(entry, { enabled: false, state: "off", received: 0, error: undefined, readyVersion: undefined, downloadingVersion: undefined, failures: 0 })
-    this.changed()
-    await this.stopDownload(entry)
-    await this.options.onUnload?.(entry.spec.id)
-    await fs.rm(this.dirFor(entry.spec.id), { recursive: true, force: true })
-    await this.save()
-    return this.statusOf(entry)
-  }
-
   /**
    * A ready model whose files would not load. It stops serving at once. If its files no longer match the registry
    * they are deleted and fetched again, at most once per launch; if they match, refetching cannot help, so the
-   * model stays in error with the load message until the user retries.
+   * model stays in error with the load message until the next launch.
    */
   reportBroken(id: ModelId, message: string) {
     const entry = this.entries.get(id)!

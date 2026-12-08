@@ -21,8 +21,8 @@ async function setup(t: { after: (fn: () => Promise<void> | void) => void }) {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-api-"))
   await fs.mkdir(path.join(dir, "minilm-rerank"))
   await fs.writeFile(path.join(dir, "minilm-rerank/model.onnx"), file)
-  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { enabled: true, ready: "minilm-rerank-test" }, "clip-b32": { enabled: false } } }))
-  const store = new ModelStore({ dir, specs: { "clip-b32": spec("clip-b32", 512), "minilm-rerank": spec("minilm-rerank") } })
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { ready: "minilm-rerank-test" } } }))
+  const store = new ModelStore({ dir, specs: { "clip-b32": spec("clip-b32", 512), "minilm-rerank": spec("minilm-rerank") }, extra: ["minilm-rerank"] })
   await store.init()
   const calls: string[] = []
   const runtime = {
@@ -82,16 +82,13 @@ test("requests are bounded: batch size, body size, unknown models and wrong capa
   assert.equal((await call("/rerank", { method: "POST", body: JSON.stringify({ model: "nope", query: "q", docs: [] }) })).status, 404)
   assert.equal((await call("/encode/text", { method: "POST", body: JSON.stringify({ model: "minilm-rerank", texts: ["q"] }) })).status, 400)
   assert.equal((await call("/rerank", { method: "POST", body: "not json" })).status, 400)
-  assert.equal((await call("/models/nope/enable", { method: "POST" })).status, 404)
 })
 
-test("disable over the API turns a model off and deletes its files", async t => {
+test("nothing over the API turns a model on or off: the old enable, cancel and disable routes are gone", async t => {
   const { call, dir } = await setup(t)
-  const reply = await call("/models/minilm-rerank/disable", { method: "POST" })
-  assert.equal(reply.status, 200)
-  assert.equal((await reply.json()).state, "off")
-  await assert.rejects(fs.access(path.join(dir, "minilm-rerank")))
-  assert.equal((await call("/rerank", { method: "POST", body: JSON.stringify({ model: "minilm-rerank", query: "q", docs: ["d"] }) })).status, 503)
+  for (const verb of ["enable", "cancel", "disable"]) assert.equal((await call(`/models/minilm-rerank/${verb}`, { method: "POST" })).status, 404, verb)
+  await fs.access(path.join(dir, "minilm-rerank/model.onnx"))
+  assert.equal((await call("/rerank", { method: "POST", body: JSON.stringify({ model: "minilm-rerank", query: "q", docs: ["d"] }) })).status, 200)
 })
 
 test("work waits for the store to start; status answers at once", async t => {
@@ -104,17 +101,17 @@ test("work waits for the store to start; status answers at once", async t => {
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
   const headers = { authorization: `Bearer ${token}` }
   assert.equal((await fetch(`${base}/status`, { headers })).status, 200)
-  const early = await fetch(`${base}/models/minilm-rerank/enable`, { method: "POST", headers })
+  const early = await fetch(`${base}/rerank`, { method: "POST", headers: { ...headers, "content-type": "application/json" }, body: JSON.stringify({ model: "minilm-rerank", query: "q", docs: ["d"] }) })
   assert.equal(early.status, 503)
   assert.equal((await early.json()).state, "starting")
 })
 
-test("a model turned off while a request waited answers 503, and store failures say what failed", async t => {
+test("a model that stopped serving while a request waited answers 503", async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-api-"))
   await fs.mkdir(path.join(dir, "minilm-rerank"))
   await fs.writeFile(path.join(dir, "minilm-rerank/model.onnx"), file)
-  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { enabled: true, ready: "minilm-rerank-test" } } }))
-  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec("minilm-rerank") } })
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "minilm-rerank": { ready: "minilm-rerank-test" } } }))
+  const store = new ModelStore({ dir, specs: { "minilm-rerank": spec("minilm-rerank") }, extra: ["minilm-rerank"] })
   await store.init()
   const { NotReadyError } = await import("../src/models/runtime")
   const runtime = { encodeTexts: async () => [], encodeImage: async () => [], rerank: async (): Promise<number[]> => { throw new NotReadyError("minilm-rerank", "off") } }
@@ -127,25 +124,19 @@ test("a model turned off while a request waited answers 503, and store failures 
   const raced = await fetch(`${base}/rerank`, { method: "POST", headers, body: JSON.stringify({ model: "minilm-rerank", query: "q", docs: ["d"] }) })
   assert.equal(raced.status, 503)
   assert.deepEqual(await raced.json(), { error: "minilm-rerank is not ready", state: "off" })
-
-  await fs.rm(path.join(dir, "state.json"))
-  await fs.mkdir(path.join(dir, "state.json"))
-  const failed = await fetch(`${base}/models/minilm-rerank/disable`, { method: "POST", headers })
-  assert.equal(failed.status, 500)
-  assert.match((await failed.json()).error, /^Couldn’t disable minilm-rerank: /)
 })
 
 test("text embedders answer /encode/text with their own dims and take at most 64 texts", async t => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-api-"))
   const models = { "bge-small": 384, "gemma2-text": 768 } as const
-  const state: Record<string, { enabled: boolean; ready: string }> = {}
+  const state: Record<string, { ready: string }> = {}
   for (const id of Object.keys(models)) {
     await fs.mkdir(path.join(dir, id))
     await fs.writeFile(path.join(dir, id, "model.onnx"), file)
-    state[id] = { enabled: true, ready: `${id}-test` }
+    state[id] = { ready: `${id}-test` }
   }
   await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: state }))
-  const store = new ModelStore({ dir, specs: { "bge-small": spec("bge-small", 384), "gemma2-text": spec("gemma2-text", 768), "minilm-rerank": spec("minilm-rerank") } })
+  const store = new ModelStore({ dir, specs: { "bge-small": spec("bge-small", 384), "gemma2-text": spec("gemma2-text", 768), "minilm-rerank": spec("minilm-rerank") }, extra: ["bge-small", "gemma2-text"] })
   await store.init()
   const calls: Array<[string, number]> = []
   const runtime = {
@@ -178,8 +169,8 @@ test("a full batch of long texts fits the body limit and each text keeps its fir
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), "snip-models-api-"))
   await fs.mkdir(path.join(dir, "bge-small"))
   await fs.writeFile(path.join(dir, "bge-small/model.onnx"), file)
-  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "bge-small": { enabled: true, ready: "bge-small-test" } } }))
-  const store = new ModelStore({ dir, specs: { "bge-small": spec("bge-small", 384) } })
+  await fs.writeFile(path.join(dir, "state.json"), JSON.stringify({ models: { "bge-small": { ready: "bge-small-test" } } }))
+  const store = new ModelStore({ dir, specs: { "bge-small": spec("bge-small", 384) }, extra: ["bge-small"] })
   await store.init()
   const lengths: number[][] = []
   const runtime = { encodeTexts: async (texts: string[]) => { lengths.push(texts.map(text => text.length)); return texts.map(() => [1]) }, encodeImage: async () => [], rerank: async () => [] }

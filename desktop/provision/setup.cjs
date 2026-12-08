@@ -162,7 +162,7 @@ function preflightStep() {
       let isLibrary = false;
       try { isLibrary = fs.statSync(web).isDirectory(); } catch {}
       if (!isLibrary) {
-        throw new StepError('NOT_A_LIBRARY', 'This folder is not a Snip library.', { hint: 'Run setup from your Snip library folder, or open Snip and use Settings → Cloud.' });
+        throw new StepError('NOT_A_LIBRARY', 'This folder is not a Snip library.', { hint: 'Run setup from your Snip library folder, or open Snip and use Cloud library….' });
       }
       if (!ctx.wrangler.bin) {
         throw new StepError('NO_WRANGLER', 'Wrangler is not installed in this build.', { hint: 'A source checkout needs `npm ci`; a released app should include its runtime.' });
@@ -1141,7 +1141,7 @@ function finishStep() {
       ctx.save((next) => {
         next.mode = 'cloud';
         next.cloud = { ...(next.cloud || {}), detachedAt: null, lastVerifiedAt: new Date().toISOString() };
-        // `move` says what actually happened, so Settings never has to infer it
+        // `move` says what actually happened, so the Cloud library window never has to infer it
         // from a missing count. An adoption recorded its own reason earlier.
         if (!previousMove || previousMove.status === 'completed') {
           const empty = !transferRecord;

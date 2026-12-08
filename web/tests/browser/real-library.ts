@@ -46,6 +46,11 @@ export async function realLibrary(sites: LibrarySite[]) {
       const job = leases.get(url)!
       await db.completeJob(database, job.id, job.lease, { title, description: null, favicon: null, coverKey: null, tokens: null })
     },
+    /** Renames a saved site, as another writer would. */
+    rename: async (url: string, title: string) => {
+      const ref = references.find((r) => r.url.replace(/\/$/, "") === url.replace(/\/$/, ""))!
+      await database.prepare("UPDATE refs SET title = ?, name = NULL, site_name = NULL WHERE id = ?").bind(title, ref.id).run()
+    },
     /** Answers the pill's lookups from this library. */
     serve(t: { on(method: string, path: string | RegExp, h: (req: Req) => Promise<Reply | undefined>): void }) {
       t.on("GET", "/api/search", ask)

@@ -242,15 +242,15 @@ const inheritedQueue = ["SNIP_URL", "CAPTURE_TOKEN", "SNIP_PUBLIC_URL", "SNIP_MO
  * What the model endpoint `models` ({ url, token, port, dir }) adds: the local Worker gets its URL and token, the
  * model service its port, token and directory. Nothing in cloud mode.
  */
-function modelsOverrides({ key, mode, models }) {
+function modelsOverrides({ key, mode, models, modelsExtra = [], modelsRemove = [] }) {
   if (!models || !runsModels(mode)) return {}
   if (key === "web") return { SNIP_MODELS_URL: models.url, SNIP_MODELS_TOKEN: models.token }
-  if (key === "models") return { SNIP_MODELS_PORT: String(models.port), SNIP_MODELS_TOKEN: models.token, SNIP_MODELS_DIR: models.dir }
+  if (key === "models") return { SNIP_MODELS_PORT: String(models.port), SNIP_MODELS_TOKEN: models.token, SNIP_MODELS_DIR: models.dir, SNIP_MODELS_EXTRA: modelsExtra.join(","), SNIP_MODELS_REMOVE: modelsRemove.join(",") }
   return {}
 }
 
 /** The environment for the `web`, `capture` or `models` child, from the app's own environment `base`. */
-function serviceEnv({ key, base, port, mode, captureEnvFile, models, accountsDir }) {
+function serviceEnv({ key, base, port, mode, captureEnvFile, models, modelsExtra, modelsRemove, accountsDir }) {
   const env = { ...base }
   for (const name of inheritedQueue) delete env[name]
   return {
@@ -260,7 +260,7 @@ function serviceEnv({ key, base, port, mode, captureEnvFile, models, accountsDir
     // capture, so the agent is never handed them there.
     ...(key === "capture" && accountsDir && mode !== "cloud" ? { SNIP_ACCOUNTS_DIR: accountsDir } : {}),
     ...portOverrides({ port, mode })[key],
-    ...modelsOverrides({ key, mode, models }),
+    ...modelsOverrides({ key, mode, models, modelsExtra, modelsRemove }),
   }
 }
 
