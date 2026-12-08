@@ -453,7 +453,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
         })
       }
       const res = await db.listReferences(env.DB, {
-        ...(await withSearch(env.DB, { q: args.query }, env)),
+        ...(await withSearch(env.DB, { q: args.query, collectionId: args.collection_id, excludeWithheld: true }, env)),
         collectionId: args.collection_id,
         domain: args.domain,
         sort: args.sort === "relevance" ? undefined : args.sort,
