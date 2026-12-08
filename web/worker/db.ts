@@ -627,7 +627,7 @@ export async function findSaved(db: D1Database, input: string, mode: CaptureMode
     ...(parse<SiteRun[]>(r.pending_json) ?? []),
   ]
   const match = results.find((r) => sameKey(r.url as string) || runs(r).some((run) => (mode === "crawl" ? run.mode === "crawl" : true) && sameKey(run.url)))
-  const reference = match ? await getReferenceRecord(db, match.id) : null
+  const reference = match ? await getReferenceRecord(db, match.id as string) : null
   return reference ? { reference, page: null } : null
 }
 
