@@ -73,6 +73,9 @@ test("Grid reads newest first across the top row, and Tab follows the same order
     assert.ok(Math.abs(b.y - boxes[0]!.y) < 1, `save ${i + 1} is on the top row (y ${b.y} vs ${boxes[0]!.y})`)
     if (i) assert.ok(b.x > boxes[i - 1]!.x, `save ${i + 1} is right of save ${i}`)
   }
+  await tiles.nth(0).locator("button").first().focus()
+  await page.keyboard.press("Tab")
+  assert.equal(await tiles.nth(1).locator("button").first().evaluate((el) => el === document.activeElement), true, "Tab goes to the next newest, right of the first")
   assert.ok(await page.getByText(/saved · newest first/).isVisible(), "Grid says its order")
   assert.deepEqual(t.consoleErrors, [])
 })
@@ -92,4 +95,29 @@ test("on the Canvas, the arrow's tip says where tiles can move", async () => {
   assert.match((await t.page.getByRole("button", { name: "Arrow" }).getAttribute("title"))!, /drag its edge/)
   t = await open("/?filter=pages")
   assert.match((await t.page.getByRole("button", { name: "Arrow" }).getAttribute("title"))!, /Tiles move in All saves with no search/)
+})
+
+test("in Grid at every width the view switch and the dock keep apart and inside the window", async () => {
+  for (const width of [360, 480, 640, 720, 800, 1024, 1280, 1600]) {
+    const t = await open("/", width)
+    await t.page.evaluate(() => { localStorage.setItem("rs.view", "grid"); window.dispatchEvent(new Event("rs:view")) })
+    await t.page.locator("[data-grid]").waitFor()
+    await t.page.waitForTimeout(150)
+    const boxes = await t.page.locator('[data-bottom-bar] :is([aria-label="View"], [aria-label="Filter saves"])').evaluateAll((els) => els.map((el) => {
+      const r = el.getBoundingClientRect()
+      return { name: el.getAttribute("aria-label")!, x: r.x, y: r.y, w: r.width, h: r.height }
+    }))
+    assert.equal(boxes.length, 2, `${width}: both islands`)
+    for (const b of boxes) assert.ok(b.x >= 12 && b.x + b.w <= width - 12 && b.y + b.h <= 800 - 12, `${width}: ${b.name} inside the window`)
+    const [a, b] = boxes as [typeof boxes[0], typeof boxes[0]]
+    assert.ok(a.x + a.w + 8 <= b.x || b.x + b.w + 8 <= a.x || a.y + a.h + 8 <= b.y || b.y + b.h + 8 <= a.y, `${width}: View and the dock keep a gap`)
+    await t.page.context().close()
+  }
+})
+
+test("an empty library offers no view switch, only the way to save", async () => {
+  const t = await app.session({ viewport: { width: 1280, height: 800 } })
+  await t.goto("/")
+  await t.page.getByRole("heading", { name: "Start your library" }).waitFor()
+  assert.equal(await view(t).count(), 0)
 })

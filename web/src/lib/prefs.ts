@@ -102,13 +102,15 @@ const columnsAt = (size: GridSize, width: number) => GRID_COLUMNS[size].find(([m
 
 /** How many columns the Grid shows at this size in this window. */
 export function useGridColumns(size: GridSize) {
-  const [width, setWidth] = useState(() => window.innerWidth)
+  // The count, not the width, is the state: resizing re-renders only when a breakpoint is crossed.
+  const [columns, setColumns] = useState(() => columnsAt(size, window.innerWidth))
   useEffect(() => {
-    const on = () => setWidth(window.innerWidth)
+    const on = () => setColumns(columnsAt(size, window.innerWidth))
+    on()
     window.addEventListener("resize", on)
     return () => window.removeEventListener("resize", on)
-  }, [])
-  return columnsAt(size, width)
+  }, [size])
+  return columns
 }
 
 /**

@@ -314,6 +314,8 @@ function MasonryGrid({ aspects, columns, children }: { aspects: number[]; column
   const [width, setWidth] = useState(0)
   const measure = useCallback((el: HTMLDivElement | null) => {
     if (!el) return
+    // Measured before the first paint, so Grid never shows a frame without its tiles.
+    setWidth(el.clientWidth)
     const ro = new ResizeObserver(() => setWidth(el.clientWidth))
     ro.observe(el)
     return () => ro.disconnect()
@@ -978,7 +980,7 @@ export function CanvasHome({ login }: { login: string }) {
       </div>
       {/* The dock is the way to every board and filter: it never waits on the counts, which fill in when they arrive. */}
       <BottomBar
-        wide={view === "canvas" && !!feedFilter}
+        wide={view === "canvas" && !!feedFilter && chrome && !firstRun}
         note={chrome && view === "canvas" ? capped : undefined}
         dock={
           site ? (
@@ -987,9 +989,9 @@ export function CanvasHome({ login }: { login: string }) {
             <FilterDock<CanvasFilter> value={libraryFilter} onChange={(f) => setParams({ filter: f === "all" ? null : f, open: null })} counts={counts ?? null} />
           )
         }
-        tools={feedFilter && (
+        tools={feedFilter && chrome && (
           <div className="flex flex-wrap items-end gap-2">
-            <ViewSwitch />
+            {!firstRun && <ViewSwitch />}
             {chrome && view === "canvas" && <CanvasTools tool={edit.gallery.tool} onToolChange={edit.gallery.onToolChange} movable={free} lens={farEnabled ? { on: lensPref, available: !reducedMotion, onToggle: () => setLensPref(!lensPref) } : undefined} />}
           </div>
         )}
