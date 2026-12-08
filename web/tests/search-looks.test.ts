@@ -5,7 +5,7 @@ import { test } from "node:test"
 import { migratedDatabase } from "../../qa/discovery/load"
 import * as db from "../worker/db"
 import { forgetModelStatus, indexLooks } from "../worker/models"
-import { search } from "../worker/search"
+import { search, searchMatches, withSearch } from "../worker/search"
 import { searchUpkeep } from "../worker/search-index"
 import { lookText } from "../worker/search-route"
 
@@ -84,6 +84,26 @@ test("with search by look on, a design query finds the page that looks it, over 
     assert.ok(res.pages[0]!.reasons.includes("looks: dark, minimal"), res.pages[0]!.reasons.join(" | "))
     assert.equal(res.route?.visual, 1)
     assert.equal(res.pages[0]!.ranks?.look, 0)
+  } finally {
+    await t.close()
+  }
+})
+
+test("the feeds keep what search shows: a page found by its look is in the gallery's result set, not only in the pill", async () => {
+  const t = await setup()
+  try {
+    await indexLooks(t.database, t.files, t.env)
+    const res = await search(t.database, "dark minimal", { env: t.env })
+    const night = res.pages.find((p) => p.reference.domain === "night.test")!
+    assert.equal(res.pages[0]?.page.id, night.page.id, "the pill leads with the page that looks dark")
+    const m = (await searchMatches(t.database, "dark minimal", {}, t.env))!
+    assert.ok(m.pages.includes(night.page.id), "the gallery keeps it too")
+    const feed = await db.listPages(t.database, await withSearch(t.database, { q: "dark minimal" }, t.env))
+    assert.ok(feed.items.some((p) => p.id === night.page.id), "and the pages feed lists it")
+    assert.deepEqual(night.match.matched, [], "a look is still not a word match")
+    // Looks add to what words find; they never push out the page that says a word.
+    const torn = (await search(t.database, "dark receipts", { env: t.env })).pages.find((p) => p.reference.domain === "torn.test")!
+    assert.ok((await searchMatches(t.database, "dark receipts", {}, t.env))!.pages.includes(torn.page.id), "the page that says receipts stays")
   } finally {
     await t.close()
   }
