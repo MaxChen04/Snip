@@ -402,6 +402,8 @@ interface Scored {
   referenceId: string
   score: number
   covered: Set<number>
+  /** The terms the page answers: those it covers, and those its look or its subject stands in for. What the feeds keep. */
+  answered: Set<number>
   reasons: string[]
   /** Where each retriever placed the page (0 = first), for debugging. */
   ranks: Record<string, number>
@@ -605,7 +607,8 @@ async function rank(
     inText.forEach((i) => credit(i, textWorth(i)))
     if (inText.length) reasons.push(`text: ${inText.map((i) => spelled[parsed.words[i]!] ?? textWords[i]).join(", ")}`)
     // Looking like the query or being about it lifts a page like a weak match of the words it lacks, but is not a
-    // match: it stays out of `covered`, so match.matched and the feeds' filters still mean the words were found.
+    // match: it stays out of `covered`, so match.matched still means the words were found. It does answer them
+    // (`answered`), so the feeds keep the page search shows.
     const lift = new Map<number, number>()
     const best = (i: number) => Math.max(worth.get(i) ?? 0, lift.get(i) ?? 0)
     // A word that filters by site or page type: a look only re-orders the pages that pass it.
@@ -628,7 +631,9 @@ async function rank(
       if (about.length) reasons.push(`about: ${about.join(" ")}`)
     }
     const score = parsed.terms.reduce((sum, _, i) => sum + best(i), 0) / n + fused.get(row.id)! + start
-    return { id: row.id, referenceId: row.reference_id, score, covered, reasons, ranks: placed.get(row.id) ?? {}, ord: row.ord, created: row.created }
+    // A look or subject answers words only alongside the site and page-type words the page does match.
+    const answered = filters.every((i) => covered.has(i)) ? new Set([...covered, ...lift.keys()]) : covered
+    return { id: row.id, referenceId: row.reference_id, score, covered, answered, reasons, ranks: placed.get(row.id) ?? {}, ord: row.ord, created: row.created }
   })
   pages.sort((a, b) => b.score - a.score || (a.created < b.created ? 1 : a.created > b.created ? -1 : 0) || a.ord - b.ord || (a.id < b.id ? -1 : 1))
   // The re-ranker reads text, so it helps topic queries and hurts looks (SNIP-29: category top-1 +14 points, visual top-1
@@ -771,13 +776,16 @@ export async function searchReferences(db: D1Database, f: ListFilter & { q: stri
 }
 
 /**
- * What the app's feeds keep for a query: the pages that cover the most query terms (every term, when any page does),
- * and the websites whose own name, notes or description cover the most. Inside one website (referenceId), its name is
- * left out of the page ranking, so "stripe" within Stripe matches no page. Null when the query has no searchable words,
- * and the feeds fall back to their plain filter.
+ * What the app's feeds keep for a query: the bar is the most query words any page covers (every word, when any page has
+ * them all), and a page is kept when its words, look or subject answer at least that many terms, so the gallery keeps the
+ * pages the search field and agents are shown for the same reason;
+ * and the websites whose own name, notes or description cover the most, with the websites of those pages (as search
+ * lists a website by its best page). Inside one website (referenceId), its name is left out of the word ranking, so
+ * "stripe" within Stripe matches no page by words, and the website itself is listed only when its own words match. Pages agents may not read are left out before ranking, so they
+ * never set the bar. Null when the query has no searchable words, and the feeds fall back to their plain filter.
  */
-export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilter, "collectionId" | "referenceId"> = {}, env?: SearchEnv): Promise<{ pages: string[]; refs: string[] } | null> {
-  const r = await rank(db, q, childWhere("pages", f), undefined, { bySite: !f.referenceId, env })
+export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilter, "collectionId" | "referenceId" | "excludeWithheld"> = {}, env?: SearchEnv): Promise<{ pages: string[]; refs: string[] } | null> {
+  const r = await rank(db, q, childWhere("pages", f), undefined, { bySite: !f.referenceId, env, excludeWithheld: f.excludeWithheld })
   if (!r.parsed.terms.length) {
     // A query that is only a domain (x.com) means that saved site and its pages.
     const saved = await sitesByHost(db, r.parsed.domains.map((d) => d.host))
@@ -787,18 +795,21 @@ export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilte
     return { refs, pages: results.map((p) => p.id) }
   }
   const best = (sizes: number[]) => Math.max(0, ...sizes)
-  const pageTop = best(r.pages.map((p) => p.covered.size))
+  // The bar is set by words (every word, when any page has them all); a page whose look or subject answers as many
+  // terms is kept too.
+  const pageTop = best(r.pages.map((p) => p.covered.size)) || best(r.pages.map((p) => p.answered.size))
   const siteTop = best([...r.sites.values()].map((s) => s.terms.size))
-  return {
-    pages: pageTop ? r.pages.filter((p) => p.covered.size === pageTop).map((p) => p.id) : [],
-    refs: siteTop ? [...r.sites].filter(([, s]) => s.terms.size === siteTop).map(([id]) => id) : [],
-  }
+  const pages = pageTop ? r.pages.filter((p) => p.answered.size >= pageTop) : []
+  const named = siteTop ? [...r.sites].filter(([, s]) => s.terms.size === siteTop).map(([id]) => id) : []
+  // Inside one website, that website is the scope, not a result: it is listed only when its own words match.
+  const pageSites = f.referenceId ? [] : pages.map((p) => p.referenceId)
+  return { pages: pages.map((p) => p.id), refs: [...new Set([...named, ...pageSites])] }
 }
 
 /** A feed filter with q resolved by search, so the app's websites, pages, sections and counts agree with it. */
 export async function withSearch<F extends ListFilter>(db: D1Database, f: F, env?: SearchEnv): Promise<F> {
   if (!f.q?.trim()) return f
-  const match = await searchMatches(db, f.q, { collectionId: f.collectionId, referenceId: f.referenceId }, env)
+  const match = await searchMatches(db, f.q, { collectionId: f.collectionId, referenceId: f.referenceId, excludeWithheld: f.excludeWithheld }, env)
   return match ? { ...f, match } : f
 }
 
