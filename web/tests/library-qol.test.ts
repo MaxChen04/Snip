@@ -103,3 +103,49 @@ test("agents on an older protocol cannot claim optioned jobs or mutate capture s
     await Promise.all(pending)
   } finally { await mf.dispose() }
 })
+
+test("a note saved from the app never silently overwrites a newer one: the stale save is refused with the newer text", async () => {
+  const { mf, database, call } = await setup()
+  try {
+    const ref = await (await call("/api/references", "POST", { url: "https://stripe.com", mode: "single" })).json() as { id: string }
+    // The designer opened the note empty; meanwhile an agent saved one (MCP set_reference_notes writes through setNotes).
+    await db.setNotes(database, ref.id, "Agent: approved blue palette")
+    const stale = await call(`/api/references/${ref.id}`, "PATCH", { notes: "Designer: borrow the heading", notesBase: null })
+    assert.equal(stale.status, 409)
+    assert.deepEqual(await stale.json(), { error: "This note changed since you opened it", notes: "Agent: approved blue palette" })
+    assert.equal((await db.getReferenceRecord(database, ref.id))!.notes, "Agent: approved blue palette", "the agent's note is kept")
+    // Saving on top of the note as it now reads goes through.
+    assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "Designer: borrow the heading", notesBase: "Agent: approved blue palette" })).status, 200)
+    assert.equal((await db.getReferenceRecord(database, ref.id))!.notes, "Designer: borrow the heading")
+    // A client that sends no base (older apps, scripts) still writes as before.
+    assert.equal((await call(`/api/references/${ref.id}`, "PATCH", { notes: "plain" })).status, 200)
+    assert.equal((await call(`/api/references/missing`, "PATCH", { notes: "x", notesBase: "" })).status, 404)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("the library revision moves when another writer changes what the app shows, not while a capture only reports progress", async () => {
+  const { mf, database, call } = await setup()
+  try {
+    const revision = async () => ((await (await call("/api/library/revision")).json()) as { revision: string }).revision
+    const r0 = await revision()
+    const ref = await db.createReference(database, { url: "https://iana.org", mode: "crawl" })
+    const r1 = await revision()
+    assert.notEqual(r1, r0, "a capture an agent queued")
+    const job = (await db.claimJob(database))!
+    const r2 = await revision()
+    await db.setProgress(database, ref.id, job.lease, "Capturing / (1 of 25)")
+    assert.equal(await revision(), r2, "progress alone")
+    const coll = await db.createCollection(database, "Agent board")
+    const r3 = await revision()
+    assert.notEqual(r3, r2, "a board an agent created")
+    await db.updateCollection(database, coll, "Renamed board")
+    assert.notEqual(await revision(), r3, "a renamed board")
+    const r4 = await revision()
+    await db.setNotes(database, ref.id, "agent note")
+    assert.notEqual(await revision(), r4, "a note")
+  } finally {
+    await mf.dispose()
+  }
+})

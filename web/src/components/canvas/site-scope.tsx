@@ -27,7 +27,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
-import { api, NotFoundError, type Animation, type Page, type Reference } from "@/lib/api"
+import { api, NoteConflictError, NotFoundError, type Animation, type Page, type Reference } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
 import { exportReference } from "@/lib/export-reference"
@@ -85,23 +85,46 @@ export function useSite(id: string | null) {
   return { detail: current?.detail ?? null, error: current?.error ?? null, missing: current?.error instanceof NotFoundError, reload: load, update }
 }
 
-/** The owner's note on a website. Saved when the field loses focus; Escape discards the edit. */
+/**
+ * The owner's note on a website. Saved when the field loses focus, over the note as it was read; Escape discards the
+ * edit. A newer note another writer saved meanwhile is shown instead, with the person's text kept in a toast to use.
+ */
 function NoteField({ r, onSaved, onCancel }: { r: Reference; onSaved: (notes: string | null) => void; onCancel: () => void }) {
   const [value, setValue] = useState(r.notes ?? "")
   const cancelling = useRef(false)
-  useEffect(() => setValue(r.notes ?? ""), [r.notes])
+  /** The note as this field last read it: what a save goes over. */
+  const base = useRef(r.notes ?? "")
+  const typed = useRef(value)
+  typed.current = value
+  // A newer note read from the library replaces the field only while nothing typed here is unsaved.
+  useEffect(() => {
+    if (typed.current.trim() !== base.current) return
+    base.current = r.notes ?? ""
+    setValue(base.current)
+  }, [r.notes])
   const save = async () => {
     if (cancelling.current) {
       cancelling.current = false
       return
     }
     const next = value.trim()
-    if (next === (r.notes ?? "")) return
+    if (next === base.current) return
     try {
-      await api.setNotes(r.id, next)
+      await api.setNotes(r.id, next, base.current)
+      base.current = next
       onSaved(next || null)
     } catch (e) {
-      toast.error((e as Error).message)
+      if (!(e instanceof NoteConflictError)) return void toast.error((e as Error).message)
+      base.current = e.notes ?? ""
+      setValue(base.current)
+      onSaved(e.notes)
+      toast("This note changed elsewhere, so it shows the newer note", {
+        description: next,
+        action: {
+          label: "Use mine",
+          onClick: () => void api.setNotes(r.id, next, e.notes ?? "").then(() => onSaved(next || null), (err: Error) => toast.error(err.message)),
+        },
+      })
     }
   }
   return (

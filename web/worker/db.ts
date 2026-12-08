@@ -606,6 +606,41 @@ export async function setNotes(db: D1Database, id: string, notes: unknown) {
   return result.meta.changes > 0
 }
 
+/**
+ * Saves a note only over the note it was written on (`base`, as the editor last read it), so a save never silently
+ * replaces a newer note another writer saved meanwhile. "saved", "not found", or the note as it now stands.
+ */
+export async function setNotesOver(db: D1Database, id: string, notes: unknown, base: unknown): Promise<"saved" | "not found" | { current: string | null }> {
+  const result = await db.prepare(`UPDATE refs SET notes = ?, updated_at = ? WHERE id = ? AND notes IS ?`).bind(cleanNotes(notes), now(), id, cleanNotes(base)).run()
+  if (result.meta.changes > 0) return "saved"
+  const row = await db.prepare(`SELECT notes FROM refs WHERE id = ?`).bind(id).first<{ notes: string | null }>()
+  return row ? { current: row.notes } : "not found"
+}
+
+/**
+ * A short fingerprint of what the app shows of the library: websites (their state, names and notes, not a running
+ * capture's progress line), pages, recordings, images, boards and what is on them. It moves when any writer (the app,
+ * an agent through MCP, the capture agent) changes one of them, so an open app can tell its view is out of date.
+ */
+export async function libraryRevision(db: D1Database): Promise<string> {
+  const row = await db
+    .prepare(
+      `SELECT
+        (SELECT count(*) || '|' || coalesce(max(created_at), '') || '|' || coalesce(max(CASE WHEN status <> 'capturing' THEN updated_at END), '') || '|' || total(name_version)
+          || '|' || coalesce(group_concat(id || ':' || status || ':' || coalesce(length(notes) || substr(notes, 1, 24) || substr(notes, -24), ''), char(31)), '') FROM refs) AS refs,
+        (SELECT count(*) || '|' || coalesce(max(created_at), '') FROM pages) AS pages,
+        (SELECT count(*) FROM animations) AS animations,
+        (SELECT count(*) || '|' || coalesce(max(created_at), '') FROM images) AS images,
+        (SELECT coalesce(group_concat(id || ':' || name || ':' || coalesce(description, ''), char(31)), '') FROM collections) AS collections,
+        (SELECT count(*) || '|' || coalesce(max(added_at), '') FROM reference_collections) AS rc,
+        (SELECT count(*) || '|' || coalesce(max(added_at), '') FROM page_collections) AS pc,
+        (SELECT count(*) || '|' || coalesce(max(added_at), '') FROM image_collections) AS ic`,
+    )
+    .first<Record<string, string>>()
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(row)))
+  return [...new Uint8Array(digest).slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("")
+}
+
 export async function createReference(
   db: D1Database,
   input: { url: string; mode: CaptureMode; maxPages?: number; collectionIds?: string[]; notes?: string | null; options?: CaptureOptions | null },

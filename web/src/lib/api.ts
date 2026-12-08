@@ -74,6 +74,13 @@ export class ApiError extends Error {
 }
 export class NotFoundError extends Error {}
 
+/** A note save refused because another writer saved a newer note meanwhile; `notes` is that note. */
+export class NoteConflictError extends Error {
+  constructor(readonly notes: string | null) {
+    super("This note changed since you opened it")
+  }
+}
+
 /** The URL is already in the library. */
 export class DuplicateError extends Error {
   constructor(readonly existing: Reference) {
@@ -88,8 +95,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   })
   if (res.status === 401) throw signedOut()
   if (!res.ok) {
-    const body = (await res.json().catch(() => ({}))) as { error?: string; existing?: Reference }
+    const body = (await res.json().catch(() => ({}))) as { error?: string; existing?: Reference; notes?: string | null }
     if (res.status === 409 && body.existing) throw new DuplicateError(body.existing)
+    if (res.status === 409 && "notes" in body) throw new NoteConflictError(body.notes ?? null)
     const message = body.error ?? `Request failed (${res.status})`
     throw res.status === 404 ? new NotFoundError(message) : new ApiError(res.status, message)
   }
@@ -209,7 +217,8 @@ export const api = {
     if (action === "resume") window.snipDesktop?.checkQueue()
     return result
   },
-  setNotes: (id: string, notes: string) => request<{ ok: true }>(`/api/references/${id}`, { method: "PATCH", body: JSON.stringify({ notes }) }),
+  /** Saves over `base`, the note as the editor last read it; a newer note saved meanwhile throws NoteConflictError. */
+  setNotes: (id: string, notes: string, base: string) => request<{ ok: true }>(`/api/references/${id}`, { method: "PATCH", body: JSON.stringify({ notes, notesBase: base }) }),
   setShareSignedIn: (id: string, shareSignedIn: boolean) => request<{ ok: true }>(`/api/references/${id}`, { method: "PATCH", body: JSON.stringify({ shareSignedIn }) }),
   agent: () => request<AgentPresence>("/api/agent"),
   storage: () => request<StorageUsage>("/api/storage"),
