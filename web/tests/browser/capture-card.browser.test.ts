@@ -5,18 +5,21 @@ import { STOPPED_EMPTY, WAITING } from "../../shared/capture-errors.ts"
 import type { Reference } from "../../shared/types.ts"
 import { parseProgress } from "../../src/lib/capture-progress.ts"
 import { realLibrary } from "./real-library.ts"
-import { openAddDialog, openCreateFromSearch, boardOf, reference, savedPage, searchField, sleep, startApp, until, websiteItem, type App } from "./harness.ts"
+import { openAddDialog, typeAddress, boardOf, reference, savedPage, searchField, sleep, startApp, until, websiteItem, type App } from "./harness.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
 after(async () => app?.stop())
 
-test("search and the Add dialog offer the same crawl page caps", async () => {
+test("search's Save linked pages saves a page count the Add dialog offers too, and search shows no count picker", async () => {
   const t = await app.session({ state: { boards: { board1: boardOf() } } })
   const { page } = t
   await t.goto("/")
-  await openCreateFromSearch(page, "example.org")
-  const card = (await page.getByRole("group", { name: "Pages to crawl" }).getByRole("button").allInnerTexts()).map((s) => s.trim())
+  await typeAddress(page, "example.org")
+  const linked = (await page.getByRole("option", { name: /^\W*Save linked pages/ }).textContent()) ?? ""
+  const cap = linked.match(/up to (\d+)$/)?.[1]
+  assert.equal(cap, "25", linked)
+  assert.equal(await page.getByRole("group", { name: "Pages to crawl" }).count(), 0)
 
   await t.goto("/b/board1")
   const dialog = await openAddDialog(page)
@@ -24,8 +27,8 @@ test("search and the Add dialog offer the same crawl page caps", async () => {
   const row = dialog.getByText("Up to", { exact: true }).locator("xpath=..")
   const dlg = (await row.getByRole("button").allInnerTexts()).map((s) => s.trim())
 
-  assert.deepEqual(card, ["10", "25", "50", "100"])
-  assert.deepEqual(dlg, card)
+  assert.deepEqual(dlg, ["10", "25", "50", "100"])
+  assert.ok(dlg.includes(cap!), "More options can save the same count, or another")
 })
 
 // ---------------------------------------------------------------- a capture that is already running
@@ -205,8 +208,8 @@ test("while a site captures, search shows it capturing instead of offering it ag
     const site = t.page.getByRole("option", { name: /example\.com/ })
     await site.filter({ hasText: "Capturing" }).waitFor()
     assert.equal(await t.page.getByRole("option", { name: /again/ }).count(), 0)
-    await openCreateFromSearch(t.page, "another.example.org")
-    for (const name of [/Scrape the landing page/, /Crawl the site/]) await t.page.getByRole("option", { name }).waitFor()
+    await typeAddress(t.page, "another.example.org")
+    await t.page.getByRole("option", { name: /^\W*Save linked pages/ }).waitFor()
     await field.fill("")
     await t.page.getByRole("option", { name: /Upload images/ }).waitFor()
   } finally {

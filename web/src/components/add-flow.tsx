@@ -18,9 +18,9 @@ const typing = (target: EventTarget | null) => {
   return !!el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))
 }
 const dialogOpen = () => !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')
-/** The board being viewed (/b/:id, or the older /?collection=:id), so new material lands on it. */
 /** A link pasted outside any field, for the search field to show (it cancels the event when it does). */
 export const SEARCH_LINK = "snip:search-link"
+/** The board being viewed (/b/:id, or the older /?collection=:id), so new material lands on it. */
 export const currentBoard = () =>
   window.location.pathname.match(/^\/b\/([^/]+)/)?.[1] ?? new URLSearchParams(window.location.search).get("collection") ?? undefined
 
