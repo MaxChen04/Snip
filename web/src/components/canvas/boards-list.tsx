@@ -3,6 +3,7 @@ import { Link, useLocation } from "wouter"
 import { toast } from "sonner"
 import { CheckIcon, PlusIcon, SearchIcon } from "@/components/icons"
 import { collectionCountLabel } from "@/components/collection-picker"
+import { countOf } from "@/components/canvas/filter-dock"
 import { api, fileUrl } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
 import { cn } from "@/lib/utils"
@@ -48,7 +49,7 @@ export function BoardsList({
   useEffect(() => {
     let live = true
     Promise.all([api.counts(), api.pages({}, null, 3)]).then(
-      ([c, p]) => live && setAll({ count: c.pages + c.sections + c.images, covers: p.items.map((x) => x.desktopThumbKey) }),
+      ([c, p]) => live && setAll({ count: countOf(c, "all"), covers: p.items.map((x) => x.desktopThumbKey) }),
       () => {},
     )
     return () => {
