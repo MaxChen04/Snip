@@ -94,3 +94,16 @@ test("in a browser, with no desktop bridge, there is no notice", async () => {
   assert.equal(await notice(t.page).count(), 0)
   assert.deepEqual(t.consoleErrors, [])
 })
+
+test("a download of only More accurate theme search counts only its own size, not models already on disk", async () => {
+  const t = await app.session()
+  await desktop(t.page)
+  await t.page.addInitScript(`(function () {
+    var state = window.__models.models("ready", ${BGE}, "ready", ${RERANK}, "ready", 0)
+    state.models["gemma2-text"] = { state: "downloading", received: 100000000, total: 346390609, version: "gemma" }
+    window.__models.emit(state)
+  })()`)
+  await t.goto("/")
+  await notice(t.page).waitFor()
+  assert.match(await notice(t.page).innerText(), /100 of 346 MB/)
+})

@@ -29,7 +29,7 @@ More accurate theme search (EmbeddingGemma, 346 MB, up to about 1.5 GB of memory
 { "accurateThemeSearch": true }
 ```
 
-Snip reads the file when it starts and ignores keys it doesn't know. Set it to `false` and restart to turn the model off and delete its files.
+Snip reads the file when it starts and ignores keys it doesn't know. Set it to `false` and restart to turn the model off and delete its files; that is the only setting that deletes them (a new model version still replaces old files). Removing the key, or the file, turns the model off and keeps its files. If Snip can't use the file (it isn't valid JSON, or the value isn't `true` or `false`), nothing changes: the model stays on if it was on, and off if it was off, and the account menu says so in one line until the file is fixed and Snip restarts.
 
 ## Cloud library and cloud mode
 
