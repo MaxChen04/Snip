@@ -16,7 +16,7 @@ async function fixture() {
     close: () => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()) }) }
 }
 
-test("browser redirects, frames, styles and API downloads cannot reach private addresses", {timeout:45000}, async () => {
+test("browser redirects, frames, styles and API downloads cannot reach private addresses; only a refused page fails", {timeout:45000}, async () => {
   const target = await fixture()
   const browser = await chromium.launch({headless:true})
   try {
@@ -31,18 +31,24 @@ test("browser redirects, frames, styles and API downloads cannot reach private a
           await context.request.get(kind === "https" ? target.url.replace("http:", "https:") : target.url, {timeout:5000}).catch(() => {})
         } else {
           const page = await context.newPage()
+          network.watch(page)
           await page.goto("http://8.8.8.8/", {waitUntil:"networkidle",timeout:8000}).catch(() => {})
           // Browser local-network policy may also block a frame before it reaches the proxy.
           if (kind === "frame" || kind === "stylesheet") await context.request.get(target.url, {timeout:5000}).catch(() => {})
         }
         assert.equal(target.hits(), 0, kind)
-        assert.throws(() => network.assertAllowed(), PrivateAddressError, kind)
+        // The redirect is the page itself; the frame, stylesheet and downloads are left out of a page still captured.
+        if (kind === "redirect") assert.throws(() => network.assertAllowed(), PrivateAddressError, kind)
+        else {
+          network.assertAllowed()
+          assert.deepEqual(network.skipped(), ["127.0.0.1"], kind)
+        }
       } finally { await context.close(); await network.close() }
     }
   } finally { await browser.close(); await target.close() }
 })
 
-test("capture rejects a private stylesheet instead of publishing its response", {timeout:45000}, async () => {
+test("a private stylesheet is left out and the page is captured without it", {timeout:45000}, async () => {
   const target = await fixture()
   const browser = await chromium.launch({headless:true})
   let uploads = 0
@@ -56,10 +62,35 @@ test("capture rejects a private stylesheet instead of publishing its response", 
         return context
       }
     }
-    const api = {async control(){return null},async progress(){},async upload(){uploads++},async addPage(){},async complete(){}}
-    await assert.rejects(captureJob(routedBrowser as any,api as any,{id:"r",url:"http://8.8.8.8/",attempt:"a".repeat(32),mode:"single",maxPages:1,resume:null,options:null}),PrivateAddressError)
+    let pages = 0, completed = 0
+    const api = {async control(){return null},async progress(){},async upload(key:string){uploads++;return key},async addPage(){pages++},async complete(){completed++}}
+    await captureJob(routedBrowser as any,api as any,{id:"r",url:"http://8.8.8.8/",attempt:"a".repeat(32),mode:"single",maxPages:1,resume:null,options:null})
+    assert.equal(target.hits(),0)
+    assert.ok(uploads > 0)
+    assert.equal(pages,1)
+    assert.equal(completed,1)
+  } finally { await browser.close(); await target.close() }
+})
+
+test("a start page that redirects to a private address fails the capture and saves nothing", {timeout:45000}, async () => {
+  const target = await fixture()
+  const browser = await chromium.launch({headless:true})
+  let uploads = 0, pages = 0
+  try {
+    const routedBrowser = {
+      isConnected: () => browser.isConnected(),
+      async newContext(options:any) {
+        const context = await browser.newContext(options)
+        await context.route("http://8.8.8.8/**", route => route.fulfill({status:302, headers:{location:target.url}}))
+        return context
+      }
+    }
+    const api = {async control(){return null},async progress(){},async upload(){uploads++},async addPage(){pages++},async complete(){}}
+    await assert.rejects(captureJob(routedBrowser as any,api as any,{id:"r",url:"http://8.8.8.8/",attempt:"a".repeat(32),mode:"single",maxPages:1,resume:null,options:null}),
+      (error: Error) => error instanceof PrivateAddressError && error.message === "127.0.0.1 is on a private network, and Snip captures only public websites")
     assert.equal(target.hits(),0)
     assert.equal(uploads,0)
+    assert.equal(pages,0)
   } finally { await browser.close(); await target.close() }
 })
 
@@ -81,13 +112,44 @@ test("HTTP and CONNECT dial the validated IP without a second DNS lookup", {time
   await context.route("**/favicon.ico", route=>route.abort())
   try {
     const page = await context.newPage()
+    network.watch(page)
     await page.goto(`http://fixture.example:${target.port}/`)
     assert.match(await page.textContent("body") ?? "",new RegExp(target.marker))
     await context.request.get(`http://fixture.example:${target.port}/api`)
     assert.ok(dialed.length >= 2)
     assert.ok(dialed.every(ip=>ip === "8.8.8.8"))
-    await context.request.get(`http://fixture.example:${target.port}/rebound`).catch(()=>{})
+    network.assertAllowed()
+    // The name now answers with a private address: the page that navigates there is refused, not dialled.
+    await page.goto(`http://fixture.example:${target.port}/rebound`).catch(()=>{})
+    assert.ok(dialed.every(ip=>ip === "8.8.8.8"))
     assert.throws(()=>network.assertAllowed(),PrivateAddressError)
+  } finally { await context.close(); await browser.close(); await network.close(); await target.close() }
+})
+
+test("a frame, a popup or a socket at a sinkholed name is left out; the page navigating there is refused", {timeout:30000}, async () => {
+  const target = await fixture()
+  const network = await createCaptureNetwork({
+    resolve: async host => [{address: host === "ads.example" ? "0.0.0.0" : "8.8.8.8", family:4}],
+    connect: (_address, port) => connect({host:"127.0.0.1", port}),
+  })
+  const browser = await chromium.launch({headless:true})
+  const context = await browser.newContext({proxy:network.proxy, serviceWorkers:"block"})
+  try {
+    const ad = `http://ads.example:${target.port}/gtm.js`
+    await context.route("http://public.example/", route => route.fulfill({contentType:"text/html",
+      body:`<html><body>Public<iframe src="${ad}"></iframe><script src="${ad}"></script><script>window.open(${JSON.stringify(ad)}); try { new WebSocket("ws://ads.example:${target.port}/") } catch {}</script></body></html>`}))
+    const page = await context.newPage()
+    network.watch(page)
+    await page.goto("http://public.example/", {waitUntil:"load"})
+    await page.waitForTimeout(1500)
+    network.assertAllowed()
+    assert.deepEqual(network.skipped(), ["ads.example"])
+    assert.equal(target.hits(), 0)
+    // The page itself now goes there: that is the page Snip would save, so the capture fails.
+    await page.evaluate(url => { location.href = url }, ad)
+    await page.waitForTimeout(1500)
+    assert.throws(() => network.assertAllowed(), (error: PrivateAddressError) => error.blocked && error.message === "Your network blocks ads.example")
+    assert.equal(target.hits(), 0)
   } finally { await context.close(); await browser.close(); await network.close(); await target.close() }
 })
 
@@ -128,7 +190,7 @@ test('WebSocket upgrades retain public connectivity and refuse private targets',
       ws.onopen=()=>{ws.close();resolve()}
     }),`ws://127.0.0.1:${port}/socket`)
     assert.equal(upgrades,before)
-    assert.throws(()=>network.assertAllowed(),PrivateAddressError)
+    assert.deepEqual(network.skipped(),['127.0.0.1'])
   } finally {
     await context.close();await browser.close();await network.close()
     for (const socket of sockets) socket.destroy()
