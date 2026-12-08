@@ -12,6 +12,8 @@ const token = process.env.SNIP_MODELS_TOKEN ?? ""
 const port = Number(process.env.SNIP_MODELS_PORT ?? 0)
 // The models config.json turns on beyond the defaults, as desktop/main.cjs read it at launch.
 const extra = (process.env.SNIP_MODELS_EXTRA ?? "").split(",").filter(isModelId)
+// The models config.json turns off explicitly (false), whose files are deleted; any other model that is off keeps its files.
+const remove = (process.env.SNIP_MODELS_REMOVE ?? "").split(",").filter(isModelId)
 if (!dir || !token || !Number.isInteger(port) || port < 0 || port > 65535) {
   console.error("SNIP_MODELS_DIR, SNIP_MODELS_TOKEN and a valid SNIP_MODELS_PORT are required.")
   process.exit(1)
@@ -38,7 +40,7 @@ const runtime: ModelRuntime = new ModelRuntime({
     store.reportBroken(id, error instanceof Error ? error.message : String(error))
   },
 })
-const store: ModelStore = new ModelStore({ dir, extra, onUnload: id => runtime.release(id) })
+const store: ModelStore = new ModelStore({ dir, extra, remove, onUnload: id => runtime.release(id) })
 store.on("change", status => notify({ type: "snip:models-status", models: status }))
 const server = createModelsServer({ token, store, runtime })
 
