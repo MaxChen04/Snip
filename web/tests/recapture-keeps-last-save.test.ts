@@ -322,6 +322,8 @@ test("files are kept for whichever website's rows use them: a page merged into a
   const t = await setup()
   try {
     const { ref, job } = await t.savedSite()
+    // A file no column names (a section clip) is kept with its page's folder.
+    await t.files.put(`refs/${ref.id}/${job.attempt}/p1/section-0-live.webm`, "clip")
     const before = await t.library(ref.id)
     const other = await db.createReference(t.database, { url: "https://site.example/merged", mode: "single" })
     const favicon = `refs/${ref.id}/${job.attempt}/favicon.png`

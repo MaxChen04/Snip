@@ -834,18 +834,21 @@ const keyAttemptPrefix = (key: string, id: string) => {
 const pageAttemptPrefix = (p: string) =>
   keyAttemptPrefix(`coalesce(${p}.desktop_key, ${p}.snapshot_key, ${p}.mobile_key, ${p}.desktop_thumb_key, ${p}.mobile_thumb_key)`, `${p}.reference_id`)
 
-/** A stored file key under the swept prefix ?1. */
-const underPrefix = (key: string) => `substr(${key}, 1, length(?1)) = ?1`
+/** Where a stored file key may name a file under the swept prefix: ?1 is the prefix, ?2 the first string past every key starting with it (an index range). */
+const underPrefix = (key: string) => `(${key} >= ?1 AND ${key} < ?2)`
+/** The columns of each table that hold a file key; a page's keys keep its whole folder. */
+const KEY_COLUMNS = {
+  pages: ["desktop_key", "snapshot_key", "mobile_key", "desktop_thumb_key", "mobile_thumb_key", "styles_key"],
+  animations: ["gif_key", "sheet_key"],
+  page_assets: ["file_key", "thumb_key"],
+  refs: ["favicon", "cover_key"],
+} as const
+const keyRows = (table: keyof typeof KEY_COLUMNS) => `FROM ${table} WHERE ${KEY_COLUMNS[table].map(underPrefix).join(" OR ")}`
 /**
- * Every stored file key under the prefix ?1, whichever website's row holds it: a page's files (its folder is kept whole), its
- * recordings, assets, and any website's icon and cover. Newline-joined in order, so one value tells whether any of them changed.
+ * How many rows, of any website, name a file under the prefix. Under a retired prefix nothing new is written once its uploads
+ * are settled, so the rows only go: an unchanged count means what was kept is still all that is used.
  */
-const KEPT_KEYS = `SELECT group_concat(k, char(10)) FROM (SELECT DISTINCT k FROM (
-  SELECT 'page ' || j.value AS k FROM pages, json_each(json_array(desktop_key, snapshot_key, mobile_key, desktop_thumb_key, mobile_thumb_key, styles_key)) j WHERE ${underPrefix("j.value")}
-  UNION ALL SELECT 'file ' || j.value FROM animations, json_each(json_array(gif_key, sheet_key)) j WHERE ${underPrefix("j.value")}
-  UNION ALL SELECT 'file ' || j.value FROM page_assets, json_each(json_array(file_key, thumb_key)) j WHERE ${underPrefix("j.value")}
-  UNION ALL SELECT 'file ' || j.value FROM refs, json_each(json_array(favicon, cover_key)) j WHERE ${underPrefix("j.value")}
-) ORDER BY k)`
+const KEEPERS = (Object.keys(KEY_COLUMNS) as (keyof typeof KEY_COLUMNS)[]).map((t) => `(SELECT count(*) ${keyRows(t)})`).join(" + ")
 /** The folder holding a page's files (clips, snapshots and fonts included): refs/<id>/<attempt>/p<ord>/, or refs/<id>/p<ord>/ from before attempts. */
 const pageFolder = (key: string) => key.match(/^refs\/[^/]+\/(?:[^/]+\/)?p\d+\//)?.[0] ?? key
 
@@ -860,22 +863,27 @@ export async function cleanupRetiredFiles(db: D1Database, files: R2Bucket) {
     .bind(now()).all<{ prefix: string; attempts: number }>()
   for (const { prefix, attempts } of tasks.results) {
     try {
-      const kept = await db.prepare(`SELECT (${KEPT_KEYS}) AS keys`).bind(prefix).first<{ keys: string | null }>()
+      const end = prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1)
+      const tables = Object.keys(KEY_COLUMNS) as (keyof typeof KEY_COLUMNS)[]
+      const rows = await db.batch(tables.map((t) => db.prepare(`SELECT ${KEY_COLUMNS[t].join(", ")} ${keyRows(t)}`).bind(prefix, end)))
       const keep = new Set<string>()
       const folders: string[] = []
-      for (const entry of kept?.keys?.split("\n") ?? []) {
-        const key = entry.slice(5)
-        keep.add(key)
-        if (entry.startsWith("page ")) folders.push(pageFolder(key))
-      }
+      tables.forEach((table, i) => {
+        for (const row of rows[i].results as Record<string, string | null>[]) for (const key of Object.values(row)) {
+          if (!key?.startsWith(prefix)) continue
+          keep.add(key)
+          if (table === "pages") folders.push(pageFolder(key))
+        }
+      })
+      const keepers = rows.reduce((n, r) => n + r.results.length, 0)
       // Sweep even with unresolved writers, but never discard the tombstone while
       // one may still put an object after this listing.
       await deletePrefix(files, prefix, (key) => keep.has(key) || folders.some((f) => key.startsWith(f)))
       const deleted = await db.prepare(`DELETE FROM capture_cleanup WHERE prefix = ?1 AND NOT EXISTS
-        (SELECT 1 FROM capture_uploads WHERE ${underPrefix("object_key")}) AND (${KEPT_KEYS}) IS ?2`)
-        // If what is kept changed during the sweep, sweep again, so files we just kept are removed once nothing uses them.
+        (SELECT 1 FROM capture_uploads WHERE ${underPrefix("object_key")}) AND ${KEEPERS} = ?3`)
+        // If rows using these files went during the sweep, sweep again, so files we just kept are removed once nothing uses them.
         // New attempts have distinct prefixes.
-        .bind(prefix, kept?.keys ?? null).run()
+        .bind(prefix, end, keepers).run()
       if (deleted.meta.changes) continue
     } catch (error) {
       console.error("capture cleanup failed", error)
