@@ -32,7 +32,7 @@ Prefer a terminal and hot reload? Run `npm run dev`, then `npm run capture` in a
 
 Optional. Everything above works without this. To read the library from another Mac or a browser, or to let a cloud agent such as Claude.ai reach it, copy the library into your own Cloudflare account.
 
-In Snip.app, open **Settings → Cloud → Enable cloud**. The app says what will copy before anything leaves the Mac. Then Cloudflare asks for two things, one time:
+In Snip.app, open **Cloud library → Enable cloud**. The app says what will copy before anything leaves the Mac. Then Cloudflare asks for two things, one time:
 
 1. **Sign in and Allow.** Your browser opens on Cloudflare. Pick the account that should own the library.
 2. **Turn on R2** if it has never been used there. Cloudflare asks for a card once; storage is still free up to 10 GB. Snip waits while you do it.
@@ -41,7 +41,7 @@ Snip creates the Worker, database, key-value store and bucket, deploys, copies t
 
 After that, every other browser or device signs in at **/sign-in** with its passkey; **Passkeys and devices** in the account menu adds or removes them.
 
-A browser with no passkey yet opens **Settings → Cloud → Sign in another browser** on the Mac that owns the library, which mints a one-time link to copy or open there. The link works once and expires in 10 minutes; the browser that opens it is signed in and can add its own passkey.
+A browser with no passkey yet opens **Cloud library → Sign in another browser** on the Mac that owns the library, which mints a one-time link to copy or open there. The link works once and expires in 10 minutes; the browser that opens it is signed in and can add its own passkey.
 
 **One owner in this version.** The person who enabled cloud is the only person who can sign in, on their own devices. Sharing a library with a second person is planned for later, so there is no invitation, no allowlist and no second account to set up. Nothing in the setup asks for GitHub.
 
@@ -73,11 +73,11 @@ npm run setup:cloudflare -- owner link --no-handoff
 npm run setup:cloudflare -- delete-resources --confirm snip.<your-subdomain>.workers.dev
 ```
 
-`status` never calls the network; `--check` is the one form that does, and then it says which surface answered. `--confirm` is the basename of the item being deleted (for `delete-resources`, the cloud URL's host), and a missing or different value changes nothing. `owner link --no-handoff` prints a one-time link for another device instead of opening it here, which is what Settings' **Sign in another browser** runs.
+`status` never calls the network; `--check` is the one form that does, and then it says which surface answered. `--confirm` is the basename of the item being deleted (for `delete-resources`, the cloud URL's host), and a missing or different value changes nothing. `owner link --no-handoff` prints a one-time link for another device instead of opening it here, which is what the Cloud library window's **Sign in another browser** runs.
 
 ### Turning cloud off
 
-**Settings → Cloud → Turn off cloud** points this Mac back at its own local library, which stayed on disk the whole time. The cloud library is **not** deleted: it stays live at its address, and devices and agents signed in to it keep working. The dialog says that, and offers **Bring the cloud library back to this Mac** (or **Copy back now** later) to copy the cloud library down first.
+**Cloud library → Turn off cloud** points this Mac back at its own local library, which stayed on disk the whole time. The cloud library is **not** deleted: it stays live at its address, and devices and agents signed in to it keep working. The dialog says that, and offers **Bring the cloud library back to this Mac** (or **Copy back now** later) to copy the cloud library down first.
 
 **Delete cloud resources** is separate and destructive. **Sign out everywhere, including connected agents** ends every browser session, the app's session and every agent connected over MCP; all of them sign in or reconnect again. Passkeys stay registered.
 
@@ -97,7 +97,7 @@ Installs set up earlier with GitHub sign-in keep working: their secrets stay in 
 - **Page sections** with individual crops, plus bounded **live clips** for moving sections and alternate light/dark captures when the site responds to the color-scheme change
 - **Motion measurements** from CSS transitions, CSS animations and Web Animations, with a per-site motion profile available to agents
 
-Google pages behind a sign-in can be captured with your Google account, added once in Snip.app's **Settings → Accounts**. Pages captured that way are marked as signed in; agents (MCP) and the .zip export skip them until you tick **Let agents and exports use these pages** in the site's details.
+Google pages behind a sign-in can be captured with your Google account, added once from Snip.app's account menu (**Add Google account**). Pages captured that way are marked as signed in; agents (MCP) and the .zip export skip them until you tick **Let agents and exports use these pages** in the site's details.
 
 ## Using it
 
@@ -141,7 +141,7 @@ Click the site chip on a tile or in its inspector to scope the same gallery to t
 │ D1 · R2 · KV: files in the library folder  │
 │ capture agent: Playwright + Chromium       │
 └────────────────────────────────────────────┘
-        │  optional: Settings → Cloud → Enable cloud
+        │  optional: Cloud library → Enable cloud
         ▼
 ┌───────── your Cloudflare account ──────────┐
 │ the same Worker, app and library           │
@@ -298,7 +298,7 @@ npm run typecheck
 npm run build -w web
 npx playwright install chromium # needed by the capture and UI browser tests
 npm test               # core (web and capture), desktop app tests, and UI browser tests
-npm run test:browser   # gallery and Settings browser suites, one test file at a time
+npm run test:browser   # gallery and Cloud library browser suites, one test file at a time
 ```
 
 CI runs `test:core` and `test:app` in the core job, `test:browser` in a separate path-gated job, and native Mac smoke and build checks as applicable. Docs-only pull requests skip those jobs. `npm run test:desktop` runs the Mac app smoke test locally.

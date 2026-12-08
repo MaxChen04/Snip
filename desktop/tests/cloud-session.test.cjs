@@ -41,7 +41,7 @@ test("only http and https open in the browser", () => {
   assert.equal(externalUrl("http://example.com"), "http://example.com/")
   assert.equal(externalUrl("file:///etc/passwd"), null)
   assert.equal(externalUrl("javascript:alert(1)"), null)
-  assert.equal(externalUrl("snip://settings/index.html"), null)
+  assert.equal(externalUrl("snip://cloud-library/index.html"), null)
   assert.equal(externalUrl(undefined), null)
 })
 

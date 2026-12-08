@@ -4,16 +4,16 @@ Snip runs on your Mac and needs no server. Cloud mode is the optional second pla
 
 Capture stays on this Mac. Cloud mode changes who can reach the library, not where pages are captured. Back to the [README](../README.md).
 
-The app's **Settings → Cloud → Enable cloud** button is the normal path; the command line runs the same engine for scripts and agents. Both are described below.
+The app's **Cloud library → Enable cloud** button is the normal path; the command line runs the same engine for scripts and agents. Both are described below.
 
 ## Enable cloud
 
-In Snip.app, open **Settings → Cloud → Enable cloud**. The app shows a sheet first: what copies to Cloudflare, what stays on this Mac, and what Cloudflare will ask for. Nothing leaves the Mac until you approve it.
+In Snip.app, open **Cloud library → Enable cloud**. The app shows a sheet first: what copies to Cloudflare, what stays on this Mac, and what Cloudflare will ask for. Nothing leaves the Mac until you approve it.
 
 ### What the sheet says
 
 - **Copies:** every reference, page, animation, collection, note, extracted token, screenshot, recording, HTML snapshot and style file in the library.
-- **Stays:** the local library itself, exactly where it is. Settings lists it as **This Mac's library**, with one action, **Switch back to it**; the app never renames or deletes it.
+- **Stays:** the local library itself, exactly where it is. the Cloud library window lists it as **This Mac's library**, with one action, **Switch back to it**; the app never renames or deletes it.
 - **Doesn't move:** browser sessions and MCP grants. Agents sign in again at the new address.
 - **Capture:** stays on this Mac. The capture agent is pointed at the new address after the copy finishes.
 
@@ -41,13 +41,13 @@ The handoff is tied to the link it came from. The Worker's redirect carries the 
 
 ### Signing in later
 
-At the cloud address, **/sign-in** signs in with a passkey saved on the device. A device without one is pointed to the owner link under **Settings → Cloud** on the Mac that owns the library. A legacy install that still has GitHub credentials also offers GitHub there.
+At the cloud address, **/sign-in** signs in with a passkey saved on the device. A device without one is pointed to the owner link under **Cloud library** on the Mac that owns the library. A legacy install that still has GitHub credentials also offers GitHub there.
 
 ### Signing another browser in
 
-**Settings → Cloud → Sign in another browser → Create link…** mints a one-time owner link to copy or open on another device.
+**Cloud library → Sign in another browser → Create link…** mints a one-time owner link to copy or open on another device.
 
-<img src="media/sign-in-another-browser.png" alt="Settings → Cloud → Sign in another browser: the sheet with a one-time link, Copy, Open in browser and Create a new link" width="620">
+<img src="media/sign-in-another-browser.png" alt="Cloud library → Sign in another browser: the sheet with a one-time link, Copy, Open in browser and Create a new link" width="620">
 
 The link works once and expires in 10 minutes. The sheet shows **Link ready**, never "signed in", because this Mac cannot see the other browser. The browser that opens the link is signed in and offered **Add a passkey for this device**, or **Not now**; it can add one later at **/passkeys**.
 
@@ -70,7 +70,7 @@ Snip creates the database, key-value store, bucket and Worker, applies the schem
 - A capture that is running **pauses first** and continues on the cloud side after the move, instead of restarting from scratch.
 - A failed step stays on screen with a **Retry** button. Retrying re-checks the steps that already passed, so it resumes rather than starting over.
 - **Cancel** stops safely after the current action and leaves the install recorded as `enabling`, so running it again resumes. **Undo setup** is the separate action that returns this Mac to local and deletes only the resources this run created. Your local library is never changed by either.
-- When it finishes, the window reloads on your cloud URL, Settings moves to the menu bar, and the capture agent serves the cloud library.
+- When it finishes, the window reloads on your cloud URL, the Cloud library window stays one click away (account menu or menu bar), and the capture agent serves the cloud library.
 
 ### Waiting for the capture agent
 
@@ -80,7 +80,7 @@ The gallery card and every agent status use the same words, **Waiting for the ca
 
 ## Command line and agents
 
-The Settings button and the command line run the same provisioning engine. Use the CLI when you are already in a terminal, when you are scripting a setup, or when an agent is doing the work. It never replaces a step a person has to do in Cloudflare.
+The Cloud library window and the command line run the same provisioning engine. Use the CLI when you are already in a terminal, when you are scripting a setup, or when an agent is doing the work. It never replaces a step a person has to do in Cloudflare.
 
 ```bash
 npm run setup:cloudflare -- --check --json   # preflight only; changes nothing
@@ -143,7 +143,7 @@ Pass `--capture-env replace` to point `capture/.env` at the cloud copy, or use t
 | `npm run setup:cloudflare -- snapshot delete-export --confirm <basename>` | Delete setup's portable dump and file list. It cannot restore anything on its own. |
 | `npm run setup:cloudflare -- delete-resources --confirm <host>` | Delete the Worker, D1, KV and R2 for this install. Destructive. Refused while this Mac is using the cloud library: `pull` or `detach` first. |
 | `npm run setup:cloudflare -- owner link` | Mint and open a fresh one-time sign-in link for this Mac. |
-| `npm run setup:cloudflare -- owner link --no-handoff` | Mint a link for another browser or device and print it. Settings' **Sign in another browser** runs exactly this. |
+| `npm run setup:cloudflare -- owner link --no-handoff` | Mint a link for another browser or device and print it. The Cloud library window's **Sign in another browser** runs exactly this. |
 | `npm run setup:cloudflare -- owner rotate` | Replace the owner-link secret and mint a new link. Recovery path. |
 | `npm run setup:cloudflare -- abort` | Clean up an interrupted enable. |
 | `npm run setup:cloudflare -- migrate --json` / `deploy --json` | `migrate` applies this build's pending remote migrations. `deploy` applies them, then deploys this build's Worker. Used by updates. |
@@ -156,7 +156,7 @@ The three destructive commands share one interlock. `--confirm` must equal the b
 
 ## Turning cloud off
 
-**Settings → Cloud → Turn off cloud** detaches this Mac. It does not delete the cloud copy: the cloud library stays reachable, and devices and agents signed in to it keep working. The dialog names the local library this Mac goes back to (its date and size, or an empty library) and offers:
+**Cloud library → Turn off cloud** detaches this Mac. It does not delete the cloud copy: the cloud library stays reachable, and devices and agents signed in to it keep working. The dialog names the local library this Mac goes back to (its date and size, or an empty library) and offers:
 
 - **Stay in cloud**, the default.
 - **Turn off and keep local**: detach now; nothing is deleted on this Mac or on Cloudflare.
@@ -170,11 +170,11 @@ Nothing is copied back automatically. If you worked in the cloud copy and want t
 
 When it finishes, this Mac is in local mode. The cloud copy still exists and is still reachable; detaching and copying back are separate from deleting.
 
-### What Settings lists
+### What the Cloud library window lists
 
-Two kinds of local copy exist, and only one of them can be restored. **Settings → Cloud** shows whichever this Mac has:
+Two kinds of local copy exist, and only one of them can be restored. **Cloud library** shows whichever this Mac has:
 
-<img src="media/settings-cloud.png" alt="Settings → Cloud in cloud mode: the Cloud library panel with This Mac's library and Export rows" width="620">
+<img src="media/cloud-library-cloud.png" alt="Cloud library in cloud mode: the Cloud library panel with This Mac's library and Export rows" width="620">
 
 | Row | When it appears | Actions |
 | --- | --- | --- |
@@ -184,19 +184,19 @@ Two kinds of local copy exist, and only one of them can be restored. **Settings 
 
 **This Mac's library** is still the live library, so it has no Restore and no delete, and the CLI refuses `snapshot restore` and `snapshot delete` for it. **Previous library** is a complete library that can be swapped back; if its count cannot be read, the pull puts the original back and fails.
 
-<img src="media/settings-previous-library.png" alt="Settings in local mode after a copy-back: Previous library with Switch back to previous library, plus the detached copy still live" width="620">
+<img src="media/cloud-library-previous-library.png" alt="The Cloud library window in local mode after a copy-back: Previous library with Switch back to previous library, plus the detached copy still live" width="620">
 
 **Export** is insurance, not a restore point. It is the database dump and file list setup wrote before the copy, and it cannot rebuild the stored files, so it has no restore action at all. `snapshot delete-export --confirm <basename>` and the trash button on that row delete only the dump; the live library and the previous library are untouched.
 
 ### Delete cloud resources
 
-Deleting the cloud copy is separate, destructive and never offered inside the turn-off dialog. **Settings → Cloud → Delete cloud resources** removes the Worker, D1 database, KV namespace and R2 bucket after you type the library's address.
+Deleting the cloud copy is separate, destructive and never offered inside the turn-off dialog. **Cloud library → Delete cloud resources** removes the Worker, D1 database, KV namespace and R2 bucket after you type the library's address.
 
 The local library and any previous library on this Mac are not touched. Deleting cannot be undone; the next enable starts a new install and copies the local library up again.
 
 ### Sign out everywhere
 
-**/passkeys → Sign out everywhere, including connected agents** (also in Settings → Cloud) ends every browser session, the app's session and every connected agent's access for this install. Use it if a laptop, browser or agent with access is lost.
+**/passkeys → Sign out everywhere, including connected agents** (also in Cloud library) ends every browser session, the app's session and every connected agent's access for this install. Use it if a laptop, browser or agent with access is lost.
 
 Browsers and the app sign in again, agents reconnect, and the Mac's owner link is the way back in. One counter decides whether a session or an agent's grant is valid, so a single agent cannot be disconnected on its own. Passkeys stay registered; removing one is a separate action.
 
@@ -214,7 +214,7 @@ Snip keeps one library per Cloudflare account. Before changing anything, setup l
 
 ### Adopting a library you already had
 
-If you deployed Snip before the Settings button existed, Snip recognises that install by its schema, bindings and deploy config. An empty one is adopted silently. One **with references** asks:
+If you deployed Snip before the Enable cloud button existed, Snip recognises that install by its schema, bindings and deploy config. An empty one is adopted silently. One **with references** asks:
 
 > This Cloudflare account already has a Snip library.
 > **Use that library** — Switches this Mac to it. Your local library is kept and is not copied.
@@ -224,7 +224,7 @@ If you deployed Snip before the Settings button existed, Snip recognises that in
 - **Stop** leaves the account and this Mac as they were.
 - From the CLI, pass `--adopt-existing`. The choice event exits 2 with `data.resumeWith` set to that flag; **`--yes` alone never adopts**.
 
-<img src="media/settings-adopted.png" alt="Settings after adopting an existing library: the adopted status line, and This Mac's library with Switch back to it" width="620">
+<img src="media/cloud-library-adopted.png" alt="The Cloud library window after adopting an existing library: the adopted status line, and This Mac's library with Switch back to it" width="620">
 
 ### When the account has something else
 
@@ -240,17 +240,17 @@ Cloud mode uses the Worker name `snip` on your account's workers.dev subdomain, 
 
 Cloud mode has one owner, the person who enabled it, signing in with a passkey on each device, as does any agent they connect. Nothing in setup asks for GitHub. Sharing a library with a second person is planned for later.
 
-An install from an earlier version with `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` on its Worker keeps GitHub sign-in and its allowlist on **/sign-in**; setup leaves those secrets alone. Settings is passkeys-only for every install, and a fresh install never provisions GitHub credentials.
+An install from an earlier version with `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` on its Worker keeps GitHub sign-in and its allowlist on **/sign-in**; setup leaves those secrets alone. The Cloud library window is passkeys-only for every install, and a fresh install never provisions GitHub credentials.
 
 ## Updating a cloud install
 
-In the Mac app, open **Settings → Cloud → Update cloud library**. This explicitly deploys the cloud build bundled with the installed app: it finishes the current capture, applies pending database migrations, deploys the Worker, verifies it, and then resumes captures. Existing captures and saved files are kept. If the update fails or is cancelled, captures stay paused for the current app session; retry the update before starting them again. Relaunching the app uses the normal capture-protocol check, which still refuses a mismatched Worker. Settings is bundled with the app, so this action is available even when the cloud page is signed out or cannot be reached.
+In the Mac app, open **Cloud library → Update cloud library**. This explicitly deploys the cloud build bundled with the installed app: it finishes the current capture, applies pending database migrations, deploys the Worker, verifies it, and then resumes captures. Existing captures and saved files are kept. If the update fails or is cancelled, captures stay paused for the current app session; retry the update before starting them again. Relaunching the app uses the normal capture-protocol check, which still refuses a mismatched Worker. The Cloud library window is bundled with the app, so this action is available even when the cloud page is signed out or cannot be reached.
 
-A release build, including one that updated itself in place, never deploys on startup. Update the Worker together with the app: owner sign-in and the capture agent (capture protocol 4) both need a Worker that matches the app, and the Worker rejects an agent with a different protocol until it is redeployed. The agent says which half is old: **Your cloud library is older than this Snip. In Snip, open Settings → Cloud → Update cloud library, or run npm run update.** when the Worker is behind it, and **This capture agent is older than your cloud library. Update the Snip app.** when the agent is.
+A release build, including one that updated itself in place, never deploys on startup. Update the Worker together with the app: owner sign-in and the capture agent (capture protocol 4) both need a Worker that matches the app, and the Worker rejects an agent with a different protocol until it is redeployed. The agent says which half is old: **Your cloud library is older than this Snip. In Snip, open Cloud library → Update cloud library, or run npm run update.** when the Worker is behind it, and **This capture agent is older than your cloud library. Update the Snip app.** when the agent is.
 
 The app's sign-in handoff needs the Worker to send its nonce, so a Worker older than the app cannot sign the app in. The tab that opens after the owner link directs the owner to **Update cloud library**, then to sign in again. The app stays signed out until the Worker is redeployed. Nothing accepts a session without the nonce.
 
-From a source checkout, `npm run update` updates both halves when this Mac is in cloud mode: it fast-forwards, rebuilds, applies the remote database migrations, deploys the new Worker and then restarts capture. Packaged app users do not need a source checkout for the Settings action.
+From a source checkout, `npm run update` updates both halves when this Mac is in cloud mode: it fast-forwards, rebuilds, applies the remote database migrations, deploys the new Worker and then restarts capture. Packaged app users do not need a source checkout for the Cloud library window's action.
 
 After a deploy, Snip asks the new Worker for its version and records it in `.snip/cloud.json`. If that differs from what the previous deploy recorded, which is normal after an update, the log shows a warning and the deploy carries on. Nothing checks the deployed Worker between deploys, so a Worker changed in the Cloudflare dashboard is not noticed. Run `deploy` again to put this build back.
 
@@ -270,7 +270,7 @@ If the Worker is deleted in the Cloudflare dashboard, the account changes, or th
 
 ## Debugging a setup
 
-The supported ways to turn on cloud mode are **Settings → Cloud** and the CLI. Both run the same engine, which records the install in `.snip/cloud.json`; only the engine writes there. A Worker deployed by hand is not adopted by Snip.app, because the app would have no record of owning it.
+The supported ways to turn on cloud mode are **Cloud library** and the CLI. Both run the same engine, which records the install in `.snip/cloud.json`; only the engine writes there. A Worker deployed by hand is not adopted by Snip.app, because the app would have no record of owning it.
 
 When a setup stops:
 

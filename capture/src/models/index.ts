@@ -2,6 +2,7 @@
 // load ONNX Runtime itself. desktop/main.cjs runs it as the `models` service in local mode, below normal priority.
 import os from "node:os"
 import sharp from "sharp"
+import { isModelId } from "./registry"
 import { ModelRuntime } from "./runtime"
 import { createModelsServer } from "./server"
 import { ModelStore } from "./store"
@@ -9,6 +10,8 @@ import { ModelStore } from "./store"
 const dir = process.env.SNIP_MODELS_DIR
 const token = process.env.SNIP_MODELS_TOKEN ?? ""
 const port = Number(process.env.SNIP_MODELS_PORT ?? 0)
+// The models config.json turns on beyond the defaults, as desktop/main.cjs read it at launch.
+const extra = (process.env.SNIP_MODELS_EXTRA ?? "").split(",").filter(isModelId)
 if (!dir || !token || !Number.isInteger(port) || port < 0 || port > 65535) {
   console.error("SNIP_MODELS_DIR, SNIP_MODELS_TOKEN and a valid SNIP_MODELS_PORT are required.")
   process.exit(1)
@@ -35,7 +38,7 @@ const runtime: ModelRuntime = new ModelRuntime({
     store.reportBroken(id, error instanceof Error ? error.message : String(error))
   },
 })
-const store: ModelStore = new ModelStore({ dir, onUnload: id => runtime.release(id) })
+const store: ModelStore = new ModelStore({ dir, extra, onUnload: id => runtime.release(id) })
 store.on("change", status => notify({ type: "snip:models-status", models: status }))
 const server = createModelsServer({ token, store, runtime })
 

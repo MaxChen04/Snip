@@ -7,7 +7,7 @@ import { app } from "../worker/app"
 import * as db from "../worker/db"
 import type { Animation, Page, PageUpload, Reference } from "../shared/types"
 import { exportPlan } from "../src/lib/export-reference"
-import { signedInPagesLine } from "../src/settings/format"
+import { signedInPagesLine } from "../src/cloud-library/format"
 
 // Pages captured with the agent's saved Google account can show the owner's account. They are marked at capture
 // (and, for older captures, by a backfill), kept from agents over MCP and from the .zip export unless the owner allows it per

@@ -302,7 +302,7 @@ export async function signIn(options: SignInOptions): Promise<SignInResult> {
     return result
   } finally {
     // A first sign-in that didn't finish (or failed): Chrome may already have saved the password (it offers when the form is
-    // sent, before any 2-step check), and Settings has no account to Remove. The profile goes with it.
+    // sent, before any 2-step check), and the account menu has no account to Remove. The profile goes with it.
     if (result !== "saved" && !existsSync(join(options.dir, `${options.provider.id}.json`))) await deleteProfile(options.dir, options.provider)
   }
 }

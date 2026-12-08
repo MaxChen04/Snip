@@ -22,7 +22,7 @@ const NOW = () => new Date().toISOString();
 function requireCloud(ctx) {
   const record = ctx.state().cloud;
   if (!record || !record.url) {
-    throw new StepError('NOT_PROVISIONED', 'This library has no cloud install.', { hint: 'Run `setup` first, or open Settings → Cloud in Snip.' });
+    throw new StepError('NOT_PROVISIONED', 'This library has no cloud install.', { hint: 'Run `setup` first, or open Cloud library… in Snip.' });
   }
   return record;
 }
@@ -85,7 +85,7 @@ async function commandSetup(ctx, { steps = setupSteps.setupSteps() } = {}) {
 async function commandPull(ctx) {
   ctx.reload();
   const record = requireCloud(ctx);
-  if (!record.accountId) throw new StepError('NOT_PROVISIONED', 'This cloud install is incomplete.', { hint: 'Run `setup` again, or use Settings → Cloud.' });
+  if (!record.accountId) throw new StepError('NOT_PROVISIONED', 'This cloud install is incomplete.', { hint: 'Run `setup` again, or use Cloud library… in Snip.' });
 
   const stagedRoot = path.join(ctx.dataRoot, 'backups', `pull-${NOW().replace(/[:.]/g, '-')}`);
   const stagedState = path.join(stagedRoot, 'state');
@@ -111,7 +111,7 @@ async function commandPull(ctx) {
     }
     if (!ready) {
       throw new StepError('TRANSFER_DISABLED', 'The cloud library did not accept the new transfer credential.', {
-        hint: 'Deploy the latest Snip Worker from Settings, then run `pull` again.',
+        hint: 'Deploy the latest Snip Worker from Cloud library… in Snip, then run `pull` again.',
       });
     }
   }
@@ -136,7 +136,7 @@ function pullSteps({ stagedRoot, stagedState }) {
       const record = requireCloud(ctx);
       if (ctx.state().mode !== 'cloud') {
         throw new StepError('NOT_CLOUD', 'This Mac is not using its cloud library.', {
-          hint: record.detachedAt ? 'The cloud copy is detached; open it from Settings, or enable cloud again.' : 'Run `status` to see the current mode.',
+          hint: record.detachedAt ? 'The cloud copy is detached; open it from Cloud library… in Snip, or enable cloud again.' : 'Run `status` to see the current mode.',
         });
       }
       const origin = local.localOrigin(ctx.dataRoot);

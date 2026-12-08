@@ -1,11 +1,8 @@
-// The desktop side of the local model service (capture/src/models): its per-launch endpoint, and the calls
-// Settings makes through main.cjs. The renderer never sees the token.
+// The desktop side of the local model service (capture/src/models): its per-launch endpoint, and the state the main
+// window reads through main.cjs. The renderer never sees the token.
 const crypto = require("node:crypto")
 const net = require("node:net")
 const path = require("node:path")
-
-const MODEL_ID = /^[a-z0-9-]{1,40}$/
-const ACTIONS = new Set(["enable", "cancel", "disable"])
 
 /** A port that was free on 127.0.0.1 a moment ago. */
 function freePort() {
@@ -32,11 +29,10 @@ async function endpointFor(current, dataRoot) {
 }
 
 /**
- * What Settings' bridge calls. `available()` says whether this library runs the service at all (local mode);
- * `service` is the desktop Service; `start()` launches it again after it stopped; `web()` is the local Worker's
- * origin, asked whether search itself reaches the service.
+ * The models' state for the main window. `available()` says whether this library runs the service at all (local mode);
+ * `service` is the desktop Service; `web()` is the local Worker's origin, asked whether search itself reaches the service.
  */
-function modelsBridge({ service, endpoint, available, start, web = () => null, fetch = globalThis.fetch, readyTimeoutMs = 15000 }) {
+function modelsBridge({ service, endpoint, available, web = () => null, fetch = globalThis.fetch }) {
   const call = async (method, pathname, timeoutMs = 5000) => {
     const { token } = endpoint()
     const response = await fetch(`${service.url}${pathname}`, { method, headers: { authorization: `Bearer ${token}`, accept: "application/json" }, signal: AbortSignal.timeout(timeoutMs) })
@@ -44,20 +40,7 @@ function modelsBridge({ service, endpoint, available, start, web = () => null, f
     if (!response.ok) throw new Error(typeof body?.error === "string" ? body.error : `The model service answered ${response.status}.`)
     return body
   }
-  const waitForReady = () => new Promise(resolve => {
-    if (service.url) return resolve(true)
-    const timer = setTimeout(done, readyTimeoutMs)
-    function done() {
-      clearTimeout(timer)
-      service.off("change", check)
-      resolve(!!service.url)
-    }
-    function check() {
-      if (service.url || service.status === "crashed" || service.status === "stopped") done()
-    }
-    service.on("change", check)
-  })
-  // The service answering Settings doesn't mean search can use it: only the Worker knows whether its own calls get through.
+  // The service answering doesn't mean search can use it: only the Worker knows whether its own calls get through.
   const searchReach = async () => {
     const origin = web()
     if (!origin) return null
@@ -80,21 +63,6 @@ function modelsBridge({ service, endpoint, available, start, web = () => null, f
         return { available: true, running: true, models, ...(search ? { search } : {}) }
       } catch (error) {
         return { available: true, running: false, starting: false, error: error.message }
-      }
-    },
-    async action(id, verb) {
-      if (!available()) return { error: "Search by look works with the library on this Mac." }
-      if (typeof id !== "string" || !MODEL_ID.test(id) || !ACTIONS.has(verb)) return { error: "Unknown model." }
-      if (service.stopping) return { error: "The model service is restarting. Try again in a moment." }
-      if (!service.url) {
-        start()
-        if (!(await waitForReady())) return { error: service.detail || "The model service didn’t start. Check its log." }
-      }
-      try {
-        // Turning off waits for an inference in flight and deletes ~155 MB, so it gets longer.
-        return await call("POST", `/models/${id}/${verb}`, verb === "disable" ? 30000 : 5000)
-      } catch (error) {
-        return { error: error.message }
       }
     },
   }
