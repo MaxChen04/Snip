@@ -1019,7 +1019,7 @@ export function CanvasHome({ login }: { login: string }) {
       <div ref={measureStatus} className="pointer-events-none absolute inset-x-0 top-16 z-40 flex flex-col items-center gap-2 px-4 max-sm:top-28">
         {!site && <CaptureStatus className="pointer-events-auto" />}
         {reference && (reference.status !== "ready" || readyReceipt(reference).kind !== "done") && (
-          <div className="pointer-events-auto max-w-full">
+          <div className="pointer-events-auto max-w-full empty:hidden">
             <CapturePill r={reference} onChange={() => void siteData.reload()} />
           </div>
         )}

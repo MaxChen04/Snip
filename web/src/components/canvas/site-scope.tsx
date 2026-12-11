@@ -398,9 +398,9 @@ const dismissed = new Set<string>()
 export function CapturePill({ r, onChange }: { r: Reference; onChange: () => void }) {
   const [deleting, setDeleting] = useState(false)
   const run = `${r.id}:${r.captureRun}`
-  const [, setDismissedRun] = useState<string | null>(null)
+  const [dismissedRun, setDismissedRun] = useState<string | null>(null)
   // A run that ended keeps its receipt until dismissed, the same as on the capture card; the next run shows again.
-  if (dismissed.has(run) && (r.status === "ready" || r.status === "failed")) return null
+  if ((dismissedRun === run || dismissed.has(run)) && (r.status === "ready" || r.status === "failed")) return null
   const dismiss = (
     <button
       type="button"
@@ -408,6 +408,8 @@ export function CapturePill({ r, onChange }: { r: Reference; onChange: () => voi
       onClick={() => {
         dismissed.add(run)
         setDismissedRun(run)
+        // The button goes with the receipt: keyboard focus moves to the search field above it rather than the page.
+        document.querySelector<HTMLElement>('[role="combobox"][aria-keyshortcuts="/"]')?.focus()
       }}
       className="press grid size-7 shrink-0 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92]"
     >
