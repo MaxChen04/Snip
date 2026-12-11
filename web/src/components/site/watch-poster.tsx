@@ -57,7 +57,7 @@ export function WatchPoster() {
             <source srcSet="/site/watch-poster.avif" type="image/avif" />
             <img
               src="/site/watch-poster.webp"
-              alt="The Snip library window with linear.app typed in search, offering Save page, Save linked pages and More options"
+              alt="The Snip library window with linear.app typed in search, offering Save page (highlighted), Save linked pages and More options"
               width={1440}
               height={900}
               loading="lazy"
