@@ -203,7 +203,10 @@ export interface ListFilter {
   sort?: SortOrder
   limit?: number
   cursor?: string | null
-  /** What search matched for q (search.ts withSearch); when set, it replaces q's substring filter for websites and pages. */
+  /**
+   * What search matched for q (search.ts withSearch), best first; when set, it replaces q's substring filter for websites
+   * and pages, and without a sort those feeds list in that order.
+   */
   match?: { pages: string[]; refs: string[] }
   /** Leave out websites whose signed-in pages agents may not read (WITHHELD_REFS). MCP sets it; the app does not. */
   excludeWithheld?: boolean
@@ -264,18 +267,19 @@ export function referenceWhere(f: ListFilter): Where {
 export async function listReferences(db: D1Database, f: ListFilter & { summary?: boolean }): Promise<Paged<Reference>> {
   const limit = Math.min(Math.max(f.limit ?? 24, 1), 100)
   const { where, args } = referenceWhere(f)
+  const ranked = rankedBy(f.match?.refs, f.sort, "r")
   // One expression is the sort key: it orders the rows, bounds the next page and is read back for the cursor.
-  const key = f.sort === "name" ? `lower(coalesce(r.name, r.title, r.domain))` : `r.created_at`
-  const [dir, after] = f.sort === "name" || f.sort === "oldest" ? ["ASC", ">"] : ["DESC", "<"]
-  const cur = decodeCursor(f.cursor)
+  const key = ranked?.key ?? (f.sort === "name" ? `lower(coalesce(r.name, r.title, r.domain))` : `r.created_at`)
+  const [dir, after] = ranked || f.sort === "name" || f.sort === "oldest" ? ["ASC", ">"] : ["DESC", "<"]
+  const cur = cursorValue(ranked, decodeCursor(f.cursor))
   if (cur) {
     where.push(`(${key} ${after} ? OR (${key} = ? AND r.id ${after} ?))`)
     args.push(cur[0], cur[0], cur[1])
   }
-  const sql = `${(f.summary ? REF_SUMMARY_SELECT : REF_SELECT).replace("SELECT", `SELECT ${key} AS sort_key,`)} ${whereSql(where)} ORDER BY ${key} ${dir}, r.id ${dir} LIMIT ?`
-  const { results } = await db.prepare(sql).bind(...args, limit + 1).all<Row>()
+  const sql = `${(f.summary ? REF_SUMMARY_SELECT : REF_SELECT).replace("SELECT", `SELECT ${key} AS sort_key,`)}${ranked?.join ?? ""} ${whereSql(where)} ORDER BY ${key} ${dir}, r.id ${dir} LIMIT ?`
+  const { results } = await db.prepare(sql).bind(...(ranked?.args ?? []), ...args, limit + 1).all<Row>()
   const last = results.length > limit ? results[limit - 1] : null
-  return { items: results.slice(0, limit).map(toReference), nextCursor: last ? encodeCursor(last.sort_key as string, last.id as string) : null }
+  return { items: results.slice(0, limit).map(toReference), nextCursor: last ? encodeCursor(markCursor(ranked, last.sort_key), last.id as string) : null }
 }
 
 /** The website an id names: itself, or for a capture merged into its site's one website (migration 0035), that website. */
@@ -536,6 +540,25 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
 /** The website a page, section or recording came from, for a tile to label itself. Needs ref_title, ref_domain and ref_favicon in the row. */
 export const refSummary = (r: Row): RefSummary => ({ id: r.reference_id as string, title: (r.ref_title as string) ?? null, ...(r.ref_name ? { name: r.ref_name as string } : {}), domain: r.ref_domain as string, favicon: iconKey(r.ref_favicon) })
 
+/**
+ * A feed in search's order: when search matched the query and no sort was asked for, rows are joined to the matched ids
+ * and keyed by their place in that list, so the gallery lists best first, as the search field does.
+ */
+export function rankedBy(ids: string[] | undefined, sort: SortOrder | undefined, alias: string) {
+  if (!ids || sort) return null
+  return { join: ` JOIN json_each(?) m ON m.value = ${alias}.id`, args: [JSON.stringify(ids)], key: "m.key" }
+}
+type Ranked = ReturnType<typeof rankedBy>
+
+/** A cursor's sort value: a place in search's order is marked "r:", so a cursor from the other order starts the list over. */
+export const markCursor = (ranked: Ranked, value: unknown) => (ranked ? `r:${value}` : String(value))
+export function cursorValue(ranked: Ranked, cursor: [string, string] | null): [string | number, string] | null {
+  if (!cursor) return null
+  const place = cursor[0].startsWith("r:")
+  if (!!ranked !== place) return null
+  return [place ? Number(cursor[0].slice(2)) : cursor[0], cursor[1]]
+}
+
 // Cross-reference feeds for the "Pages" and "Animations" gallery views.
 async function listChildren<T>(
   db: D1Database,
@@ -545,15 +568,17 @@ async function listChildren<T>(
 ): Promise<Paged<T & { reference: RefSummary }>> {
   const limit = Math.min(Math.max(f.limit ?? 24, 1), 100)
   const { where, args } = childWhere(table, f)
-  const asc = f.sort === "oldest"
-  const cur = decodeCursor(f.cursor)
+  const ranked = table === "pages" ? rankedBy(f.match?.pages, f.sort, "t") : null
+  const key = ranked?.key ?? "t.created_at"
+  const asc = !!ranked || f.sort === "oldest"
+  const cur = cursorValue(ranked, decodeCursor(f.cursor))
   if (cur) {
-    where.push(asc ? `(t.created_at > ? OR (t.created_at = ? AND t.id > ?))` : `(t.created_at < ? OR (t.created_at = ? AND t.id < ?))`)
+    where.push(asc ? `(${key} > ? OR (${key} = ? AND t.id > ?))` : `(${key} < ? OR (${key} = ? AND t.id < ?))`)
     args.push(cur[0], cur[0], cur[1])
   }
   const dir = asc ? "ASC" : "DESC"
-  const sql = `SELECT ${table === "pages" ? `${PAGE_LIST_COLUMNS}, ${PAGE_COLLECTIONS}` : "t.*"}, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon FROM ${table} t JOIN refs r ON r.id = t.reference_id ${whereSql(where)} ORDER BY t.created_at ${dir}, t.id ${dir} LIMIT ?`
-  const { results } = await db.prepare(sql).bind(...args, limit + 1).all<Row>()
+  const sql = `SELECT ${table === "pages" ? `${PAGE_LIST_COLUMNS}, ${PAGE_COLLECTIONS}` : "t.*"}, ${key} AS sort_key, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon FROM ${table} t JOIN refs r ON r.id = t.reference_id${ranked?.join ?? ""} ${whereSql(where)} ORDER BY ${key} ${dir}, t.id ${dir} LIMIT ?`
+  const { results } = await db.prepare(sql).bind(...(ranked?.args ?? []), ...args, limit + 1).all<Row>()
   const page = results.slice(0, limit)
   const items = page.map((r) => ({
     ...map(r),
@@ -562,7 +587,7 @@ async function listChildren<T>(
   const last = page[page.length - 1]
   return {
     items,
-    nextCursor: results.length > limit && last ? encodeCursor(last.created_at as string, last.id as string) : null,
+    nextCursor: results.length > limit && last ? encodeCursor(markCursor(ranked, last.sort_key), last.id as string) : null,
   }
 }
 
