@@ -2,7 +2,7 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import type { BoardItem } from "../../shared/types.ts"
-import { boardOf, frame, noteItem, savedPage, sleep, startApp, until, type App } from "./harness.ts"
+import { boardOf, collection, frame, image, imageItem, noteItem, reference, savedPage, sleep, startApp, until, websiteItem, type App } from "./harness.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -118,4 +118,82 @@ test("locked items stay and the remove button doesn't count them", async () => {
   await page.locator('[data-key="note:n1"]').waitFor({ state: "detached" })
   assert.equal(await page.locator('[data-key="note:n2"]').count(), 1)
   assert.equal(t.count("DELETE", "/api/boards/board1/notes/n2"), 0)
+})
+
+test("taking a tile off this board from its inspector is the board's removal: a toast with Undo, and Cmd-Z puts it back", async () => {
+  const t = await open([pageItem(0, 0, { z: 2, w: 260 })])
+  const { page } = t
+  // A click opens the tile's inspector; its board list unticks this board.
+  await page.locator('[data-key="page:page1"]').click()
+  await page.getByRole("dialog").getByRole("button", { name: "Add to board" }).click()
+  await page.getByRole("checkbox", { name: /^Moodboard/ }).click()
+  await page.locator('[data-key="page:page1"]').waitFor({ state: "detached" })
+  await until("inspector closed", async () => (await page.getByRole("dialog").count()) === 0 && !new URL(page.url()).searchParams.has("open"))
+  await page.getByRole("status").getByText("Removed from board").waitFor()
+  await until("sent", () => t.count("POST", "/api/collections/board1/pages") === 1)
+  assert.deepEqual(t.list("POST", "/api/collections/board1/pages")[0]!.body, { pageIds: ["page1"], member: false })
+  assert.deepEqual(t.requests.filter((r) => r.method === "DELETE").map((r) => r.path), [], "the page only leaves the board")
+
+  await page.keyboard.press("ControlOrMeta+z")
+  await page.locator('[data-key="page:page1"]').waitFor()
+  assert.deepEqual(t.list("POST", "/api/collections/board1/pages")[1]!.body, { pageIds: ["page1"], member: true })
+  await until("placement saved", () => t.count("PUT", "/api/boards/board1/items") > 0)
+  const placed = t.list("PUT", "/api/boards/board1/items").flatMap((r) => r.body.items).find((i: { id: string }) => i.id === "page1")
+  assert.deepEqual(placed, { kind: "page", id: "page1", x: 0, y: 0, z: 2, w: 260, groupId: null, style: null })
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+test("a website or image tile unticked in its inspector is removed the same way", async () => {
+  for (const item of [websiteItem(reference({ collectionIds: ["board1"] }), 0, 0), imageItem(image({ collectionIds: ["board1"] }), 0, 0)]) {
+    const t = await app.session({ state: { boards: { board1: boardOf([item]) }, references: { ref1: reference({ collectionIds: ["board1"] }) } } })
+    const { page } = t
+    const tile = page.locator(`[data-key="${item.kind}:${item.id}"]`)
+    await t.goto("/b/board1")
+    await tile.waitFor()
+    await sleep(300)
+    await tile.click()
+    await page.getByRole("dialog").getByRole("button", { name: "Add to board" }).click()
+    await page.getByRole("checkbox", { name: /^Moodboard/ }).click()
+    await tile.waitFor({ state: "detached" })
+    await page.getByRole("status").getByText("Removed from board").waitFor()
+    assert.deepEqual(t.requests.filter((r) => r.method === "DELETE" && !r.path.includes("/collections/")).map((r) => r.path), [], `${item.kind}: only its membership changes`)
+    await page.keyboard.press("ControlOrMeta+z")
+    await tile.waitFor()
+    assert.deepEqual(t.consoleErrors, [])
+  }
+})
+
+test("after taking a tile off this board and putting it back, its inspector still shows the other boards it was added to", async () => {
+  const t = await app.session({ state: { boards: { board1: boardOf([pageItem(0, 0)]) }, collections: [collection(), collection({ id: "board2", name: "Other" })] } })
+  const { page } = t
+  const tile = page.locator('[data-key="page:page1"]')
+  await t.goto("/b/board1")
+  await tile.waitFor()
+  await sleep(300)
+  await tile.click()
+  await page.getByRole("dialog").getByRole("button", { name: "Add to board" }).click()
+  await page.getByRole("checkbox", { name: /^Other/ }).click()
+  await until("added to Other", () => t.count("POST", "/api/collections/board2/pages") === 1)
+  await page.getByRole("checkbox", { name: /^Moodboard/ }).click()
+  await tile.waitFor({ state: "detached" })
+  await page.keyboard.press("ControlOrMeta+z")
+  await tile.waitFor()
+  await until("put back", () => t.count("POST", "/api/collections/board1/pages") === 2)
+  await tile.click()
+  await page.getByRole("dialog").getByRole("button", { name: "Add to board" }).click()
+  assert.equal(await page.getByRole("checkbox", { name: /^Other/ }).getAttribute("aria-checked"), "true")
+  assert.equal(await page.getByRole("checkbox", { name: /^Moodboard/ }).getAttribute("aria-checked"), "true")
+  assert.deepEqual(t.consoleErrors, [])
+})
+
+test("a locked tile unticked in its inspector stays on the board, and the inspector stays open", async () => {
+  const t = await open([pageItem(0, 0, { style: { locked: true } })])
+  const { page } = t
+  await page.locator('[data-key="page:page1"]').click()
+  await page.getByRole("dialog").getByRole("button", { name: "Add to board" }).click()
+  await page.getByRole("checkbox", { name: /^Moodboard/ }).click()
+  await page.getByText("Layer is locked").waitFor()
+  assert.equal(await page.getByRole("dialog").count() > 0, true)
+  assert.equal(await page.locator('[data-key="page:page1"]').count(), 1)
+  assert.equal(t.count("POST", "/api/collections/board1/pages"), 0)
 })
