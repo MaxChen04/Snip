@@ -13,6 +13,7 @@ import {
   RefreshCwIcon,
   StopIcon,
   Trash2Icon,
+  XIcon,
 } from "@/components/icons"
 import { captureActions, CaptureControls, captureLabel, isStopped, readyReceipt } from "@/components/capture-controls"
 import { diagnoseCaptureError, RecaptureDialog, RetryCaptureButton } from "@/components/capture-retry"
@@ -387,21 +388,44 @@ function captureShare(r: Reference) {
   return p?.total ? (p.n - 1) / p.total : null
 }
 
+/** Capture runs whose receipt was dismissed this session, by `${id}:${captureRun}`, so leaving and re-entering the site keeps it dismissed. */
+const dismissed = new Set<string>()
+
 /**
  * A capture that hasn't finished, under the search pill: what it is doing, how far it got, and Pause, Resume and Stop.
  * A failed capture says what went wrong with Retry; one stopped before it saved a page offers Retry and Delete.
  */
 export function CapturePill({ r, onChange }: { r: Reference; onChange: () => void }) {
   const [deleting, setDeleting] = useState(false)
+  const run = `${r.id}:${r.captureRun}`
+  const [dismissedRun, setDismissedRun] = useState<string | null>(null)
+  // A run that ended keeps its receipt until dismissed, the same as on the capture card; the next run shows again.
+  if ((dismissedRun === run || dismissed.has(run)) && (r.status === "ready" || r.status === "failed")) return null
+  const dismiss = (
+    <button
+      type="button"
+      aria-label="Dismiss"
+      onClick={() => {
+        dismissed.add(run)
+        setDismissedRun(run)
+        // The button goes with the receipt: keyboard focus moves to the search field above it rather than the page.
+        document.querySelector<HTMLElement>('[role="combobox"][aria-keyshortcuts="/"]')?.focus()
+      }}
+      className="press grid size-7 shrink-0 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92]"
+    >
+      <XIcon className="size-3.5" />
+    </button>
+  )
   if (r.status === "ready") {
-    // A capture that stopped or failed says what the website kept, for as long as it is the last one; a finished one says nothing.
+    // A capture that stopped or failed says what the website kept until dismissed or the next run; a finished one says nothing.
     const receipt = readyReceipt(r)
     if (receipt.kind === "done") return null
     if (receipt.kind === "stopped")
       return (
-        <div className="flex max-w-full items-center gap-2 rounded-full bg-control/90 px-3 py-1.5 text-xs shadow-button backdrop-blur-md">
+        <div className="flex max-w-full items-center gap-2 rounded-full bg-control/90 p-1 pl-3 text-xs shadow-button backdrop-blur-md">
           <StopIcon className="size-3.5 shrink-0 text-ink-10" />
           <span role="status" className="min-w-0">{receipt.text}</span>
+          {dismiss}
         </div>
       )
     return (
@@ -412,6 +436,7 @@ export function CapturePill({ r, onChange }: { r: Reference; onChange: () => voi
           {r.error && !receipt.text.includes(r.error.replace(/\.$/, "")) && <p className="font-mono text-2xs break-words text-(--red-11)/70">{r.error}</p>}
         </div>
         <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} />
+        {dismiss}
       </div>
     )
   }
@@ -425,6 +450,7 @@ export function CapturePill({ r, onChange }: { r: Reference; onChange: () => voi
           <Trash2Icon className="size-3.5" />
           Delete
         </button>
+        {dismiss}
         <DeleteSiteDialog r={r} open={deleting} onOpenChange={setDeleting} />
       </div>
     )
@@ -439,6 +465,7 @@ export function CapturePill({ r, onChange }: { r: Reference; onChange: () => voi
           {r.error && <p className="font-mono text-2xs break-words text-(--red-11)/70">{r.error}</p>}
         </div>
         <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} />
+        {dismiss}
       </div>
     )
   }
