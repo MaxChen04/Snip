@@ -277,9 +277,15 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
   tick()
   // The load event waits for every image, font and frame. One that never finishes (a frame stuck loading, a file never answered)
   // would otherwise fail the page: once the same budget is spent, the page is captured with what has loaded.
-  const loaded = await page.waitForLoadState("load", { timeout: Math.max(1, loadMs - (Date.now() - started)) }).then(() => true, () => false)
-  if (!loaded) log(`  the page never finished loading in ${loadMs / 1000} s; capturing what has loaded`)
-  tick()
+  const loaded = await page.waitForLoadState("load", { timeout: Math.max(1, loadMs - (Date.now() - started)) }).then(
+    () => true,
+    (error: Error) => {
+      if (error.name !== "TimeoutError") throw error
+      return false
+    },
+  )
+  if (loaded) tick()
+  else log(`  the page never finished loading in ${loadMs / 1000} s; capturing what has loaded`)
   await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {}) // a page that never goes idle is normal: no tick for giving up on it
   // Where the load settled, before a banner click can navigate somewhere else.
   const settledUrl = page.url()
@@ -293,7 +299,8 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
 export async function dismissBanners(page: PwPage, tick: Tick = noTick) {
   if (!DISMISS_POPUPS) return
   let total = { clicked: 0, hidden: 0 }
-  // A frame that never finished loading has no document to run in, and would never answer: it is asked once.
+  // A frame that never finished loading has no document to run in, and would never answer: it is asked once. The page itself
+  // has its document by now, and a busy one is waited for.
   const silent = new Set<PwFrame>()
   for (let pass = 0; pass < 2; pass++) {
     for (const frame of page.frames()) {
@@ -301,7 +308,7 @@ export async function dismissBanners(page: PwPage, tick: Tick = noTick) {
       let timer: ReturnType<typeof setTimeout> | undefined
       const r = await Promise.race([
         frame.evaluate(`(${DISMISS_JS})(null)`).catch(() => null) as Promise<{ clicked: number; hidden: number } | null>,
-        new Promise<null>((resolve) => { timer = setTimeout(() => { silent.add(frame); resolve(null) }, FRAME_ANSWER_MS) }),
+        ...(frame === page.mainFrame() ? [] : [new Promise<null>((resolve) => { timer = setTimeout(() => { silent.add(frame); resolve(null) }, FRAME_ANSWER_MS) })]),
       ])
       clearTimeout(timer)
       if (r) {

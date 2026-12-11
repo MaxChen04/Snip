@@ -8,7 +8,9 @@ export const CHROMIUM_ARGS = ["--force-webrtc-ip-handling-policy=disable_non_pro
 /**
  * The capture browser's flags, shared by the agent and the benchmark. A capture never needs a popup, and a popup opened while a
  * cross-site frame is loading can leave that frame loading for good in the headless shell (microsoft/playwright#43629), so the
- * page's load never fires: pages in it open no new windows (window.open returns null, target=_blank links do nothing).
+ * page's load never fires: in the headless shell, pages open no new windows (window.open returns null, target=_blank links do
+ * nothing). Full Chrome (HEADLESS=false, or CHROMIUM_PATH set to it) ignores the switch and is not affected by that bug; there,
+ * and for any other page whose load never fires, load()'s bounded wait keeps the page from failing.
  */
 export const CAPTURE_ARGS = [...CHROMIUM_ARGS, "--block-new-web-contents"]
 

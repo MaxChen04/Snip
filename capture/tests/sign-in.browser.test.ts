@@ -173,6 +173,8 @@ test("the sign-in window notices the sign-in, saves only Google's state, and kee
   })
 })
 
+// The sign-in window is the user's own Chrome, launched by sign-in.ts with flags of its own: the capture browser's popup block
+// never reaches it. This checks the behaviour a person relies on, a tab opened while a frame from another site loads.
 test("the sign-in window still opens the tabs a sign-in page opens, even while a frame from another site loads, and the sign-in is saved", { timeout: 120_000 }, async () => {
   await withFakeGoogle(async (rules) => {
     await withFolders(async ({ dir }) => {
