@@ -21,7 +21,7 @@ const camEase = [0.22, 1, 0.36, 1] as const
 const FULL = { at: 0, x: 0, y: 0, w: APP_W }
 
 const chapters = [
-  { id: "capture", dur: 16.5, num: "01", title: "Paste once. Watch pages land.", desc: "Type a site in search, then pick its landing page or a crawl. A crawl reads the sitemap, then follows the site’s own links, pricing first.", ids: { row: "mim.lot", num: "mim.pea", title: "mim.zep", desc: "mim.mad" }, names: { row: "Capture Chapter", num: "Capture Chapter Number", title: "Capture Chapter Title" } },
+  { id: "capture", dur: 15.4, num: "01", title: "Paste once. Watch pages land.", desc: "Paste a link in search. Enter saves that page; Save linked pages reads the sitemap, then follows the site’s own links, pricing first.", ids: { row: "mim.lot", num: "mim.pea", title: "mim.zep", desc: "mim.mad" }, names: { row: "Capture Chapter", num: "Capture Chapter Number", title: "Capture Chapter Title" } },
   { id: "lens", dur: 11.6, num: "02", title: "Skim it all with the lens.", desc: "Zoom out and glide over your saves. The one under your pointer grows and its neighbours make room. Click a site to frame it.", ids: { row: undefined, num: undefined, title: undefined, desc: undefined }, names: { row: "Lens Chapter", num: "Lens Chapter Number", title: "Lens Chapter Title" } },
   { id: "board", dur: 10, num: "03", title: "Make a board of the good bits.", desc: "Put one project’s saves on a board and press G to group them.", ids: { row: "mim.san", num: "mim.ura", title: "mim.gba", desc: undefined }, names: { row: "Board Chapter", num: "Board Chapter Number", title: "Board Chapter Title" } },
   { id: "styles", dur: 11, num: "04", title: "Read the styles it really uses.", desc: "Colors, fonts, sizes, spacing, radii, shadows and transitions, ranked by how often the page uses them. Click one to copy it.", ids: { row: "mim.you", num: "mim.cvs", title: "mim.was", desc: undefined }, names: { row: "Styles Chapter", num: "Styles Chapter Number", title: "Styles Chapter Title" } },
@@ -29,20 +29,20 @@ const chapters = [
 ]
 
 const cams: Record<string, { at: number; x: number; y: number; w: number }[]> = {
-  capture: [FULL, { at: 1.2, x: 320, y: 0, w: 640 }, { at: 5.5, x: 270, y: 110, w: 1010 }, { ...FULL, at: 12.9 }],
+  capture: [FULL, { at: 1.2, x: 320, y: 0, w: 640 }, { at: 4.4, x: 270, y: 110, w: 1010 }, { ...FULL, at: 11.8 }],
   lens: [FULL],
   board: [FULL, { at: 1.0, x: 640, y: 400, w: 640 }, { at: 4.0, x: 0, y: 0, w: 1120 }, { ...FULL, at: 8.9 }],
   styles: [FULL, { at: 2.45, x: 600, y: 250, w: 680 }, { at: 5.0, x: 400, y: 250, w: 880 }, { ...FULL, at: 8.7 }],
   agent: [FULL],
 }
 const moves: Record<string, { at: number; x?: number; y?: number; to?: string; fx?: number; fy?: number }[]> = {
-  capture: [{ at: 0, x: 760, y: 470 }, { at: 0.45, to: "search", fx: 0.3 }, { at: 2.35, to: "notfound", fx: 0.3 }, { at: 3.35, to: "max-10" }, { at: 4.25, to: "crawl", fx: 0.3 }, { at: 5.9, x: 700, y: 640 }, { at: 13.1, x: 820, y: 520 }],
+  capture: [{ at: 0, x: 760, y: 470 }, { at: 0.45, to: "search", fx: 0.3 }, { at: 2.7, to: "save-linked", fx: 0.3 }, { at: 4.8, x: 700, y: 640 }, { at: 12.0, x: 820, y: 520 }],
   lens: [{ at: 0, x: 600, y: 380 }],
   board: [{ at: 0, x: 700, y: 420 }, { at: 0.35, to: "boards" }, { at: 1.75, to: "newboard", fx: 0.3 }, { at: 3.5, to: "create" }, { at: 5.2, to: "tile-b0" }, { at: 6.1, to: "tile-b3" }, { at: 8.5, x: 790, y: 560 }],
   styles: [{ at: 0, x: 640, y: 420 }, { at: 0.25, to: "tile-l0" }, { at: 1.3, to: "section-0", fx: 0.7 }, { at: 2.0, to: "tab-Tokens" }, { at: 3.2, to: "sw-#f7f8f8" }, { at: 3.9, to: "sw-#8a8f98" }, { at: 4.5, to: "sw-#62666d" }, { at: 6.0, x: 1010, y: 640 }],
   agent: [{ at: 0, x: 900, y: 560 }],
 }
-const taps: Record<string, number[]> = { capture: [1.0, 2.95, 3.95, 4.9], lens: [5.2], board: [0.95, 2.3, 3.95, 5.7, 6.6], styles: [0.8, 2.5, 5.0], agent: [] }
+const taps: Record<string, number[]> = { capture: [1.0, 3.75], lens: [5.2], board: [0.95, 2.3, 3.95, 5.7, 6.6], styles: [0.8, 2.5, 5.0], agent: [] }
 function Icon({ d, w = 2 }: { d: (string | Record<string, string>)[][]; w?: number }) {
   return (
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={w} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="block size-full">
@@ -226,7 +226,7 @@ function Cli({ t, on, up, peekY }: { t: number; on: boolean; up: boolean; peekY:
 
 const PATHS = ["/", "/customers", "/pricing", "/about", "/enterprise", "/now", "/contact", "/docs", "/intake", "/plan"]
 const PAGE_IMG = ["l-home", "l-customers", "l-pricing", "l-about", "l-enterprise", "l-now", "l-contact", "l-docs", "l-intake", "l-plan"]
-const CRAWL = 6.0
+const CRAWL = 4.9
 const STEP = 0.6
 
 const homeTiles = [
@@ -337,48 +337,37 @@ function HomeBar({ text = "", caret, children }: { text?: string; caret?: boolea
 
 const row = "flex min-h-10 items-center gap-2.5 rounded-[14px] px-2.5 py-1.5 text-[13px] [color:var(--ink-12)]"
 
-/** The results under search for an address that isn't saved: the add row, then what to capture. */
-function SearchAdd({ actions, ten }: { actions: boolean; ten: boolean }) {
-  if (!actions)
-    return (
-      <div className="flex flex-col gap-0.5 p-1.5 pt-1">
-        <p className="px-2.5 pt-1.5 pb-0.5 text-[12px] [color:var(--ink-10)]">Do you want to add this new website?</p>
-        <div data-cursor="notfound" className={row + " self-start rounded-[18px] pr-3.5 [background-color:var(--ink-3)]"}>
-          <span className="size-4 shrink-0 [color:var(--ink-11)]">
-            <Icon d={IC.plus} />
-          </span>
-          Website not found. Click to scrape it here.
-        </div>
-      </div>
-    )
+/** The app's rows under search for a link that isn't saved: Save page is Enter's pick, then Save linked pages and More options. */
+const addRows = [
+  { key: "save-page", icon: "plus", label: "Save page", detail: "linear.app" },
+  { key: "save-linked", icon: "globe", label: "Save linked pages", detail: "Up to 25 pages, from linear.app" },
+  { key: "more", icon: "more", label: "More options", detail: "Another page count, sign-in or board" },
+]
+
+function SearchAdd({ linked, starting }: { linked: boolean; starting: boolean }) {
   return (
     <div className="flex flex-col gap-0.5 p-1.5 pt-1">
-      <div className="flex h-9 items-center gap-2.5 px-2.5 text-[13px]">
-        <Fav site="linear" />
-        <span className="[color:var(--ink-12)]">linear.app</span>
-        <span className="ml-auto text-[12px] [color:var(--ink-10)]">New website</span>
-      </div>
-      {[["file", "Scrape the landing page", "linear.app", false], ["globe", "Crawl the site", "Follows its links and saves up to " + (ten ? 10 : 25) + " pages", true]].map(([icon, label, detail, crawl]) => (
-        <div key={label as string} data-cursor={crawl ? "crawl" : undefined} data-on={!!crawl} className={row + " data-[on=true]:[background-color:var(--ink-3)]"}>
-          <span className="size-4 shrink-0 [color:var(--ink-11)]">
-            <Icon d={IC[icon as string]} />
+      {addRows.map((r, i) => (
+        <div key={r.key} data-cursor={r.key} data-on={i === (linked ? 1 : 0)} className={row + " data-[on=true]:[background-color:var(--ink-3)]"}>
+          <span className="grid size-5 shrink-0 place-items-center [color:var(--ink-11)]">
+            <span className="size-4">
+              <Icon d={IC[r.icon]} />
+            </span>
           </span>
-          <span className="flex flex-col">
-            <span>{label}</span>
-            <span className="text-[12px] [color:var(--ink-10)]">{detail}</span>
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate">{r.label}</span>
+            <span className="truncate text-[12px] [color:var(--ink-10)]">{r.detail}</span>
           </span>
         </div>
       ))}
-      <div className="flex items-center gap-2 px-2.5 pt-1 pb-0.5 text-[12px] [color:var(--ink-10)]">
-        Crawl up to
-        <div className="flex h-7 items-center rounded-full p-0.5 [background-color:var(--ink-3)]">
-          {["10", "25", "50", "100"].map((n) => (
-            <span key={n} data-cursor={"max-" + n} data-on={n === (ten ? "10" : "25")} className="grid h-6 min-w-8 place-items-center rounded-full px-2 tabular-nums [color:var(--ink-11)] data-[on=true]:[background-color:var(--control)] data-[on=true]:[color:var(--ink-12)] data-[on=true]:shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)]">
-              {n}
-            </span>
-          ))}
-        </div>
-      </div>
+      {starting && (
+        <p className="flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] [color:var(--ink-10)]">
+          <motion.span animate={{ rotate: 360 }} transition={{ duration: 1.2, repeat: Infinity, ease: "linear" }} className="block size-3">
+            <Icon d={IC.loading} />
+          </motion.span>
+          Starting…
+        </p>
+      )}
     </div>
   )
 }
@@ -642,11 +631,11 @@ function CaptureScene({ t }: { t: number }) {
     <div className="absolute inset-0">
       <HomeCanvas landed={landed} />
       <Lights />
-      <HomeBar text={t < 5.45 ? typed("linear.app", t, 1.2) : ""} caret={t >= 1.0 && t < 5.45}>
-        {t >= 2.1 && t < 5.45 && <SearchAdd actions={t >= 3.0} ten={t >= 4.0} />}
+      <HomeBar text={t < 4.35 ? typed("linear.app", t, 1.2) : ""} caret={t >= 1.0 && t < 4.35}>
+        {t >= 2.1 && t < 4.35 && <SearchAdd linked={t >= 3.2} starting={t >= 3.75} />}
       </HomeBar>
       <BottomBar mode="home" />
-      <AnimatePresence>{t >= 5.5 && t < 14.0 && <CrawlCard key="crawl" t={t} />}</AnimatePresence>
+      <AnimatePresence>{t >= 4.4 && t < 12.9 && <CrawlCard key="crawl" t={t} />}</AnimatePresence>
     </div>
   )
 }
