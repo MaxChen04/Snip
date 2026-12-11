@@ -802,6 +802,28 @@ export async function requeueReference(db: D1Database, id: string) {
   return result.meta.changes > 0
 }
 
+/** The tables that hold canvas positions: the library's, and the copies kept to undo a repack (which would put them back). */
+const POSITION_TABLES = ["library_positions", "library_positions_before_discs", "library_positions_before_tall", "library_positions_tall_added"]
+/** The page a section position (`<pageId>:<index>`) is on. */
+const SECTION_PAGE = `substr(id, 1, length(rtrim(id, '0123456789')) - 1)`
+
+/**
+ * Deletes the canvas positions of what is about to be deleted: the websites, pages (with their sections), recordings and
+ * images each subquery selects. Positions are keyed by kind and id with no foreign key, so they don't
+ * go with their rows: run these before the rows are deleted.
+ */
+export const forgetPositions = (db: D1Database, of: { websites?: string; pages?: string; animations?: string; images?: string }, ...args: unknown[]) => {
+  const { websites = "NULL", pages = "NULL", animations = "NULL", images = "NULL" } = of
+  const where = `(kind = 'website' AND id IN (${websites})) OR (kind = 'page' AND id IN (${pages})) OR (kind = 'section' AND ${SECTION_PAGE} IN (${pages}))
+    OR (kind = 'animation' AND id IN (${animations})) OR (kind = 'image' AND id IN (${images}))`
+  return POSITION_TABLES.map((table) => db.prepare(`DELETE FROM ${table} WHERE ${where}`).bind(...args))
+}
+
+/**
+ * Deletes a website and everything it holds. Its pages, recordings, assets, page text, search vectors, board memberships
+ * and merged ids (ref_aliases) go with its row (ON DELETE CASCADE); its board tiles and canvas positions have no foreign key
+ * and go here.
+ */
 export async function deleteReference(db: D1Database, id: string) {
   // Keep a retryable tombstone even if storage deletion fails after the database delete.
   const prefix = `refs/${id}/`
@@ -811,6 +833,7 @@ export async function deleteReference(db: D1Database, id: string) {
     db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT 'refs/' || id || '/' FROM ref_aliases WHERE reference_id = ?`).bind(id),
     // Board positions of the website and of its pages (keyed by reference id) on every board.
     db.prepare(`DELETE FROM board_items WHERE item_id = ? AND kind IN ('reference', 'page')`).bind(id),
+    ...forgetPositions(db, { websites: "?1", pages: "SELECT id FROM pages WHERE reference_id = ?1", animations: "SELECT id FROM animations WHERE reference_id = ?1" }, id),
     db.prepare(`DELETE FROM refs WHERE id = ?`).bind(id),
   ])
 }
@@ -1303,6 +1326,7 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
     db.prepare(`DELETE FROM page_collections WHERE reference_id = ?1 AND page_path IN (${replacedPaths})`).bind(referenceId, p.path, pageId),
     db.prepare(`DELETE FROM board_items WHERE item_id = ?1 AND kind = 'page' AND page_path IN (${replacedPaths})`).bind(referenceId, p.path, pageId),
     db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT DISTINCT prefix FROM (SELECT ${pageAttemptPrefix("p")} AS prefix FROM pages p WHERE p.id IN (${replaced})) WHERE prefix IS NOT NULL`).bind(referenceId, p.path, pageId),
+    ...forgetPositions(db, { pages: replaced, animations: `SELECT id FROM animations WHERE page_id IN (${replaced})` }, referenceId, p.path, pageId),
     db.prepare(`DELETE FROM pages WHERE id IN (${replaced})`).bind(referenceId, p.path, pageId),
   )
   for (const a of p.animations) {

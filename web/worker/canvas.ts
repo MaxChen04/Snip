@@ -172,13 +172,14 @@ canvas.post("/images", async (c) => {
 
 canvas.delete("/images/:id", async (c) => {
   const id = c.req.param("id")
-  // Same retryable tombstone as a deleted website; board memberships cascade, positions go here.
-  const [, , deleted] = await c.env.DB.batch([
+  // Same retryable tombstone as a deleted website; board memberships cascade, board tiles and canvas positions go here.
+  const results = await c.env.DB.batch([
     c.env.DB.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT 'uploads/' || id || '/' FROM images WHERE id = ?`).bind(id),
     c.env.DB.prepare(`DELETE FROM board_items WHERE item_id = ? AND kind = 'image'`).bind(id),
+    ...db.forgetPositions(c.env.DB, { images: "?1" }, id),
     c.env.DB.prepare(`DELETE FROM images WHERE id = ?`).bind(id),
   ])
-  if (!deleted!.meta.changes) return missing(c, "image")
+  if (!results.at(-1)!.meta.changes) return missing(c, "image")
   c.executionCtx.waitUntil(db.cleanupRetiredFiles(c.env.DB, c.env.FILES))
   return c.json({ ok: true })
 })
