@@ -3,6 +3,7 @@
 // every route back to exactly where the user was.
 import { after, before, test } from "node:test"
 import assert from "node:assert/strict"
+import { STOPPED_EMPTY } from "../../shared/capture-errors.ts"
 import { boardOf, gate, noteItem, reference, revealTile, savedPage, startApp, sleep, until, websiteItem, type App } from "./harness.ts"
 import { crawlStep, library, mockLibrary, oneSite } from "./site-library.ts"
 
@@ -516,4 +517,37 @@ test("a paused site notices a resume from another window and shows the pages sav
   await page.getByText("Capturing 5/6: /about").waitFor()
   await page.getByRole("button", { name: "Hone · customers", exact: true }).first().waitFor({ state: "attached" })
   assert.equal(t.count("POST", "/api/references/hone/resume"), 0)
+})
+
+test("a stopped or failed capture's receipt under search has a visible Dismiss, reachable by keyboard, as a finished one does", async () => {
+  const cases: [Partial<import("../../shared/types.ts").Reference>, string][] = [
+    [{ status: "ready", stopped: true, keptPages: 15, captureRun: 2 }, "Stopped · nothing new, 15 pages kept as before"],
+    [{ status: "ready", error: "Timeout 30000ms exceeded", keptPages: 15, captureRun: 2 }, "Couldn't capture judgmentlabs.ai again"],
+    [{ status: "failed", error: STOPPED_EMPTY, pageCount: 0 }, "You stopped this capture before any pages were saved."],
+    [{ status: "failed", error: "Timeout 30000ms exceeded", pageCount: 0 }, "Timeout 30000ms exceeded"],
+  ]
+  for (const [ended, text] of cases) {
+    const lib = library()
+    lib.references = lib.references.map((r) => (r.id === "judgment" ? { ...r, ...ended } : r))
+    const t = await app.session({ viewport: { width: 1280, height: 800 } })
+    t.on("GET", /^\/api\//, mockLibrary(lib))
+    await t.goto("/?site=judgment")
+    const { page } = t
+    const receipt = page.getByText(text, { exact: false }).first()
+    await receipt.waitFor()
+    const dismiss = page.getByRole("button", { name: "Dismiss" })
+    assert.equal(await dismiss.isVisible(), true, `${text}: Dismiss is on screen`)
+    const box = (await dismiss.boundingBox())!
+    assert.ok(box.width >= 24 && box.height >= 24, `${text}: Dismiss is a real target, ${box.width}x${box.height}`)
+    await page.getByRole("combobox", { name: /Search in judgmentlabs\.ai/ }).focus()
+    await until(`${text}: Tab reaches Dismiss`, async () => {
+      await page.keyboard.press("Tab")
+      return dismiss.evaluate((b) => b === document.activeElement)
+    })
+    await page.keyboard.press("Enter")
+    await receipt.waitFor({ state: "hidden" })
+    assert.equal(await dismiss.count(), 0)
+    assert.equal(search(page.url()).site, "judgment", "dismissing leaves you on the site")
+    await page.close()
+  }
 })
