@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import sharp from "sharp"
-import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Page as PwPage, Response as PwResponse } from "playwright"
+import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Frame as PwFrame, Page as PwPage, Response as PwResponse } from "playwright"
 import type { CrawlState, DesignTokens, Job, JobComplete, MotionEntry, PageSection, PageUpload, PageWarning } from "../../web/shared/types"
 import { JobGoneError, SnipUnreachableError, uploadStyleParts, uploadText, type SnipApi } from "./api"
 import { PAGE_STALL_MS, pageDeadline, within } from "./deadline"
@@ -110,6 +110,10 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 /** Says a real step of the page's capture finished (see pageDeadline). Called when a call into the page returned or a response arrived, never because time passed. */
 type Tick = () => void
 const noTick: Tick = () => {}
+/** How long a page gets to load, its document and then everything on it. */
+const LOAD_MS = 45_000
+/** How long a frame gets to answer the banner check. */
+const FRAME_ANSWER_MS = 3_000
 const log = (...a: unknown[]) => console.log(new Date().toISOString().slice(11, 19), ...a)
 
 const sameSite = (a: URL, b: URL) => a.hostname.replace(/^www\./, "") === b.hostname.replace(/^www\./, "")
@@ -260,15 +264,21 @@ async function screenshot(page: PwPage, options?: Parameters<PwPage["screenshot"
 
 /** Loads the page and returns the HTTP status of the document it landed on (null if there was no response), that response, and
  * the URL the load settled on before any banner was clicked. */
-async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick): Promise<{ status: number | null; response: PwResponse | null; settledUrl: string }> {
+async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick, loadMs = LOAD_MS): Promise<{ status: number | null; response: PwResponse | null; settledUrl: string }> {
   let response: PwResponse | null = null
+  const started = Date.now()
   try {
-    response = await page.goto(url, { waitUntil: "load", timeout: 45_000 })
+    response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: loadMs })
   } catch (error) {
     network?.assertAllowed()
     throw error
   }
   network?.assertAllowed()
+  tick()
+  // The load event waits for every image, font and frame. One that never finishes (a frame stuck loading, a file never answered)
+  // would otherwise fail the page: once the same budget is spent, the page is captured with what has loaded.
+  const loaded = await page.waitForLoadState("load", { timeout: Math.max(1, loadMs - (Date.now() - started)) }).then(() => true, () => false)
+  if (!loaded) log(`  the page never finished loading in ${loadMs / 1000} s; capturing what has loaded`)
   tick()
   await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => {}) // a page that never goes idle is normal: no tick for giving up on it
   // Where the load settled, before a banner click can navigate somewhere else.
@@ -283,11 +293,17 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
 export async function dismissBanners(page: PwPage, tick: Tick = noTick) {
   if (!DISMISS_POPUPS) return
   let total = { clicked: 0, hidden: 0 }
+  // A frame that never finished loading has no document to run in, and would never answer: it is asked once.
+  const silent = new Set<PwFrame>()
   for (let pass = 0; pass < 2; pass++) {
     for (const frame of page.frames()) {
-      const r = await frame
-        .evaluate(`(${DISMISS_JS})(null)`)
-        .catch(() => null) as { clicked: number; hidden: number } | null
+      if (silent.has(frame)) continue
+      let timer: ReturnType<typeof setTimeout> | undefined
+      const r = await Promise.race([
+        frame.evaluate(`(${DISMISS_JS})(null)`).catch(() => null) as Promise<{ clicked: number; hidden: number } | null>,
+        new Promise<null>((resolve) => { timer = setTimeout(() => { silent.add(frame); resolve(null) }, FRAME_ANSWER_MS) }),
+      ])
+      clearTimeout(timer)
       if (r) {
         total = { clicked: total.clicked + r.clicked, hidden: total.hidden + r.hidden }
         tick()
@@ -1353,7 +1369,7 @@ export const LEASE_CHECK_MS = 2000
  * `signal` asks the crawl to wind down at its next page boundary; `progress` tells the runtime the capture is still moving.
  * A page that finishes no step for `pageStallMs` (see PAGE_STALL_MS) is given up on like any page that fails.
  */
-export async function captureJob(browser: Browser, api: SnipApi, job: Job, signal = new AbortController().signal, progress = () => {}, { pageStallMs = PAGE_STALL_MS, leaseCheckMs = LEASE_CHECK_MS, liveCrawlPages = LIVE_CRAWL_PAGES }: { pageStallMs?: number; leaseCheckMs?: number; liveCrawlPages?: number } = {}) {
+export async function captureJob(browser: Browser, api: SnipApi, job: Job, signal = new AbortController().signal, progress = () => {}, { pageStallMs = PAGE_STALL_MS, leaseCheckMs = LEASE_CHECK_MS, liveCrawlPages = LIVE_CRAWL_PAGES, loadMs = LOAD_MS }: { pageStallMs?: number; leaseCheckMs?: number; liveCrawlPages?: number; loadMs?: number } = {}) {
   await assertPublicUrl(job.url)
   const options = job.options ?? {}
   const colorScheme = options.colorScheme === "dark" ? "dark" : "light"
@@ -1424,7 +1440,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
         return api.complete(id, result, cancelled.signal)
       } },
     })
-    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs, liveCrawlPages, account?.provider ?? null)
+    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs, liveCrawlPages, loadMs, account?.provider ?? null)
     cancelled.signal.throwIfAborted()
   } catch (error) {
     cancelled.signal.throwIfAborted()
@@ -1438,7 +1454,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
   }
 }
 
-async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number, account: Provider | null) {
+async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number, loadMs: number, account: Provider | null) {
   const root = new URL(job.url)
   const prefix = `refs/${job.id}/${job.attempt}`
   // Protocol 3 predates video. Missing capabilities mean the Worker still renders recordings as GIF images.
@@ -1578,7 +1594,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       let failedLoads = 0
       dPage.on("requestfailed", (r) => { if (!r.isNavigationRequest() && r.failure()?.errorText !== "net::ERR_ABORTED" && r.frame() === dPage.mainFrame()) failedLoads++ })
       dPage.on("response", (r) => { if (r.status() >= 400 && !r.request().isNavigationRequest() && r.frame() === dPage.mainFrame()) failedLoads++ })
-      const { status, response, settledUrl } = await load(dPage, url, network, tick)
+      const { status, response, settledUrl } = await load(dPage, url, network, tick, loadMs)
       // An error document is not a successful capture of the requested site. Child links can be skipped, but the
       // starting page fails the whole job instead of silently saving an error page or completing from sitemap links.
       if (status !== null && status >= 400 && (job.mode === "single" || url === start)) throw new InitialPageHttpError(status)
@@ -1651,7 +1667,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         let mPage: PwPage | undefined
         try {
           mPage = await newPage(mobile)
-          await load(mPage, url, network, tick)
+          await load(mPage, url, network, tick, loadMs)
           // The mobile page loads on its own: one that came out signed out is left out rather than saved beside a signed-in desktop shot.
           if (account && (providerFor(mPage.url()) !== account || !signedIn(await mobile.cookies(), account) || (await landingFor(mPage, url, mPage.url()).catch(() => null)) === "sign-in")) {
             log("  mobile page was signed out, skipped")
