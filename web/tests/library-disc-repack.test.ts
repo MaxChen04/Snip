@@ -7,6 +7,10 @@ import { COLUMN, GAP, onColumnGrid, PLAZA, repackIntoDiscs, SITE_GAP, type HomeI
 import { layoutHome as columnLayout } from "./fixtures/column-layout"
 import { applyMigrations } from "./helpers/d1"
 
+// These libraries' tiles are made up, with no page or image saved behind them, and 0036 removes positions whose target
+// is gone (gone-positions.test.ts): each repack is tested on a library migrated without it.
+const GONE_POSITIONS = "0036_gone_positions.sql"
+
 const base = "/api/library-positions"
 
 async function setup(t: TestContext) {
@@ -82,7 +86,7 @@ test("migration 0022 marks only libraries that already have positions for a repa
   const second = await setup(t)
   await applyMigrations(second.db, (f) => f < "0022")
   await write(second.db, [{ kind: "page", id: "p", x: -120, y: 0 }], 1)
-  await applyMigrations(second.db, (f) => f >= "0022")
+  await applyMigrations(second.db, (f) => f >= "0022" && f !== GONE_POSITIONS)
   assert.equal((await second.request()).repack, "discs")
 })
 
@@ -94,7 +98,7 @@ test("the repack is atomic, never changes an off-grid row, backs up every row fi
   const handMoved = { kind: "image", id: "moved", x: 1234.5, y: -77.25 } as const
   await write(db, [seeded, unloaded, { ...handMoved, x: -120 }], 1)
   await write(db, [handMoved], 2)
-  await applyMigrations(db, (f) => f >= "0022")
+  await applyMigrations(db, (f) => f >= "0022" && f !== GONE_POSITIONS)
   const before = await request()
   assert.equal(before.repack, "discs")
 
@@ -130,7 +134,7 @@ test("a realistic library repacks into discs once, keeping hand-moved tiles and 
   // The heuristic's one known miss: a drag that ends flush against a tile on the grid lands on the grid.
   const snapped = { ...pick(5), x: pick(5).x + COLUMN + GAP }
   await write(db, [...handMoved, snapped], 2)
-  await applyMigrations(db, (f) => f >= "0022")
+  await applyMigrations(db, (f) => f >= "0022" && f !== GONE_POSITIONS)
   const before = await request()
   assert.equal(before.repack, "discs")
   assert.equal(before.positions.length, items.length)
@@ -179,7 +183,7 @@ test("undoing the repack restores moved rows and takes away the positions it gav
   await applyMigrations(db, (f) => f < "0022")
   const seeded = { kind: "page", id: "seeded", x: 136, y: 40 } as const
   await write(db, [seeded], 1)
-  await applyMigrations(db, (f) => f >= "0022")
+  await applyMigrations(db, (f) => f >= "0022" && f !== GONE_POSITIONS)
   const before = await request()
   const fresh = { kind: "section", id: "new", x: -376, y: 600 } as const
   const after = await request("POST", `${base}/repack`, { version: before.version, positions: [{ ...seeded, x: -632, y: 300 }, fresh] })
