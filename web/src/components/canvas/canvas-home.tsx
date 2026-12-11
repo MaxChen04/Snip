@@ -32,7 +32,7 @@ import { ViewSwitch } from "@/components/canvas/view-switch"
 import { Zoom } from "@/components/canvas/zoom-controls"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
-import { api, type Filters, type LibraryTypeCounts, type Page, type Paged, type RefSummary, type SectionItem } from "@/lib/api"
+import { api, type Filters, type LibraryTypeCounts, type Page, type PageWithRef, type Paged, type RefSummary, type SectionItem } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
 import { masonry, useGridColumns, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
@@ -63,32 +63,45 @@ const sectionItem = (page: Page, index: number, reference: RefSummary): CanvasIt
 const PAGE = 100
 const CAP = 400
 
-async function loadAll<T>(fetchPage: (cursor: string | null) => Promise<Paged<T>>) {
-  const out: T[] = []
+// A query's feeds page through search's order, which a capture landing between two pages can shift, so an item seen on
+// an earlier page is not shown twice.
+async function loadAll<T extends { id: string }>(fetchPage: (cursor: string | null) => Promise<Paged<T>>) {
+  const out = new Map<string, T>()
   let cursor: string | null = null
   do {
     const page: Paged<T> = await fetchPage(cursor)
-    out.push(...page.items)
+    for (const item of page.items) if (!out.has(item.id)) out.set(item.id, item)
     cursor = page.nextCursor
-  } while (cursor && out.length < CAP)
-  return out
+  } while (cursor && out.size < CAP)
+  return [...out.values()]
 }
 
 const createdAt = (it: CanvasItem) =>
   (it.kind === "page" ? it.page : it.kind === "section" ? it.section : it.kind === "animation" ? it.animation : it.kind === "image" ? it.image : it.reference).createdAt
 
+const pageTiles = (ps: PageWithRef[]) => ps.filter((p) => p.desktopThumbKey || p.mobileThumbKey).map((page): CanvasItem => ({ kind: "page", id: page.id, page }))
+
+/**
+ * All for a query, in search's order: each page where search ranks it, followed by its sections top to bottom; images,
+ * matched by their title, after them.
+ */
+async function rankedAll(f: Filters): Promise<CanvasItem[]> {
+  const [pages, sections, images] = await Promise.all([loadAll((c) => api.pages(f, c, PAGE)), FEEDS.sections(f), FEEDS.images(f)])
+  const rank = new Map(pages.map((p, i) => [p.id, i]))
+  const at = (it: CanvasItem) => rank.get(it.kind === "section" ? it.section.pageId : it.id) ?? rank.size
+  const index = (it: CanvasItem) => (it.kind === "section" ? it.section.index : -1)
+  return [...[...pageTiles(pages), ...sections].sort((a, b) => at(a) - at(b) || index(a) - index(b)), ...images]
+}
+
 const FEEDS: Record<CanvasFilter, (f: Filters) => Promise<CanvasItem[]>> = {
   websites: (f) => loadAll((c) => api.references(f, c, PAGE)).then((rs) => rs.map((reference): CanvasItem => ({ kind: "website", id: reference.id, reference }))),
-  pages: (f) =>
-    loadAll((c) => api.pages(f, c, PAGE)).then((ps) =>
-      ps.filter((p) => p.desktopThumbKey || p.mobileThumbKey).map((page): CanvasItem => ({ kind: "page", id: page.id, page })),
-    ),
+  pages: (f) => loadAll((c) => api.pages(f, c, PAGE)).then(pageTiles),
   sections: (f) => loadAll((c) => api.sections(f, c, PAGE)).then((ss) => ss.map((section): CanvasItem => ({ kind: "section", id: section.id, section }))),
   animations: (f) => loadAll((c) => api.animations(f, c, PAGE)).then((as) => as.map((animation): CanvasItem => ({ kind: "animation", id: animation.id, animation }))),
   images: (f) => loadAll((c) => api.images(f, c, PAGE)).then((is) => is.map((image): CanvasItem => ({ kind: "image", id: image.id, image }))),
   // Animations stay out of All: hover recordings are small element crops that crowd the field as stills.
   all: (f) =>
-    Promise.all([FEEDS.pages(f), FEEDS.sections(f), FEEDS.images(f)]).then((lists) => lists.flat().sort((a, b) => createdAt(b).localeCompare(createdAt(a)))),
+    f.q ? rankedAll(f) : Promise.all([FEEDS.pages(f), FEEDS.sections(f), FEEDS.images(f)]).then((lists) => lists.flat().sort((a, b) => createdAt(b).localeCompare(createdAt(a)))),
 }
 
 // The last few feeds and counts, so Back to a place shows it at once while it refreshes, and each place's slots, so its
@@ -549,10 +562,11 @@ export function CanvasHome({ login }: { login: string }) {
       free ? undefined : slotCache.get(place),
       fixed,
       free && !!storage.repackDue,
+      !!q,
     )
     if (items && !free) cache(slotCache, place, new Map([...next.slots].filter(([key]) => !key.startsWith(PENDING_KEY))))
     return next
-  }, [items, pending, plazaRect, place, pendingSite, free, fixed, storage.repackDue])
+  }, [items, pending, plazaRect, place, pendingSite, free, fixed, storage.repackDue, q])
   const unseeded = useMemo(() => fixed ? layout.tiles.filter((t) => !fixed.has(t.key)) : [], [fixed, layout])
   useEffect(() => {
     if (!free || plazaH === null || !items) return
