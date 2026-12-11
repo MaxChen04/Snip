@@ -214,7 +214,7 @@ test("a query's gallery follows the search field's ranking, not the order things
   try {
     // Shaped like a real library: the best matches were saved first, and the newest website has many pages that match only weakly.
     await capture(database, "https://judgment.test", [{ path: "/", title: "Warm minimal agents", body: "A warm, minimal home for agent evaluation.", sections: 2 }])
-    await capture(database, "https://hone.test", [{ path: "/", title: "Hone", body: "Warm and minimal outcomes engine.", sections: 1 }])
+    await capture(database, "https://hone.test", [{ path: "/", title: "Hone", body: "Warm and minimal outcomes engine.", sections: 1 }]) // one section
     await capture(database, "https://raycast.test", Array.from({ length: 12 }, (_, i) => ({
       path: `/p${i}`, title: `Raycast feature ${i}`, sections: 2,
       body: `Shortcuts for everything. Extensions, clipboard history and snippets. ${"Productivity tools. ".repeat(20)} A warm community. A minimal launcher.`,
@@ -223,17 +223,23 @@ test("a query's gallery follows the search field's ranking, not the order things
     const pill = await get<{ sites: { reference: { domain: string } }[]; pages: { page: { id: string }; reference: { domain: string } }[] }>(`/api/search?${q}`)
     assert.deepEqual(pill.pages.slice(0, 2).map((h) => h.reference.domain), ["judgment.test", "hone.test"], "the search field leads with the best matches")
 
-    for (const limit of [5, 100]) {
+    // Every result the search field shows is in the gallery, in the same order.
+    const ranked = pill.pages.map((h) => h.page.id)
+    assert.equal(ranked.length, 14)
+    for (const limit of [1, 5, 100]) {
       const pages = (await all<{ id: string }>(get, `/api/pages?${q}`, limit)).map((p) => p.id)
-      assert.deepEqual(pages, pill.pages.map((h) => h.page.id).filter((id) => pages.includes(id)), `the pages feed is in the search field's order (limit ${limit})`)
+      assert.deepEqual(pages, ranked, `the pages feed is the search field's list, in its order (limit ${limit})`)
       const sections = await all<SectionItem>(get, `/api/sections?${q}`, limit)
-      assert.deepEqual([...new Set(sections.map((s) => s.pageId))], pages, `sections follow their pages' rank (limit ${limit})`)
-      assert.deepEqual(sections.filter((s) => s.pageId === pages[0]).map((s) => s.index), [0, 1], "each page's sections top to bottom")
+      assert.deepEqual(sections.map((s) => `${s.pageId}:${s.index}`), ranked.flatMap((id, i) => (i === 1 ? [0] : [0, 1]).map((n) => `${id}:${n}`)), `each page's sections in its rank, top to bottom (limit ${limit})`)
     }
-    const sites = (await all<{ domain: string }>(get, `/api/references?${q}`, 2)).map((r) => r.domain)
-    assert.deepEqual(sites, pill.sites.map((h) => h.reference.domain).filter((d) => sites.includes(d)), "the websites feed is in the search field's order")
-    // Asked for an order, a feed keeps it.
-    assert.equal((await get<Paged<{ domain: string }>>(`/api/references?${q}&sort=newest`)).items[0]!.domain, "raycast.test")
+    for (const limit of [1, 100]) {
+      const sites = (await all<{ domain: string }>(get, `/api/references?${q}`, limit)).map((r) => r.domain)
+      assert.deepEqual(sites, pill.sites.map((h) => h.reference.domain), `the websites feed is the search field's list, in its order (limit ${limit})`)
+    }
+    // Asked for an order, a feed keeps it; a cursor from the other order starts the list over rather than ending it.
+    const newest = await get<Paged<{ domain: string }>>(`/api/references?${q}&sort=newest&limit=1`)
+    assert.equal(newest.items[0]!.domain, "raycast.test")
+    assert.equal((await get<Paged<{ domain: string }>>(`/api/references?${q}&limit=1&cursor=${encodeURIComponent(newest.nextCursor!)}`)).items[0]!.domain, "judgment.test")
   } finally {
     await mf.dispose()
   }

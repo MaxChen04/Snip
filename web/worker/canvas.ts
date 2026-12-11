@@ -216,12 +216,12 @@ async function listSections(database: D1Database, f: db.ListFilter): Promise<Pag
   const ranked = db.rankedBy(f.match?.pages, f.sort, "t")
   const key = ranked?.key ?? "t.created_at"
   const [dir, after] = ranked ? ["ASC", ">"] : ["DESC", "<"]
-  const cur = db.decodeCursor(f.cursor)
+  const cur = db.cursorValue(ranked, db.decodeCursor(f.cursor))
   if (cur) {
     // The cursor is the last section returned: its page's sort key, then `${pageId}:${index}`.
     const at = cur[1].lastIndexOf(":")
     const pageId = cur[1].slice(0, at)
-    const k = ranked ? Number(cur[0]) : cur[0]
+    const k = cur[0]
     where.push(`(${key} ${after} ? OR (${key} = ? AND (t.id ${after} ? OR (t.id = ? AND s.key > ?))))`)
     args.push(k, k, pageId, pageId, Number(cur[1].slice(at + 1)))
   }
@@ -252,7 +252,7 @@ async function listSections(database: D1Database, f: db.ListFilter): Promise<Pag
     }
   })
   const last = items[items.length - 1]
-  return { items, nextCursor: results.length > limit && last ? db.encodeCursor(results[limit - 1]!.sort_key as string, last.id) : null }
+  return { items, nextCursor: results.length > limit && last ? db.encodeCursor(db.markCursor(ranked, results[limit - 1]!.sort_key), last.id) : null }
 }
 
 /** What each list endpoint would return in total for the same q, collection and website. */

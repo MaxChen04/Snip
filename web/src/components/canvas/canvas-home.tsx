@@ -63,15 +63,17 @@ const sectionItem = (page: Page, index: number, reference: RefSummary): CanvasIt
 const PAGE = 100
 const CAP = 400
 
-async function loadAll<T>(fetchPage: (cursor: string | null) => Promise<Paged<T>>) {
-  const out: T[] = []
+// A query's feeds page through search's order, which a capture landing between two pages can shift, so an item seen on
+// an earlier page is not shown twice.
+async function loadAll<T extends { id: string }>(fetchPage: (cursor: string | null) => Promise<Paged<T>>) {
+  const out = new Map<string, T>()
   let cursor: string | null = null
   do {
     const page: Paged<T> = await fetchPage(cursor)
-    out.push(...page.items)
+    for (const item of page.items) if (!out.has(item.id)) out.set(item.id, item)
     cursor = page.nextCursor
-  } while (cursor && out.length < CAP)
-  return out
+  } while (cursor && out.size < CAP)
+  return [...out.values()]
 }
 
 const createdAt = (it: CanvasItem) =>

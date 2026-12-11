@@ -271,15 +271,15 @@ export async function listReferences(db: D1Database, f: ListFilter & { summary?:
   // One expression is the sort key: it orders the rows, bounds the next page and is read back for the cursor.
   const key = ranked?.key ?? (f.sort === "name" ? `lower(coalesce(r.name, r.title, r.domain))` : `r.created_at`)
   const [dir, after] = ranked || f.sort === "name" || f.sort === "oldest" ? ["ASC", ">"] : ["DESC", "<"]
-  const cur = decodeCursor(f.cursor)
+  const cur = cursorValue(ranked, decodeCursor(f.cursor))
   if (cur) {
     where.push(`(${key} ${after} ? OR (${key} = ? AND r.id ${after} ?))`)
-    args.push(...(ranked ? [Number(cur[0]), Number(cur[0])] : [cur[0], cur[0]]), cur[1])
+    args.push(cur[0], cur[0], cur[1])
   }
   const sql = `${(f.summary ? REF_SUMMARY_SELECT : REF_SELECT).replace("SELECT", `SELECT ${key} AS sort_key,`)}${ranked?.join ?? ""} ${whereSql(where)} ORDER BY ${key} ${dir}, r.id ${dir} LIMIT ?`
   const { results } = await db.prepare(sql).bind(...(ranked?.args ?? []), ...args, limit + 1).all<Row>()
   const last = results.length > limit ? results[limit - 1] : null
-  return { items: results.slice(0, limit).map(toReference), nextCursor: last ? encodeCursor(last.sort_key as string, last.id as string) : null }
+  return { items: results.slice(0, limit).map(toReference), nextCursor: last ? encodeCursor(markCursor(ranked, last.sort_key), last.id as string) : null }
 }
 
 /** The website an id names: itself, or for a capture merged into its site's one website (migration 0035), that website. */
@@ -548,6 +548,16 @@ export function rankedBy(ids: string[] | undefined, sort: SortOrder | undefined,
   if (!ids || sort) return null
   return { join: ` JOIN json_each(?) m ON m.value = ${alias}.id`, args: [JSON.stringify(ids)], key: "m.key" }
 }
+type Ranked = ReturnType<typeof rankedBy>
+
+/** A cursor's sort value: a place in search's order is marked "r:", so a cursor from the other order starts the list over. */
+export const markCursor = (ranked: Ranked, value: unknown) => (ranked ? `r:${value}` : String(value))
+export function cursorValue(ranked: Ranked, cursor: [string, string] | null): [string | number, string] | null {
+  if (!cursor) return null
+  const place = cursor[0].startsWith("r:")
+  if (!!ranked !== place) return null
+  return [place ? Number(cursor[0].slice(2)) : cursor[0], cursor[1]]
+}
 
 // Cross-reference feeds for the "Pages" and "Animations" gallery views.
 async function listChildren<T>(
@@ -561,10 +571,10 @@ async function listChildren<T>(
   const ranked = table === "pages" ? rankedBy(f.match?.pages, f.sort, "t") : null
   const key = ranked?.key ?? "t.created_at"
   const asc = !!ranked || f.sort === "oldest"
-  const cur = decodeCursor(f.cursor)
+  const cur = cursorValue(ranked, decodeCursor(f.cursor))
   if (cur) {
     where.push(asc ? `(${key} > ? OR (${key} = ? AND t.id > ?))` : `(${key} < ? OR (${key} = ? AND t.id < ?))`)
-    args.push(...(ranked ? [Number(cur[0]), Number(cur[0])] : [cur[0], cur[0]]), cur[1])
+    args.push(cur[0], cur[0], cur[1])
   }
   const dir = asc ? "ASC" : "DESC"
   const sql = `SELECT ${table === "pages" ? `${PAGE_LIST_COLUMNS}, ${PAGE_COLLECTIONS}` : "t.*"}, ${key} AS sort_key, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon FROM ${table} t JOIN refs r ON r.id = t.reference_id${ranked?.join ?? ""} ${whereSql(where)} ORDER BY ${key} ${dir}, t.id ${dir} LIMIT ?`
@@ -577,7 +587,7 @@ async function listChildren<T>(
   const last = page[page.length - 1]
   return {
     items,
-    nextCursor: results.length > limit && last ? encodeCursor(last.sort_key as string, last.id as string) : null,
+    nextCursor: results.length > limit && last ? encodeCursor(markCursor(ranked, last.sort_key), last.id as string) : null,
   }
 }
 
