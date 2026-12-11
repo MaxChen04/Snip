@@ -16,7 +16,10 @@ const GONE = "0036_gone_positions.sql"
 const folders: string[] = []
 after(() => { for (const folder of folders) rmSync(folder, { recursive: true, force: true }) })
 const env = (database: D1Database, files: R2Bucket) => ({ DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max" }) as unknown as Env
-const ctx = { waitUntil() {}, passThroughOnException() {}, props: { ownerId: "max" } } as unknown as ExecutionContext
+// What a route leaves running (the file sweep) is awaited before its Miniflare goes away.
+const pending: Promise<unknown>[] = []
+const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p) }, passThroughOnException() {}, props: { ownerId: "max" } } as unknown as ExecutionContext
+const settle = () => Promise.allSettled(pending.splice(0))
 const done: JobComplete = { title: "Site", description: null, favicon: null, coverKey: null, tokens: null }
 const SECTIONS = 3
 
@@ -181,6 +184,7 @@ test("deleting a website leaves no row anywhere that names it, its pages, sectio
     assert.deepEqual((await files.list({ prefix: `refs/${site.id}/` })).objects, [], "its files are swept")
     assert.deepEqual((await files.list({ prefix: "refs/merged1/" })).objects, [], "and those of the capture merged into it")
   } finally {
+    await settle()
     await mf.dispose()
   }
 })
@@ -198,6 +202,7 @@ test("a page saved again replaces the old one's positions, its sections' and its
     assert.equal(first.length - left.length, 1 + SECTIONS + 1, "the replaced page, its sections and its recording")
     assert.deepEqual(await positions(), everywhere(TABLES, left))
   } finally {
+    await settle()
     await mf.dispose()
   }
 })
@@ -210,6 +215,7 @@ test("deleting an image takes its positions", async () => {
     assert.equal(res.status, 200, await res.text())
     assert.deepEqual(await positions(), everywhere(TABLES, ["image:img2"]))
   } finally {
+    await settle()
     await mf.dispose()
   }
 })

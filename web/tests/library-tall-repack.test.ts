@@ -10,8 +10,8 @@ import { layoutHome as columnLayout } from "./fixtures/column-layout"
 import { applyMigrations } from "./helpers/d1"
 
 // These libraries' tiles are made up, with no page or image saved behind them, and 0036 removes positions whose target
-// is gone (gone-positions.test.ts): each repack is tested on a library migrated up to it.
-const GONE_POSITIONS = "0036"
+// is gone (gone-positions.test.ts): each repack is tested on a library migrated without it.
+const GONE_POSITIONS = "0036_gone_positions.sql"
 
 const base = "/api/library-positions"
 const PITCH = COLUMN + GAP
@@ -77,7 +77,7 @@ test("when both repacks run together, a kept page nudged off a page that grew in
   await db.batch([
     db.prepare("INSERT INTO library_positions (kind, id, x, y) VALUES ('page', 'upper', 100.5, 0), ('page', 'lower', 100.5, 166), ('page', 'other', 700.5, 0)"),
   ])
-  await applyMigrations(db, (f) => f >= "0022" && f < GONE_POSITIONS)
+  await applyMigrations(db, (f) => f >= "0022" && f !== GONE_POSITIONS)
   const before = await request()
   assert.equal(before.repack, "discs")
   const kept = settleKept([{ key: "page:upper", aspect: 0.8 }, { key: "page:lower", aspect: 1.6 }], new Map([["page:upper", { x: 100.5, y: 0 }], ["page:lower", { x: 100.5, y: 166 }]]))
@@ -125,7 +125,7 @@ test("migration 0023 marks only libraries with positions for the tall repack, af
   const discs = await setup(t)
   await applyMigrations(discs.db, (f) => f < "0022")
   await discs.db.prepare("INSERT INTO library_positions (kind, id, x, y) VALUES ('page', 'p', -120, 0)").run()
-  await applyMigrations(discs.db, (f) => f >= "0022" && f < GONE_POSITIONS)
+  await applyMigrations(discs.db, (f) => f >= "0022" && f !== GONE_POSITIONS)
   assert.equal((await discs.request()).repack, "discs", "a library still in columns repacks into discs, which does both")
   const done = await setup(t)
   await applyMigrations(done.db, (f) => f < "0023")
@@ -134,7 +134,7 @@ test("migration 0023 marks only libraries with positions for the tall repack, af
     done.db.prepare("INSERT INTO library_positions_before_discs (kind, id, x, y) VALUES ('page', 'p', -120, 0)"),
     done.db.prepare("UPDATE library_disc_repack SET pending = 0"),
   ])
-  await applyMigrations(done.db, (f) => f >= "0023" && f < GONE_POSITIONS)
+  await applyMigrations(done.db, (f) => f >= "0023" && f !== GONE_POSITIONS)
   assert.deepEqual(await done.request(), { version: 0, positions: [{ kind: "page", id: "p", x: 0, y: 0 }], repack: "tall", discs: [{ kind: "page", id: "p", x: -120, y: 0 }] })
 })
 
@@ -176,7 +176,7 @@ test("the tall repack keeps exactly the tiles moved since the disc repack, packs
     db.prepare("UPDATE library_disc_repack SET pending = 0"),
     db.prepare("INSERT INTO library_position_version (id, version) VALUES (1, 9)"),
   ])
-  await applyMigrations(db, (f) => f >= "0023" && f < GONE_POSITIONS)
+  await applyMigrations(db, (f) => f >= "0023" && f !== GONE_POSITIONS)
   const before = await request()
   assert.equal(before.repack, "tall")
   assert.equal(before.discs!.length, columns.size)
