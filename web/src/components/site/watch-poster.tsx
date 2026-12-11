@@ -13,7 +13,7 @@ const chapters = [
     num: "01",
     short: "Paste once",
     title: "Paste once. Watch pages land.",
-    desc: "Type a site in search, then pick its landing page or a crawl. A crawl reads the sitemap, then follows the site\u2019s own links, pricing first.",
+    desc: "Paste a link in search. Enter saves that page; Save linked pages reads the sitemap, then follows the site\u2019s own links, pricing first.",
   },
   { id: "lens", num: "02", short: "The lens", title: "Skim it all with the lens.", desc: "" },
   { id: "board", num: "03", short: "Boards", title: "Make a board of the good bits.", desc: "" },
@@ -54,12 +54,12 @@ export function WatchPoster() {
             />
           </picture>
           <picture>
-            <source srcSet="/site/demo-preview.avif" type="image/avif" />
+            <source srcSet="/site/watch-poster.avif" type="image/avif" />
             <img
-              src="/site/demo-preview.webp"
-              alt="The Snip library window from the demo, with saved sites and their pages"
+              src="/site/watch-poster.webp"
+              alt="The Snip library window with linear.app typed in search, offering Save page (highlighted), Save linked pages and More options"
               width={1440}
-              height={1250}
+              height={900}
               loading="lazy"
               decoding="async"
               className="absolute left-3 top-3 aspect-[1.6] w-[calc(100cqw_-_24px)] rounded-[12px] object-cover object-top shadow-[0_0_0_1px_rgb(33_32_28/0.12),0_2px_4px_var(--dev-shadow),0_24px_60px_var(--dev-shadow)] lg:left-6 lg:top-6 lg:w-[min(89.4cqw,calc((100cqh_-_164px)*1.6))]"
