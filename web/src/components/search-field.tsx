@@ -13,7 +13,7 @@ import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, type Page, type Reference } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
 import { findSites, NO_MATCH, type SiteMatch } from "@/lib/find-sites"
-import { IMAGE_TYPES, uploadImages } from "@/lib/images"
+import { IMAGE_TYPE_NAMES, IMAGE_TYPES, uploadImages } from "@/lib/images"
 import { hasWarning, warningText } from "@/lib/page-warnings"
 import { enterSite } from "@/lib/scope"
 import { isRunning, readQuery, type Intent } from "@/lib/search-intent"
@@ -572,7 +572,7 @@ function resultOptions(o: {
     key: "upload",
     icon: <ImageIcon />,
     label: o.uploading ? `Uploading ${Math.min(o.uploading.done + 1, o.uploading.total)} of ${o.uploading.total}…` : "Upload images",
-    detail: "PNG, JPG, WebP or GIF",
+    detail: IMAGE_TYPE_NAMES,
     run: o.pickFiles,
   }
   return {

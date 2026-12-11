@@ -7,7 +7,7 @@ import { captureLink, uploadFailureText } from "@/components/canvas/capture-card
 import { reloadCanvas } from "@/components/canvas/types"
 import type { SavedImage } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
-import { IMAGE_TYPES, uploadImages } from "@/lib/images"
+import { IMAGE_TYPE_NAMES, IMAGE_TYPES, uploadImages } from "@/lib/images"
 import { extractUrls } from "@/lib/site-url"
 
 const isImageType = (type: string) => (IMAGE_TYPES as readonly string[]).includes(type)
@@ -109,7 +109,7 @@ export function DropOverlay({
 
   const upload = async (files: File[], at: { clientX: number; clientY: number }) => {
     const images = files.filter((f) => isImageType(f.type))
-    if (images.length < files.length) toast.error("Only PNG, JPEG, WebP, GIF or AVIF images")
+    if (images.length < files.length) toast.error(`Only ${IMAGE_TYPE_NAMES} images`)
     if (!images.length) return
     const { boardId, onDropped } = props.current
     const label = images.length === 1 ? "1 image" : `${images.length} images`

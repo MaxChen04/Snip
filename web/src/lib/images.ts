@@ -2,6 +2,9 @@ import { api, fileUrl, type PageAsset, type SavedImage } from "@/lib/api"
 
 /** Image types the server accepts. SVG is excluded: it can carry script. */
 export const IMAGE_TYPES = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"] as const
+const TYPE_NAMES: Record<(typeof IMAGE_TYPES)[number], string> = { "image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WebP", "image/gif": "GIF", "image/avif": "AVIF" }
+/** The accepted types as people read them: "PNG, JPEG, WebP, GIF or AVIF". */
+export const IMAGE_TYPE_NAMES = IMAGE_TYPES.map((t) => TYPE_NAMES[t]).join(", ").replace(/, ([^,]+)$/, " or $1")
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 
 const isImageType = (type: string) => (IMAGE_TYPES as readonly string[]).includes(type)
@@ -113,7 +116,7 @@ export async function uploadImages(
   let done = 0
   const one = async (file: File, i: number) => {
     try {
-      if (!isImageType(file.type)) throw new Error("Only PNG, JPEG, WebP, GIF or AVIF images")
+      if (!isImageType(file.type)) throw new Error(`Only ${IMAGE_TYPE_NAMES} images`)
       if (file.size > MAX_IMAGE_BYTES) throw new Error(`Larger than ${MAX_IMAGE_BYTES / 1024 / 1024} MB`)
       const prepared = await prepareImage(file).catch(() => {
         throw new Error("Couldn't read this image")

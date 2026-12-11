@@ -76,7 +76,7 @@ export const use: DocPage = {
           cols: "150px minmax(0,1fr)",
           strong: [0],
           rows: [
-            ["Search", "Type or paste a link in the search bar. Press Enter to save that page, or to open it if you saved it before. Select Save linked pages to also save up to 25 pages it links to, or More options for other settings. Several links at once open the Add dialog."],
+            ["Search", "Type or paste a link in the search bar. Press Enter to save that page, or to open it if you saved it before. Select Save linked pages to save it and the pages it links to, up to 25 in all, or More options for another page count, sign-in or board. Several links at once open the Add dialog."],
             ["Bookmarklet", "Open the account menu and select Browser bookmarklet. Drag it to your bookmarks bar. Click it on any page to save that page."],
             ["Your agent", "Ask your agent: “Use Snip to capture linear.app.” Connect your agent shows how."],
             ["Images", "Click the search bar, then Upload images. Or drop PNG, JPEG, WebP, GIF or AVIF files on Snip."],
@@ -106,7 +106,7 @@ export const use: DocPage = {
             ["Resume", "The crawl continues from the page where it stopped."],
             ["Cancel", "The capture stops now. Snip keeps the pages that are done."],
             ["Retry", "A failed capture starts again. Snip shows the cause of the failure first."],
-            ["Capture again", "Snip captures the site again. It asks before it replaces the pages that you have."],
+            ["Re-capture", "Snip captures the site again. It asks before it replaces the pages that you have."],
           ],
         },
         {
