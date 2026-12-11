@@ -61,6 +61,11 @@ window.addEventListener(RELOAD_EVENT, () => {
   details.clear()
   memberships.clear()
 })
+/** The board took an item off itself or put it back ("page:<id>", "reference:<id>", "image:<id>"): a membership this session recorded follows. */
+export function boardMembershipChanged(key: string, boardId: string, on: boolean) {
+  const ids = memberships.get(key)
+  if (ids) memberships.set(key, on ? [...new Set([...ids, boardId])] : ids.filter((x) => x !== boardId))
+}
 const loadDetail = (id: string) => {
   let p = details.get(id)
   if (!p) {
@@ -333,10 +338,7 @@ function Body({
   const toggling = useRef(false)
   const toggleBoard = async (cid: string, on: boolean) => {
     if (!target || toggling.current) return
-    if (!on && cid === board?.id) {
-      memberships.delete(`${target.kind}:${target.id}`)
-      return board.remove()
-    }
+    if (!on && cid === board?.id) return board.remove()
     toggling.current = true
     const key = `${target.kind}:${target.id}`
     const before = selected

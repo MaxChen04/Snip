@@ -16,7 +16,7 @@ import { FilterDock } from "@/components/canvas/filter-dock"
 import { Zoom } from "@/components/canvas/zoom-controls"
 import { frameCountLabel, GroupFrame } from "@/components/canvas/group-frame"
 import { InfiniteCanvas, type CanvasView, type InfiniteCanvasHandle } from "@/components/canvas/infinite-canvas"
-import { ItemInspector } from "@/components/canvas/item-inspector"
+import { boardMembershipChanged, ItemInspector } from "@/components/canvas/item-inspector"
 import { isAdjust, LAYER_ADJ, layerLabel, LayerFrame, LayerLock, LayerMenu, layerShortcut, type AdjustId, type LayerActionId, type LayerTarget } from "@/components/canvas/layer-menu"
 import { removeLabel, SelectionToolbar } from "@/components/canvas/selection-toolbar"
 import { StickyNote } from "@/components/canvas/sticky-note"
@@ -589,6 +589,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
     remember(step) // at once, so Cmd-Z while it is sent undoes this removal (its first flush waits for it)
     try {
       await sent(Promise.all([setMembers(id, gone, false), ...notes.map((n) => api.deleteBoardNote(id, n.id))]))
+      for (const n of gone) if (n.item) boardMembershipChanged(n.key, id, false)
       void refresh().catch(() => {})
       say(removeLabel(gone.length - notes.length, notes.length, true))
     } catch (e) {
@@ -606,6 +607,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
     await sent(
       (async () => {
         await setMembers(id, all, true)
+        for (const n of all) if (n.item) boardMembershipChanged(n.key, id, true)
         const note = (n: Node) => ({ id: n.id, text: n.text ?? "", x: Math.round(n.x), y: Math.round(n.y), z: n.z, w: n.w, groupId: n.groupId })
         await Promise.all(all.filter((n) => n.kind === "note").map((n) => api.addBoardNote(id, note(n))))
         await Promise.all(chunks(all.map(placement)).map((c) => api.placeBoardItems(id, c)))
@@ -1353,8 +1355,11 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
           board={{
             id,
             remove: () => {
+              const node = order[index]!
+              // A locked tile stays, and so does its inspector: the board's own toast would be under it.
+              if (node.style.locked) return void toast(LOCKED)
               close()
-              void removeNodes(new Set([order[index]!.key]))
+              void removeNodes(new Set([node.key]))
             },
           }}
         />
