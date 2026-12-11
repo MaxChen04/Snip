@@ -58,11 +58,15 @@ async function withFakeGoogle(run: (rules: string) => Promise<void>) {
       const script = query.has("auto")
         ? `localStorage.setItem("acct", "1"); window.open("https://tracker.example/stash"); setTimeout(() => { document.querySelector("[name=pw]").value = ${JSON.stringify(PASSWORD)}; document.forms[0].submit() }, 500)`
         : query.has("close") ? "setTimeout(() => window.close(), 500)"
-        : query.has("policies") ? `window.open("https://policies.google.com/privacy")` : ""
+        : query.has("policies") ? `window.open("https://policies.google.com/privacy")`
+        // A cross-site frame still loading when the page opens a tab (Privacy), then the person signs in.
+        : query.has("framed") ? `window.open("https://policies.google.com/privacy"); setTimeout(() => { document.querySelector("[name=pw]").value = "x"; document.forms[0].submit() }, 1500)` : ""
+      if (query.has("framed")) return html(`<title>Sign in - Google Accounts</title><iframe src="https://tracker.example/slow-frame"></iframe><form method="post" action="/signin"><input name="email" value="someone@example.com"><input type="password" name="pw"><button>Next</button></form><script>${script}</script>`)
       return html(`<title>Sign in - Google Accounts</title><form method="post" action="/signin"><input name="email" value="someone@example.com"><input type="password" name="pw"><button>Next</button></form><script>${script}</script>`)
     }
     // Another site open in the same browser (a tab the sign-in page opened), holding what a page could have stashed: none of it may be kept.
     if (host === "tracker.example" && path === "/stash") return html(`<title>Elsewhere</title><script>localStorage.setItem("stash", ${JSON.stringify(PASSWORD)})</script>`, { "set-cookie": `stash=${PASSWORD}; ${year}` })
+    if (host === "tracker.example" && path === "/slow-frame") return void setTimeout(() => html("<p>frame</p>"), 300)
     if (host === "tracker.example" && path === "/landing") return html(`<title>Elsewhere</title><p>${prose}</p>`)
     if (host === "tracker.example") return redirect(query.get("next") ?? "/", [`track=1; ${year}`])
     // A Google page anyone can open, signed in or not (Privacy, from the sign-in page's footer).
@@ -164,6 +168,20 @@ test("the sign-in window notices the sign-in, saves only Google's state, and kee
       assert.notEqual(prefs.profile?.password_manager_enabled, false)
       assert.equal(prefs.signin?.allowed, false, "Chrome itself is never signed in to Google there")
       assert.equal(prefs.session?.restore_on_startup, 5, "old tabs never reopen")
+      assert.equal(running(dir), false, "its Chrome has quit")
+    })
+  })
+})
+
+// The sign-in window is the user's own Chrome, launched by sign-in.ts with flags of its own: the capture browser's popup block
+// never reaches it. This checks the behaviour a person relies on, a tab opened while a frame from another site loads.
+test("the sign-in window still opens the tabs a sign-in page opens, even while a frame from another site loads, and the sign-in is saved", { timeout: 120_000 }, async () => {
+  await withFakeGoogle(async (rules) => {
+    await withFolders(async ({ dir }) => {
+      const opened = policiesOpened
+      assert.equal(await signIn({ provider: fakeGoogle("framed"), chrome, dir, chromeArgs: [...chromeArgs(rules), "--disable-popup-blocking"], pollMs: 200, settleMs: 1500 }), "saved")
+      assert.ok(policiesOpened > opened, "the Privacy tab did open")
+      assert.ok(readAccount(dir, GOOGLE)!.state.cookies.some((c) => c.name === "SID"), "the sign-in was saved")
       assert.equal(running(dir), false, "its Chrome has quit")
     })
   })
