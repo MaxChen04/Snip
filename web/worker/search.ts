@@ -785,7 +785,8 @@ export async function searchReferences(db: D1Database, f: ListFilter & { q: stri
  * never set the bar. Null when the query has no searchable words, and the feeds fall back to their plain filter.
  */
 export async function searchMatches(db: D1Database, q: string, f: Pick<ListFilter, "collectionId" | "referenceId" | "excludeWithheld"> = {}, env?: SearchEnv): Promise<{ pages: string[]; refs: string[] } | null> {
-  const r = await rank(db, q, childWhere("pages", f), undefined, { bySite: !f.referenceId, env, excludeWithheld: f.excludeWithheld })
+  // Ranked as the search field ranks (re-ranked too), so the feeds list in its order.
+  const r = await rank(db, q, childWhere("pages", f), undefined, { bySite: !f.referenceId, env, rerank: true, excludeWithheld: f.excludeWithheld })
   if (!r.parsed.terms.length) {
     // A query that is only a domain (x.com) means that saved site and its pages.
     const saved = await sitesByHost(db, r.parsed.domains.map((d) => d.host))
