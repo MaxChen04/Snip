@@ -210,23 +210,27 @@ canvas.post("/collections/:cid/images", async (c) => {
 
 // ---------- Sections and counts ----------
 
-/** Every section of every matching page: newest page first, each page's sections top to bottom. */
+/** Every section of every matching page: newest page first (best first for a query), each page's sections top to bottom. */
 async function listSections(database: D1Database, f: db.ListFilter): Promise<Paged<SectionItem>> {
   const limit = pageLimit(f.limit)
   const { where, args } = db.childWhere("pages", f)
-  const cur = db.decodeCursor(f.cursor)
+  const ranked = db.rankedBy(f.match?.pages, f.sort, "t")
+  const key = ranked?.key ?? "t.created_at"
+  const [dir, after] = ranked ? ["ASC", ">"] : ["DESC", "<"]
+  const cur = db.cursorValue(ranked, db.decodeCursor(f.cursor))
   if (cur) {
-    // The cursor is the last section returned: its page's created_at, then `${pageId}:${index}`.
+    // The cursor is the last section returned: its page's sort key, then `${pageId}:${index}`.
     const at = cur[1].lastIndexOf(":")
     const pageId = cur[1].slice(0, at)
-    where.push(`(t.created_at < ? OR (t.created_at = ? AND (t.id < ? OR (t.id = ? AND s.key > ?))))`)
-    args.push(cur[0], cur[0], pageId, pageId, Number(cur[1].slice(at + 1)))
+    const k = cur[0]
+    where.push(`(${key} ${after} ? OR (${key} = ? AND (t.id ${after} ? OR (t.id = ? AND s.key > ?))))`)
+    args.push(k, k, pageId, pageId, Number(cur[1].slice(at + 1)))
   }
   const { results } = await database
-    .prepare(`SELECT t.id, t.reference_id, t.url, t.path, t.desktop_width, t.created_at, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon, s.key AS idx, s.value AS section
-      FROM pages t JOIN refs r ON r.id = t.reference_id JOIN json_each(t.sections_json) s
-      ${db.whereSql(where)} ORDER BY t.created_at DESC, t.id DESC, s.key LIMIT ?`)
-    .bind(...args, limit + 1)
+    .prepare(`SELECT t.id, t.reference_id, t.url, t.path, t.desktop_width, t.created_at, ${key} AS sort_key, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon, s.key AS idx, s.value AS section
+      FROM pages t JOIN refs r ON r.id = t.reference_id${ranked?.join ?? ""} JOIN json_each(t.sections_json) s
+      ${db.whereSql(where)} ORDER BY ${key} ${dir}, t.id ${dir}, s.key LIMIT ?`)
+    .bind(...(ranked?.args ?? []), ...args, limit + 1)
     .all<db.Row>()
   const items = results.slice(0, limit).map((r): SectionItem => {
     const s = JSON.parse(r.section as string) as PageSection
@@ -249,7 +253,7 @@ async function listSections(database: D1Database, f: db.ListFilter): Promise<Pag
     }
   })
   const last = items[items.length - 1]
-  return { items, nextCursor: results.length > limit && last ? db.encodeCursor(last.createdAt, last.id) : null }
+  return { items, nextCursor: results.length > limit && last ? db.encodeCursor(db.markCursor(ranked, results[limit - 1]!.sort_key), last.id) : null }
 }
 
 /** What each list endpoint would return in total for the same q, collection and website. */

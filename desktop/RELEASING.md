@@ -84,7 +84,7 @@ For a self-contained local nightly, supply an official verified Node 24 ARM64
 distribution as described below and run:
 
 ```sh
-SNIP_NIGHTLY_BUILD=1 node desktop/release.mjs --nightly
+SNIP_NIGHTLY_BUILD=1 SNIP_NODE_DISTRIBUTION=/absolute/path/to/node-v24.x.y-darwin-arm64 node desktop/release.mjs --nightly
 node desktop/scripts/release-smoke.cjs 'desktop/dist/Snip Dev-darwin-arm64/Snip Dev.app'
 ```
 

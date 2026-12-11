@@ -261,7 +261,8 @@ const listFilter = (q: Record<string, string>): db.ListFilter => ({
   path: q.path || undefined,
   domain: q.domain || undefined,
   status: q.status || undefined,
-  sort: (q.sort as db.SortOrder) || "newest",
+  // No sort: newest first, or search's order for a query.
+  sort: (q.sort as db.SortOrder) || undefined,
   limit: q.limit ? Number(q.limit) : undefined,
   cursor: q.cursor || null,
 })
