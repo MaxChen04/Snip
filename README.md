@@ -2,7 +2,7 @@
 
 # Snip
 
-A local-first agentic design gallery and design gallery MCP server. Paste a URL, choose **Landing page** or **Whole site**, and a capture agent on your machine records the selected page or crawls its links up to your page limit, saving screenshots, computed styles, design tokens and motion for your coding agent to read back over MCP.
+A local-first agentic design gallery and design gallery MCP server. Paste a link in search to save that page or the pages it links to, and a capture agent on your machine records them, saving screenshots, computed styles, design tokens and motion for your coding agent to read back over MCP.
 
 ![Browsing the canvas, filtering to websites and opening a site scope in Snip](docs/media/browse.gif)
 
@@ -24,7 +24,7 @@ Snip.app is built and ad-hoc signed on your own Mac, so it isn't notarized by Ap
 
 `npm run app:dev:build` adds a separate **Snip Dev.app** with the blue blueprint icon and its own library, separate from Snip.app's. For a standalone Apple Silicon test build, use a [Snip Dev nightly](desktop/RELEASING.md#stable-and-snip-dev-in-one-repository).
 
-Open **Snip** from Applications or the menu bar. Use the **+** button in the bottom dock, paste a URL, and pick **Landing page** or **Whole site**. For a crawl, choose a 10, 25, 50 or 100-page limit. The capture agent starts working, and pages appear as they finish. If something looks off, `npm run doctor` checks the checkout, config, capture browser and connection to the configured Worker. `npm run doctor -- --check` also probes the cloud library when cloud mode is enabled.
+Open **Snip** from Applications or the menu bar. Type or paste a link in the search bar at the top. Press Enter to **Save page** (or open it, if it's already saved), pick **Save linked pages** to also save up to 25 pages it links to, or **More options** for another page count, sign-in or board. The capture agent starts working, and pages appear as they finish. If something looks off, `npm run doctor` checks the checkout, config, capture browser and connection to the configured Worker. `npm run doctor -- --check` also probes the cloud library when cloud mode is enabled.
 
 Prefer a terminal and hot reload? Run `npm run dev`, then `npm run capture` in a second terminal, and open http://localhost:5173.
 
@@ -107,7 +107,7 @@ On the canvas, **Arrow** opens a tile with one click or tap. Shift-click, Comman
 
 Click the site chip on a tile or in its inspector to scope the same gallery to that website. The chip in search opens site actions: notes, export, recapture and delete. Click its **×** to go back to where you entered, or to **All saves** if you opened a direct link.
 
-- **Add** with the dock's **+** button, by pasting URLs, or with the **bookmarklet**. Paste several URLs to queue them together; Snip identifies URLs already saved. **Upload images** or drop PNG, JPEG, WebP, GIF or AVIF files into the app.
+- **Add** by pasting a link in search or with the **bookmarklet** (account menu → **Browser bookmarklet**). Paste several links at once to queue them together in the Add dialog; Snip identifies links already saved. Click search for **Upload images**, or drop PNG, JPEG, WebP, GIF or AVIF files into the app.
 - **Capture controls**: **Pause** waits for the current crawl page, and **Resume** picks up where it left off. **Cancel** immediately stops a queued or running capture (or a paused crawl), keeps completed pages and discards work in progress. Failed captures show a diagnosis and **Retry**. Re-capture asks before replacing captured pages.
 - **Boards**: open **Boards** in the dock to arrange saved references and uploaded images on a free-form board, with sticky notes, groups, positioning and layer controls. Existing collection APIs remain compatible.
 - **Inspector**: open a tile to inspect sections, colors and type, or motion; switch desktop/mobile and light/dark where captures are available. **Live** replays saved section clips, not the original website.
@@ -117,7 +117,7 @@ Click the site chip on a tile or in its inspector to scope the same gallery to t
 - **Connect MCP** in the top bar shows setup for Claude, Codex, OpenCode, Cursor and other clients.
 - Press <kbd>/</kbd> to search. A banner explains when captures are waiting for the capture agent. The account menu shows library storage use.
 
-**Canvas inspector.** Open a saved page, switch between desktop and mobile, inspect Colors & type, and explore Motion. Click **Full page** for the viewer and its resizable sidebar, with tabs for **Sections**, **Tokens**, **HTML** and **CSS** where available. **Static** and **Live** are always shown, with a reason when Live isn't available.
+**Canvas inspector.** Open a saved page, switch between desktop and mobile, inspect Colors & type, and explore Motion. Click **Full screen** for the viewer and its resizable sidebar, with tabs for **Sections**, **Tokens**, **HTML** and **CSS** where available. **Static** and **Live** are always shown, with a reason when Live isn't available.
 
 ![Inspecting mobile captures, colors and type, and motion before opening the full-page viewer](docs/media/viewer.gif)
 
