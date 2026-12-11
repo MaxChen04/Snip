@@ -61,6 +61,11 @@ window.addEventListener(RELOAD_EVENT, () => {
   details.clear()
   memberships.clear()
 })
+/** The board took an item off itself or put it back ("page:<id>", "reference:<id>", "image:<id>"): a membership this session recorded follows. */
+export function boardMembershipChanged(key: string, boardId: string, on: boolean) {
+  const ids = memberships.get(key)
+  if (ids) memberships.set(key, on ? [...new Set([...ids, boardId])] : ids.filter((x) => x !== boardId))
+}
 const loadDetail = (id: string) => {
   let p = details.get(id)
   if (!p) {
@@ -131,6 +136,7 @@ export function ItemInspector({
   onNext,
   position,
   prompt,
+  board,
 }: {
   item: CanvasItem
   onClose: () => void
@@ -141,6 +147,8 @@ export function ItemInspector({
   position?: { index: number; total: number }
   /** The prompt being picked inside a site: the full page view can add its page to it. */
   prompt?: PagePrompt
+  /** The board this was opened on. Taking it off that board is the board's removal: it closes this, and says so with Undo. */
+  board?: { id: string; remove: () => void }
 }) {
   // Opens on the next frame so the enter transition runs; onClose waits for the exit transition. Closing one item
   // opened from another goes back to that one, which opens again.
@@ -202,6 +210,7 @@ export function ItemInspector({
             tab={tab}
             onTab={setTab}
             prompt={prompt}
+            board={board}
             full={full}
             onFull={setFull}
             fullButton={fullButton}
@@ -221,6 +230,7 @@ function Body({
   tab: tabPref,
   onTab,
   prompt,
+  board,
   full,
   onFull,
   fullButton,
@@ -233,6 +243,7 @@ function Body({
   tab: Tab
   onTab: (t: Tab) => void
   prompt?: PagePrompt
+  board?: { id: string; remove: () => void }
   full: boolean
   onFull: (full: boolean) => void
   fullButton: React.Ref<HTMLButtonElement>
@@ -327,6 +338,7 @@ function Body({
   const toggling = useRef(false)
   const toggleBoard = async (cid: string, on: boolean) => {
     if (!target || toggling.current) return
+    if (!on && cid === board?.id) return board.remove()
     toggling.current = true
     const key = `${target.kind}:${target.id}`
     const before = selected
