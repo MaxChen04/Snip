@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Rehearse the pending migrations, the merge of one website per site (0035) included, on a copy of a library.
 //
-//   node scripts/rehearse-site-merge.mjs <library>
+//   node scripts/rehearse-site-merge.mjs [--keep] <library>
 //
 // <library> is the library's data folder (the one holding .snip, web/.wrangler/state and backups), its web/.wrangler/state
 // folder, or the D1 .sqlite file in it. The library is found by its layout alone: no file in it is opened. Its D1 folder
@@ -12,7 +12,9 @@
 // apply --local` with this checkout's migrations, on wrangler's local D1, the engine Snip migrates a real library with. The
 // script prints table counts before and after, every website it merges (with what each held), every board tile, membership
 // and library position that collapsed into the kept website's, and checks that every page, recording, asset, page text,
-// board page tile and saved-image back-link is still there and that every merged id resolves. It exits 1 when a check fails.
+// board page tile and saved-image back-link is still there and that every merged id resolves. A library position may go only
+// when its target was already gone (0036): no website, page, recording or image of its id, or no section at its index of its
+// page. It exits 1 when a check fails. The copy is deleted afterwards; --keep keeps it.
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -103,6 +105,28 @@ function counts(db) {
 const rows = (db, sql, ...args) => db.prepare(sql).all(...args)
 const table = (db, name) => !!db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
 
+/** The library positions whose website, page, recording, image or section (`<pageId>:<index>` in its page's sections) is gone. */
+function goneTargets(db) {
+  const has = (sql, id) => !!db.prepare(sql).get(id)
+  const section = (id) => {
+    const at = id.lastIndexOf(":")
+    const page = at > 0 ? db.prepare("SELECT sections_json FROM pages WHERE id = ?").get(id.slice(0, at)) : undefined
+    let sections = null
+    try {
+      sections = JSON.parse(page?.sections_json ?? "null")
+    } catch {}
+    return !!sections && typeof sections === "object" && Object.hasOwn(sections, id.slice(at + 1))
+  }
+  const live = {
+    website: (id) => has("SELECT 1 FROM refs WHERE id = ?", id),
+    page: (id) => has("SELECT 1 FROM pages WHERE id = ?", id),
+    animation: (id) => has("SELECT 1 FROM animations WHERE id = ?", id),
+    image: (id) => has("SELECT 1 FROM images WHERE id = ?", id),
+    section,
+  }
+  return new Set(rows(db, "SELECT kind, id FROM library_positions").filter((p) => live[p.kind] && !live[p.kind](p.id)).map((p) => `${p.kind}:${p.id}`))
+}
+
 /** What a person sees, by what doesn't change across the merge. */
 function seen(db) {
   return {
@@ -119,13 +143,24 @@ function seen(db) {
 }
 
 async function main(argv) {
-  if (argv.length !== 1 || argv[0].startsWith("-")) {
-    console.error("Usage: node scripts/rehearse-site-merge.mjs <library data folder, .wrangler/state folder or D1 .sqlite file>")
-    process.exit(2)
+  const keep = argv[0] === "--keep"
+  const args = keep ? argv.slice(1) : argv
+  if (args.length !== 1 || args[0].startsWith("-")) {
+    console.error("Usage: node scripts/rehearse-site-merge.mjs [--keep] <library data folder, .wrangler/state folder or D1 .sqlite file>")
+    return 2
   }
-  const { root, named } = findLibrary(path.resolve(argv[0]))
+  const { root, named } = findLibrary(path.resolve(args[0]))
   const dataCopy = copyLibrary(root)
-  const copy = copiedDatabase(dataCopy, named)
+  try {
+    return await rehearse(root, dataCopy, copiedDatabase(dataCopy, named))
+  } finally {
+    if (keep) console.log(`\nKept the copy: ${dataCopy}`)
+    else fs.rmSync(dataCopy, { recursive: true, force: true })
+  }
+}
+
+/** Migrates the copy and checks it; the exit code. */
+async function rehearse(root, dataCopy, copy) {
   console.log(`Library: ${root}\nCopy:    ${dataCopy} (only the copy is opened and migrated)\n`)
 
   let db = new DatabaseSync(copy)
@@ -145,6 +180,7 @@ async function main(argv) {
   const boardPagesBefore = keyed("SELECT collection_id, reference_id, page_path FROM page_collections")
   const placesBefore = keyed("SELECT id, x, y FROM library_positions WHERE kind = 'website'")
   const aliasesBefore = new Set(table(db, "ref_aliases") ? rows(db, "SELECT id FROM ref_aliases").map((r) => r.id) : [])
+  const gone = goneTargets(db)
 
   db.close()
 
@@ -158,13 +194,13 @@ async function main(argv) {
     const again = spawnSync(process.execPath, [path.join(ROOT, "node_modules/wrangler/bin/wrangler.js"), "d1", "migrations", "apply", "DB", "--local", "--config", migrationConfig, "--persist-to", path.join(dataCopy, STATE)],
       { cwd: ROOT, env: { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false", WRANGLER_WRITE_LOGS: "false" }, encoding: "utf8" })
     console.error(`\nThe migration failed on the copy: ${error.message}\n${again.stdout}${again.stderr}`)
-    process.exit(1)
+    return 1
   }
   db = new DatabaseSync(copy)
   const unapplied = pending.filter((name) => !db.prepare("SELECT 1 FROM d1_migrations WHERE name = ?").get(name))
   if (unapplied.length) {
     console.error(`\nWrangler migrated another database than ${path.relative(dataCopy, copy)}: ${unapplied.join(", ")} not applied to it.`)
-    process.exit(1)
+    return 1
   }
 
   const merged = rows(db, "SELECT id, reference_id FROM ref_aliases").filter((a) => !aliasesBefore.has(a.id))
@@ -225,21 +261,25 @@ async function main(argv) {
   for (const key of Object.keys(before)) {
     const was = new Set(before[key].map((r) => JSON.stringify(r)))
     const now = new Set(after[key].map((r) => JSON.stringify(r)))
-    const lost = [...was].filter((r) => !now.has(r))
+    // A position whose target was already gone may go (0036); any other position must stay as it was.
+    const lost = [...was].filter((r) => !now.has(r) && !(key === "positions" && gone.has(`${JSON.parse(r).kind}:${JSON.parse(r).id}`)))
     if (lost.length) failures.push(`${key}: ${lost.length} no longer as they were, e.g. ${lost.slice(0, 3).join(" ")}`)
   }
   for (const { id, reference_id } of merged)
     if (!exists("SELECT 1 FROM refs WHERE id = (SELECT reference_id FROM ref_aliases WHERE id = ?)", id)) failures.push(`merged id ${id} does not resolve (expected ${reference_id})`)
+  const removed = before.positions.filter((p) => gone.has(`${p.kind}:${p.id}`) && !after.positions.some((a) => a.kind === p.kind && a.id === p.id))
+  const byKind = Object.entries(Object.groupBy(removed, (p) => p.kind)).map(([kind, ps]) => `${ps.length} ${kind}`).join(", ")
+  console.log(`\nLibrary positions removed because their target was already gone: ${removed.length}${byKind ? ` (${byKind})` : ""}`)
   const orphans = rows(db, "PRAGMA foreign_key_check")
   if (orphans.length) failures.push(`${orphans.length} row(s) point at nothing: ${JSON.stringify(orphans.slice(0, 3))}`)
   if (exists("SELECT 1 FROM refs GROUP BY domain HAVING count(*) > 1")) failures.push("a site still has more than one website")
 
   console.log(failures.length ? `\nCHECKS FAILED:\n  ${failures.join("\n  ")}` : "\nAll checks passed: nothing a person sees was lost, and every merged id resolves.")
   db.close()
-  process.exit(failures.length ? 1 : 0)
+  return failures.length ? 1 : 0
 }
 
-await main(process.argv.slice(2)).catch((error) => {
+process.exitCode = await main(process.argv.slice(2)).catch((error) => {
   console.error(error.message)
-  process.exit(1)
+  return 1
 })
