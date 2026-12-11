@@ -168,7 +168,8 @@ export const use: DocPage = {
           strong: [0],
           rows: [
             ["Sections", "Each section of the page, with its own crop and size."],
-            ["Colors & type", "The colors, fonts and type styles that the page uses."],
+            ["Assets", "The logos, icons, images, backgrounds and motion files that the page uses."],
+            ["Tokens", "The colors, fonts and type styles that the page uses."],
             ["Motion", "The motion on the page: its scroll and hover recordings and their timings."],
           ],
         },
