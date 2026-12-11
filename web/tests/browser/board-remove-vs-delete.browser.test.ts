@@ -119,3 +119,26 @@ test("locked items stay and the remove button doesn't count them", async () => {
   assert.equal(await page.locator('[data-key="note:n2"]').count(), 1)
   assert.equal(t.count("DELETE", "/api/boards/board1/notes/n2"), 0)
 })
+
+test("taking a tile off this board from its inspector is the board's removal: a toast with Undo, and Cmd-Z puts it back", async () => {
+  const t = await open([pageItem(0, 0, { z: 2, w: 260 })])
+  const { page } = t
+  // A click opens the tile's inspector; its board list unticks this board.
+  await page.locator('[data-key="page:page1"]').click()
+  await page.getByRole("dialog").getByRole("button", { name: "Add to board" }).click()
+  await page.getByRole("checkbox", { name: /^Moodboard/ }).click()
+  await page.locator('[data-key="page:page1"]').waitFor({ state: "detached" })
+  await until("inspector closed", async () => (await page.getByRole("dialog").count()) === 0 && !new URL(page.url()).searchParams.has("open"))
+  await page.getByRole("status").getByText("Removed from board").waitFor()
+  await until("sent", () => t.count("POST", "/api/collections/board1/pages") === 1)
+  assert.deepEqual(t.list("POST", "/api/collections/board1/pages")[0]!.body, { pageIds: ["page1"], member: false })
+  assert.deepEqual(t.requests.filter((r) => r.method === "DELETE").map((r) => r.path), [], "the page only leaves the board")
+
+  await page.keyboard.press("ControlOrMeta+z")
+  await page.locator('[data-key="page:page1"]').waitFor()
+  assert.deepEqual(t.list("POST", "/api/collections/board1/pages")[1]!.body, { pageIds: ["page1"], member: true })
+  await until("placement saved", () => t.count("PUT", "/api/boards/board1/items") > 0)
+  const placed = t.list("PUT", "/api/boards/board1/items").flatMap((r) => r.body.items).find((i: { id: string }) => i.id === "page1")
+  assert.deepEqual(placed, { kind: "page", id: "page1", x: 0, y: 0, z: 2, w: 260, groupId: null, style: null })
+  assert.deepEqual(t.consoleErrors, [])
+})

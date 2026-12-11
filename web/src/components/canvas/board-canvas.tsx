@@ -1350,6 +1350,13 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
           position={{ index, total: order.length }}
           onPrev={index > 0 ? () => setParams({ open: keyOf(order[index - 1]!.item!) }) : undefined}
           onNext={index < order.length - 1 ? () => setParams({ open: keyOf(order[index + 1]!.item!) }) : undefined}
+          board={{
+            id,
+            remove: () => {
+              close()
+              void removeNodes(new Set([order[index]!.key]))
+            },
+          }}
         />
       )}
     </div>
