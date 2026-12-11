@@ -1,3 +1,4 @@
+import { IMAGE_TYPE_NAMES } from "@/lib/image-types"
 import type { DocPage } from "../types"
 
 const docs = (name: string) => `/site/docs/${name}`
@@ -79,7 +80,7 @@ export const use: DocPage = {
             ["Search", "Type or paste a link in the search bar. Press Enter to save that page, or to open it if you saved it before. Select Save linked pages to save it and the pages it links to, up to 25 in all, or More options for another page count, sign-in or board. Several links at once open the Add dialog."],
             ["Bookmarklet", "Open the account menu and select Browser bookmarklet. Drag it to your bookmarks bar. Click it on any page to save that page."],
             ["Your agent", "Ask your agent: “Use Snip to capture linear.app.” Connect your agent shows how."],
-            ["Images", "Click the search bar, then Upload images. Or drop PNG, JPEG, WebP, GIF or AVIF files on Snip."],
+            ["Images", `Click the search bar, then Upload images. Or drop ${IMAGE_TYPE_NAMES} files on Snip.`],
           ],
         },
         { t: "p", size: "body", text: [{ b: "What Snip saves for each page" }] },
@@ -169,14 +170,14 @@ export const use: DocPage = {
           rows: [
             ["Sections", "Each section of the page, with its own crop and size."],
             ["Assets", "The logos, icons, images, backgrounds and motion files that the page uses."],
-            ["Tokens", "The colors, fonts and type styles that the page uses."],
+            ["Tokens", "The colors, type, spacing, radii and shadows that the page uses."],
             ["Motion", "The motion on the page: its scroll and hover recordings and their timings."],
           ],
         },
         {
           t: "p",
           size: "body",
-          text: "Click Full screen to open the page viewer. Its sidebar has Sections, Tokens, HTML and CSS tabs. Static shows the screenshot. Live plays the saved section clips, not the live website.",
+          text: "Click Full screen to open the page viewer. Its sidebar adds HTML and CSS tabs where available. Static shows the screenshot. Live plays the saved section clips, not the live website.",
         },
         { t: "p", size: "body", text: "To see the tokens of a whole site, open the site and select Tokens in the dock." },
       ],

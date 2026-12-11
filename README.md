@@ -117,7 +117,7 @@ Click the site chip on a tile or in its inspector to scope the same gallery to t
 - **Connect MCP** in the top bar shows setup for Claude, Codex, OpenCode, Cursor and other clients.
 - Press <kbd>/</kbd> to search. A banner explains when captures are waiting for the capture agent. The account menu shows library storage use.
 
-**Canvas inspector.** Open a saved page, switch between desktop and mobile, and look through its **Sections**, **Assets**, **Tokens** and **Motion**. Click **Full screen** for the viewer and its resizable sidebar, with tabs for **Sections**, **Tokens**, **HTML** and **CSS** where available. **Static** and **Live** are always shown, with a reason when Live isn't available.
+**Canvas inspector.** Open a saved page, switch between desktop and mobile, and look through its **Sections**, **Assets**, **Tokens** and **Motion**. Click **Full screen** for the viewer and its resizable sidebar, which adds **HTML** and **CSS** tabs where available. **Static** and **Live** are always shown, with a reason when Live isn't available.
 
 ![Inspecting a page on mobile, its tokens and motion, then opening the full-screen viewer](docs/media/viewer.gif)
 

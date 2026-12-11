@@ -7,10 +7,10 @@ import { captureLink, uploadFailureText } from "@/components/canvas/capture-card
 import { reloadCanvas } from "@/components/canvas/types"
 import type { SavedImage } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
-import { IMAGE_TYPE_NAMES, IMAGE_TYPES, uploadImages } from "@/lib/images"
+import { IMAGE_TYPE_NAMES, IMAGE_TYPES, isImageType } from "@/lib/image-types"
+import { uploadImages } from "@/lib/images"
 import { extractUrls } from "@/lib/site-url"
 
-const isImageType = (type: string) => (IMAGE_TYPES as readonly string[]).includes(type)
 const EASE = [0.23, 1, 0.32, 1] as const
 
 /**
