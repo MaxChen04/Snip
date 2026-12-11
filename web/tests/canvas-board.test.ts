@@ -55,13 +55,13 @@ async function setup() {
 }
 
 /** A captured website with these pages, each cut into `sections` sections; `thumbs` gives each a thumbnail, as a capture by a current agent does. */
-async function capture(database: D1Database, url: string, pages: { path: string; sections?: number; thumbs?: boolean }[]) {
+async function capture(database: D1Database, url: string, pages: { path: string; sections?: number; thumbs?: boolean; title?: string; body?: string }[]) {
   const ref = await db.createReference(database, { url, mode: "crawl" })
   const job = (await db.claimJob(database))!
   for (const [i, p] of pages.entries()) {
     const base = `refs/${ref.id}/${job.attempt}/p${i}`
     await db.addPage(database, ref.id, job.lease, {
-      url: new URL(p.path, url).toString(), path: p.path, title: `Page ${p.path}`, ord: i,
+      url: new URL(p.path, url).toString(), path: p.path, title: p.title ?? `Page ${p.path}`, ord: i, ...(p.body ? { text: { body: p.body, headings: [], siteName: null } } : {}),
       desktopKey: `${base}/desktop.jpg`, desktopThumbKey: `${base}/desktop-thumb.webp`, desktopWidth: 1280, desktopHeight: 3000,
       mobileKey: null, mobileThumbKey: null, mobileWidth: null, mobileHeight: null, snapshotKey: null, stylesKey: null, tokens: null,
       sections: Array.from({ length: p.sections ?? 0 }, (_, s) => ({ kind: "section" as const, label: `Section ${s}`, y: s * 100, height: 100 + s, key: `${base}/section-${s}.jpg`, ...(p.thumbs ? { thumbKey: `${base}/section-${s}-thumb.jpg` } : {}) })),
@@ -208,6 +208,36 @@ test("images list newest first, filter by title and board, and serve only with a
 })
 
 // ---------- Sections and counts ----------
+
+test("a query's gallery follows the search field's ranking, not the order things were saved", async () => {
+  const { mf, database, get } = await setup()
+  try {
+    // Shaped like a real library: the best matches were saved first, and the newest website has many pages that match only weakly.
+    await capture(database, "https://judgment.test", [{ path: "/", title: "Warm minimal agents", body: "A warm, minimal home for agent evaluation.", sections: 2 }])
+    await capture(database, "https://hone.test", [{ path: "/", title: "Hone", body: "Warm and minimal outcomes engine.", sections: 1 }])
+    await capture(database, "https://raycast.test", Array.from({ length: 12 }, (_, i) => ({
+      path: `/p${i}`, title: `Raycast feature ${i}`, sections: 2,
+      body: `Shortcuts for everything. Extensions, clipboard history and snippets. ${"Productivity tools. ".repeat(20)} A warm community. A minimal launcher.`,
+    })))
+    const q = "q=warm%20minimal"
+    const pill = await get<{ sites: { reference: { domain: string } }[]; pages: { page: { id: string }; reference: { domain: string } }[] }>(`/api/search?${q}`)
+    assert.deepEqual(pill.pages.slice(0, 2).map((h) => h.reference.domain), ["judgment.test", "hone.test"], "the search field leads with the best matches")
+
+    for (const limit of [5, 100]) {
+      const pages = (await all<{ id: string }>(get, `/api/pages?${q}`, limit)).map((p) => p.id)
+      assert.deepEqual(pages, pill.pages.map((h) => h.page.id).filter((id) => pages.includes(id)), `the pages feed is in the search field's order (limit ${limit})`)
+      const sections = await all<SectionItem>(get, `/api/sections?${q}`, limit)
+      assert.deepEqual([...new Set(sections.map((s) => s.pageId))], pages, `sections follow their pages' rank (limit ${limit})`)
+      assert.deepEqual(sections.filter((s) => s.pageId === pages[0]).map((s) => s.index), [0, 1], "each page's sections top to bottom")
+    }
+    const sites = (await all<{ domain: string }>(get, `/api/references?${q}`, 2)).map((r) => r.domain)
+    assert.deepEqual(sites, pill.sites.map((h) => h.reference.domain).filter((d) => sites.includes(d)), "the websites feed is in the search field's order")
+    // Asked for an order, a feed keeps it.
+    assert.equal((await get<Paged<{ domain: string }>>(`/api/references?${q}&sort=newest`)).items[0]!.domain, "raycast.test")
+  } finally {
+    await mf.dispose()
+  }
+})
 
 test("sections flatten every page in order and page without gaps or repeats", async () => {
   const { mf, database, get, board } = await setup()
