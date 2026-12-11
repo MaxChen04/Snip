@@ -2,8 +2,17 @@ import { spawn } from "node:child_process"
 import { createRequire } from "node:module"
 import path from "node:path"
 
-/** Chromium flags for capture, shared by the agent and the benchmark. */
+/** Chromium flags for every browser Snip launches: the capture browser and the sign-in refresh. */
 export const CHROMIUM_ARGS = ["--force-webrtc-ip-handling-policy=disable_non_proxied_udp"]
+
+/**
+ * The capture browser's flags, shared by the agent and the benchmark. A capture never needs a popup, and a popup opened while a
+ * cross-site frame is loading can leave that frame loading for good in the headless shell (microsoft/playwright#43629), so the
+ * page's load never fires: in the headless shell, pages open no new windows (window.open returns null, target=_blank links do
+ * nothing). Full Chrome (HEADLESS=false, or CHROMIUM_PATH set to it) ignores the switch and is not affected by that bug; there,
+ * and for any other page whose load never fires, load()'s bounded wait keeps the page from failing.
+ */
+export const CAPTURE_ARGS = [...CHROMIUM_ARGS, "--block-new-web-contents"]
 
 /** Playwright's error when its pinned browser build was never downloaded (e.g. after a Playwright update). */
 export const isMissingBrowser = (error: unknown) =>

@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs"
 import { SnipApi } from "./api"
-import { CHROMIUM_ARGS, installBrowser, launchWithRepair } from "./browser"
+import { CAPTURE_ARGS, installBrowser, launchWithRepair } from "./browser"
 import { CaptureRuntime } from "./runtime"
 
 // Load capture settings before importing modules that read them at initialization.
@@ -32,7 +32,7 @@ const runtime = new CaptureRuntime({
     return launchWithRepair({
       // Playwright's own SIGINT/SIGTERM handlers would close the browser at once, cutting off the page the runtime is finishing
       // (and exit on SIGINT before the crawl is handed back). Our handlers below stop the runtime; a second signal exits and kills the browser.
-      launch: () => chromium.launch({ headless, args: CHROMIUM_ARGS, executablePath: process.env.CHROMIUM_PATH || undefined, handleSIGINT: false, handleSIGTERM: false }),
+      launch: () => chromium.launch({ headless, args: CAPTURE_ARGS, executablePath: process.env.CHROMIUM_PATH || undefined, handleSIGINT: false, handleSIGTERM: false }),
       install: () => installBrowser(headless, (line) => console.log(`[browser install] ${line}`)),
       canInstall: !process.env.CHROMIUM_PATH && process.env.SNIP_BROWSER_AUTO_INSTALL !== "0",
       onInstall: () => (job ? api.progress(job.id, "Installing the capture browser (one-time, about a minute)") : Promise.resolve()),

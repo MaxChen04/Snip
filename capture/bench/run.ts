@@ -18,7 +18,7 @@ import { dirname, join } from "node:path"
 import { chromium } from "playwright"
 import type { Job, PageUpload } from "../../web/shared/types"
 import type { SnipApi } from "../src/api"
-import { CHROMIUM_ARGS } from "../src/browser"
+import { CAPTURE_ARGS } from "../src/browser"
 
 const flag = (name: string) => {
   const i = process.argv.indexOf(`--${name}`)
@@ -231,7 +231,7 @@ const api = {
 } as unknown as SnipApi
 const job: Job = { id: "bench", url, mode: "crawl", maxPages: pageCount, attempt: "a1", lease: "l1", resume: null, options: null, recordingFormats: ["gif", "webm"] }
 
-const browser = await chromium.launch({ headless: true, args: [...CHROMIUM_ARGS, ...extraArgs], executablePath: process.env.CHROMIUM_PATH || undefined })
+const browser = await chromium.launch({ headless: true, args: [...CAPTURE_ARGS, ...extraArgs], executablePath: process.env.CHROMIUM_PATH || undefined })
 await sampler.start()
 let failure: unknown
 try {
