@@ -136,26 +136,27 @@ test("a frame, a popup or a socket at a sinkholed name is left out; the page nav
   const context = await browser.newContext({proxy:network.proxy, serviceWorkers:"block"})
   try {
     const ad = `http://ads.example:${target.port}/gtm.js`
-    // The popup opens once the page has loaded: Chromium's headless shell never finishes loading a cross-site iframe while a
-    // popup opens under CDP auto-attach (microsoft/playwright#43629), which held the page's load for the whole timeout.
+    // The popup opens once the page has loaded: Chromium's headless shell can leave a cross-site iframe loading for good when a
+    // popup opens before it has loaded (CDP auto-attach, microsoft/playwright#43629), holding the page's load until the timeout.
     await context.route("http://public.example/", route => route.fulfill({contentType:"text/html",
       body:`<html><body>Public<iframe src="${ad}"></iframe><script src="${ad}"></script><script>
         const socket = new WebSocket("ws://ads.example:${target.port}/"); socket.onclose = () => { window.socketClosed = true }
         addEventListener("load", () => window.open(${JSON.stringify(ad)}))</script></body></html>`}))
     const page = await context.newPage()
     network.watch(page)
-    const popup = context.waitForEvent("page")
+    const popup = context.waitForEvent("page", {timeout:5000})
     await page.goto("http://public.example/", {waitUntil:"load"})
-    await (await popup).waitForLoadState("load")
-    await page.waitForFunction(() => (window as any).socketClosed)
+    await (await popup).waitForLoadState("load", {timeout:5000})
+    await page.waitForFunction(() => (window as any).socketClosed, undefined, {timeout:5000})
     network.assertAllowed()
     assert.deepEqual(network.skipped(), ["ads.example"])
     assert.equal(target.hits(), 0)
     // The page itself now goes there: that is the page Snip would save, so the capture fails.
-    const navigated = page.waitForEvent("framenavigated", frame => frame === page.mainFrame() && frame.url() === ad)
+    const navigated = page.waitForEvent("framenavigated", {predicate: frame => frame === page.mainFrame() && frame.url() === ad, timeout:5000})
     await page.evaluate(url => { setTimeout(() => { location.href = url }) }, ad)
     await navigated
     assert.throws(() => network.assertAllowed(), (error: PrivateAddressError) => error.blocked && error.message === "Your network blocks ads.example")
+    assert.deepEqual(network.skipped(), [], "a refused page is not also a left-out subresource")
     assert.equal(target.hits(), 0)
   } finally { await context.close(); await browser.close(); await network.close(); await target.close() }
 })
