@@ -111,8 +111,12 @@ function placeDisc(r: number, field: DiscField, site: string | undefined): { x: 
  * disc of its own, as near the middle as it fits, the largest first. Sections and recordings sit beside their page.
  * Subsequent feeds fill gaps near their own site (or parent), without shifting saved tiles.
  */
-/** repacking: fixed holds only the tiles moved by hand in a library laid out in columns (see repackIntoDiscs). */
-export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: ReadonlyMap<string, Slot>, fixed?: ReadonlyMap<string, { x: number; y: number }>, repacking = false): HomeLayout {
+/**
+ * repacking: fixed holds only the tiles moved by hand in a library laid out in columns (see repackIntoDiscs).
+ * ranked: the items are a search's results, best first, so the sites take the discs nearest the middle in that order
+ * rather than the largest first.
+ */
+export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: ReadonlyMap<string, Slot>, fixed?: ReadonlyMap<string, { x: number; y: number }>, repacking = false, ranked = false): HomeLayout {
   const slots = new Map<string, Slot>()
   const columns = new Map<number, Slot[]>()
   const centres = new Map<string | undefined, { x: number; y: number }>()
@@ -207,7 +211,7 @@ export function layoutHome(items: HomeItem[], plaza: Plaza = PLAZA, keep?: Reado
   const placed = [...slots.values()]
   for (const tile of placed) field.tiles.add(tile)
   const order = [...groups].map(([site, group], first) => ({ site, group, first, r: discRadius(group) }))
-  order.sort((a, b) => b.r - a.r || a.first - b.first)
+  order.sort((a, b) => (ranked ? 0 : b.r - a.r) || a.first - b.first)
   for (const { site, group, r } of order) {
     const own = placed.filter((t) => t.site === site)
     // A site grows around the tiles it has. In the repack those are its tiles moved by hand: they hold the site when they
