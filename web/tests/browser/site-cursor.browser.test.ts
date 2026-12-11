@@ -34,6 +34,14 @@ test("every part of the public site shows the pixel cursor for its state", async
   await page.close()
 })
 
+test("the hero window's hand tool keeps the system grab on the canvas and the pixel hand on its controls", async () => {
+  const page = await siteHome()
+  await page.getByRole("button", { name: "Hand" }).click()
+  assert.equal(await cursorOf(page, "[data-tool='hand']"), "grab")
+  assert.match(await cursorOf(page, "button[aria-label='Select']"), /cursor-pointer\.png/)
+  await page.close()
+})
+
 test("the cursor images load at 1x and 2x, and the SVG source is a 24 × 27 drawing", async () => {
   const page = await siteHome()
   for (const name of ["cursor", "cursor-pointer", "cursor-text"]) {
@@ -44,7 +52,7 @@ test("the cursor images load at 1x and 2x, and the SVG source is a 24 × 27 draw
         await img.decode()
         return [img.naturalWidth, img.naturalHeight]
       }, `/site/${file}`)
-      assert.equal(size[1], 27 * scale, file)
+      assert.deepEqual(size, [(name === "cursor-text" ? 12 : 24) * scale, 27 * scale], file)
     }
     const svg = await page.evaluate(async (src) => (await fetch(src)).text(), `/site/${name}.svg`)
     assert.match(svg, /height="27"/, `${name}.svg`)
@@ -68,7 +76,8 @@ test("touch screens keep the system cursor", async () => {
 test("the app keeps the system cursor", async () => {
   const t = await app.session()
   await t.goto("/")
-  await t.page.locator("main, #root > *").first().waitFor()
-  assert.doesNotMatch(await t.page.evaluate(() => getComputedStyle(document.body).cursor + getComputedStyle(document.querySelector("#root > *")!).cursor), /\/site\/cursor/)
+  await t.page.locator("#root > *").first().waitFor()
+  const cursors = await t.page.evaluate(() => [...document.querySelectorAll("body, body *")].map((el) => getComputedStyle(el).cursor).join(" "))
+  assert.doesNotMatch(cursors, /\/site\/cursor/)
   await t.page.close()
 })
