@@ -90,6 +90,19 @@ test("the old create step is gone: no not-found pill, no scrape or crawl choices
     assert.equal(await page.getByText(gone).count(), 0, String(gone))
 })
 
+test("Upload images names every type the picker accepts", async () => {
+  const { page, field } = await home()
+  await field.focus()
+  const row = page.getByRole("option", { name: /Upload images/ })
+  await row.waitFor()
+  const picker = page.locator('input[type="file"]')
+  assert.equal(await picker.count(), 1, "one file picker on home")
+  const accepted = ((await picker.getAttribute("accept")) ?? "").split(",")
+  assert.ok(accepted.includes("image/avif"), accepted.join(","))
+  const named = ((await row.textContent()) ?? "").replace(/^Upload images/, "").split(/, | or /)
+  assert.deepEqual(named.map((n) => n.toLowerCase()), accepted.map((t) => t.replace("image/", "")))
+})
+
 test("Escape closes search straight away, with the address kept", async () => {
   const { page, field } = await home()
   await field.fill("figma.com")
