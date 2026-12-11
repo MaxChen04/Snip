@@ -560,10 +560,11 @@ export function CanvasHome({ login }: { login: string }) {
       free ? undefined : slotCache.get(place),
       fixed,
       free && !!storage.repackDue,
+      !!q,
     )
     if (items && !free) cache(slotCache, place, new Map([...next.slots].filter(([key]) => !key.startsWith(PENDING_KEY))))
     return next
-  }, [items, pending, plazaRect, place, pendingSite, free, fixed, storage.repackDue])
+  }, [items, pending, plazaRect, place, pendingSite, free, fixed, storage.repackDue, q])
   const unseeded = useMemo(() => fixed ? layout.tiles.filter((t) => !fixed.has(t.key)) : [], [fixed, layout])
   useEffect(() => {
     if (!free || plazaH === null || !items) return

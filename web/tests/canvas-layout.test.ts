@@ -65,6 +65,25 @@ test("interleaved feed entries form compact site groups with wider whitespace be
   }
 })
 
+test("search results take the discs nearest the middle best first; a library takes them largest first", () => {
+  // The best match is a small site; the largest site matched only weakly and comes last.
+  const items: HomeItem[] = [
+    { key: "best", aspect: 1.6, site: "judgment" },
+    { key: "next", aspect: 1.6, site: "hone" },
+    ...Array.from({ length: 12 }, (_, i) => ({ key: `weak${i}`, aspect: 1.6, site: "raycast" })),
+  ]
+  const from = (tiles: Placement[], key: string) => {
+    const t = tiles.find((x) => x.key === key)!
+    return Math.hypot(t.x + t.w / 2, t.y + t.h / 2)
+  }
+  const nearest = (tiles: Placement[]) => Math.min(...tiles.filter((t) => t.key.startsWith("weak")).map((t) => from(tiles, t.key)))
+  const ranked = layoutHome(items, PLAZA, undefined, undefined, false, true).tiles
+  assert.ok(from(ranked, "best") < nearest(ranked), "the best result sits nearer the field than any weak one")
+  assert.ok(from(ranked, "best") < from(ranked, "next"), "and nearer than the second")
+  const library = layoutHome(items).tiles
+  assert.ok(from(library, "best") > nearest(library), "without a query the largest site keeps the middle")
+})
+
 test("refreshes prepend and append without moving any existing site or tile", () => {
   const items = make(80).map((item, i) => ({ ...item, site: String(i % 8) }))
   const before = layoutHome(items)
