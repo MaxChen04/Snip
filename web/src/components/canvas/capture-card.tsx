@@ -203,6 +203,9 @@ export function CaptureStatus({ className }: { className?: string }) {
     if (ref.pageCount > last.pageCount || (ref.status === "ready" && last.status !== "ready")) reloadCanvas()
     if (ref.id === front || RUNNING.includes(ref.status)) return
     untrack(ref.id)
+    // The card only keeps the receipt of the capture it shows, so one that ended behind another says so here.
+    if (ref.status === "ready" && !ref.error && ref.stopped) toast(readyReceipt(ref).text, { action: { label: "Open", onClick: () => enterSite(ref.id) } })
+    if (isStopped(ref)) toast(`Stopped ${ref.domain} before any pages were saved`)
     if (ref.status === "ready" && ref.error)
       toast.error(readyReceipt(ref).text, { action: { label: "Open", onClick: () => enterSite(ref.id) } })
     if (ref.status === "failed" && !isStopped(ref))
