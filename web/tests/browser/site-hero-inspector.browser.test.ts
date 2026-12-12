@@ -14,6 +14,29 @@ const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
 const dist = path.join(web, "dist-site")
 const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".webp": "image/webp", ".avif": "image/avif", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".webm": "video/webm", ".jpg": "image/jpeg" }
 
+/** The deployed headers (dist-site/_headers): a path's own block replaces what a "/*" block set where it says "! Name". */
+function headersFor(pathname: string) {
+  const out: Record<string, string> = {}
+  let match = false
+  for (const line of fs.readFileSync(path.join(dist, "_headers"), "utf8").split("\n")) {
+    if (!line.trim() || line.startsWith("#")) continue
+    if (!line.startsWith(" ")) {
+      const pattern = line.trim()
+      match = pattern.endsWith("/*") ? pathname.startsWith(pattern.slice(0, -1)) : pattern === pathname
+      continue
+    }
+    if (!match) continue
+    const t = line.trim()
+    if (t.startsWith("! ")) delete out[t.slice(2).toLowerCase()]
+    else out[t.slice(0, t.indexOf(":")).toLowerCase()] = t.slice(t.indexOf(":") + 1).trim()
+  }
+  // Served over http here: the deployment's https-only parts would only get in the way.
+  delete out["strict-transport-security"]
+  if (out["content-security-policy"]) out["content-security-policy"] = out["content-security-policy"].replace("; upgrade-insecure-requests", "")
+  delete out["speculation-rules"]
+  return out
+}
+
 let browser: Browser
 let server: http.Server
 let origin = ""
@@ -25,7 +48,7 @@ before(async () => {
     let file = path.join(dist, pathname === "/" ? "index.html" : pathname)
     if (!path.extname(file) && fs.existsSync(file + ".html")) file += ".html"
     if (!file.startsWith(dist) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return void res.writeHead(404).end()
-    res.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" })
+    res.writeHead(200, { ...headersFor(pathname), "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" })
     fs.createReadStream(file).pipe(res)
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
@@ -41,12 +64,15 @@ async function home(width: number, height: number, phone = false) {
   const page = await browser.newPage({ viewport: { width, height }, hasTouch: phone, isMobile: phone })
   const requests: string[] = []
   const writes: string[] = []
+  const errors: string[] = []
+  page.on("console", (m) => m.type() === "error" && errors.push(m.text()))
+  page.on("pageerror", (e) => errors.push(e.message))
   page.on("request", (r) => {
     requests.push(new URL(r.url()).pathname)
     if (r.method() !== "GET") writes.push(r.method() + " " + r.url())
   })
   await page.goto(origin + "/", { waitUntil: "load" })
-  return { page, firstLoad: [...requests], writes }
+  return { page, firstLoad: [...requests], writes, errors }
 }
 
 const inspector = (page: Page) => page.frameLocator("iframe[title='Snip inspector']")
@@ -57,11 +83,16 @@ test("nothing of the inspector loads with the page", async () => {
   const html = await (await fetch(origin + "/")).text()
   assert.doesNotMatch(html, /inspector/, "the homepage HTML names no inspector file")
   assert.deepEqual(firstLoad.filter((p) => /inspector|library\.json|InterVariable/.test(p)), [], "no inspector request before the page has loaded")
+  // Nor is any of it bundled into what the page loads: the inspector's own words appear in no first-load script.
+  for (const script of firstLoad.filter((p) => p.endsWith(".js"))) {
+    const code = fs.readFileSync(path.join(dist, script), "utf8")
+    assert.doesNotMatch(code, /Website note|What to borrow from it/, script)
+  }
   await page.close()
 })
 
 test("clicking a page in the hero opens the app's inspector with its sections, tokens, assets and motion", async () => {
-  const { page, writes } = await home(1440, 900)
+  const { page, writes, errors } = await home(1440, 900)
   await assert.doesNotReject(page.getByText("Click a page to inspect it").waitFor())
   const tile = customers(page)
   await tile.scrollIntoViewIfNeeded()
@@ -87,13 +118,32 @@ test("clicking a page in the hero opens the app's inspector with its sections, t
 
   // Saving to a board happens in the app: it says so and nothing is sent.
   await frame.getByRole("button", { name: "Add to board" }).click()
-  await page.keyboard.press("Escape")
+  await frame.getByRole("button", { name: /new board/i }).click()
+  await frame.getByRole("textbox").last().fill("Moodboard")
+  await frame.getByRole("textbox").last().press("Enter")
+  await frame.getByText("This is a sample library. Saving and capturing happen in the Snip app.").waitFor()
+  await frame.getByRole("button", { name: "Add to board" }).click()
+  await frame.getByRole("button", { name: /new board/i }).waitFor({ state: "hidden" })
 
   await page.keyboard.press("Escape")
   await page.locator("iframe[title='Snip inspector'][data-open='false']").waitFor({ state: "attached" })
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Open Linear Customers, linear.app", "focus returns to the page that was opened")
   assert.equal(await page.getByText("Click a page to inspect it").count(), 0, "the hint is gone after the first open")
   assert.deepEqual(writes, [])
+  assert.deepEqual(errors, [], "no errors, and no Content-Security-Policy violation in the page or its inspector")
+  await page.close()
+})
+
+test("when the sample library can't be read, the hero says so and the next click opens it", async () => {
+  const { page } = await home(1440, 900)
+  await page.route("**/library.json", (route) => route.fulfill({ status: 500, body: "" }))
+  const tile = customers(page)
+  await tile.scrollIntoViewIfNeeded()
+  await tile.click()
+  await page.getByText("Couldn’t open it. Try again").waitFor()
+  await page.unroute("**/library.json")
+  await tile.click()
+  await inspector(page).getByRole("heading", { name: "Linear Customers" }).waitFor()
   await page.close()
 })
 

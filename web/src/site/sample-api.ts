@@ -1,6 +1,7 @@
 // The site build's stand-in for the app's api (vite.site.config.ts points @/lib/api here): the homepage's sample library,
-// read-only. Reads answer from /site/sample/library.json, which web/scripts/sample-library.ts exports from one capture;
+// read-only. Reads answer from the library.json in /site/sample/<version>/, which web/scripts/sample-library.ts exports from one capture;
 // saving, capturing and boards answer that they happen in the app. Nothing is written anywhere.
+import SAMPLE from "../components/site/sample-library.json"
 import * as app from "../lib/api"
 import type { Animation, Page, PageAsset, Reference, SiteAsset } from "../lib/api"
 
@@ -14,13 +15,16 @@ export const IN_APP = "This is a sample library. Saving and capturing happen in 
 
 let library: Promise<SampleLibrary> | undefined
 export const sampleLibrary = () =>
-  (library ??= fetch("/site/sample/library.json").then((res) => {
-    if (!res.ok) {
+  (library ??= fetch(SAMPLE.base + "library.json")
+    .then((res) => {
+      if (!res.ok) throw new app.ApiError(res.status, "Couldn't load the sample library")
+      return res.json() as Promise<SampleLibrary>
+    })
+    .catch((e: unknown) => {
+      // A failed read is not kept: the next open reads again.
       library = undefined
-      throw new app.ApiError(res.status, "Couldn't load the sample library")
-    }
-    return res.json() as Promise<SampleLibrary>
-  }))
+      throw e
+    }))
 
 const detail = async (id: string) => {
   const d = (await sampleLibrary()).references[id]
@@ -64,4 +68,4 @@ const reads: Partial<Api> = {
 const inApp = () => Promise.reject(new app.ApiError(403, IN_APP))
 export const api = Object.fromEntries(Object.keys(app.api).map((name) => [name, reads[name as keyof Api] ?? inApp])) as Api
 
-export const fileUrl = (key: string | null | undefined) => (key ? `/site/sample/${key}` : undefined)
+export const fileUrl = (key: string | null | undefined) => (key ? SAMPLE.base + key : undefined)

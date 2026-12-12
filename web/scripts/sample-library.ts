@@ -6,7 +6,8 @@
 // What ships is limited to what the public site may show of other companies' sites: screenshots, section images,
 // extracted token values, section names, asset thumbnails with their metadata, and one short recording. Page HTML,
 // stylesheets, font files and original asset files stay out (THIRD_PARTY_NOTICES.md lists the sources).
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { createHash } from "node:crypto"
+import { mkdir, rename, rm, writeFile } from "node:fs/promises"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
 import sharp from "sharp"
@@ -23,7 +24,9 @@ const SITES = [
 const RECORDING = { domain: "linear.app", path: "/customers", kind: "hover", width: 432 }
 
 const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const outFiles = path.join(web, "public/site/sample")
+// Files go in a folder named by their contents, so a new export never meets the old one in a cache.
+const outRoot = path.join(web, "public/site/sample")
+const outFiles = path.join(outRoot, "next")
 const outData = path.join(web, "src/components/site/sample-library.json")
 const base = (process.argv[2] ?? "http://localhost:5173").replace(/\/$/, "")
 const get = async <T>(p: string): Promise<T> => {
@@ -39,8 +42,10 @@ const file = async (key: string) => {
 
 let bytes = 0
 const shipped: string[] = []
+const version = createHash("sha256")
 async function save(name: string, data: Buffer | Promise<Buffer>) {
   const buf = await data
+  version.update(name).update(buf)
   await mkdir(path.dirname(path.join(outFiles, name)), { recursive: true })
   await writeFile(path.join(outFiles, name), buf)
   bytes += buf.length
@@ -78,7 +83,7 @@ const refs = (await get<{ items: Reference[] }>("/api/references?limit=100")).it
 const library: { reference: Reference; pages: Page[]; animations: Animation[]; assets: Record<string, PageAsset[]> }[] = []
 const tiles: { key: string; site: number; aspect: number; image: () => Promise<Buffer>; label: string; kind: "page" | "section" }[] = []
 
-await rm(outFiles, { recursive: true, force: true })
+await rm(outRoot, { recursive: true, force: true })
 for (const [s, site] of SITES.entries()) {
   const ref = refs.find((r) => r.domain === site.domain && r.status === "ready")
   if (!ref) throw new Error("No ready capture of " + site.domain + " in " + base)
@@ -130,12 +135,17 @@ for (const [s, site] of SITES.entries()) {
       ...pick,
       gifKey: await save(dir + "/recording.webm", file(pick.gifKey)),
       sheetKey: null,
-      meta: pick.meta && { ...pick.meta, frames: poster ? [{ ...pick.meta.frames[0]!, key: await save(dir + "/recording-poster.webp", webp(poster, pick.width * 2)) }] : [], sheet: undefined, observedStyles: undefined, keyFrames: pick.meta.keyFrames && { ...pick.meta.keyFrames, sheet: undefined } },
+      // The recorded element's CSS selector is the site's own markup: left out.
+      selector: null,
+      meta: pick.meta && { ...pick.meta, frames: poster ? [{ ...pick.meta.frames[0]!, key: await save(dir + "/recording-poster.webp", webp(poster, pick.width * 2)) }] : [], sheet: undefined, observedStyles: undefined, motion: pick.meta.motion?.map(({ target: _, ...m }) => m), keyFrames: pick.meta.keyFrames && { ...pick.meta.keyFrames, sheet: undefined } },
     } as Animation)
   }
   const favicon = ref.favicon && (await save(dir + "/favicon.png", file(ref.favicon).then(iconPng)))
   const reference: Reference = {
     ...detail.reference,
+    description: null,
+    runUrl: null,
+    error: null,
     favicon: favicon || null,
     coverKey: pages[0]?.desktopThumbKey ?? null,
     previewKeys: pages.slice(0, 3).map((p) => p.desktopThumbKey).filter((k): k is string => !!k),
@@ -177,12 +187,25 @@ for (const sheet of sheets) {
   ;(sheet as { height?: number }).height = height
 }
 
+// Every file key the inspector can read must be a file this export wrote: nothing else of a capture may slip through.
+const read = { references: Object.fromEntries(library.map(({ assets, ...d }) => [d.reference.id, d])), assets: Object.fromEntries(library.flatMap((d) => Object.entries(d.assets))) }
+const written = new Set(shipped)
+JSON.stringify(read, (k, v) => {
+  if (/key$/i.test(k) && typeof v === "string" && !written.has(v)) throw new Error("Not exported, but named in the library: " + k + " " + v)
+  if (k === "keys" || k === "previewKeys" || k === "sectionKeys") for (const x of v ?? []) if (typeof x === "string" && !written.has(x)) throw new Error("Not exported: " + x)
+  return v
+})
+await save("library.json", Promise.resolve(Buffer.from(JSON.stringify(read))))
+const hash = version.digest("hex").slice(0, 10)
+await rename(outFiles, path.join(outRoot, hash))
+const served = "/site/sample/" + hash + "/"
 const recorded = library.flatMap((d) => d.animations)[0]
 const data = {
   // The page carrying the one recording: the canvas rests on it, so the first page a visitor opens has every tab filled.
   recording: recorded ? "page:" + recorded.pageId : null,
+  base: served,
   sites: SITES.map((s, i) => ({ domain: s.domain, title: s.title, id: library[i]!.reference.id, favicon: library[i]!.reference.favicon, home: "page:" + library[i]!.pages[0]!.id })),
-  sheets: sheets.map((s) => ({ src: "/site/sample/atlas-" + s.name + ".webp", w: 1920, h: (s as { height?: number }).height! })),
+  sheets: sheets.map((s) => ({ src: served + "atlas-" + s.name + ".webp", w: 1920, h: (s as { height?: number }).height! })),
   // [key, x, y, height, disc, label, sheet, ...its rectangle on that sheet]
   tiles: placed.map((t, i) => {
     const sheet = sheets.findIndex((s) => t.key in s.rects)
@@ -191,8 +214,4 @@ const data = {
   discs: far.discs.map((d) => [d.cx, d.cy, d.r, SITES.findIndex((s) => "domain:" + s.domain === d.site)]),
 }
 await writeFile(outData, JSON.stringify(data))
-// What the inspector reads, fetched on the first click: each website as the app's GET /api/references/:id returns it,
-// and each page's assets as GET /api/pages/:id/assets does.
-const read = { references: Object.fromEntries(library.map(({ assets, ...d }) => [d.reference.id, d])), assets: Object.fromEntries(library.flatMap((d) => Object.entries(d.assets))) }
-await save("library.json", Promise.resolve(Buffer.from(JSON.stringify(read))))
-console.log(shipped.length + " files, " + Math.round(bytes / 1024) + " KB in web/public/site/sample; hero layout " + Math.round(JSON.stringify(data).length / 1024) + " KB")
+console.log(shipped.length + " files, " + Math.round(bytes / 1024) + " KB in web/public/site/sample/" + hash + "; hero layout " + Math.round(JSON.stringify(data).length / 1024) + " KB")

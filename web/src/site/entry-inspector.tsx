@@ -42,12 +42,21 @@ function Inspector() {
   const [open, setOpen] = useState<{ key: string; keys: string[] } | null>(null)
 
   useEffect(() => {
+    // Each open reads the library again if the last read failed; a save it doesn't hold tells the hero it failed.
     const onMessage = (e: MessageEvent<InspectorMessage>) => {
       if (e.origin !== window.location.origin || e.source !== window.parent || e.data.type !== "open") return
-      setOpen({ key: e.data.key, keys: e.data.keys })
+      const { key, keys } = e.data
+      sampleLibrary().then(
+        (l) => {
+          if (!itemOf(l, key)) return post({ type: "failed" })
+          setLib(l)
+          setOpen({ key, keys })
+        },
+        () => post({ type: "failed" }),
+      )
     }
     window.addEventListener("message", onMessage)
-    sampleLibrary().then(setLib, () => {})
+    void sampleLibrary().catch(() => {})
     post({ type: "ready" })
     return () => window.removeEventListener("message", onMessage)
   }, [])
