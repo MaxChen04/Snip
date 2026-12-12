@@ -1,5 +1,5 @@
 import { api, fileUrl, type PageAsset, type SavedImage } from "@/lib/api"
-import { IMAGE_TYPE_NAMES, isImageType } from "@/lib/image-types"
+import { IMAGE_TYPE_NAMES, isImageType } from "../../shared/image-types"
 
 export const MAX_IMAGE_BYTES = 20 * 1024 * 1024
 

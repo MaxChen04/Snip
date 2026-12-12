@@ -62,7 +62,7 @@ type CaptureOpts = { mode: CaptureMode; maxPages?: number; boardId?: string; all
 
 /**
  * Start capturing one link and show its progress on the capture card. A link that is already saved gets an
- * "Already saved" toast (Open / Capture again) and resolves null; any other failure throws.
+ * "Already saved" toast (Open / Re-capture) and resolves null; any other failure throws.
  */
 export async function captureLink(url: URL, opts: CaptureOpts): Promise<SavedPage | null> {
   try {
@@ -87,7 +87,7 @@ export async function captureLink(url: URL, opts: CaptureOpts): Promise<SavedPag
       description: siteNameOf(existing),
       action: { label: "Open", onClick: () => enterSite(existing.id, page ? `page:${page.id}` : undefined) },
       cancel: {
-        label: "Capture again",
+        label: "Re-capture",
         onClick: () => void captureLink(url, { ...opts, allowDuplicate: true }).catch((e) => toast.error((e as Error).message)),
       },
     })

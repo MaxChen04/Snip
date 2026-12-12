@@ -235,7 +235,7 @@ export function AddReferenceDialog({
                     Open
                   </button>
                   <button type="button" onClick={() => submit(undefined, true)} className="press h-7 rounded-full px-2 font-medium text-ink-11 hover:text-foreground">
-                    Capture again
+                    Re-capture
                   </button>
                 </div>
               ) : (

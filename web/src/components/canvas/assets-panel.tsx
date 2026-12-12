@@ -294,14 +294,14 @@ function statusNotices(
   { limit, turningOn, onRecapture, onChangeLimit, onTurnOn }: { limit: LimitState; turningOn: boolean; onRecapture?: () => void; onChangeLimit: () => void; onTurnOn: () => void },
 ): React.ReactNode {
   // It captures the whole website again (there is no one-page recapture), and says so where a page is open.
-  const again = onRecapture && <ActionButton onClick={onRecapture} icon={<RefreshCwIcon />}>{scope.kind === "page" ? "Re-capture site" : "Capture again"}</ActionButton>
+  const again = onRecapture && <ActionButton onClick={onRecapture} icon={<RefreshCwIcon />}>{scope.kind === "page" ? "Re-capture site" : "Re-capture"}</ActionButton>
   const limitAction = {
     loading: null,
     off: <ActionButton onClick={onTurnOn} disabled={turningOn}>{turningOn ? "Turning on…" : "Turn on assets"}</ActionButton>,
     full: <ActionButton onClick={onChangeLimit}>Change limit</ActionButton>,
     room: again,
   }[limit]
-  // "Room now" only when the step that uses it, Capture again, is on offer.
+  // "Room now" only when the step that uses it, Re-capture, is on offer.
   const room = again ? " There's room for them now." : ""
   if (scope.kind === "page") {
     const where = scope.section === undefined ? "page" : "section"
@@ -329,7 +329,7 @@ function statusNotices(
   const n = (k: AssetsStatus | "none") => statuses[k] ?? 0
   const were = (c: number) => `${plural(c, "page")} ${c === 1 ? "was" : "were"}`
   const lines: React.ReactNode[] = []
-  if (n("none")) lines.push(<Line key="none" text={`${were(n("none"))} captured before Snip kept assets. Capture again to get them.`}>{again}</Line>)
+  if (n("none")) lines.push(<Line key="none" text={`${were(n("none"))} captured before Snip kept assets. Re-capture to get them.`}>{again}</Line>)
   if (n("limit")) {
     const text = {
       loading: `${were(n("limit"))} captured without assets.`,
@@ -337,7 +337,7 @@ function statusNotices(
       full: `${were(n("limit"))} captured while asset storage was full.`,
       room: `${were(n("limit"))} captured without assets.${room}`,
     }[limit]
-    // One Capture again re-captures the whole website: the line above already offers it.
+    // One Re-capture captures the whole website again: the line above already offers it.
     lines.push(<Line key="limit" text={text}>{limit === "room" && n("none") ? null : limitAction}</Line>)
   }
   if (!hasItems && !lines.length) {

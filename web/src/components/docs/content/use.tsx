@@ -1,4 +1,4 @@
-import { IMAGE_TYPE_NAMES } from "@/lib/image-types"
+import { IMAGE_TYPE_NAMES } from "../../../../shared/image-types"
 import type { DocPage } from "../types"
 
 const docs = (name: string) => `/site/docs/${name}`
@@ -138,7 +138,7 @@ export const use: DocPage = {
           rows: [
             ["Search", "Press / and type."],
             ["Filter", "In the dock, select Websites, Pages, Sections, Animations or Images."],
-            ["Open one website", "Click the site chip on a tile. To go back, click × in search."],
+            ["Open one website", "Click the site chip on a tile. To go back, click × on the chip in search, or the back button at the top left."],
             ["Select tiles", "Shift-click or Command-click the tiles. Or drag across empty canvas."],
             ["Move tiles", "Drag a tile by its edge. Snip keeps your layout."],
             ["Use a grid", "Choose Grid in the View switch at the bottom left. Grid shows newest first, in rows, with its tile size beside the switch."],
@@ -236,7 +236,7 @@ export const use: DocPage = {
             {
               label: "Export",
               title: "Take a site with you",
-              text: "Open the site chip in search and select Export. You get a .zip with screenshots, HTML, styles, recordings and tokens.",
+              text: "Click the site chip in search, then More › Export as .zip. You get screenshots, HTML, styles, recordings and tokens.",
               paper: "leaf",
             },
           ],

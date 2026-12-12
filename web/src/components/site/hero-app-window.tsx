@@ -499,7 +499,13 @@ export function HeroAppWindow() {
             </div>
           </div>
           <div className={"pointer-events-none absolute inset-x-0 bottom-0 z-50 items-end gap-3 px-6 pb-6 *:pointer-events-auto " + (compact ? "flex justify-between" : "grid grid-cols-[minmax(max-content,1fr)_auto_minmax(max-content,1fr)]")}>
-            <div className="flex justify-start">
+            <div className="flex justify-start gap-2">
+              {!compact && (
+                <div aria-hidden data-island="true" className="flex h-10 shrink-0 items-center gap-0.5 rounded-full p-1 text-xs font-medium tracking-[-0.01em] [background-color:var(--control)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
+                  <span className="grid h-8 place-items-center rounded-full px-3 [background-color:var(--ink-3)] [color:var(--ink-12)] [box-shadow:inset_0_0_0_1px_var(--ink-6)]">Canvas</span>
+                  <span className="grid h-8 place-items-center rounded-full px-3 [color:var(--ink-11)]">Grid</span>
+                </div>
+              )}
               <div data-island="true" className="flex h-10 shrink-0 items-center gap-0.5 rounded-full p-1 [background-color:var(--control)] shadow-[0_0_0_1px_rgb(33_32_28/0.08),0_1px_2px_0_rgb(33_32_28/0.12),0_4px_8px_-4px_rgb(33_32_28/0.16)]">
                 {!compact && (<>
 <button type="button" aria-label="Select" aria-pressed={tool === "arrow"} onClick={() => setTool("arrow")} className="group relative grid size-8 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] active:scale-[0.94] aria-pressed:[background-color:var(--ink-4)] aria-pressed:[color:var(--ink-12)]">
