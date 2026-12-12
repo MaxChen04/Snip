@@ -74,8 +74,8 @@ function Hero() {
           <HeadlineMascot />
         </h1>
 
-        {/* One line from 768 px up; on a phone the chips wrap as whole words. */}
-        <p className={cn(intro, "mt-4 max-w-[30em] text-[16px] leading-[1.85] font-[450] text-balance text-(--play-ink-soft) min-[414px]:mt-5 min-[414px]:text-[17px] md:mt-5 md:max-w-none md:text-[17.5px] md:whitespace-nowrap")}>
+        {/* One line from 1024 px up; narrower, the chips wrap as whole words with their punctuation. */}
+        <p className={cn(intro, "mt-4 max-w-[30em] text-[16px] leading-[1.85] font-[450] text-balance text-(--play-ink-soft) min-[414px]:mt-5 min-[414px]:text-[17px] md:mt-5 md:text-[17.5px] lg:max-w-none lg:whitespace-nowrap")}>
           Your local design gallery for <span className="whitespace-nowrap"><AgentChip size="sm" logo={<ClaudeLogo />} name="Claude Code" />,</span>{" "}
           <span className="whitespace-nowrap"><AgentChip size="sm" logo={<CodexLogo />} name="Codex" /> and</span>{" "}
           <span className="whitespace-nowrap"><AgentChip size="sm" logo={<CursorLogo />} name="Cursor" />.</span> 100% free.
