@@ -1,0 +1,10 @@
+/* The inspector frame's styles: the app's own (its tokens, Tailwind and the Inter it bundles for offline windows), on a
+ * transparent page, so the homepage shows through the inspector's backdrop. Only site/inspector.html loads this. */
+@import "../index.css";
+@import "../cloud-library/fonts.css";
+
+html,
+body {
+  background: transparent;
+  color-scheme: light;
+}

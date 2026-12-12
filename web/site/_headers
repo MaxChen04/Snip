@@ -6,7 +6,7 @@
   Permissions-Policy: camera=(), microphone=(), geolocation=(), payment=(), usb=()
   Cross-Origin-Opener-Policy: same-origin
   Cross-Origin-Resource-Policy: same-origin
-  Content-Security-Policy: default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://cloudflareinsights.com; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests
+  Content-Security-Policy: default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://cloudflareinsights.com; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests
   Speculation-Rules: "/speculation-rules.json"
 
 # Vite fingerprints these filenames, so an update always gets a new URL.
@@ -25,6 +25,17 @@
   Cache-Control: public, max-age=31536000, immutable
   ! Cross-Origin-Resource-Policy
   Cross-Origin-Resource-Policy: same-origin
+
+# The hero's inspector frame (site/inspector.html): the homepage frames it, nothing else may. It plays the sample
+# library's one recording, and the app's toasts write their own <style>. It names this release's
+# fingerprinted scripts, so it is revalidated like the pages are.
+/site/inspector
+  ! Cache-Control
+  Cache-Control: no-cache
+  ! X-Frame-Options
+  X-Frame-Options: SAMEORIGIN
+  ! Content-Security-Policy
+  Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; media-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'; upgrade-insecure-requests
 
 /og.jpg
   Cache-Control: public, max-age=86400

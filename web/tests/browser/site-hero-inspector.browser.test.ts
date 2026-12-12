@@ -1,0 +1,123 @@
+// The homepage hero's sample library opens in the app's real inspector: a click (or Enter, or a tap) on a page shows
+// that page's sections, tokens, assets and motion, from the static site build. Nothing of the inspector loads with the
+// page itself, closing goes back to the page that was opened, and the site's saves stay read-only.
+import assert from "node:assert/strict"
+import { execFileSync } from "node:child_process"
+import fs from "node:fs"
+import http from "node:http"
+import path from "node:path"
+import { after, before, test } from "node:test"
+import { fileURLToPath } from "node:url"
+import { chromium, type Browser, type Page } from "playwright"
+
+const web = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..")
+const dist = path.join(web, "dist-site")
+const TYPES: Record<string, string> = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".json": "application/json", ".webp": "image/webp", ".avif": "image/avif", ".png": "image/png", ".svg": "image/svg+xml", ".woff2": "font/woff2", ".webm": "video/webm", ".jpg": "image/jpeg" }
+
+let browser: Browser
+let server: http.Server
+let origin = ""
+before(async () => {
+  execFileSync("npm", ["run", "build:site"], { cwd: web, stdio: "ignore" })
+  // The public site's routes, the way its host serves them: /site/inspector is site/inspector.html.
+  server = http.createServer((req, res) => {
+    const pathname = decodeURIComponent(new URL(req.url!, "http://x").pathname)
+    let file = path.join(dist, pathname === "/" ? "index.html" : pathname)
+    if (!path.extname(file) && fs.existsSync(file + ".html")) file += ".html"
+    if (!file.startsWith(dist) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) return void res.writeHead(404).end()
+    res.writeHead(200, { "content-type": TYPES[path.extname(file)] ?? "application/octet-stream" })
+    fs.createReadStream(file).pipe(res)
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  origin = "http://127.0.0.1:" + (server.address() as { port: number }).port
+  browser = await chromium.launch()
+})
+after(async () => {
+  await browser?.close()
+  server?.close()
+})
+
+async function home(width: number, height: number, phone = false) {
+  const page = await browser.newPage({ viewport: { width, height }, hasTouch: phone, isMobile: phone })
+  const requests: string[] = []
+  const writes: string[] = []
+  page.on("request", (r) => {
+    requests.push(new URL(r.url()).pathname)
+    if (r.method() !== "GET") writes.push(r.method() + " " + r.url())
+  })
+  await page.goto(origin + "/", { waitUntil: "load" })
+  return { page, firstLoad: [...requests], writes }
+}
+
+const inspector = (page: Page) => page.frameLocator("iframe[title='Snip inspector']")
+const customers = (page: Page) => page.getByRole("button", { name: "Open Linear Customers, linear.app" })
+
+test("nothing of the inspector loads with the page", async () => {
+  const { page, firstLoad } = await home(1440, 900)
+  const html = await (await fetch(origin + "/")).text()
+  assert.doesNotMatch(html, /inspector/, "the homepage HTML names no inspector file")
+  assert.deepEqual(firstLoad.filter((p) => /inspector|library\.json|InterVariable/.test(p)), [], "no inspector request before the page has loaded")
+  await page.close()
+})
+
+test("clicking a page in the hero opens the app's inspector with its sections, tokens, assets and motion", async () => {
+  const { page, writes } = await home(1440, 900)
+  await assert.doesNotReject(page.getByText("Click a page to inspect it").waitFor())
+  const tile = customers(page)
+  await tile.scrollIntoViewIfNeeded()
+  const box = (await tile.boundingBox())!
+  await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+
+  const frame = inspector(page)
+  await frame.getByRole("heading", { name: "Linear Customers" }).waitFor()
+  assert.equal(await frame.getByText("linear.app/customers", { exact: false }).first().isVisible(), true)
+  assert.equal(await frame.getByRole("tab", { name: "Sections", selected: true }).count(), 1)
+  assert.equal(await frame.getByRole("button", { name: /^Header 1440 × \d+$/ }).count(), 1, "the page's sections are listed")
+
+  await frame.getByRole("tab", { name: "Tokens" }).click()
+  await frame.getByText("Colors", { exact: true }).waitFor()
+  await frame.getByText("Typography", { exact: true }).waitFor()
+  assert.ok(await frame.getByText(/^#[0-9a-f]{6}$/i).count() > 0, "colour values are listed")
+
+  await frame.getByRole("tab", { name: "Assets" }).click()
+  await frame.getByText("Logos", { exact: true }).waitFor()
+
+  await frame.getByRole("tab", { name: "Motion" }).click()
+  await frame.getByRole("link", { name: /^Open recording: / }).or(frame.locator("video")).first().waitFor()
+
+  // Saving to a board happens in the app: it says so and nothing is sent.
+  await frame.getByRole("button", { name: "Add to board" }).click()
+  await page.keyboard.press("Escape")
+
+  await page.keyboard.press("Escape")
+  await page.locator("iframe[title='Snip inspector'][data-open='false']").waitFor({ state: "attached" })
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Open Linear Customers, linear.app", "focus returns to the page that was opened")
+  assert.equal(await page.getByText("Click a page to inspect it").count(), 0, "the hint is gone after the first open")
+  assert.deepEqual(writes, [])
+  await page.close()
+})
+
+test("the keyboard opens a page with Enter, and a phone opens it with a tap as a full-screen sheet", async () => {
+  {
+    const { page } = await home(1280, 720)
+    await customers(page).focus()
+    await page.keyboard.press("Enter")
+    await inspector(page).getByRole("heading", { name: "Linear Customers" }).waitFor()
+    await page.close()
+  }
+  {
+    const { page } = await home(390, 844, true)
+    await page.getByText("Tap a page to inspect it").waitFor()
+    const tile = customers(page)
+    await tile.scrollIntoViewIfNeeded()
+    const box = (await tile.boundingBox())!
+    await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    const frame = inspector(page)
+    await frame.getByRole("heading", { name: "Linear Customers" }).waitFor()
+    const sheet = (await frame.locator("[data-slot='dialog-content']").boundingBox())!
+    assert.equal(Math.round(sheet.width), 390, "the inspector fills the phone's width")
+    await frame.getByRole("tab", { name: "Tokens" }).click()
+    await frame.getByText("Colors", { exact: true }).waitFor()
+    await page.close()
+  }
+})

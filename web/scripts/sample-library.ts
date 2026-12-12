@@ -172,15 +172,22 @@ for (const sheet of sheets) {
     heights[c] += h
   }
   const height = Math.max(...heights)
-  const out = await sharp({ create: { width: 1920, height, channels: 3, background: "#ffffff" } }).composite(parts).webp({ quality: 70, effort: 6 }).toBuffer()
+  const out = await sharp({ create: { width: 1920, height, channels: 3, background: "#ffffff" } }).composite(parts).webp({ quality: 60, effort: 6 }).toBuffer()
   await save("atlas-" + sheet.name + ".webp", Promise.resolve(out))
   ;(sheet as { height?: number }).height = height
 }
 
+const recorded = library.flatMap((d) => d.animations)[0]
 const data = {
-  sites: SITES.map((s, i) => ({ domain: s.domain, title: s.title, id: library[i]!.reference.id, favicon: library[i]!.reference.favicon })),
-  sheets: sheets.map((s) => ({ src: "/site/sample/atlas-" + s.name + ".webp", w: 1920, h: (s as { height?: number }).height!, r: s.rects })),
-  tiles: placed.map((t, i) => [t.key, far.geometry.x[i], far.geometry.y[i], far.geometry.h[i], far.disc[i], tiles.find((x) => x.key === t.key)!.label]),
+  // The page carrying the one recording: the canvas rests on it, so the first page a visitor opens has every tab filled.
+  recording: recorded ? "page:" + recorded.pageId : null,
+  sites: SITES.map((s, i) => ({ domain: s.domain, title: s.title, id: library[i]!.reference.id, favicon: library[i]!.reference.favicon, home: "page:" + library[i]!.pages[0]!.id })),
+  sheets: sheets.map((s) => ({ src: "/site/sample/atlas-" + s.name + ".webp", w: 1920, h: (s as { height?: number }).height! })),
+  // [key, x, y, height, disc, label, sheet, ...its rectangle on that sheet]
+  tiles: placed.map((t, i) => {
+    const sheet = sheets.findIndex((s) => t.key in s.rects)
+    return [t.key, far.geometry.x[i], far.geometry.y[i], far.geometry.h[i], far.disc[i], tiles.find((x) => x.key === t.key)!.label, sheet, ...sheets[sheet]!.rects[t.key]!]
+  }),
   discs: far.discs.map((d) => [d.cx, d.cy, d.r, SITES.findIndex((s) => "domain:" + s.domain === d.site)]),
 }
 await writeFile(outData, JSON.stringify(data))
