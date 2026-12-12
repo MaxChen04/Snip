@@ -138,7 +138,7 @@ export const use: DocPage = {
           rows: [
             ["Search", "Press / and type."],
             ["Filter", "In the dock, select Websites, Pages, Sections, Animations or Images."],
-            ["Open one website", "Click the site chip on a tile, or zoom out and click the site’s name. To go back, click All saves at the top left."],
+            ["Open one website", "Click the site chip on a tile. To go back, click × on the chip in search, or the back button at the top left."],
             ["Select tiles", "Shift-click or Command-click the tiles. Or drag across empty canvas."],
             ["Move tiles", "Drag a tile by its edge. Snip keeps your layout."],
             ["Use a grid", "Choose Grid in the View switch at the bottom left. Grid shows newest first, in rows, with its tile size beside the switch."],
