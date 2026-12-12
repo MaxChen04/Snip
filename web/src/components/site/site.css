@@ -329,9 +329,6 @@
   0%, 100% { translate: 0 0; }
   50% { translate: 0 -3px; }
 }
-@keyframes site-dash {
-  to { stroke-dashoffset: -9; }
-}
 @keyframes site-reveal {
   from {
     opacity: 0;
@@ -361,9 +358,6 @@
   }
   .bob {
     animation: site-bob 2.8s ease-in-out infinite;
-  }
-  .cut-line.is-near path {
-    animation: site-dash 0.8s linear infinite;
   }
 }
 
@@ -431,4 +425,31 @@
 /* Safari's overscroll and the area behind its toolbars show the root background: keep it paper. */
 html:has(.snip-site) {
   background-color: #fffdf7;
+}
+
+/* ---------- The pixel cursor on every public page ----------
+   Snip's own arrow, hand and I-beam replace the system cursor where the pointer is a mouse or trackpad; touch keeps none.
+   Outside the components layer on purpose, so it also wins over utilities such as cursor-pointer. Each value keeps the
+   system keyword last, so a cursor image that fails to load shows the system cursor. Images are drawn at 24 × 27 CSS px
+   from a 16 × 18 grid: 3 device pixels per grid pixel on a 2x screen. The SVG is the source and the fallback for
+   browsers without image-set() in cursor. Hotspots: the arrow's tip, the fingertip, the I-beam's middle. While the hero
+   window is dragged, everything in it shows the system grabbing cursor; its hand tool's grab comes from its own utility. */
+@media (hover: hover) and (pointer: fine) {
+  .snip-site {
+    cursor: url("/site/cursor.svg") 1 1, default;
+    cursor: -webkit-image-set(url("/site/cursor.png") 1x, url("/site/cursor@2x.png") 2x) 1 1, default;
+    cursor: image-set(url("/site/cursor.png") 1x, url("/site/cursor@2x.png") 2x) 1 1, default;
+  }
+  .snip-site :is(a[href], button, summary, label, select, [role="button"], [role="tab"], .cursor-pointer, input:is([type="submit"], [type="button"], [type="reset"], [type="checkbox"], [type="radio"], [type="file"], [type="color"], [type="image"])):not(:disabled, [aria-disabled="true"], [data-dragging="true"] *) {
+    cursor: url("/site/cursor-pointer.svg") 10 1, pointer;
+    cursor: -webkit-image-set(url("/site/cursor-pointer.png") 1x, url("/site/cursor-pointer@2x.png") 2x) 10 1, pointer;
+    cursor: image-set(url("/site/cursor-pointer.png") 1x, url("/site/cursor-pointer@2x.png") 2x) 10 1, pointer;
+  }
+  .snip-site :is(input:not([type="submit"], [type="button"], [type="reset"], [type="checkbox"], [type="radio"], [type="file"], [type="color"], [type="image"], [type="range"]), textarea, [contenteditable="true"], .cursor-text):not(:disabled, [data-dragging="true"] *),
+  .snip-site :is(p, h1, h2, h3, h4, dd, pre, blockquote):not(:where(a, button, summary, label, [role="button"], [role="tab"], .cursor-pointer, [data-dragging="true"]) *) {
+    cursor: url("/site/cursor-text.svg") 5 13, text;
+    cursor: -webkit-image-set(url("/site/cursor-text.png") 1x, url("/site/cursor-text@2x.png") 2x) 5 13, text;
+    cursor: image-set(url("/site/cursor-text.png") 1x, url("/site/cursor-text@2x.png") 2x) 5 13, text;
+  }
+  .snip-site [data-dragging="true"] * { cursor: grabbing; }
 }
