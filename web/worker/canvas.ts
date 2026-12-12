@@ -4,6 +4,7 @@ import type { AppEnv } from "./auth"
 import * as db from "./db"
 import { withSearch } from "./search"
 import { getAsset } from "./assets"
+import { IMAGE_TYPE_NAMES, type ImageType } from "../shared/image-types"
 
 // The canvas: uploaded images, sections listed on their own, per-kind counts for the filter dock,
 // and where things sit on a board. Mounted on /api, so it shares the session and origin checks.
@@ -36,7 +37,7 @@ const MAX_TITLE = 200
  * The real format, from the file's first bytes; the declared type is never trusted. Only raster
  * formats a browser renders inertly: SVG can carry script, so it is never accepted.
  */
-function sniffImage(bytes: Uint8Array): { mime: string; ext: string } | null {
+function sniffImage(bytes: Uint8Array): { mime: ImageType; ext: string } | null {
   const ascii = (from: number, to: number) => String.fromCharCode(...bytes.subarray(from, to))
   if (ascii(0, 8) === "\x89PNG\r\n\x1a\n") return { mime: "image/png", ext: "png" }
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return { mime: "image/jpeg", ext: "jpg" }
@@ -124,7 +125,7 @@ canvas.post("/images", async (c) => {
   if (!file || typeof file === "string" || !file.size) return bad(c, "file is required")
   if (file.size > MAX_IMAGE_BYTES) return bad(c, "Images are limited to 20 MB")
   const type = await sniff(file)
-  if (!type) return bad(c, "Only PNG, JPEG, WebP, GIF and AVIF images can be uploaded")
+  if (!type) return bad(c, `Only ${IMAGE_TYPE_NAMES} images can be uploaded`)
   if (!thumb || typeof thumb === "string" || !thumb.size || thumb.size > MAX_THUMB_BYTES) return bad(c, "thumb is required, at most 2 MB")
   const thumbType = await sniff(thumb)
   if (thumbType?.ext !== "webp" && thumbType?.ext !== "jpg") return bad(c, "thumb must be WebP or JPEG")

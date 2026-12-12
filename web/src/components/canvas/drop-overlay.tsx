@@ -7,7 +7,7 @@ import { captureLink, uploadFailureText } from "@/components/canvas/capture-card
 import { reloadCanvas } from "@/components/canvas/types"
 import type { SavedImage } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
-import { IMAGE_TYPE_NAMES, IMAGE_TYPES, isImageType } from "@/lib/image-types"
+import { IMAGE_TYPE_NAMES, IMAGE_TYPES, isImageType } from "../../../shared/image-types"
 import { uploadImages } from "@/lib/images"
 import { extractUrls } from "@/lib/site-url"
 

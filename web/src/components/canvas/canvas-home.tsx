@@ -1063,7 +1063,7 @@ export function CanvasHome({ login }: { login: string }) {
           <>
             {picking && detail && (
               <div data-selection-bar className="pointer-events-auto flex max-w-full items-center justify-center gap-2 self-center">
-                {selectedPages.length > 0 && <SavePagesButton pages={selectedPages} onChange={setPageCollections} className="h-10 px-3.5 shadow-card" />}
+                {selectedPages.length > 0 && <SavePagesButton pages={selectedPages} onChange={setPageCollections} className="h-10 bg-control px-3.5 shadow-card ring-0 hover:bg-control-hover" />}
                 <SelectionBar reference={detail.reference} pages={detail.pages} animations={detail.animations} selection={sel} onChange={setSel} onDone={doneSelecting} />
               </div>
             )}
