@@ -673,6 +673,13 @@ async function assertPage(report, area, pathname, response) {
   if (kind === 'index') {
     const h1 = h1s[0] || ''
     report.check(area, `${label} h1 says "Meet Snip"`, /Meet\s+Snip/.test(h1), h1.slice(0, 120))
+    // Up to the end of the hero: the nav and the first view. Its one dark button installs; the guide is the paper one.
+    const firstView = html.slice(0, html.indexOf('aria-label="Works with"'))
+    const links = [...firstView.matchAll(/<a\b([^>]*)>([\s\S]*?)<\/a>/gi)].map((m) => ({ attrs: m[1], text: textOf(m[2]) }))
+    const dark = links.filter((l) => /\bis-primary\b/.test(l.attrs))
+    report.check(area, `${label} first view's one dark button is Install on macOS, to the install command`, dark.length === 1 && dark[0].text === 'Install on macOS' && /href="\/docs\/install#run-install"/.test(dark[0].attrs), dark.map((l) => `${l.text} ${l.attrs.match(/href="[^"]*"/)?.[0]}`).join(' | ') || 'none')
+    const guide = links.find((l) => l.text === 'How to install')
+    report.check(area, `${label} How to install opens the guide`, !!guide && /\bis-paper\b/.test(guide.attrs) && /href="\/docs\/install"/.test(guide.attrs), guide?.attrs.slice(0, 120) ?? 'missing')
   }
 
   const anchors = (html.match(/<a\b[^>]*\bhref=/gi) || []).length

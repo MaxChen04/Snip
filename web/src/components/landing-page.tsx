@@ -4,7 +4,7 @@ import { HeroAppWindow } from "@/components/site/hero-app-window"
 import { WatchPoster } from "@/components/site/watch-poster"
 import { cn } from "@/lib/utils"
 import { PUBLIC_SITE } from "@/lib/site"
-import { display, docsHref, gutter, Mascot, Nav, PaperButton, PrimaryButton, SiteFooter } from "@/components/site/site-chrome"
+import { display, docsHref, gutter, Mascot, Nav, PaperButton, PrimaryButton, SiteFooter, SiteLink } from "@/components/site/site-chrome"
 import { faqs } from "@/site/seo-copy"
 
 const art = (name: string) => `/site/${name}`
@@ -68,35 +68,29 @@ const OpenCodeLogo = () => (
 function Hero() {
   return (
     <section id="top" className="flex flex-col items-center">
-      <div className={cn("flex w-full flex-col items-center pt-6 pb-10 text-center min-[414px]:pt-8 min-[414px]:pb-12 md:pt-2 md:pb-16", gutter)}>
-        <div className="pixel-pill is-ivory flex items-center gap-2 px-3.5 pt-2 pb-2.5 md:gap-2.5 md:px-4 md:pt-[9px] md:pb-[11px]">
-          <span className={cn(intro, "text-[13px] leading-none font-medium text-(--play-ink-soft) md:text-sm")}>available on</span>
-          <span className={cn(intro, "flex items-center gap-1.5 text-[13px] leading-none font-[450] md:text-sm")}>
-            <svg viewBox="0 0 384 512" className="size-3.5" fill="currentColor" aria-hidden="true">
-              <path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z" />
-            </svg>
-            macOS
-          </span>
-        </div>
-
-        <h1 className={cn(intro, "mt-6 flex items-center justify-center gap-2.5 text-[50px] leading-[0.95] font-[450] tracking-[-0.052em] whitespace-nowrap min-[375px]:text-[54px] min-[390px]:text-[56px] min-[414px]:text-[64px] md:mt-[30px] md:gap-3.5 md:text-[92px]")}>
+      <div className={cn("flex w-full flex-col items-center pt-4 pb-8 text-center min-[414px]:pt-6 min-[414px]:pb-10 md:pt-3 md:pb-12", gutter)}>
+        <h1 className={cn(intro, "flex items-center justify-center gap-2.5 text-[50px] leading-[0.95] font-[450] tracking-[-0.052em] whitespace-nowrap min-[375px]:text-[54px] min-[390px]:text-[56px] min-[414px]:text-[64px] md:gap-3.5 md:text-[92px]")}>
           <span>Meet Snip</span>
           <HeadlineMascot />
         </h1>
 
-        <p className={cn(intro, "mt-5 max-w-[788px] text-[16px] leading-[1.75] font-[450] text-balance text-(--play-ink-soft) min-[414px]:mt-6 min-[414px]:text-[17px] md:mt-[22px] md:text-[17.5px] md:leading-[1.85]")}>
-          A local-first agentic design gallery for the{" "}
-          <span className="hidden sm:inline">
-            <AgentChip size="sm" logo={<ClaudeLogo />} name="Claude Code" />, <AgentChip size="sm" logo={<CodexLogo />} name="Codex" /> or{" "}
-            <AgentChip size="sm" logo={<CursorLogo />} name="Cursor" />
-          </span>
-          {/* Phones get plain names: chips wrap badly in a 320 px column. */}
-          <span className="sm:hidden">Claude Code, Codex or Cursor</span> you already use. Snip captures the websites
-          you admire, including their pages, styles, tokens and motion, and serves them over a local design gallery MCP.
+        {/* One line from 1024 px up; narrower, the chips wrap as whole words with their punctuation. */}
+        <p className={cn(intro, "mt-4 max-w-[30em] text-[16px] leading-[1.85] font-[450] text-balance text-(--play-ink-soft) min-[414px]:mt-5 min-[414px]:text-[17px] md:mt-5 md:text-[17.5px] lg:max-w-none lg:whitespace-nowrap")}>
+          Your local design gallery for <span className="whitespace-nowrap"><AgentChip size="sm" logo={<ClaudeLogo />} name="Claude Code" />,</span>{" "}
+          <span className="whitespace-nowrap"><AgentChip size="sm" logo={<CodexLogo />} name="Codex" /> and</span>{" "}
+          <span className="whitespace-nowrap"><AgentChip size="sm" logo={<CursorLogo />} name="Cursor" />.</span> 100% free.
         </p>
 
-        <div className="mt-7 flex w-full flex-col gap-2.5 sm:mt-[30px] sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-center">
-          <PrimaryButton className="max-sm:h-12" />
+        <div className="mt-6 flex w-full flex-col gap-2.5 sm:w-auto sm:flex-row sm:items-center sm:justify-center md:mt-7">
+          {PUBLIC_SITE ? (
+            // Installing is one command in Terminal: the primary goes straight to it, the secondary to the whole guide.
+            <SiteLink href={`${docsHref}#run-install`} className="site-btn is-primary max-sm:h-12">
+              <AppleLogo />
+              Install on macOS
+            </SiteLink>
+          ) : (
+            <PrimaryButton className="max-sm:h-12" />
+          )}
           <PaperButton href={PUBLIC_SITE ? docsHref : "/guide#setup"} className="max-sm:h-12">
             How to install
           </PaperButton>
@@ -104,7 +98,7 @@ function Hero() {
       </div>
 
       <div className={cn("w-full", panelGutter)}>
-        <div className="relative mx-auto flex max-w-[1312px] justify-center overflow-clip rounded-[24px] px-3 pt-[72px] pb-3 sm:px-8 sm:pb-8 md:rounded-[36px] md:pt-[150px] md:pb-[38px] lg:px-[116px]">
+        <div className="relative mx-auto flex max-w-[1312px] justify-center overflow-clip rounded-[24px] px-3 pt-10 pb-3 sm:px-8 sm:pt-12 sm:pb-8 md:rounded-[36px] md:pt-16 md:pb-[38px] lg:px-[116px]">
           {/* The hero scene is the LCP image: a real <picture>, discovered in the HTML, decoded at high priority. */}
           <picture>
             <source
@@ -126,9 +120,6 @@ function Hero() {
               className="pointer-events-none absolute inset-0 size-full object-cover object-bottom"
             />
           </picture>
-          <img src={art("cloud-blush.webp")} alt="" aria-hidden="true" width={240} height={80} loading="eager" decoding="async" fetchPriority="low" className="drift absolute top-6 left-[4.5%] w-[120px] md:top-11 md:w-[200px]" />
-          <img src={art("cloud-lemon.webp")} alt="" aria-hidden="true" width={240} height={80} loading="eager" decoding="async" fetchPriority="low" className="drift is-slow absolute top-5 right-[7%] w-[110px] md:top-7 md:w-[168px]" />
-          <img src={art("cloud-pocket.webp")} alt="" aria-hidden="true" width={420} height={96} loading="lazy" decoding="async" fetchPriority="low" className="drift absolute top-[86px] right-[27%] hidden w-[150px] md:block" />
           <div className="relative flex h-[420px] w-full max-w-[1080px] flex-col min-[375px]:h-[430px] min-[390px]:h-[440px] min-[414px]:h-[480px] sm:aspect-[1080/592] sm:h-auto">
             <HeroAppWindow />
           </div>
@@ -141,6 +132,12 @@ function Hero() {
     </section>
   )
 }
+
+const AppleLogo = () => (
+  <svg viewBox="0 0 384 512" className="size-4" fill="currentColor" aria-hidden="true">
+    <path d="M318.7 268.7c-.2-36.7 16.4-64.4 50-84.8-18.8-26.9-47.2-41.7-84.7-44.6-35.5-2.8-74.3 20.7-88.5 20.7-15 0-49.4-19.7-76.4-19.7C63.3 141.2 4 184.8 4 273.5q0 39.3 14.4 81.2c12.8 36.7 59 126.7 107.2 125.2 25.2-.6 43-17.9 75.8-17.9 31.8 0 48.3 17.9 76.4 17.9 48.6-.7 90.4-82.5 102.6-119.3-65.2-30.7-61.7-90-61.7-91.9zm-56.6-164.2c27.3-32.4 24.8-61.9 24-72.5-24.1 1.4-52 16.4-67.9 34.9-17.5 19.8-27.8 44.3-25.6 71.9 26.1 2 49.9-11.4 69.5-34.3z" />
+  </svg>
+)
 
 /** The headline mascot leans toward the pointer and hops when clicked. Plain rAF + CSS, no motion library. */
 function HeadlineMascot() {
@@ -180,7 +177,7 @@ function WorksWith() {
   return (
     <section aria-label="Works with" className={cn("flex justify-center pt-10 min-[414px]:pt-12 md:pt-10", gutter)}>
       <div className="site-reveal flex flex-wrap items-center justify-center gap-2 md:gap-x-3">
-        <span className="mb-1 basis-full text-center [font-family:var(--gallery-mono)] text-xs font-medium tracking-[1.6px] text-(--play-ink-soft) uppercase md:mr-1 md:mb-0 md:basis-auto md:text-[13px]">
+        <span className={cn(intro, "mb-1 basis-full text-center text-[15px] font-[450] whitespace-nowrap text-(--play-ink-soft) md:mr-1 md:mb-0 md:basis-auto")}>
           Works with
         </span>
         {[
