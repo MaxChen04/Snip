@@ -59,19 +59,9 @@ export function CaptureControls({ r, onChange, className }: { r: Reference; onCh
     setBusy(action)
     try {
       const next = await api.captureControl(r, action)
-      // What the response says happened: a capture with no page in flight pauses at once.
-      notify(
-        // The same words as the receipt the capture card and the website keep.
-        next?.status === "ready"
-          ? readyReceipt(next).text
-          : action === "cancel" && next?.status === "failed"
-          ? "Cancelled. Nothing was saved"
-          : next?.status === "failed"
-            ? "Capture stopped"
-            : next?.status === "paused"
-              ? "Paused"
-              : ACTIONS[action].done,
-      )
+      // A run that ended leaves its receipt where these controls were, on the capture card or in the website view,
+      // so only a run that goes on says what happened. A capture with no page in flight pauses at once.
+      if (next?.status !== "ready" && next?.status !== "failed") notify(next?.status === "paused" ? "Paused" : ACTIONS[action].done)
     } catch (err) {
       notify(`Couldn't ${action}: ${(err as Error).message}`)
     } finally {
