@@ -95,8 +95,7 @@ function Hero() {
           you admire, including their pages, styles, tokens and motion, and serves them over a local design gallery MCP.
         </p>
 
-        <div className="relative mt-7 flex w-full flex-col gap-2.5 sm:mt-[30px] sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-center">
-          <CutLine />
+        <div className="mt-7 flex w-full flex-col gap-2.5 sm:mt-[30px] sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-center">
           <PrimaryButton className="max-sm:h-12" />
           <PaperButton href={PUBLIC_SITE ? docsHref : "/guide#setup"} className="max-sm:h-12">
             How to install
@@ -174,55 +173,6 @@ function HeadlineMascot() {
         <Mascot className="size-full" />
       </span>
     </button>
-  )
-}
-
-/** Dotted cut line beside the hero buttons. Near the pointer the scissors follow it, and the line starts to march. */
-function CutLine() {
-  const ref = useRef<HTMLDivElement>(null)
-  const scissors = useRef<HTMLImageElement>(null)
-  const [near, setNear] = useState(false)
-  useEffect(() => {
-    if (!matchMedia("(pointer: fine)").matches || matchMedia("(prefers-reduced-motion: reduce)").matches) return
-    let frame = 0
-    const onMove = (e: PointerEvent) => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(() => {
-        const el = ref.current
-        const row = el?.parentElement?.getBoundingClientRect()
-        if (!el || !row || !scissors.current) return
-        const gap = Math.hypot(Math.max(row.left - e.clientX, 0, e.clientX - row.right), Math.max(row.top - e.clientY, 0, e.clientY - row.bottom))
-        const close = gap < 160
-        setNear((was) => (was === close ? was : close))
-        const box = el.getBoundingClientRect()
-        const nx = close ? Math.max(-24, Math.min(130, e.clientX - box.left - 15)) : 0
-        const ny = close ? Math.max(-16, Math.min(46, e.clientY - box.top - 17)) : 0
-        scissors.current.style.translate = `${nx}px ${ny}px`
-        scissors.current.style.rotate = `${close ? -24 + (nx / 130) * 34 : -24}deg`
-      })
-    }
-    window.addEventListener("pointermove", onMove, { passive: true })
-    return () => {
-      window.removeEventListener("pointermove", onMove)
-      cancelAnimationFrame(frame)
-    }
-  }, [])
-  return (
-    <div ref={ref} aria-hidden="true" className={cn("cut-line pointer-events-none absolute top-[calc(50%-44px)] right-full mr-3 hidden h-[72px] w-[156px] lg:block", near && "is-near")}>
-      <svg viewBox="0 0 156 72" fill="none" className="absolute inset-0 size-full text-(--dev-pencil) opacity-50">
-        <path d="M26 20 C 62 6, 98 66, 152 46" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeDasharray="3 6" />
-      </svg>
-      <img
-        ref={scissors}
-        src={art("scissors.webp")}
-        alt=""
-        width={128}
-        height={144}
-        loading="eager"
-        decoding="async"
-        className="absolute top-0 left-0 h-[34px] w-[30px] transition-transform duration-200 ease-(--spring) [image-rendering:pixelated]"
-      />
-    </div>
   )
 }
 
