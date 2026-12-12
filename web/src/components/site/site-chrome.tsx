@@ -22,11 +22,21 @@ export function Mascot({ className }: { className?: string }) {
   return <img src="/site/mascot.webp" alt="" width={256} height={256} loading="eager" decoding="async" draggable={false} className={cn("select-none", className)} />
 }
 
-export function PrimaryButton({ className, size }: { className?: string; size?: "small" }) {
+export function PrimaryButton({ className }: { className?: string }) {
   return (
-    <a href={primaryHref()} className={cn("site-btn is-primary", size === "small" && "is-small", className)}>
-      {PUBLIC_SITE && <GithubIcon className={size === "small" ? "size-4" : "size-[18px]"} />}
-      {size === "small" ? (PUBLIC_SITE ? "GitHub" : "Sign in") : primaryLabel}
+    <a href={primaryHref()} className={cn("site-btn is-primary", className)}>
+      {PUBLIC_SITE && <GithubIcon className="size-[18px]" />}
+      {primaryLabel}
+    </a>
+  )
+}
+
+/** The nav's GitHub (or Sign in) link: paper, so each page's own call to action is its only dark button. */
+function NavButton({ className }: { className?: string }) {
+  return (
+    <a href={primaryHref()} className={cn("site-btn is-paper is-small", className)}>
+      {PUBLIC_SITE && <GithubIcon className="size-4" />}
+      {PUBLIC_SITE ? "GitHub" : "Sign in"}
     </a>
   )
 }
@@ -139,7 +149,7 @@ export function Nav() {
               )
             })}
           </div>
-          <PrimaryButton size="small" className="max-md:h-9 max-md:px-3.5 max-md:text-[13px]" />
+          <NavButton className="max-md:h-9 max-md:px-3.5 max-md:text-[13px]" />
           <button
             type="button"
             aria-label={open ? "Close menu" : "Open menu"}
