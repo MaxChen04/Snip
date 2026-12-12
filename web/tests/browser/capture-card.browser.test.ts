@@ -456,3 +456,53 @@ test("in the site, the capture pill shows how far it has got only when the crawl
   assert.equal(await share("Capturing 5/10: /pricing"), "40")
   assert.equal(await share("Capturing page 1: /"), null, "without a total the bar sweeps")
 })
+
+test("cancelling says what was kept once: the receipt stays and no toast repeats it, in the website view and on home, stopped or failed", async () => {
+  const toasts = (t: Awaited<ReturnType<typeof withRunning>>) => t.page.locator("[data-sonner-toast]")
+  const cases = [
+    { where: "/?site=ref1", ended: { status: "ready", cancelled: true, stopped: true }, receipt: "Stopped · 2 pages kept" },
+    { where: "/", ended: { status: "ready", cancelled: true, stopped: true }, receipt: "Stopped · 2 pages kept" },
+    { where: "/?site=ref1", ended: { status: "failed", error: STOPPED_EMPTY, pageCount: 0 }, receipt: "You stopped this capture before any pages were saved." },
+    { where: "/", ended: { status: "failed", error: STOPPED_EMPTY, pageCount: 0 }, receipt: "You stopped this capture before any pages were saved." },
+  ] as const
+  for (const c of cases) {
+    const ref = reference({ status: "capturing", mode: "crawl", maxPages: 10, pageCount: 2, keptPages: 0, captureRun: 2, progress: "Capturing 3/10: /pricing" })
+    const t = await withRunning(ref)
+    t.on("POST", "/api/references/ref1/cancel", () => {
+      t.state.references.ref1 = { ...ref, progress: null, ...c.ended } as Reference
+      return { json: t.state.references.ref1 }
+    })
+    if (c.where !== "/") await t.goto(c.where)
+    await t.page.getByRole("button", { name: "Cancel", exact: true }).first().click()
+    await t.page.getByText(c.receipt, { exact: true }).first().waitFor()
+    await sleep(600)
+    assert.equal(await t.page.getByText(c.receipt, { exact: true }).count(), 1, `${c.where} ${c.ended.status}: one ${c.receipt}`)
+    assert.equal(await toasts(t).count(), 0, `${c.where} ${c.ended.status}: no toast beside the receipt`)
+    await t.page.close()
+  }
+})
+
+test("cancelling the capture the card shows while another runs leaves the card to that one and says once what the cancel kept", async () => {
+  const ended = [
+    [{ status: "ready", cancelled: true, stopped: true }, "Stopped · 2 pages kept"],
+    [{ status: "failed", error: STOPPED_EMPTY, pageCount: 0 }, "Stopped example.com before any pages were saved"],
+  ] as const
+  for (const [after, said] of ended) {
+    const other = reference({ id: "ref2", domain: "linear.app", url: "https://linear.app/", status: "capturing", mode: "crawl", maxPages: 10, pageCount: 1, claimedAt: "2026-01-01T00:00:00.000Z", progress: "Capturing 2/10: /about" })
+    const ref = reference({ status: "capturing", mode: "crawl", maxPages: 10, pageCount: 2, keptPages: 0, captureRun: 2, claimedAt: "2026-01-02T00:00:00.000Z", progress: "Capturing 3/10: /pricing" })
+    const t = await app.session({ state: { references: { ref1: ref, ref2: other } } })
+    t.on("GET", "/api/references", (req) => (req.query.get("status") === "capturing" ? { json: { items: [t.state.references.ref2, t.state.references.ref1].filter((r) => r.status === "capturing"), nextCursor: null } } : undefined))
+    t.on("POST", "/api/references/ref1/cancel", () => {
+      t.state.references.ref1 = { ...ref, progress: null, ...after } as Reference
+      return { json: t.state.references.ref1 }
+    })
+    await t.goto("/")
+    await card(t).getByText(ref.domain).first().waitFor()
+    await card(t).getByRole("button", { name: "Cancel", exact: true }).click()
+    await t.page.getByText(said, { exact: true }).first().waitFor()
+    await card(t).getByText("linear.app").first().waitFor()
+    await sleep(600)
+    assert.equal(await t.page.getByText(said, { exact: true }).count(), 1, `${after.status}: said once`)
+    await t.page.close()
+  }
+})
