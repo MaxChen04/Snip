@@ -1209,9 +1209,10 @@ function vitalsInit() {
   observe('paint', (entry) => {
     window.__bench.paints[entry.name] = entry.startTime
   })
+  // 16 ms is the lowest threshold Event Timing allows; the default 104 ms drops every ordinary click.
   observe('event', (entry) => {
-    if (entry.duration >= 8) window.__bench.events.push({ name: entry.name, t: entry.startTime, d: entry.duration })
-  })
+    window.__bench.events.push({ name: entry.name, t: entry.startTime, d: entry.duration, id: entry.interactionId, delay: entry.processingStart - entry.startTime })
+  }, { durationThreshold: 16 })
 }
 
 function sessionCls(shifts) {
@@ -1410,43 +1411,74 @@ async function scrollThrough(page) {
   await page.waitForTimeout(1500)
 }
 
+// Each action is timed by the window it ran in, so its interaction can be read back from the event entries.
+const ACTIONS = ['filter click', 'tile click', 'inspector open', 'tab', 'faq open']
+
 async function interactions(page) {
   const actions = []
-  try {
-    await page.mouse.move(700, 300)
-    await page.waitForTimeout(150)
-    const filter = page.locator('button[aria-pressed]').first()
-    if (await filter.count()) {
-      await filter.click({ timeout: 2000 })
-      actions.push('filter click')
+  const now = () => page.evaluate(() => performance.now())
+  const act = async (name, run) => {
+    const start = await now()
+    try {
+      if ((await run()) === false) return
+    } catch {
+      return
     }
-  } catch {
-    // the hero may not be present on every route
+    actions.push({ name, start, end: await now() })
   }
-  try {
+  await page.mouse.move(700, 300)
+  await page.waitForTimeout(150)
+  await act('filter click', async () => {
+    const filter = page.locator('button[aria-pressed][aria-label="Pages"]').first()
+    if (!(await filter.count())) return false
+    await filter.click({ timeout: 2000 })
+    await page.waitForTimeout(150)
+  })
+  await act('tile click', async () => {
+    const tile = page.locator('button[aria-label^="Open "][aria-label*=", "]').filter({ visible: true }).first()
+    if (!(await tile.count())) return false
+    await tile.scrollIntoViewIfNeeded({ timeout: 2000 })
+    const box = await tile.boundingBox()
+    if (!box) return false
+    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
+    await page.waitForTimeout(150)
+  })
+  // Time from the tile click until the inspector frame shows, network included; not an INP number.
+  const opened = actions.at(-1)?.name === 'tile click' ? actions.at(-1).start : null
+  if (opened != null) {
+    try {
+      await page.locator("iframe[title='Snip inspector'][data-open='true']").waitFor({ state: 'attached', timeout: 15000 })
+      actions.push({ name: 'inspector open', start: opened, end: await now(), wall: true })
+      await page.keyboard.press('Escape')
+      await page.locator("iframe[title='Snip inspector'][data-open='false']").waitFor({ state: 'attached', timeout: 5000 })
+    } catch {
+      // the frame did not open; the tile click is still measured
+    }
+  }
+  await act('tab', async () => {
     await page.keyboard.press('Tab')
     await page.waitForTimeout(150)
-    actions.push('tab')
-  } catch {
-    // keyboard input is best effort
-  }
-  try {
+  })
+  await act('faq open', async () => {
     const summary = page.locator('summary').first()
-    if (await summary.count()) {
-      await summary.click({ timeout: 2000 })
-      actions.push('faq open')
-    }
-  } catch {
-    // no native disclosure on this route
-  }
+    if (!(await summary.count())) return false
+    await summary.click({ timeout: 2000 })
+    await page.waitForTimeout(150)
+  })
   try {
     await page.mouse.wheel(0, 600)
     await page.waitForTimeout(300)
-    actions.push('wheel')
   } catch {
     // ignore
   }
   return actions
+}
+
+/** Slowest event of each interaction (entries sharing an interactionId), as Event Timing defines INP. */
+function interactionDurations(events) {
+  const byId = new Map()
+  for (const event of events) if (event.id) byId.set(event.id, Math.max(byId.get(event.id) ?? 0, event.d))
+  return [...byId.values()]
 }
 
 async function measureOnce({ page, cdp, net, url, settle = 600, interact = false, warm = false }) {
@@ -1481,6 +1513,9 @@ async function measureOnce({ page, cdp, net, url, settle = 600, interact = false
 
   let scrollCls = null
   let inp = null
+  let interactionCount = null
+  let actionMs = {}
+  let loadInputDelay = null
   let afterScroll = null
   let actions = []
   if (interact) {
@@ -1493,13 +1528,18 @@ async function measureOnce({ page, cdp, net, url, settle = 600, interact = false
     await page.waitForTimeout(1200)
     const after = await pageVitals(page)
     scrollCls = sessionCls(after.shifts)
-    const eventDurations = after.events.filter((event) => event.t >= scrollStart).map((event) => event.d)
-    if (eventDurations.length < 3) {
-      const all = after.events.map((event) => event.d)
-      inp = percentile(all, 98)
-    } else {
-      inp = percentile(eventDurations, 98)
+    // INP counts only what the bench did after the scroll. The browser's first hover arrives while the page loads
+    // and is not dispatched until the first frame, so its delay tracks first paint and is reported apart.
+    const durations = interactionDurations(after.events.filter((event) => event.t >= scrollStart))
+    interactionCount = durations.length
+    inp = percentile(durations, 98)
+    for (const action of actions) {
+      actionMs[action.name] = action.wall
+        ? action.end - action.start
+        : (Math.max(0, ...after.events.filter((event) => event.id && event.t >= action.start && event.t <= action.end).map((event) => event.d)) || null)
     }
+    const loadEvents = after.events.filter((event) => event.t < scrollStart)
+    loadInputDelay = loadEvents.length ? Math.max(...loadEvents.map((event) => event.delay)) : null
     afterScroll = {
       bytes: summarizeRequests(net.take()).bytes,
       requests: summarizeRequests(net.take()).count,
@@ -1522,10 +1562,13 @@ async function measureOnce({ page, cdp, net, url, settle = 600, interact = false
     scrollCls,
     tbt,
     inp,
+    interactionCount,
+    actionMs,
+    loadInputDelay,
     longTasks: vitals.longtasks.length,
     requests: summarizeRequests(requests),
     afterScroll,
-    interactions: actions,
+    interactions: actions.map((action) => action.name),
     metrics: before,
     docHeight: vitals.docHeight,
     elements: vitals.elements,
@@ -1549,6 +1592,9 @@ function aggregateRuns(runs) {
     scrollCls: pick((run) => (run.scrollCls == null ? undefined : run.scrollCls)),
     tbt: pick((run) => run.tbt),
     inp: pick((run) => (run.inp == null ? undefined : run.inp)),
+    interactionCount: pick((run) => (run.interactionCount == null ? undefined : run.interactionCount)),
+    actionMs: Object.fromEntries(ACTIONS.map((name) => [name, pick((run) => run.actionMs?.[name] ?? undefined)])),
+    loadInputDelay: pick((run) => (run.loadInputDelay == null ? undefined : run.loadInputDelay)),
     bytes: pick((run) => run.requests.bytes),
     requests: pick((run) => run.requests.count),
     longTasks: pick((run) => run.longTasks),
@@ -1580,6 +1626,8 @@ function aggregateRuns(runs) {
       clsLoad: run.clsLoad,
       scrollCls: run.scrollCls,
       tbt: run.tbt,
+      fcp: run.fcp,
+      loadInputDelay: run.loadInputDelay,
       bytes: run.requests.bytes,
     })),
   }
@@ -1625,6 +1673,8 @@ async function runLoad(report, opts, base) {
       report.check(area, `${name} cold transfer <= ${kb(transferBudget)} KB`, cold.bytes.median != null && cold.bytes.median <= transferBudget, `${kb(cold.bytes.median)} KB median over ${cold.requests.median} requests`)
       report.check(area, `${name} no console errors`, cold.consoleErrors.length === 0 && cold.pageErrors.length === 0, [...cold.consoleErrors, ...cold.pageErrors].slice(0, 3).join(' | ') || 'clean')
       if (cold.failed.length) report.fail(area, `${name} failed requests`, cold.failed.join(', '))
+      const quiet = coldRuns.filter((run) => !run.interactionCount).length
+      report.check(area, `${name} every run records an interaction after the scroll`, quiet === 0, quiet ? `${quiet} of ${coldRuns.length} runs recorded none; INP would be empty` : `${cold.interactionCount.min}–${cold.interactionCount.max} interactions per run`)
     }
   } finally {
     await browser.close()
@@ -1994,11 +2044,17 @@ function markdown(report, opts, result, baselineRows) {
   if (result.load) {
     lines.push('## Load (median, p25–p75)')
     lines.push('')
-    lines.push('| profile | LCP ms | FCP ms | TBT ms | CLS load | scroll CLS | INP p98 ms | bytes KB | requests |')
-    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- |')
+    lines.push('| profile | LCP ms | FCP ms | TBT ms | CLS load | scroll CLS | INP ms | load input delay ms | bytes KB | requests |')
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |')
     for (const [name, profile] of Object.entries(result.load.profiles)) {
       const cold = profile.cold
-      lines.push(`| ${name} | ${fmtStat(cold.lcp)} | ${fmtStat(cold.fcp)} | ${fmtStat(cold.tbt)} | ${cold.clsLoad.median?.toFixed(4) ?? '-'} | ${cold.scrollCls.median?.toFixed(4) ?? '-'} | ${fmtStat(cold.inp)} | ${kb(cold.bytes.median ?? 0)} | ${cold.requests.median ?? '-'} |`)
+      lines.push(`| ${name} | ${fmtStat(cold.lcp)} | ${fmtStat(cold.fcp)} | ${fmtStat(cold.tbt)} | ${cold.clsLoad.median?.toFixed(4) ?? '-'} | ${cold.scrollCls.median?.toFixed(4) ?? '-'} | ${fmtStat(cold.inp)} | ${fmtStat(cold.loadInputDelay)} | ${kb(cold.bytes.median ?? 0)} | ${cold.requests.median ?? '-'} |`)
+    }
+    lines.push('')
+    lines.push(`| profile | ${ACTIONS.map((name) => `${name} ms`).join(' | ')} |`)
+    lines.push(`| --- | ${ACTIONS.map(() => '---').join(' | ')} |`)
+    for (const [name, profile] of Object.entries(result.load.profiles)) {
+      lines.push(`| ${name} | ${ACTIONS.map((action) => fmtStat(profile.cold.actionMs[action])).join(' | ')} |`)
     }
     lines.push('')
     for (const [name, profile] of Object.entries(result.load.profiles)) {
