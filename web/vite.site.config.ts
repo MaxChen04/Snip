@@ -26,10 +26,16 @@ export default defineConfig(({ isSsrBuild }) => ({
           input: {
             home: path.resolve(here, "site/home.html"),
             docs: path.resolve(here, "site/docs.html"),
+            // The hero's inspector frame: the app's own inspector over the sample library, loaded on demand.
+            inspector: path.resolve(here, "site/inspector.html"),
           },
         },
       },
   resolve: {
-    alias: { "@": path.resolve(here, "./src") },
+    // The site has no api: the hero's inspector reads the sample library through a read-only stand-in.
+    alias: [
+      { find: /^@\/lib\/api$/, replacement: path.resolve(here, "src/site/sample-api.ts") },
+      { find: "@", replacement: path.resolve(here, "./src") },
+    ],
   },
 }))

@@ -53,7 +53,7 @@ const REPO = path.resolve(WEB, '..')
 
 const ORIGIN = 'https://usesnip.dev'
 const EXPECTED_CSP =
-  "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://cloudflareinsights.com; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests"
+  "default-src 'none'; script-src 'self' https://static.cloudflareinsights.com; style-src 'self'; style-src-attr 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self' https://cloudflareinsights.com; frame-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; upgrade-insecure-requests"
 const EXPECTED_HSTS = 'max-age=63072000; includeSubDomains'
 const EXPECTED_PERMISSIONS_POLICY = 'camera=(), microphone=(), geolocation=(), payment=(), usb=()'
 const EXPECTED_SPECULATION_HEADER = '"/speculation-rules.json"'
@@ -1028,6 +1028,11 @@ async function assertStaticFiles(report, area, opts, base, routes, pages) {
         report.check(area, `${pathname} table cache`, tableHeader(table, 'cache-control') === cache, tableHeader(table, 'cache-control') ?? 'missing')
         report.check(area, `${pathname} table CORP`, tableHeader(table, 'cross-origin-resource-policy') === corp, tableHeader(table, 'cross-origin-resource-policy') ?? 'missing')
       }
+      // The hero's inspector frame: only this origin may frame it, and it is revalidated like a page.
+      const frame = matchedHeaderTable(headerRules, '/site/inspector')
+      const frameCsp = tableHeader(frame, 'content-security-policy') ?? ''
+      report.check(area, '/site/inspector table frames same-origin only', tableHeader(frame, 'x-frame-options') === 'SAMEORIGIN' && frameCsp.includes("frame-ancestors 'self'") && !frameCsp.includes("frame-ancestors 'none'"), `${tableHeader(frame, 'x-frame-options') ?? 'missing'}; ${frameCsp.match(/frame-ancestors [^;]+/)?.[0] ?? 'no frame-ancestors'}`)
+      report.check(area, '/site/inspector table cache', tableHeader(frame, 'cache-control') === 'no-cache', tableHeader(frame, 'cache-control') ?? 'missing')
     } else {
       report.fail(area, '_headers present for table checks', 'missing; cache and CORP detach rules unchecked')
     }
