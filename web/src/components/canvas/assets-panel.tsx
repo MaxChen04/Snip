@@ -102,13 +102,13 @@ export function AssetsPanel({
   const [storage, setStorage] = useState<AssetStorage | "failed" | null>(null)
   const [turningOn, setTurningOn] = useState(false)
   useEffect(() => {
-    if (!limited) return
+    if (!limited || readOnly) return
     let live = true
     api.assetStorage().then((s) => live && setStorage(s), () => live && setStorage("failed"))
     return () => {
       live = false
     }
-  }, [limited])
+  }, [limited, readOnly])
   const turnOn = async () => {
     if (turningOn) return
     setTurningOn(true)

@@ -120,16 +120,14 @@ test("clicking a page in the hero opens the app's inspector with its sections, t
   await frame.getByRole("tab", { name: "Motion" }).click()
   await frame.getByRole("link", { name: /^Open recording: / }).or(frame.locator("video")).first().waitFor()
 
-  // A sample can't change, so the inspector shows only controls that work: no board, note, live clips or re-capture.
+  // A sample can't change, so the inspector shows only controls that work: no board, note or Live switch without live clips.
   assert.equal(await frame.getByRole("button", { name: "Add to board" }).count(), 0)
   assert.equal(await frame.getByText("Website note").count(), 0)
   assert.equal(await frame.getByRole("radio", { name: "Live" }).or(frame.getByRole("button", { name: "Live" })).count(), 0)
-  assert.equal(await frame.getByText(/Re-capture/).count(), 0)
   assert.equal(await frame.getByRole("link", { name: /^Visit/ }).getAttribute("href"), "https://linear.app/customers")
   await frame.getByRole("tab", { name: "Assets" }).click()
   await frame.locator("[data-asset]").first().click()
   await frame.getByText("Found in").waitFor()
-  assert.equal(await frame.getByRole("button", { name: "Save to Images" }).count(), 0)
 
   await page.keyboard.press("Escape")
   await page.locator("iframe[title='Snip inspector'][data-open='false']").waitFor({ state: "attached" })

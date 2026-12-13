@@ -486,7 +486,7 @@ function Body({
           {showsPage && hasDesktop && hasMobile && (
             <DeviceSwitch value={device} onChange={changeDevice} />
           )}
-          {showsPage && !readOnly && <LiveSwitch look={look} reason={liveReason} onCapturedScheme={(scheme) => keepScheme(scheme)} />}
+          {showsPage && (!readOnly || !liveReason) && <LiveSwitch look={look} reason={liveReason} onCapturedScheme={(scheme) => keepScheme(scheme)} />}
           <SchemeSwitch look={look} onChange={(scheme) => { if (promptView) setPromptView?.(viewNow(device, scheme)) }} />
           <span className="flex-1" />
           {(onPrev || onNext || position) && (
