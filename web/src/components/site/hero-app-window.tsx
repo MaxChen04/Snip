@@ -595,7 +595,7 @@ export function HeroAppWindow() {
             </div>
           )}
           {PUBLIC_SITE && (!opened || inspector.opening || inspector.failed) && (
-            <span role="status" className="site-pop-in pointer-events-none absolute top-[72px] left-1/2 z-40 flex h-8 -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full px-3 [font-family:var(--gallery-mono)] text-[14px] leading-none [color:var(--play-ink-soft)] [animation-delay:600ms] [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md">
+            <span role="status" className="site-pop-in pointer-events-none absolute top-[72px] left-1/2 z-40 flex h-8 -translate-x-1/2 items-center gap-2 whitespace-nowrap rounded-full px-3 text-[13px] font-[450] leading-none [color:var(--play-ink-soft)] [animation-delay:600ms] [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md">
               {inspector.opening ? "Opening…" : inspector.failed ? "Couldn’t open it. Try again" : (
                 <>
                   <span className="pointer-coarse:hidden">Click a page to inspect it</span>
@@ -634,7 +634,7 @@ export function HeroAppWindow() {
               )}
             </label>
             <div className="hidden items-center gap-3 justify-self-end sm:flex">
-              <span className="flex h-8 w-fit items-center whitespace-nowrap rounded-full px-3 text-left [font-family:var(--gallery-mono)] text-[14px] leading-none font-normal tracking-[0px] not-italic [color:var(--play-ink-soft)] [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md">sample library</span>
+              <span className="flex h-8 w-fit items-center whitespace-nowrap rounded-full px-3 text-left text-[13px] leading-none font-[450] not-italic [color:var(--play-ink-soft)] [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md">Sample library</span>
               <div data-island="true" className="flex h-10 items-center gap-1.5 rounded-full p-1 [background-color:color-mix(in_oklab,var(--control)_90%,transparent)] shadow-[0_1px_2px_0_rgb(33_32_28/0.12),0_0_0_1px_rgb(33_32_28/0.08)] backdrop-blur-md">
                 <button type="button" aria-label="Connect MCP" className="group relative grid size-8 place-items-center rounded-full [color:var(--ink-11)] transition-colors duration-150 hover:[background-color:var(--ink-3)] hover:[color:var(--ink-12)]">
                   <span className="size-4">

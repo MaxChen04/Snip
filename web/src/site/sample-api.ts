@@ -1,6 +1,7 @@
 // The site build's stand-in for the app's api (vite.site.config.ts points @/lib/api here): the homepage's sample library,
 // read-only. Reads answer from the library.json in /site/sample/<version>/, which web/scripts/sample-library.ts exports from one capture;
-// saving, capturing and boards answer that they happen in the app. Nothing is written anywhere.
+// the inspector shows no control that writes (readOnly), and a write that got through anyway would answer that it happens
+// in the app. Nothing is written anywhere.
 import SAMPLE from "../components/site/sample-library.json"
 import * as app from "../lib/api"
 import type { Animation, Page, PageAsset, Reference, SiteAsset } from "../lib/api"
@@ -58,11 +59,6 @@ const reads: Partial<Api> = {
   },
   assetStorage: async () => ({ usedBytes: 0, limitBytes: 1, full: false }),
   collections: async () => [],
-  // A website note stays in this tab: it shows saved, and goes when the page does.
-  setNotes: async (id, notes) => {
-    ;(await detail(id)).reference.notes = notes || null
-    return { ok: true }
-  },
 }
 
 const inApp = () => Promise.reject(new app.ApiError(403, IN_APP))

@@ -78,12 +78,15 @@ export function AssetsPanel({
   scope,
   onFoundIn,
   onRecapture,
+  readOnly,
 }: {
   scope: AssetsScope
   /** Shows a section of this page in the inspector. */
   onFoundIn?: (section: number) => void
   /** Opens the re-capture confirm for the website; omitted while it can't be re-captured. */
   onRecapture?: () => void
+  /** Nothing can be saved from it (the homepage's sample library): an asset shows what it is, without Save to Images. */
+  readOnly?: boolean
 }) {
   const [limitOpen, setLimitOpen] = useState(false)
   const [filter, setFilter] = useState<Filter>("all")
@@ -154,6 +157,7 @@ export function AssetsPanel({
         onBack={close}
         onFoundIn={onFoundIn}
         onSaved={() => setVersion((n) => n + 1)}
+        readOnly={readOnly}
       />
     )
   } else {
@@ -482,12 +486,14 @@ function AssetDetail({
   onBack,
   onFoundIn,
   onSaved,
+  readOnly,
 }: {
   asset: PageAsset | SiteAsset
   scope: AssetsScope
   onBack: () => void
   onFoundIn?: (section: number) => void
   onSaved: () => void
+  readOnly?: boolean
 }) {
   const back = useRef<HTMLButtonElement>(null)
   useEffect(() => back.current?.focus(), [])
@@ -580,36 +586,38 @@ function AssetDetail({
         <h3 className="line-clamp-2 text-base text-ink-12">{nameOf(a)}</h3>
         <p className="text-xs text-ink-10 tabular-nums">{[ROLE_LABEL[a.role], sizeText(a), used].filter(Boolean).join(" · ")}</p>
       </div>
-      <div className="flex items-center gap-2">
-        {imageId ? (
-          <Link href={`/?filter=images&open=${encodeURIComponent(`image:${imageId}`)}`} title="Open it in Images" className={cn(pressable, "tactile min-w-0 flex-1 px-3 whitespace-nowrap")}>
-            <CheckIcon className="size-4 text-(--green-11)" /> Saved to Images
-          </Link>
-        ) : (
-          <button
-            type="button"
-            onClick={() => void save()}
-            disabled={saving || !canSave(a)}
-            title={canSave(a) ? undefined : "This asset has no picture to save"}
-            className={cn(pressable, "min-w-0 flex-1 bg-primary px-3 whitespace-nowrap text-primary-foreground shadow-primary hover:bg-(--primary-hover) disabled:opacity-60")}
-          >
-            <ImageIcon className="size-4" />
-            {saving ? "Saving…" : "Save to Images"}
-          </button>
-        )}
-        {canCopy(a) && (
-          <button type="button" onClick={copy} aria-label={isSvg(a) ? "Copy SVG code" : "Copy image"} title={isSvg(a) ? "Copy SVG code" : "Copy image"} className={cn(pressable, "tactile w-9 shrink-0 pointer-coarse:w-11")}>
-            {copied ? <CheckIcon className="size-4 text-ink-11" /> : <CopyIcon className="size-4 text-ink-11" />}
-          </button>
-        )}
-        {a.url && (
-          <a href={a.url} target="_blank" rel="noreferrer" title="Opens in a new tab" className={cn(pressable, "tactile shrink-0 px-3")}>
-            Open source
-            <ArrowUpRightIcon className="size-3.5 text-ink-10" />
-          </a>
-        )}
-      </div>
-      {!imageId && !canSave(a) && (
+      {(!readOnly || canCopy(a) || a.url) && (
+        <div className="flex items-center gap-2">
+          {readOnly ? null : imageId ? (
+            <Link href={`/?filter=images&open=${encodeURIComponent(`image:${imageId}`)}`} title="Open it in Images" className={cn(pressable, "tactile min-w-0 flex-1 px-3 whitespace-nowrap")}>
+              <CheckIcon className="size-4 text-(--green-11)" /> Saved to Images
+            </Link>
+          ) : (
+            <button
+              type="button"
+              onClick={() => void save()}
+              disabled={saving || !canSave(a)}
+              title={canSave(a) ? undefined : "This asset has no picture to save"}
+              className={cn(pressable, "min-w-0 flex-1 bg-primary px-3 whitespace-nowrap text-primary-foreground shadow-primary hover:bg-(--primary-hover) disabled:opacity-60")}
+            >
+              <ImageIcon className="size-4" />
+              {saving ? "Saving…" : "Save to Images"}
+            </button>
+          )}
+          {canCopy(a) && (
+            <button type="button" onClick={copy} aria-label={isSvg(a) ? "Copy SVG code" : "Copy image"} title={isSvg(a) ? "Copy SVG code" : "Copy image"} className={cn(pressable, "tactile w-9 shrink-0 pointer-coarse:w-11")}>
+              {copied ? <CheckIcon className="size-4 text-ink-11" /> : <CopyIcon className="size-4 text-ink-11" />}
+            </button>
+          )}
+          {a.url && (
+            <a href={a.url} target="_blank" rel="noreferrer" title="Opens in a new tab" className={cn(pressable, "tactile shrink-0 px-3")}>
+              Open source
+              <ArrowUpRightIcon className="size-3.5 text-ink-10" />
+            </a>
+          )}
+        </div>
+      )}
+      {!readOnly && !imageId && !canSave(a) && (
         <p className="-mt-2 text-2xs text-pretty text-ink-10">{canCopy(a) ? "This one has no picture Snip can save. Copy it instead." : "This one has no picture Snip can save."}</p>
       )}
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-xs">

@@ -91,6 +91,7 @@ function Inspector() {
   return (
     <div onClickCapture={onClickCapture}>
       <ItemInspector
+        readOnly
         item={item}
         onClose={close}
         position={index >= 0 ? { index, total: open.keys.length } : undefined}
