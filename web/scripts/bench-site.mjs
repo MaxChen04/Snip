@@ -1412,56 +1412,59 @@ async function scrollThrough(page) {
 }
 
 // Each action is timed by the window it ran in, so its interaction can be read back from the event entries.
-const ACTIONS = ['filter click', 'tile click', 'inspector open', 'tab', 'faq open']
-
+// An action that could not run is kept with the reason, so a selector that stops matching fails the bench.
 async function interactions(page) {
   const actions = []
   const now = () => page.evaluate(() => performance.now())
   const act = async (name, run) => {
     const start = await now()
     try {
-      if ((await run()) === false) return
-    } catch {
-      return
+      const missed = await run()
+      actions.push(missed ? { name, missed } : { name, start, end: await now() })
+    } catch (error) {
+      actions.push({ name, missed: String(error.message || error).split('\n')[0].slice(0, 120) })
     }
-    actions.push({ name, start, end: await now() })
   }
   await page.mouse.move(700, 300)
   await page.waitForTimeout(150)
   await act('filter click', async () => {
     const filter = page.locator('button[aria-pressed][aria-label="Pages"]').first()
-    if (!(await filter.count())) return false
+    if (!(await filter.count())) return 'no Pages filter'
     await filter.click({ timeout: 2000 })
     await page.waitForTimeout(150)
   })
+  let opened = null
   await act('tile click', async () => {
     const tile = page.locator('button[aria-label^="Open "][aria-label*=", "]').filter({ visible: true }).first()
-    if (!(await tile.count())) return false
-    await tile.scrollIntoViewIfNeeded({ timeout: 2000 })
+    if (!(await tile.count())) return 'no page tile'
+    // Point at it first, as a person would: the lens grows the tile under the pointer, and the click lands on that.
+    await tile.hover({ timeout: 2000 })
+    await page.waitForTimeout(400)
     const box = await tile.boundingBox()
-    if (!box) return false
+    if (!box) return 'page tile has no box'
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)
-    await page.waitForTimeout(150)
+    // Read in the page, so the time is when the frame showed, not when a poll noticed.
+    opened = await page
+      .waitForFunction(() => document.querySelector("iframe[title='Snip inspector'][data-open='true']") && performance.now(), null, { timeout: 15000 })
+      .then((handle) => handle.jsonValue())
+      .catch(() => null)
   })
-  // Time from the tile click until the inspector frame shows, network included; not an INP number.
-  const opened = actions.at(-1)?.name === 'tile click' ? actions.at(-1).start : null
-  if (opened != null) {
-    try {
-      await page.locator("iframe[title='Snip inspector'][data-open='true']").waitFor({ state: 'attached', timeout: 15000 })
-      actions.push({ name: 'inspector open', start: opened, end: await now(), wall: true })
-      await page.keyboard.press('Escape')
-      await page.locator("iframe[title='Snip inspector'][data-open='false']").waitFor({ state: 'attached', timeout: 5000 })
-    } catch {
-      // the frame did not open; the tile click is still measured
-    }
+  // From the tile click's input to the inspector frame showing, network included; not an INP number.
+  const tile = actions.at(-1)
+  if (tile.missed) actions.push({ name: 'inspector open', missed: 'tile click did not run' })
+  else if (opened == null) actions.push({ name: 'inspector open', missed: 'the frame did not open within 15 s' })
+  else {
+    actions.push({ name: 'inspector open', after: 'tile click', end: opened })
+    await page.keyboard.press('Escape')
+    await page.locator("iframe[title='Snip inspector'][data-open='false']").waitFor({ state: 'attached', timeout: 5000 }).catch(() => {})
   }
   await act('tab', async () => {
     await page.keyboard.press('Tab')
     await page.waitForTimeout(150)
   })
   await act('faq open', async () => {
-    const summary = page.locator('summary').first()
-    if (!(await summary.count())) return false
+    const summary = page.locator('details:not([open]) > summary').first()
+    if (!(await summary.count())) return 'no closed FAQ'
     await summary.click({ timeout: 2000 })
     await page.waitForTimeout(150)
   })
@@ -1515,6 +1518,7 @@ async function measureOnce({ page, cdp, net, url, settle = 600, interact = false
   let inp = null
   let interactionCount = null
   let actionMs = {}
+  let missedActions = []
   let loadInputDelay = null
   let afterScroll = null
   let actions = []
@@ -1533,11 +1537,23 @@ async function measureOnce({ page, cdp, net, url, settle = 600, interact = false
     const durations = interactionDurations(after.events.filter((event) => event.t >= scrollStart))
     interactionCount = durations.length
     inp = percentile(durations, 98)
+    const inputs = {}
     for (const action of actions) {
-      actionMs[action.name] = action.wall
-        ? action.end - action.start
-        : (Math.max(0, ...after.events.filter((event) => event.id && event.t >= action.start && event.t <= action.end).map((event) => event.d)) || null)
+      if (action.missed) continue
+      if (action.after) {
+        const input = inputs[action.after]
+        if (input == null) action.missed = `no input recorded for ${action.after}`
+        else actionMs[action.name] = action.end - input
+        continue
+      }
+      const own = after.events.filter((event) => event.id && event.t >= action.start && event.t <= action.end)
+      if (!own.length) action.missed = 'no interaction recorded'
+      else {
+        actionMs[action.name] = Math.max(...own.map((event) => event.d))
+        inputs[action.name] = Math.min(...own.map((event) => event.t))
+      }
     }
+    missedActions = actions.filter((action) => action.missed).map((action) => `${action.name}: ${action.missed}`)
     const loadEvents = after.events.filter((event) => event.t < scrollStart)
     loadInputDelay = loadEvents.length ? Math.max(...loadEvents.map((event) => event.delay)) : null
     afterScroll = {
@@ -1564,11 +1580,12 @@ async function measureOnce({ page, cdp, net, url, settle = 600, interact = false
     inp,
     interactionCount,
     actionMs,
+    missedActions,
     loadInputDelay,
     longTasks: vitals.longtasks.length,
     requests: summarizeRequests(requests),
     afterScroll,
-    interactions: actions.map((action) => action.name),
+    interactions: actions.filter((action) => !action.missed).map((action) => action.name),
     metrics: before,
     docHeight: vitals.docHeight,
     elements: vitals.elements,
@@ -1593,7 +1610,7 @@ function aggregateRuns(runs) {
     tbt: pick((run) => run.tbt),
     inp: pick((run) => (run.inp == null ? undefined : run.inp)),
     interactionCount: pick((run) => (run.interactionCount == null ? undefined : run.interactionCount)),
-    actionMs: Object.fromEntries(ACTIONS.map((name) => [name, pick((run) => run.actionMs?.[name] ?? undefined)])),
+    actionMs: Object.fromEntries([...new Set(runs.flatMap((run) => Object.keys(run.actionMs ?? {})))].map((name) => [name, pick((run) => run.actionMs?.[name])])),
     loadInputDelay: pick((run) => (run.loadInputDelay == null ? undefined : run.loadInputDelay)),
     bytes: pick((run) => run.requests.bytes),
     requests: pick((run) => run.requests.count),
@@ -1674,6 +1691,8 @@ async function runLoad(report, opts, base) {
       report.check(area, `${name} no console errors`, cold.consoleErrors.length === 0 && cold.pageErrors.length === 0, [...cold.consoleErrors, ...cold.pageErrors].slice(0, 3).join(' | ') || 'clean')
       if (cold.failed.length) report.fail(area, `${name} failed requests`, cold.failed.join(', '))
       const quiet = coldRuns.filter((run) => !run.interactionCount).length
+      const missed = [...new Set(coldRuns.flatMap((run) => run.missedActions ?? []))]
+      report.check(area, `${name} every action ran and recorded its interaction`, missed.length === 0, missed.slice(0, 3).join(' | ') || Object.keys(cold.actionMs).join(', '))
       report.check(area, `${name} every run records an interaction after the scroll`, quiet === 0, quiet ? `${quiet} of ${coldRuns.length} runs recorded none; INP would be empty` : `${cold.interactionCount.min}–${cold.interactionCount.max} interactions per run`)
     }
   } finally {
@@ -2051,10 +2070,11 @@ function markdown(report, opts, result, baselineRows) {
       lines.push(`| ${name} | ${fmtStat(cold.lcp)} | ${fmtStat(cold.fcp)} | ${fmtStat(cold.tbt)} | ${cold.clsLoad.median?.toFixed(4) ?? '-'} | ${cold.scrollCls.median?.toFixed(4) ?? '-'} | ${fmtStat(cold.inp)} | ${fmtStat(cold.loadInputDelay)} | ${kb(cold.bytes.median ?? 0)} | ${cold.requests.median ?? '-'} |`)
     }
     lines.push('')
-    lines.push(`| profile | ${ACTIONS.map((name) => `${name} ms`).join(' | ')} |`)
-    lines.push(`| --- | ${ACTIONS.map(() => '---').join(' | ')} |`)
+    const actionNames = [...new Set(Object.values(result.load.profiles).flatMap((profile) => Object.keys(profile.cold.actionMs)))]
+    lines.push(`| profile | ${actionNames.map((action) => `${action} ms`).join(' | ')} |`)
+    lines.push(`| --- | ${actionNames.map(() => '---').join(' | ')} |`)
     for (const [name, profile] of Object.entries(result.load.profiles)) {
-      lines.push(`| ${name} | ${ACTIONS.map((action) => fmtStat(profile.cold.actionMs[action])).join(' | ')} |`)
+      lines.push(`| ${name} | ${actionNames.map((action) => fmtStat(profile.cold.actionMs[action])).join(' | ')} |`)
     }
     lines.push('')
     for (const [name, profile] of Object.entries(result.load.profiles)) {
