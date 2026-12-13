@@ -94,6 +94,10 @@ test("nothing of the inspector loads with the page", async () => {
 test("clicking a page in the hero opens the app's inspector with its sections, tokens, assets and motion", async () => {
   const { page, writes, errors } = await home(1440, 900)
   await assert.doesNotReject(page.getByText("Click a page to inspect it").waitFor())
+  // The hint and the sample chip read as the window's own UI: its sans, not a monospace.
+  const font = (text: string) => page.getByText(text, { exact: true }).evaluate((el) => getComputedStyle(el).fontFamily)
+  assert.equal(await font("Click a page to inspect it"), await font("Sample library"))
+  assert.match(await font("Sample library"), /^"General Sans"/)
   const tile = customers(page)
   await tile.scrollIntoViewIfNeeded()
   const box = (await tile.boundingBox())!
@@ -116,14 +120,14 @@ test("clicking a page in the hero opens the app's inspector with its sections, t
   await frame.getByRole("tab", { name: "Motion" }).click()
   await frame.getByRole("link", { name: /^Open recording: / }).or(frame.locator("video")).first().waitFor()
 
-  // Saving to a board happens in the app: it says so and nothing is sent.
-  await frame.getByRole("button", { name: "Add to board" }).click()
-  await frame.getByRole("button", { name: /new board/i }).click()
-  await frame.getByRole("textbox").last().fill("Moodboard")
-  await frame.getByRole("textbox").last().press("Enter")
-  await frame.getByText("This is a sample library. Saving and capturing happen in the Snip app.").waitFor()
-  await frame.getByRole("button", { name: "Add to board" }).click()
-  await frame.getByRole("button", { name: /new board/i }).waitFor({ state: "hidden" })
+  // A sample can't change, so the inspector shows only controls that work: no board, note or Live switch without live clips.
+  assert.equal(await frame.getByRole("button", { name: "Add to board" }).count(), 0)
+  assert.equal(await frame.getByText("Website note").count(), 0)
+  assert.equal(await frame.getByRole("radio", { name: "Live" }).or(frame.getByRole("button", { name: "Live" })).count(), 0)
+  assert.equal(await frame.getByRole("link", { name: /^Visit/ }).getAttribute("href"), "https://linear.app/customers")
+  await frame.getByRole("tab", { name: "Assets" }).click()
+  await frame.locator("[data-asset]").first().click()
+  await frame.getByText("Found in").waitFor()
 
   await page.keyboard.press("Escape")
   await page.locator("iframe[title='Snip inspector'][data-open='false']").waitFor({ state: "attached" })

@@ -137,6 +137,7 @@ export function ItemInspector({
   position,
   prompt,
   board,
+  readOnly,
 }: {
   item: CanvasItem
   onClose: () => void
@@ -149,6 +150,8 @@ export function ItemInspector({
   prompt?: PagePrompt
   /** The board this was opened on. Taking it off that board is the board's removal: it closes this, and says so with Undo. */
   board?: { id: string; remove: () => void }
+  /** A library nothing can change (the homepage's sample): every control that would change it is left out. */
+  readOnly?: boolean
 }) {
   // Opens on the next frame so the enter transition runs; onClose waits for the exit transition. Closing one item
   // opened from another goes back to that one, which opens again.
@@ -214,6 +217,7 @@ export function ItemInspector({
             full={full}
             onFull={setFull}
             fullButton={fullButton}
+            readOnly={readOnly}
           />
         </DialogPrimitive.Popup>
       </DialogPortal>
@@ -234,6 +238,7 @@ function Body({
   full,
   onFull,
   fullButton,
+  readOnly,
 }: {
   item: CanvasItem
   close: () => void
@@ -247,6 +252,7 @@ function Body({
   full: boolean
   onFull: (full: boolean) => void
   fullButton: React.Ref<HTMLButtonElement>
+  readOnly?: boolean
 }) {
   const [location, navigate] = useLocation()
   const { collections, refresh } = useCollections()
@@ -395,7 +401,7 @@ function Body({
   const [recapturing, setRecapturing] = useState(false)
   const recapturePending = useRef(false)
   const reference = detail?.reference
-  const canRecapture = reference?.status === "ready" || reference?.status === "failed"
+  const canRecapture = !readOnly && (reference?.status === "ready" || reference?.status === "failed")
   const recapture = async () => {
     if (!reference || recapturePending.current) return
     recapturePending.current = true
@@ -480,7 +486,7 @@ function Body({
           {showsPage && hasDesktop && hasMobile && (
             <DeviceSwitch value={device} onChange={changeDevice} />
           )}
-          {showsPage && <LiveSwitch look={look} reason={liveReason} onCapturedScheme={(scheme) => keepScheme(scheme)} />}
+          {showsPage && (!readOnly || !liveReason) && <LiveSwitch look={look} reason={liveReason} onCapturedScheme={(scheme) => keepScheme(scheme)} />}
           <SchemeSwitch look={look} onChange={(scheme) => { if (promptView) setPromptView?.(viewNow(device, scheme)) }} />
           <span className="flex-1" />
           {(onPrev || onNext || position) && (
@@ -547,20 +553,22 @@ function Body({
             {item.kind === "image" && item.image.source && <ImageFrom source={item.image.source} />}
           </div>
           <div className="flex items-center gap-2 pt-1">
-            <Popover>
-              <PopoverTrigger
-                disabled={!target}
-                className={cn(pressable, "flex-1 justify-center bg-primary px-3 text-primary-foreground shadow-primary hover:bg-(--primary-hover) disabled:opacity-60 data-popup-open:bg-(--primary-hover)")}
-              >
-                <FolderPlusIcon className="size-4" />
-                {pageBoards ? "Add page to board" : "Add to board"}
-              </PopoverTrigger>
-              <PopoverContent align="start" className="w-80 p-2">
-                <CollectionPicker className="max-h-72" selected={selected} onToggle={(cid, on) => void toggleBoard(cid, on)} />
-              </PopoverContent>
-            </Popover>
+            {!readOnly && (
+              <Popover>
+                <PopoverTrigger
+                  disabled={!target}
+                  className={cn(pressable, "flex-1 justify-center bg-primary px-3 text-primary-foreground shadow-primary hover:bg-(--primary-hover) disabled:opacity-60 data-popup-open:bg-(--primary-hover)")}
+                >
+                  <FolderPlusIcon className="size-4" />
+                  {pageBoards ? "Add page to board" : "Add to board"}
+                </PopoverTrigger>
+                <PopoverContent align="start" className="w-80 p-2">
+                  <CollectionPicker className="max-h-72" selected={selected} onToggle={(cid, on) => void toggleBoard(cid, on)} />
+                </PopoverContent>
+              </Popover>
+            )}
             {info.url && (
-              <a href={info.url} target="_blank" rel="noreferrer" title="Opens in a new tab" className={cn(pressable, "tactile px-3.5")}>
+              <a href={info.url} target="_blank" rel="noreferrer" title="Opens in a new tab" className={cn(pressable, "tactile px-3.5", readOnly && "flex-1 justify-center")}>
                 {item.kind === "image" ? "Open" : "Visit"}
                 <ArrowUpRightIcon className="size-3.5 text-ink-10" />
               </a>
@@ -644,6 +652,7 @@ function Body({
                     scope={item.kind === "website" ? { kind: "website", reference: detail?.reference ?? item.reference, pages: detail?.pages } : { kind: "page", page: page!, section: item.kind === "section" ? item.section.index : undefined }}
                     onFoundIn={showsPage ? pickSection : undefined}
                     onRecapture={canRecapture ? () => setRecapturing(true) : undefined}
+                    readOnly={readOnly}
                   />
                 </TabsContent>
               ) : null}
@@ -666,7 +675,7 @@ function Body({
           )
         )}
 
-        {refId && !error && (
+        {refId && !error && !readOnly && (
           <div className="flex shrink-0 flex-col gap-2 border-t border-line p-5 lg:mt-auto">
             {detail ? (
               <Notes reference={detail.reference} onChange={(notes) => update((d) => ({ ...d, reference: { ...d.reference, notes } }))} />
