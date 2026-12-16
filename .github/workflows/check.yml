@@ -79,7 +79,8 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      - run: npx --no-install playwright install --with-deps chromium
+      # WebKit stands in for Safari where the site behaves differently there (focus after a click).
+      - run: npx --no-install playwright install --with-deps chromium webkit
       - run: npm run test:browser
       - run: npm run build:site -w web
       - run: node web/scripts/bench-site.mjs --load --runtime --csp --runs=3
