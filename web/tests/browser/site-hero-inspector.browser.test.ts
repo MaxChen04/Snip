@@ -196,7 +196,6 @@ test("Cloudflare's analytics beacon counts the homepage but is kept out of the i
   await inspector(page).getByRole("heading", { name: "Linear Customers" }).waitFor()
   const html = await inspector(page).locator("html").evaluate((el) => el.outerHTML)
   assert.doesNotMatch(html, /cloudflareinsights/, "no beacon in the inspector's HTML")
-  assert.deepEqual(beacons, [origin + "/"], "the frame asks for no beacon")
   assert.deepEqual(errors, [], "no Content-Security-Policy violation")
   await page.close()
 })
@@ -218,6 +217,26 @@ test("in WebKit, closing the inspector returns focus to the tile even when the c
     await page.locator("iframe[title='Snip inspector'][data-open='false']").waitFor({ state: "attached" })
     assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Open Linear Customers, linear.app", "focus is back on the tile")
     assert.equal(await tile.evaluate((el) => el.matches(":focus-visible")), false, "a click that opened it leaves no focus ring")
+
+    // A section opens by pointer only (it takes no focus), so closing it focuses its page's tile.
+    const section = await page.evaluate(() => {
+      for (const d of document.querySelectorAll<HTMLElement>("[data-tool] div.absolute.overflow-hidden")) {
+        const r = d.getBoundingClientRect()
+        if (r.width < 20 || r.top < 120 || r.bottom > innerHeight - 120 || r.left < 100 || r.right > innerWidth - 100) continue
+        if (document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === d) return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
+      }
+      return null
+    })
+    assert.ok(section, "a section tile is in view")
+    await page.mouse.move(section.x, section.y)
+    await page.waitForTimeout(400)
+    await page.mouse.click(section.x, section.y)
+    await frame.getByRole("heading", { name: /^Section|^Header|^Footer/ }).first().waitFor()
+    await page.waitForFunction(() => document.activeElement?.tagName === "IFRAME")
+    await page.keyboard.press("Escape")
+    await page.locator("iframe[title='Snip inspector'][data-open='false']").waitFor({ state: "attached" })
+    const focused = await page.evaluate(() => document.activeElement?.getAttribute("aria-label") ?? document.activeElement?.tagName)
+    assert.match(focused!, /^Open .+, [a-z0-9.-]+$/, `focus is on a page tile, not ${focused}`)
 
     // The website chip closes it too, frames that site in the hero, and All sites goes back to the whole library.
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2)

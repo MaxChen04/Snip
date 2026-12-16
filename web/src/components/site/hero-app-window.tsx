@@ -215,6 +215,8 @@ const discTops = SAMPLE.discs.map((_, k) => {
   return { x: TILES[best][1], y: TILES[best][2] - TILES[best][3] / 2 }
 })
 const isPage = TILES.map(([key]) => key.startsWith("page:"))
+/** The page tile each tile belongs to (a section's page, a page itself): what takes focus back when the inspector closes. */
+const pageTile = TILES.map(([key]) => TILES.findIndex(([other]) => other === "page:" + key.split(":")[1]))
 const HOMES = SITES.map((s) => s.home)
 const siteOfTile = TILES.map((t) => SITES[siteOfDisc[t[4]]])
 const TEXT = TILES.map(([, , , , , label], i) => (siteOfTile[i].domain + " " + siteOfTile[i].title + " " + label).toLowerCase())
@@ -432,7 +434,7 @@ export function HeroAppWindow() {
   const inspect = (i: number, keyboard = false) => {
     if (!PUBLIC_SITE) return setView(framing(farCluster[i], H))
     setOpened(true)
-    inspector.open(TILES[i][0], TILES.flatMap((t, j) => (ok[j] && t[4] === TILES[i][4] ? [t[0]] : [])), tileButtons.current[i] ?? null, keyboard)
+    inspector.open(TILES[i][0], TILES.flatMap((t, j) => (ok[j] && t[4] === TILES[i][4] ? [t[0]] : [])), tileButtons.current[pageTile[i]] ?? null, keyboard)
   }
 
   const zoomTo = (z: number) => {
