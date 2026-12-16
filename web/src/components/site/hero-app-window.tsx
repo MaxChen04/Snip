@@ -280,7 +280,7 @@ function useInspector(onSite: (id: string) => void) {
   const frame = useRef<HTMLIFrameElement>(null)
   const ready = useRef(false)
   const queued = useRef<InspectorMessage | null>(null)
-  const opener = useRef<HTMLElement | null>(null)
+  const opener = useRef<{ el: HTMLElement | null; keyboard: boolean }>({ el: null, keyboard: false })
   const site = useRef(onSite)
   site.current = onSite
   const [mounted, setMounted] = useState(false)
@@ -300,7 +300,8 @@ function useInspector(onSite: (id: string) => void) {
         frame.current.focus()
       } else if (m.type === "closed") {
         setState("closed")
-        opener.current?.focus({ preventScroll: true })
+        // A ring only for the keyboard: a click that opened it leaves the tile looking as it did.
+        opener.current.el?.focus({ preventScroll: true, focusVisible: opener.current.keyboard })
       } else if (m.type === "failed") setState("failed")
       else if (m.type === "site") site.current(m.id)
     }
@@ -339,8 +340,9 @@ function useInspector(onSite: (id: string) => void) {
     return () => window.clearTimeout(t)
   }, [state])
 
-  const open = (key: string, keys: string[]) => {
-    opener.current = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
+  // Focus goes back to the tile that opened it: Safari does not focus a button on a click, so it is passed, not read.
+  const open = (key: string, keys: string[], from: HTMLElement | null, keyboard: boolean) => {
+    opener.current = { el: from, keyboard }
     setState("opening")
     setMounted(true)
     const m: InspectorMessage = { type: "open", key, keys }
@@ -369,6 +371,7 @@ function useInspector(onSite: (id: string) => void) {
 /** The playable sample library in the hero: lens, framing, search, dock filters, zoom and the hand tool; a page or section opens in the app's inspector. */
 export function HeroAppWindow() {
   const body = useRef<HTMLDivElement>(null)
+  const tileButtons = useRef<(HTMLButtonElement | null)[]>([])
   const input = useRef<HTMLInputElement>(null)
   const grab = useRef<{ x: number; y: number; vx: number; vy: number; moved: boolean } | null>(null)
   const current = useRef(-1)
@@ -426,10 +429,10 @@ export function HeroAppWindow() {
     if (k >= 0) setView(framing(k, H))
   })
   // Stepping in the inspector goes through what is shown of the same website, in canvas order.
-  const inspect = (i: number) => {
+  const inspect = (i: number, keyboard = false) => {
     if (!PUBLIC_SITE) return setView(framing(farCluster[i], H))
     setOpened(true)
-    inspector.open(TILES[i][0], TILES.flatMap((t, j) => (ok[j] && t[4] === TILES[i][4] ? [t[0]] : [])))
+    inspector.open(TILES[i][0], TILES.flatMap((t, j) => (ok[j] && t[4] === TILES[i][4] ? [t[0]] : [])), tileButtons.current[i] ?? null, keyboard)
   }
 
   const zoomTo = (z: number) => {
@@ -535,6 +538,9 @@ export function HeroAppWindow() {
                 return isPage[i] ? (
                   <button
                     key={tile[0]}
+                    ref={(el) => {
+                      tileButtons.current[i] = el
+                    }}
                     type="button"
                     aria-label={(PUBLIC_SITE ? "Open " : "Show ") + tile[5] + ", " + siteOfTile[i].domain}
                     tabIndex={ok[i] ? undefined : -1}
@@ -545,7 +551,7 @@ export function HeroAppWindow() {
                       if (v.disc >= 0 && farCluster[i] !== v.disc) setView(framing(farCluster[i], H))
                     }}
                     onBlur={() => setFocused(-1)}
-                    onClick={(e) => e.detail === 0 && inspect(i)}
+                    onClick={(e) => e.detail === 0 && inspect(i, true)}
                     className="absolute block overflow-hidden [background-color:var(--ink-3)] [mask-image:linear-gradient(to_bottom,#000_78%,transparent)] outline-none focus-visible:[mask-image:none] focus-visible:[outline:var(--ring)_solid_var(--ink-12)]"
                     style={style}
                   />

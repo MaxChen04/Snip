@@ -1032,7 +1032,7 @@ async function assertStaticFiles(report, area, opts, base, routes, pages) {
       const frame = matchedHeaderTable(headerRules, '/site/inspector')
       const frameCsp = tableHeader(frame, 'content-security-policy') ?? ''
       report.check(area, '/site/inspector table frames same-origin only', tableHeader(frame, 'x-frame-options') === 'SAMEORIGIN' && frameCsp.includes("frame-ancestors 'self'") && !frameCsp.includes("frame-ancestors 'none'"), `${tableHeader(frame, 'x-frame-options') ?? 'missing'}; ${frameCsp.match(/frame-ancestors [^;]+/)?.[0] ?? 'no frame-ancestors'}`)
-      report.check(area, '/site/inspector table cache', tableHeader(frame, 'cache-control') === 'no-cache', tableHeader(frame, 'cache-control') ?? 'missing')
+      report.check(area, '/site/inspector table cache', tableHeader(frame, 'cache-control') === 'no-cache, no-transform', tableHeader(frame, 'cache-control') ?? 'missing')
     } else {
       report.fail(area, '_headers present for table checks', 'missing; cache and CORP detach rules unchecked')
     }

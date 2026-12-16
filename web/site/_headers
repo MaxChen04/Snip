@@ -28,10 +28,11 @@
 
 # The hero's inspector frame (site/inspector.html): the homepage frames it, nothing else may. It plays the sample
 # library's one recording, and the app's toasts write their own <style>. It names this release's
-# fingerprinted scripts, so it is revalidated like the pages are.
+# fingerprinted scripts, so it is revalidated like the pages are. no-transform keeps Cloudflare's Web Analytics
+# from injecting its beacon, which this page's script-src would refuse: the homepage around it is what is counted.
 /site/inspector
   ! Cache-Control
-  Cache-Control: no-cache
+  Cache-Control: no-cache, no-transform
   ! X-Frame-Options
   X-Frame-Options: SAMEORIGIN
   ! Content-Security-Policy
