@@ -216,7 +216,15 @@ export function PasskeysPage({ me }: { me: Me | null }) {
           </div>
         </div>
         <p className="mt-2 pl-11 text-2xs text-muted-foreground">
-          Signed in as <span className="font-medium text-foreground">{me.login}</span> using {me.method === "passkey" ? "a passkey" : me.method === "github" ? "GitHub" : "the owner link"}.
+          {me.method === "local" ? (
+            <>
+              Open as <span className="font-medium text-foreground">{me.login}</span> without signing in: Snip runs on this computer, so this browser needs no sign-in.
+            </>
+          ) : (
+            <>
+              Signed in as <span className="font-medium text-foreground">{me.login}</span> using {me.method === "passkey" ? "a passkey" : me.method === "github" ? "GitHub" : "the owner link"}.
+            </>
+          )}
         </p>
       </section>
 

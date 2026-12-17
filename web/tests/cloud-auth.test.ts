@@ -141,11 +141,12 @@ test("sign out all devices with no owner row still revokes epoch-0 sessions", ()
     assert.equal((await call("/api/cloud-status", { headers: { cookie: stale } })).status, 401)
   }))
 
-test("DEV_LOGIN short-circuits on localhost with epoch -1 and never checks the counter", () =>
+test("DEV_LOGIN short-circuits on localhost as a local session with epoch -1 and never checks the counter", () =>
   withWorker(async ({ database, local }) => {
     await database.prepare(`INSERT INTO owners (id, label, created_at, sessions_epoch) VALUES ('max', 'Max', '2026-01-01T00:00:00Z', 7)`).run()
     const res = await local("/api/me", {}, { DEV_LOGIN: "local-dev" })
-    assert.deepEqual(await res.json(), { login: "local-dev", ownerId: "local-dev", method: "owner" })
+    // No owner link was used: the session says it is local, so the Passkeys page can say how this browser got in.
+    assert.deepEqual(await res.json(), { login: "local-dev", ownerId: "local-dev", method: "local" })
     assert.equal((await local("/api/cloud-status", {}, { DEV_LOGIN: "local-dev" })).status, 200)
     // DEV_LOGIN never applies on a deployed origin.
     assert.equal((await local("/api/me", {}, { DEV_LOGIN: "" })).status, 401)

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react"
+import { flushSync } from "react-dom"
 import { Link } from "wouter"
 import { toast } from "sonner"
 import { ArrowLeft, ArrowUpRightIcon, CheckIcon, CopyIcon, FileIcon, ImageIcon, PlayIcon, RefreshCwIcon, SparklesIcon } from "@/components/icons"
@@ -127,9 +128,10 @@ export function AssetsPanel({
   const limit: LimitState = !limited || storage === null ? "loading" : storage === "failed" ? "full" : storage.limitBytes === 0 ? "off" : storage.full ? "full" : "room"
   const actions = { limit, turningOn, onRecapture, onChangeLimit: () => setLimitOpen(true), onTurnOn: () => void turnOn() }
   const close = () => {
-    setOpen(null)
-    // Back where the user was in the grid.
-    requestAnimationFrame(() => list.current?.querySelector<HTMLElement>(`[data-asset="${lastTile.current}"]`)?.focus())
+    // Back where the user was in the grid. The grid is committed first and its tile focused in the same task: the detail's
+    // focused button is gone by then, and the dialog moves focus to itself if it still finds none when it checks.
+    flushSync(() => setOpen(null))
+    list.current?.querySelector<HTMLElement>(`[data-asset="${lastTile.current}"]`)?.focus()
   }
 
   let body: React.ReactNode

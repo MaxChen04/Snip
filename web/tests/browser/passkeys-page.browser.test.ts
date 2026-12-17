@@ -50,6 +50,16 @@ test("signed in, /passkeys lists the devices and who is signed in", async () => 
   await t.page.getByText("Signed in as").waitFor()
 })
 
+test("a local library opened without signing in says so, not that an owner link was used", async () => {
+  const t = await open()
+  t.on("GET", "/api/me", () => ({ json: { login: "local", ownerId: "local", method: "local" } }))
+  await t.goto("/passkeys")
+  await t.page.getByRole("heading", { name: "Your devices" }).waitFor()
+  const line = t.page.locator("section[aria-labelledby=session-safety] > p")
+  assert.match(await line.innerText(), /^Open as local without signing in: Snip runs on this computer/)
+  assert.doesNotMatch(await line.innerText(), /owner link/)
+})
+
 test("opening /passkeys again asks nothing new, so a network blip after boot cannot sign the page out", async () => {
   const t = await open()
   const { page } = t
