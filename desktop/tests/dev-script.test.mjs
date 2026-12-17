@@ -21,7 +21,9 @@ function checkout(t) {
   fs.mkdirSync(path.join(root, "web"))
   for (const entry of fs.readdirSync(WEB)) {
     if ([".wrangler", ".dev.vars", "dist", "node_modules", "wrangler.local.jsonc"].includes(entry)) continue
-    fs.symlinkSync(path.join(WEB, entry), path.join(root, "web", entry))
+    // The config is copied, not linked: it finds wrangler.jsonc and .dev.vars beside itself, and a link can resolve to the real web/.
+    if (entry === "vite.config.ts") fs.copyFileSync(path.join(WEB, entry), path.join(root, "web", entry))
+    else fs.symlinkSync(path.join(WEB, entry), path.join(root, "web", entry))
   }
   fs.writeFileSync(path.join(root, "web/.dev.vars"), "DEV_LOGIN=local\nSESSION_SECRET=test\nCAPTURE_TOKEN=test\n")
   fs.cpSync(path.join(ROOT, "scripts"), path.join(root, "scripts"), { recursive: true })
@@ -79,6 +81,7 @@ test("npm run dev -- --host serves the library on that address from a migrated d
   assert.equal(page.status, 200, "the app itself, not a 404")
   assert.match(page.body, /<div id="root">/)
   assert.ok(!fs.existsSync(path.join(root, "web/.wrangler/migrating.pid")), "the migration lock is released")
+  assert.ok(fs.readdirSync(path.join(root, "web/.wrangler/state/v3/d1")).length > 0, "the server and the migration used this checkout's own database")
 })
 
 test("npm run dev with Vite options but no -- refuses with the fix, instead of serving 404s", { timeout: 60_000 }, async (t) => {
