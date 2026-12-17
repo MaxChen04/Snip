@@ -36,7 +36,8 @@ export function readQuery(text: string): Intent {
     const path = url.pathname === "/" && !url.search ? null : url.pathname + url.search
     return { kind: "link", url, host: bareHost(url.hostname), path }
   }
-  const refused = tokens.length === 1 ? checkSiteUrl(trimmed) : null
+  // Words after an address that isn't one ("https://bad address/") are a broken address, not a search.
+  const refused = tokens.length === 1 || looksLikeAddress(tokens[0]!) ? checkSiteUrl(trimmed) : null
   if (refused && "error" in refused && looksLikeAddress(trimmed)) return { kind: "refused", text: trimmed, error: refused.error }
   return { kind: "words", text: trimmed }
 }
@@ -44,5 +45,8 @@ export function readQuery(text: string): Intent {
 /** A scheme ("ftp://", "javascript:") or a link too long to save: meant as an address, not as words. */
 const looksLikeAddress = (token: string) =>
   /^[a-z][a-z0-9+.-]*:\/\//i.test(token) || /^(javascript|data|mailto|file|blob|about):/i.test(token) || (token.length > MAX_SITE_URL_LENGTH && /^[\w-]+(\.[\w-]+)+[/?#]/.test(token))
+
+/** What a gallery filters by for this query: several links are addresses to save, not words to find, so they filter nothing. */
+export const galleryQuery = (text: string) => (readQuery(text).kind === "links" ? "" : text)
 
 export const isRunning = (site: { status: string }) => site.status === "queued" || site.status === "capturing" || site.status === "paused"

@@ -36,7 +36,7 @@ import { api, type Filters, type LibraryTypeCounts, type Page, type PageWithRef,
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
 import { masonry, useGridColumns, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
-import { readQuery } from "@/lib/search-intent"
+import { galleryQuery, readQuery } from "@/lib/search-intent"
 import { revealed, seenLanded, useWantedSave } from "@/lib/landed"
 import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
@@ -458,15 +458,16 @@ export function CanvasHome({ login }: { login: string }) {
   const feedFilter: CanvasFilter | null = filter === "tokens" ? null : filter
 
   // The query is in the URL (each place keeps its own); the field updates at once and the URL after a pause in typing.
-  const q = params.get("q") ?? ""
-  const [query, setQueryState] = useState(q)
+  const typed = params.get("q") ?? ""
+  const q = galleryQuery(typed)
+  const [query, setQueryState] = useState(typed)
   // The query this field last wrote or was given: a URL change from elsewhere (Back, a new scope) replaces the field.
-  const [written, setWritten] = useState(q)
+  const [written, setWritten] = useState(typed)
   // A draft still waiting to be written belongs to the scope it was typed in: entering or leaving a site drops it.
   const [draftSite, setDraftSite] = useState(site)
-  if (q !== written || site !== draftSite) {
-    setWritten(q)
-    setQueryState(q)
+  if (typed !== written || site !== draftSite) {
+    setWritten(typed)
+    setQueryState(typed)
     setDraftSite(site)
   }
   useEffect(() => {

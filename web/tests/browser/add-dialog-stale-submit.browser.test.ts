@@ -85,7 +85,7 @@ test("a sentence with several links in it adds each of them, and text with no li
   assert.equal(await field.inputValue(), "https://stripe.com/ https://linear.app/pricing")
   await field.press("Enter")
   const dialog = page.getByRole("dialog", { name: "New reference" })
-  await dialog.getByText("2 websites", { exact: true }).waitFor()
+  await dialog.getByText("2 links · 2 websites", { exact: true }).waitFor()
   await closeDialog(page)
 
   await field.fill("")

@@ -240,7 +240,11 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     capture,
     recapture,
     moreOptions: (url) => addReference(board, url.href),
-    addLinks: (urls) => addReference(board, urls.map((u) => u.href).join(" ")),
+    // Saved, the links leave search as a single save does; something typed meanwhile stays.
+    addLinks: (urls) => {
+      const asked = query
+      addReference(board, urls.map((u) => u.href).join(" "), () => input.current?.value === asked && onQuery(""))
+    },
     pickFiles: () => filePicker.current?.click(),
     leave: () => input.current?.blur(),
     searchInstead: onQuery,
@@ -535,9 +539,9 @@ function resultOptions(o: {
     if (same) {
       const site = siteOption(same, leave)
       const options: Option[] = []
-      // While the site is still capturing, its crawl may yet reach this path, so the site stays first. A path already on its
-      // way (saved, waiting or being captured) isn't offered again.
-      if (intent.path) options.push(...(saved ? [site, saveLinked, more] : isRunning(same) ? [site, savePage, saveLinked, more] : [savePage, saveLinked, more, site]))
+      // A new address saves that page with Enter, whether or not the site is busy (its run waits its turn); the site is the row
+      // below. A path already on its way (saved, waiting or being captured) isn't offered again.
+      if (intent.path) options.push(...(saved ? [site, saveLinked, more] : [savePage, saveLinked, more, site]))
       else {
         // The site's address opens the site; its own page is offered when it was never saved (a site first saved from a page).
         options.push(site, ...(saved ? [] : [savePage]), saveLinked, more)

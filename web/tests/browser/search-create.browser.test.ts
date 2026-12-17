@@ -346,6 +346,34 @@ test("a site with a second copy still capturing shows once, capturing, with no t
   }
 })
 
+test("a new page of a site that is queued or capturing: Enter saves that page, and the running site is the row below", async () => {
+  const lib = await realLibrary([
+    { url: "https://react.dev/", title: "React", status: "queued" },
+    { url: "https://vuejs.org/", title: "Vue", status: "capturing", pages: [{ path: "/", title: "Vue" }] },
+  ])
+  try {
+    const { t, page, field } = await home({ lib })
+    for (const [q, domain] of [["https://react.dev/learn", "react.dev"], ["vuejs.org/guide", "vuejs.org"]] as const) {
+      await field.fill(q)
+      await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
+      await until(`${q} answered`, async () => !(await page.getByText("Checking your library").count()))
+      const texts = await rows(page)
+      assert.match(texts[0]!, new RegExp(`^Save page${domain.replace(".", "\\.")}/`), `${q}: ${texts.join(" | ")}`)
+      assert.match((await selected(page).textContent()) ?? "", /^Save page/, `${q}: Save page is the row Enter runs`)
+      assert.ok(texts.slice(1).some((x) => x.includes(domain) && !/^Save/.test(x)), `${q}: the running site is still listed below`)
+    }
+    await field.fill("https://react.dev/learn")
+    await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
+    await until("answered", async () => /^Save page/.test((await selected(page).textContent()) ?? ""))
+    await field.press("Enter")
+    await until("POST sent", () => t.count("POST", "/api/references") === 1)
+    assert.deepEqual(posted(t), [{ url: "https://react.dev/learn", mode: "single", maxPages: 1, collectionIds: undefined, allowDuplicate: undefined }])
+    assert.equal(new URL(page.url()).searchParams.get("site"), null, "Enter did not open the running site")
+  } finally {
+    await lib.dispose()
+  }
+})
+
 test("a saved site is never 'not found': one-letter names, a path on a queued site, local addresses", async () => {
   const lib = await realLibrary([
     { url: "https://acme.test/", title: "Acme", pages: [{ path: "/pricing", title: "Linear app pricing plans" }] },
@@ -567,8 +595,9 @@ test("a reread that fails keeps the rows on screen, and the highlighted row stay
     failing = false
     await lib.finish("https://northstar.test/", "Northstar Ledger")
     await until("the row says the capture is done", async () => !/Capturing/.test((await page.getByRole("option", { name: /northstar\.test/ }).first().textContent()) ?? ""), 10000)
-    assert.match((await chosen.textContent()) ?? "", /northstar\.test/, "the highlighted site row stays highlighted")
-    assert.doesNotMatch((await chosen.textContent()) ?? "", /^Save page/, "not the save row that moved into its place")
+    // A new address on a capturing site has Save page first (it is what Enter runs), before and after the capture finishes.
+    assert.match(before, /^Save page/)
+    assert.equal((await chosen.textContent()) ?? "", before, "the highlighted row stays the one Enter runs")
   } finally {
     await lib.dispose()
   }
