@@ -9,7 +9,7 @@ export default defineConfig({
   // Builds from web/wrangler.local.jsonc when this Mac has one (its own storage identities), else web/wrangler.jsonc.
   // Cloud deploys reuse this build with a patched config.
   plugins: [react(), tailwindcss(), cloudflare({
-    configPath: process.env.SNIP_WRANGLER_CONFIG || localConfigPath(__dirname),
+    configPath: process.env.SNIP_WRANGLER_CONFIG || localConfigPath(import.meta.dirname),
     ...(process.env.SNIP_DESKTOP_DATA_ROOT ? {
       persistState: { path: path.join(process.env.SNIP_DESKTOP_DATA_ROOT, "web/.wrangler/state") },
       inspectorPort: false,
@@ -20,6 +20,6 @@ export default defineConfig({
   // what the engine deploys; there is no separate deploy build.
   build: { outDir: process.env.SNIP_OUT_DIR || "dist" },
   resolve: {
-    alias: { "@": path.resolve(__dirname, "./src") },
+    alias: { "@": path.resolve(import.meta.dirname, "./src") },
   },
 })
