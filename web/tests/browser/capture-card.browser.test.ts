@@ -376,6 +376,58 @@ test("a capture that finishes while another is capturing leaves the card, and th
   assert.equal(await card(t).getByText("Saved 1 page").count(), 0)
 })
 
+test("a fresh tab counts the whole queue, lists it on demand, and tells Queued from Capturing", async () => {
+  // Five capturing and fifteen waiting, read the way the Worker pages them: at most `limit` at a time, then a cursor.
+  const refs = [
+    ...Array.from({ length: 5 }, (_, i) => capture(`run${i}`, { claimedAt: at(10 + i), createdAt: at(i) })),
+    ...Array.from({ length: 15 }, (_, i) => capture(`wait${i}`, { status: "queued", progress: WAITING, createdAt: at(20 + i) })),
+  ]
+  const t = await app.session({ state: { references: Object.fromEntries(refs.map((r) => [r.id, r])) } })
+  t.on("GET", "/api/references", (req) => {
+    const all = Object.values(t.state.references).filter((r) => r.status === req.query.get("status"))
+    const from = Number(req.query.get("cursor") ?? 0)
+    const limit = Number(req.query.get("limit") ?? 24)
+    return { json: { items: all.slice(from, from + limit), nextCursor: from + limit < all.length ? String(from + limit) : null } }
+  })
+  await t.goto("/")
+  await card(t).getByText("Capturing run4.example").waitFor()
+  const more = card(t).getByRole("button", { name: /\+19 more/ })
+  await more.waitFor()
+  await more.click()
+  const queue = card(t).getByRole("list", { name: "Capture queue" })
+  await queue.waitFor()
+  const rows = queue.getByRole("listitem")
+  await until("all 19 listed", async () => (await rows.count()) === 19)
+  const texts = await rows.allInnerTexts()
+  assert.equal(texts.filter((x) => /Capturing$/.test(x)).length, 4, texts.join(" | "))
+  assert.equal(texts.filter((x) => /Queued$/.test(x)).length, 15, texts.join(" | "))
+  assert.match(texts[0]!, /run\d\.example/, "what is capturing comes first")
+  assert.match(texts[4]!, /wait0\.example/, "then what waits, in the order it runs")
+  await rows.filter({ hasText: "wait14.example" }).getByRole("button").click()
+  await until("in the waiting site", () => new URL(t.page.url()).searchParams.get("site") === "wait14")
+})
+
+test("search calls a waiting site Queued, and only a capturing one says Capturing", async () => {
+  const lib = await realLibrary([
+    { url: "https://react.dev/", title: "React", status: "queued" },
+    { url: "https://vuejs.org/", title: "Vue", status: "capturing" },
+  ])
+  try {
+    const t = await app.session({ state: {} })
+    lib.serve(t)
+    await t.goto("/")
+    const field = searchField(t.page)
+    for (const [q, label, not] of [["react.dev", "Queued", "Capturing"], ["vuejs.org", "Capturing", "Queued"]] as const) {
+      await field.fill(q)
+      const row = t.page.getByRole("option", { name: new RegExp(q.replace(".", "\\.")) }).first()
+      await until(`${q} says ${label}`, async () => new RegExp(`${label}$`).test((await row.textContent()) ?? ""))
+      assert.doesNotMatch((await row.textContent()) ?? "", new RegExp(not), q)
+    }
+  } finally {
+    await lib.dispose()
+  }
+})
+
 // ---------------------------------------------------------------- pause and resume say what happened
 
 test("pausing a queued crawl says Paused; pausing one that is capturing says it pauses after the page", async () => {
