@@ -25,7 +25,17 @@ export class JobGoneError extends Error {
 
 /** The request never got an answer from Snip (connection refused or dropped, or timed out): our server, not the site, failed. */
 export class SnipUnreachableError extends Error {
-  constructor(cause: unknown) { super(`Snip could not be reached: ${(cause as Error)?.message ?? cause}`, { cause }) }
+  constructor(cause: unknown, where = "Snip") { super(`Couldn't reach ${where}: ${reason(cause)}`, { cause }) }
+}
+
+/** fetch() says only "fetch failed"; the system's own reason (ECONNREFUSED, ENOTFOUND, a timeout) is in its cause. */
+function reason(error: unknown): string {
+  const e = error as (Error & { code?: string; cause?: unknown }) | undefined
+  if (e?.name === "TimeoutError") return "no answer before the timeout"
+  const cause = e?.cause as (Error & { code?: string }) | undefined
+  if (cause?.code === "ECONNREFUSED") return `nothing is listening there (ECONNREFUSED)`
+  if (cause?.code) return `${cause.message || e?.message} (${cause.code})`
+  return e?.message ?? String(error)
 }
 
 // Copies of web/shared/capture-protocol.ts: released apps ship capture/src without web/shared, and web/tests/capture-protocol-copies.test.ts keeps them equal.
@@ -75,7 +85,7 @@ export class SnipApi {
       headers: { authorization: `Bearer ${this.token}`, [CAPTURE_PROTOCOL_HEADER]: String(CAPTURE_PROTOCOL), ...(this.lease ? { "x-snip-capture-lease": this.lease } : {}), ...(init.headers ?? {}) },
     }).catch((error: unknown) => {
       // A stop of the caller's own is not Snip failing.
-      throw init.signal?.aborted ? error : new SnipUnreachableError(error)
+      throw init.signal?.aborted ? error : new SnipUnreachableError(error, `Snip at ${this.base}`)
     })
     if (res.status === 401) {
       await res.body?.cancel()
@@ -94,7 +104,12 @@ export class SnipApi {
       await res.body?.cancel()
       return null
     }
-    if (!res.ok) throw new Error(`${init.method ?? "GET"} ${path} failed: ${res.status} ${await res.text()}`)
+    if (!res.ok) {
+      const body = (await res.text()).replace(/\s+/g, " ").trim().slice(0, 200)
+      // A 404 on the agent's own routes means SNIP_URL answers, but it is not a Snip server.
+      const hint = res.status === 404 && path.startsWith("/agent/") ? ` Is SNIP_URL (${this.base}) the address Snip is serving on?` : ""
+      throw new Error(`${init.method ?? "GET"} ${this.base}${path} failed: ${res.status}${body ? ` ${body}` : ""}.${hint}`)
+    }
     // Mutations return small acknowledgements. Drain them so a long-lived
     // agent can reuse HTTP connections without relying on garbage collection.
     if (!read) await res.arrayBuffer()

@@ -125,7 +125,7 @@ export const usesCheckout = (cwd, root) => !cwd || checkoutOf(cwd) === root
 // A terminal dev server or capture agent keeps writing to the database, so a
 // backup or migration taken under it may be inconsistent. Run after Snip.app quits.
 export function terminalServices() {
-  const found = spawnSync("pgrep", ["-f", "tsx[^ ]*( --[^ ]+)* src/index\\.ts|capture/src/index\\.ts|node_modules/\\.bin/vite"], { encoding: "utf8" })
+  const found = spawnSync("pgrep", ["-f", "tsx[^ ]*( --[^ ]+)* src/index\\.ts|capture/src/index\\.ts|node_modules/\\.bin/vite|node_modules/vite/bin/vite\\.js|scripts/dev\\.mjs"], { encoding: "utf8" })
   const root = fs.realpathSync(ROOT)
   return (found.stdout || "").split("\n").filter(Boolean).some(pid => usesCheckout(workingDir(pid), root))
 }
@@ -141,21 +141,59 @@ export async function quitApp() {
   }
 }
 
+const alive = pid => {
+  try { process.kill(pid, 0); return true } catch (error) { return error.code === "EPERM" }
+}
+/**
+ * One migration of a checkout's database at a time: `npm run dev`, setup, update and `npm run db:migrate:local` all take this
+ * lock, so a second one waits for the first to finish instead of applying the same migrations again or serving a half-migrated
+ * database. A lock whose process has exited is stale and taken over.
+ */
+export function holdMigrationLock(root = ROOT) {
+  const lock = path.join(root, "web/.wrangler/migrating.pid")
+  fs.mkdirSync(path.dirname(lock), { recursive: true })
+  let told = false
+  for (;;) {
+    try {
+      fs.writeFileSync(lock, String(process.pid), { flag: "wx" })
+      break
+    } catch (error) {
+      if (error.code !== "EEXIST") throw error
+    }
+    let holder = NaN
+    try { holder = Number(fs.readFileSync(lock, "utf8")) } catch { continue }
+    if (!Number.isInteger(holder) || !alive(holder)) { fs.rmSync(lock, { force: true }); continue }
+    if (!told) { log(`Waiting for the database migration already running (process ${holder}) to finish…`); told = true }
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250)
+  }
+  const release = () => {
+    try { if (fs.readFileSync(lock, "utf8") === String(process.pid)) fs.rmSync(lock, { force: true }) } catch { /* already gone */ }
+    process.off("exit", release)
+  }
+  process.on("exit", release)
+  return release
+}
+
 // Mirrors the app's own pre-migration backup so CLI and app upgrades are equally safe.
-export function migrate() {
+export function migrate(root = ROOT) {
+  const release = holdMigrationLock(root)
+  try { migrateHeld(root) } finally { release() }
+}
+
+function migrateHeld(root) {
   const wrangler = path.join(ROOT, "node_modules/wrangler/bin/wrangler.js")
   const env = { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false" }
-  const web = path.join(ROOT, "web")
+  const web = path.join(root, "web")
   const localArgs = ["DB", "--local", "--config", localConfigPath(web), "--persist-to", path.join(web, ".wrangler/state")]
   const list = spawnSync(process.execPath, [wrangler, "d1", "migrations", "list", ...localArgs], { cwd: web, env, encoding: "utf8" })
   if (list.status !== 0) { process.stderr.write(list.stderr || ""); fail("Could not read the local database's migration status. Nothing was migrated.") }
   if (list.stdout.includes("No migrations to apply")) { log("Local database is already up to date"); return }
   const d1 = path.join(web, ".wrangler/state/v3/d1")
   if (fs.existsSync(d1)) {
-    const backup = path.join(ROOT, "backups", `d1-${new Date().toISOString().replace(/[:.]/g, "-")}`)
+    const backup = path.join(root, "backups", `d1-${new Date().toISOString().replace(/[:.]/g, "-")}`)
     fs.mkdirSync(path.dirname(backup), { recursive: true, mode: 0o700 })
     fs.cpSync(d1, path.join(backup, "d1"), { recursive: true })
-    log(`Backed up the local database to ${path.relative(ROOT, backup)}`)
+    log(`Backed up the local database to ${path.relative(root, backup)}`)
   }
   run("Migrating the local database", process.execPath, [wrangler, "d1", "migrations", "apply", ...localArgs], { cwd: web, env })
 }

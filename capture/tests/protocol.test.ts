@@ -67,3 +67,32 @@ test("the runtime reports the direction as the agent's status and in its log, wh
     assert.ok(logged.some((m) => CLOUD_OLDER.test(m)), `logged: ${JSON.stringify(logged)}`)
   })
 })
+
+/** The lines `npm run capture` prints when it cannot poll: what it tried to reach and why, not a bare "poll failed". */
+async function pollLog(base: string) {
+  const statuses: CaptureStatus[] = []
+  const logged: string[] = []
+  const runtime = new CaptureRuntime({
+    api: new SnipApi(base, "token"), launch: async () => ({ isConnected: () => true, close: async () => {} }), capture: async () => {},
+    status: (s) => statuses.push(s), pollMs: 5, idleMs: 50, once: true, random: () => 0.5, logError: (m) => logged.push(m),
+  })
+  await runtime.run()
+  return { statuses, logged }
+}
+
+test("a poll that hits something other than Snip (a 404) names the address and asks whether SNIP_URL is right", async () => {
+  await worker(reply(404, "<!doctype html><title>Not found</title>", "text/html"), async (base) => {
+    const { statuses, logged } = await pollLog(base)
+    assert.deepEqual(logged, [`Couldn't check the capture queue: POST ${base}/agent/jobs/claim failed: 404 <!doctype html><title>Not found</title>. Is SNIP_URL (${base}) the address Snip is serving on? Retrying in 1 s.`])
+    assert.equal(statuses.find((s) => s.state === "disconnected")?.error, "Unable to reach the capture queue", "the status shown in the app stays generic")
+  })
+})
+
+test("a poll with nothing listening names the address and says the connection was refused", async () => {
+  const server = http.createServer().listen(0, "127.0.0.1")
+  await new Promise((resolve) => server.once("listening", resolve))
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  await new Promise<void>((resolve) => server.close(() => resolve()))
+  const { logged } = await pollLog(base)
+  assert.deepEqual(logged, [`Couldn't check the capture queue: Couldn't reach Snip at ${base}: nothing is listening there (ECONNREFUSED). Retrying in 1 s.`])
+})
