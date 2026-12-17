@@ -218,7 +218,7 @@ export function PasskeysPage({ me }: { me: Me | null }) {
         <p className="mt-2 pl-11 text-2xs text-muted-foreground">
           {me.method === "local" ? (
             <>
-              Open as <span className="font-medium text-foreground">{me.login}</span> without signing in: Snip runs on this computer, so this browser needs no sign-in.
+              Open as <span className="font-medium text-foreground">{me.login}</span> without signing in, because Snip runs on this computer.
             </>
           ) : (
             <>

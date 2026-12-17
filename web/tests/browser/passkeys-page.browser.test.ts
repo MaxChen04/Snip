@@ -56,7 +56,7 @@ test("a local library opened without signing in says so, not that an owner link 
   await t.goto("/passkeys")
   await t.page.getByRole("heading", { name: "Your devices" }).waitFor()
   const line = t.page.locator("section[aria-labelledby=session-safety] > p")
-  assert.match(await line.innerText(), /^Open as local without signing in: Snip runs on this computer/)
+  assert.match(await line.innerText(), /^Open as local without signing in, because Snip runs on this computer\./)
   assert.doesNotMatch(await line.innerText(), /owner link/)
 })
 
