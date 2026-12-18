@@ -47,7 +47,7 @@ export const adoptRunning = async (again = false) => {
   // counts the whole queue, not the first few of it.
   const lists = await Promise.all((["capturing", "queued"] as const).map((status) => allReferences(status).catch(() => [])))
   const running = lists.flat().sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-  const fresh = running.map((r) => r.id).filter((id) => !session.includes(id))
+  const fresh = [...new Set(running.map((r) => r.id))].filter((id) => !session.includes(id))
   if (fresh.length) setSession([...fresh, ...session])
 }
 
@@ -55,7 +55,8 @@ async function allReferences(status: Reference["status"]) {
   const all: Reference[] = []
   let cursor: string | null = null
   do {
-    const page = await api.references({ status }, cursor, 100)
+    const page: { items: Reference[]; nextCursor: string | null } | null = await api.references({ status }, cursor, 100).catch(() => null)
+    if (!page) break
     all.push(...page.items)
     cursor = page.nextCursor
   } while (cursor)
@@ -199,10 +200,11 @@ export function CaptureStatus({ className }: { className?: string }) {
   const ids = useSyncExternalStore(subscribe, () => session)
   const [details, setDetails] = useState<Record<string, Detail>>({})
   const cur = shown(ids, details)
-  const more = ids.length - 1
+  const more = ids.length - 1 + ids.reduce((n, id) => n + (details[id]?.reference.pending?.length ?? 0), 0)
   // The rest of the queue, opened from "+N more": what runs now first, then what waits, in the order it will run.
   const [queueOpen, setQueueOpen] = useState(false)
   const rest = ids.filter((id) => id !== cur).sort((a, b) => queueOrder(details[a]?.reference) - queueOrder(details[b]?.reference) || (details[a]?.reference.createdAt ?? "").localeCompare(details[b]?.reference.createdAt ?? ""))
+  useEffect(() => { if (more <= 0) setQueueOpen(false) }, [more])
   const seen = useRef(new Map<string, Reference>())
   // The pages each capture's website already had when the card first saw it waiting: the rest are the ones it landed.
   const before = useRef(new Map<string, Set<string>>())
@@ -238,7 +240,12 @@ export function CaptureStatus({ className }: { className?: string }) {
       throw e
     }
     // Each capture by id, so one past the newest 50 references still finishes and leaves the card.
-    const got = await Promise.all(ids.map((id) => api.reference(id).catch(gone(id)).catch(() => null)))
+    const waiting = new Map((ids.length > 1 ? await allReferences("queued") : []).map((ref) => [ref.id, ref]))
+    const got = await Promise.all(ids.map((id) => {
+      const reference = waiting.get(id)
+      if (reference && id !== cur && !reference.pageCount) return { reference, pages: [] }
+      return api.reference(id).catch(gone(id)).catch(() => null)
+    }))
     const fresh: Record<string, Detail> = {}
     got.forEach((d, i) => {
       if (d) fresh[ids[i]] = d
@@ -295,7 +302,7 @@ export function CaptureStatus({ className }: { className?: string }) {
         onDismiss={r ? () => untrack(r.id) : undefined}
       />
       {queueOpen && more > 0 && (
-        <ul aria-label="Capture queue" className="mt-1 flex max-h-64 flex-col gap-0.5 overflow-y-auto border-t-[0.5px] border-border pt-1.5">
+        <ul id="capture-queue" aria-label="Capture queue" className="mt-1 flex max-h-64 flex-col gap-0.5 overflow-y-auto border-t-[0.5px] border-border pt-1.5">
           {rest.map((id) => {
             const ref = details[id]?.reference
             return (
@@ -308,6 +315,14 @@ export function CaptureStatus({ className }: { className?: string }) {
               </li>
             )
           })}
+          {ids.flatMap((id) => details[id]?.reference.pending?.map((url, index) => (
+            <li key={`${id}-${index}`}>
+              <button type="button" onClick={() => enterSite(id)} className="press flex h-9 w-full items-center gap-2 rounded-[14px] px-1.5 text-left text-xs hover:bg-ink-3">
+                <span className="min-w-0 flex-1 truncate">{url.replace(/^https?:\/\//, "")}</span>
+                <span className="text-2xs text-ink-10">Queued</span>
+              </button>
+            </li>
+          )) ?? [])}
         </ul>
       )}
     </div>
@@ -354,7 +369,7 @@ function Status({
 }) {
   const moreNote =
     more > 0 ? (
-      <button type="button" aria-expanded={queueOpen} onClick={onQueue} title={queueOpen ? "Hide the capture queue" : "Show the whole capture queue"} className="press flex h-7 shrink-0 items-center gap-0.5 rounded-full px-2 text-ink-10 hover:bg-ink-3 hover:text-foreground">
+      <button type="button" aria-expanded={queueOpen} aria-controls={queueOpen ? "capture-queue" : undefined} onClick={onQueue} title={queueOpen ? "Hide the capture queue" : "Show the whole capture queue"} className="press flex h-7 shrink-0 items-center gap-0.5 rounded-full px-2 text-ink-10 hover:bg-ink-3 hover:text-foreground">
         +{more} more
         <ChevronDownIcon aria-hidden className={cn("size-3 transition-transform", queueOpen && "rotate-180")} />
       </button>
@@ -482,6 +497,7 @@ function Status({
       <div className="flex min-h-7 items-center gap-2 text-xs max-sm:flex-wrap">
         <p aria-live="polite" className="flex min-w-0 flex-1 items-center gap-2 max-sm:basis-full">
           <span className="truncate text-ink-12">{title}</span>
+          {r.status === "queued" && <span className="truncate text-ink-10">{r.domain}</span>}
           {meta && <span className={cn("min-w-0 truncate text-ink-10 tabular-nums", r.mode === "crawl" && "shrink-0")}>{meta}</span>}
           {moreNote}
         </p>

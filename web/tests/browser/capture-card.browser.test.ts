@@ -376,6 +376,13 @@ test("a capture that finishes while another is capturing leaves the card, and th
   assert.equal(await card(t).getByText("Saved 1 page").count(), 0)
 })
 
+test("a second page waiting on the same site counts as a queued capture", async () => {
+  const t = await withCaptures([capture("react", { pending: ["https://react.example/learn"] })])
+  await card(t).getByRole("button", { name: "+1 more" }).click()
+  const row = card(t).getByRole("listitem")
+  assert.match(await row.innerText(), /react\.example\/learn\s*Queued/)
+})
+
 test("a fresh tab counts the whole queue, lists it on demand, and tells Queued from Capturing", async () => {
   // Five capturing and fifteen waiting, read the way the Worker pages them: at most `limit` at a time, then a cursor.
   const refs = [
