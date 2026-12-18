@@ -17,8 +17,8 @@ const submitThree = async (t: Awaited<ReturnType<App["session"]>>) => {
   await page.getByRole("option", { name: /Save 3 links/ }).waitFor()
   await searchField(page).press("Enter")
   const dialog = page.getByRole("dialog", { name: "New reference" })
-  await dialog.getByText("3 websites", { exact: true }).waitFor()
-  await dialog.getByRole("button", { name: "Save 3 websites" }).click()
+  await dialog.getByText("3 links · 3 websites", { exact: true }).waitFor()
+  await dialog.getByRole("button", { name: "Save 3 links" }).click()
   await until("first POST in flight", () => t.count("POST", "/api/references") === 1)
 }
 
@@ -38,7 +38,7 @@ test("closing the dialog mid bulk add still sends every URL, and the toast says 
 
   await until("all three sent", () => t.count("POST", "/api/references") === 3)
   assert.deepEqual(t.list("POST", "/api/references").map((r) => r.body.url), ["https://one.example.com/", "https://two.example.com/", "https://three.example.com/"])
-  await page.getByText("Added 3 websites").waitFor()
+  await page.getByText("Added 3 pages from 3 websites").waitFor()
 })
 
 test("a URL that fails after the dialog closed is counted in the final toast", async () => {
@@ -55,6 +55,6 @@ test("a URL that fails after the dialog closed is counted in the final toast", a
   await closeDialog(page)
   first.open()
 
-  await page.getByText("Added 2 websites. 1 couldn't be added: Boom: could not save").waitFor()
+  await page.getByText("Added 2 pages from 2 websites. 1 couldn't be added: Boom: could not save").waitFor()
   assert.equal(t.count("POST", "/api/references"), 3)
 })

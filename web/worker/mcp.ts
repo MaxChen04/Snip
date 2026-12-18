@@ -16,7 +16,7 @@ import { bounded, decodeCursor, encodeCursor } from "./mcp-bounds"
 import { enclosingElement, findInHtml } from "./html-find"
 import {
   TASKS_EXTENSION, WAIT_DEFAULT_SECONDS, WAIT_MAX_SECONDS, WAIT_STEP_MS,
-  clientDeclaresTasks, endedTaskFields, isOver, parseTaskId, supersededTaskFields, taskFields, taskStatus, waitingTaskFields,
+  clientDeclaresTasks, endedTaskFields, isOver, mergedTaskFields, parseTaskId, supersededTaskFields, taskFields, taskStatus, waitingTaskFields,
 } from "./mcp-tasks"
 import { WORKER_VERSION } from "./version"
 import { getAsset, listPageAssets, listReferenceAssets, referenceAssetStatuses } from "./assets"
@@ -288,9 +288,17 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
   // A capture merged into its site's one website (migration 0035) keeps its id: every tool reads that website for it.
   const registerTool = server.registerTool.bind(server)
   type Handler = (args: Record<string, unknown>, ctx: unknown) => unknown
+  // A database error is Snip's fault, not the agent's: the agent gets a plain sentence, never the SQL behind it.
   server.registerTool = ((name: string, config: unknown, handler: Handler) =>
-    registerTool(name, config as never, (async (args: Record<string, unknown>, ctx: unknown) =>
-      handler(typeof args?.reference_id === "string" ? { ...args, reference_id: await db.canonicalReferenceId(env.DB, args.reference_id) } : args, ctx)) as never)) as unknown as typeof server.registerTool
+    registerTool(name, config as never, (async (args: Record<string, unknown>, ctx: unknown) => {
+      try {
+        return await handler(typeof args?.reference_id === "string" ? { ...args, reference_id: await db.canonicalReferenceId(env.DB, args.reference_id) } : args, ctx)
+      } catch (e) {
+        if (e instanceof ProtocolError || !/D1_|SQLITE_/.test(String((e as Error)?.message))) throw e
+        console.error(`MCP ${name}:`, e)
+        return fail(`Snip could not finish ${name} because of a database error. Try again; if it keeps failing, tell the user.`)
+      }
+    }) as never)) as unknown as typeof server.registerTool
 
   // Websites captured with the agent's saved sign-in are kept from agents unless the owner allows it per website: their pages can
   // hold the owner's account. Read fresh on every call, so allowing or withdrawing it takes effect at once.
@@ -310,7 +318,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
       // The same plain-language reading the gallery card shows, beside the raw error.
       const diagnosis = diagnoseCaptureError(ref.error)
       return {
-        ...fail(`Capture of ${ref.url} did not finish${ref.error ? `: ${ref.error}` : ""}.${diagnosis ? ` ${diagnosis.summary} ${diagnosis.fix}` : ""} Tell the user; they can retry it from the Snip app (${origin}/r/${ref.id}).`),
+        ...fail(`Capture of ${ref.url} did not finish${ref.error ? `: ${ref.error}` : ""}.${diagnosis ? ` ${diagnosis.summary} ${diagnosis.fix}` : ""} Tell the user; they can ${diagnosis?.retry === false ? "view the details in" : "retry it from"} the Snip app (${origin}/r/${ref.id}).`),
         structuredContent: { ...extra, referenceId: ref.id, state: ref.status, error: ref.error, diagnosis, galleryUrl: `${origin}/r/${ref.id}` },
       }
     }
@@ -344,7 +352,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
         referenceId: full.id,
         state: full.status,
         // A recapture that failed keeps the pages the website had: they are listed, and the error says why it is not fresh.
-        ...(full.error ? { error: full.error, diagnosis: diagnoseCaptureError(full.error), message: `This capture did not finish, so the website keeps the pages it had; any page it saved again was replaced. Tell the user; they can retry it from the Snip app (${origin}/r/${full.id}).` } : {}),
+        ...(full.error ? { error: full.error, diagnosis: diagnoseCaptureError(full.error), message: `This capture did not finish, so the website keeps the pages it had; any page it saved again was replaced. Tell the user; they can ${diagnoseCaptureError(full.error).retry ? "retry it from" : "view the details in"} the Snip app (${origin}/r/${full.id}).` } : {}),
         title: full.title,
         url: full.url,
         domain: full.domain,
@@ -380,12 +388,12 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     const notFound = () => new ProtocolError(ProtocolErrorCode.InvalidParams, "Failed to retrieve task: Task not found")
     if (!id || !ref) throw notFound()
     // A task of a capture since merged into its site's website was a run of that capture, not of the website.
-    if (ref.id !== id.referenceId) return { ref, current: false, run: id.run, other: null }
-    if (id.run === ref.captureRun) return { ref, current: true, run: id.run, other: null }
+    if (ref.id !== id.referenceId) return { ref, current: false, run: id.run, other: null, merged: true }
+    if (id.run === ref.captureRun) return { ref, current: true, run: id.run, other: null, merged: false }
     // A later run is a task while it waits its turn, or once it was cancelled there; an earlier one reads how it ended.
     const other = await db.otherRun(env.DB, ref.id, id.run)
     if (id.run > ref.captureRun && !other) throw notFound()
-    return { ref, current: false, run: id.run, other }
+    return { ref, current: false, run: id.run, other, merged: false }
   }
   const taskParams = { params: z.looseObject({ taskId: z.string() }) }
   server.server.setRequestHandler("tasks/get", taskParams, async ({ taskId }, ctx) => {
@@ -397,6 +405,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
       const fields = endedTaskFields(ended, found.run)
       return fields.status === "completed" ? { ...fields, result: await captureResult(ended, undefined, {}, true) } : fields
     }
+    if (found.merged) return mergedTaskFields(taskId, found.ref)
     if (!found.current) return supersededTaskFields(found.ref, found.run)
     const ref = await shown(found.ref)
     const fields = taskFields(ref, await db.getCaptureStatus(env.DB, ref))
@@ -1417,7 +1426,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
           return { resultType: "task", ...taskFields(ref, capture) } as unknown as CallToolResult
         return ok({ ...(await summarizeRef(ref)), capture, next: `wait_for_capture(reference_id "${ref.id}")` })
       } catch (e) {
-        if (e instanceof ProtocolError) throw e
+        if (e instanceof ProtocolError || /D1_|SQLITE_/.test(String((e as Error)?.message))) throw e
         return fail(`${(e as Error).message.replace(/\.$/, "")}. Pass a full http(s) URL, e.g. https://linear.app.`)
       }
     },
@@ -1459,7 +1468,9 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     },
     async ({ reference_id, collection_id, member }) => {
-      await db.setReferenceCollection(env.DB, reference_id, collection_id, member)
+      const result = await db.setReferenceCollection(env.DB, reference_id, collection_id, member)
+      if (result === "no collection") return fail(`No collection with id "${collection_id}". Call list_collections, or create_collection first.`)
+      if (result === "no reference") return fail(`No reference ${reference_id}. Use search_references to find ids.`)
       return ok({ ok: true, collectionId: collection_id, appUrl: boardUrl(collection_id) })
     },
   )

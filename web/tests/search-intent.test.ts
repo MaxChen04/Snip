@@ -26,3 +26,12 @@ test("a link names its host without www, and its path only when there is one", (
   assert.ok(deep.kind === "link")
   assert.equal(deep.path, "/pricing?plan=pro")
 })
+
+test("an address broken by a space says what is wrong instead of searching its words", () => {
+  for (const text of ["https://bad address/", "http://exa mple.com", "https://stripe.com/pri cing"]) {
+    const q = readQuery(text)
+    assert.equal(q.kind, "refused", text)
+    assert.ok(q.kind === "refused" && /space/.test(q.error), text)
+  }
+  assert.equal(readQuery("exa mple.com").kind, "words", "without a scheme it may still be words")
+})

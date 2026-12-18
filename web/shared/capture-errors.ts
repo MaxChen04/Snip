@@ -1,5 +1,8 @@
-/** A plain-language reading of a capture error and what Retry will do about it. */
-export type CaptureDiagnosis = { summary: string; fix: string }
+/**
+ * A plain-language reading of a capture error: what happened, what the person can do, and whether Retry can help. The raw
+ * error stays in the capture agent's log and in the database; only this reaches the person.
+ */
+export type CaptureDiagnosis = { summary: string; fix: string; retry: boolean }
 
 /** The progress text of a capture that is queued: nothing is capturing it, whether the agent is busy, asleep or not running. */
 export const WAITING = "Waiting for the capture agent"
@@ -19,67 +22,138 @@ export const NO_GOOGLE_ACCOUNT = "This capture uses your Google account, but no 
 /** A capture marked signed in is not on a Google page (one saved before Google accounts, which used any sign-in file). */
 export const NOT_A_GOOGLE_PAGE = "Your Google account signs in to Google pages only, and this isn't one"
 
-const KNOWN: { match: RegExp; diagnosis: CaptureDiagnosis }[] = [
+type Known = { match: RegExp; diagnosis: CaptureDiagnosis | ((m: RegExpMatchArray) => CaptureDiagnosis) }
+
+/** What an HTTP status on the requested page means for the person. */
+function httpStatus(status: number): CaptureDiagnosis {
+  if (status === 401 || status === 403)
+    return {
+      summary: `The site refused to show this page to Snip (HTTP ${status}).`,
+      fix: "It may require sign-in or block automated browsers. Try a public page or save a screenshot from your browser.",
+      retry: false,
+    }
+  if (status === 404 || status === 410)
+    return { summary: `The site says this page doesn't exist (HTTP ${status}).`, fix: "Check the address, then add the page again.", retry: false }
+  if (status === 429)
+    return { summary: "The site is turning away requests for now (HTTP 429, too many requests).", fix: "Wait a few minutes, then retry.", retry: true }
+  if (status >= 500)
+    return { summary: `The site had a problem of its own and couldn't show the page (HTTP ${status}).`, fix: "Retry in a few minutes.", retry: true }
+  return { summary: `The site refused the request for this page (HTTP ${status}).`, fix: "Check the address, then add the page again.", retry: false }
+}
+
+const KNOWN: Known[] = [
   {
     match: /^Your saved Google sign-in has expired or was signed out$/,
-    diagnosis: { summary: "Signed out of Google. Nothing was saved.", fix: "Sign in again from Google account in Snip's account menu, then retry." },
+    diagnosis: { summary: "Signed out of Google. Nothing was saved.", fix: "Sign in again from Google account in Snip's account menu, then retry.", retry: true },
   },
   {
     match: /^This capture uses your Google account, but no Google account is saved in Snip$/,
-    diagnosis: { summary: "This capture uses your Google account, but none is added to Snip.", fix: "Add your Google account from Snip's account menu, then retry." },
+    diagnosis: { summary: "This capture uses your Google account, but none is added to Snip.", fix: "Add your Google account from Snip's account menu, then retry.", retry: true },
   },
   {
     match: /^Your Google account signs in to Google pages only, and this isn't one$/,
-    diagnosis: { summary: "Snip signs in to Google pages only, and this isn't one.", fix: "Add the page again; it captures without a sign-in." },
+    diagnosis: { summary: "Snip signs in to Google pages only, and this isn't one.", fix: "Add the page again; it captures without a sign-in.", retry: false },
   },
   {
     match: /^Stopped before any pages were captured$/,
-    diagnosis: { summary: "You stopped this capture before any pages were saved.", fix: "Retry starts it again from the first page." },
+    diagnosis: { summary: "You stopped this capture before any pages were saved.", fix: "Retry starts it again from the first page.", retry: true },
   },
   {
     match: /^The capture agent stopped responding too many times while capturing this$/,
-    diagnosis: { summary: "Capturing this site kept stopping the capture agent.", fix: "Retry starts it again from the first page." },
+    diagnosis: { summary: "Capturing this site kept stopping the capture agent.", fix: "Retry starts it again from the first page.", retry: true },
   },
   // Texts from PrivateAddressError in capture/src/network-guard.ts. Only the page itself fails a capture this way.
   {
     match: /^Your network blocks \S+$/,
-    diagnosis: { summary: "Your network blocks this site, so Snip couldn't open it.", fix: "Allow the site in your ad blocker or DNS filter, then retry." },
+    diagnosis: { summary: "Your network blocks this site, so Snip couldn't open it.", fix: "Allow the site in your ad blocker or DNS filter, then retry.", retry: true },
   },
   {
     match: /^\S+ is on a private network, and Snip captures only public websites$/,
-    diagnosis: { summary: "This address is on a private network, and Snip captures only public websites.", fix: "Check the address, then add the site again." },
+    diagnosis: { summary: "This address is on a private network, and Snip captures only public websites.", fix: "Check the address, then add the site again.", retry: false },
   },
   {
     // The text before Snip left refused scripts out of a page: the site, or something it loads, was refused.
     match: /^Snip doesn't capture private network addresses/,
-    diagnosis: { summary: "This site, or something it loads, was at a private or blocked address.", fix: "Retry captures it again and leaves out anything blocked." },
+    diagnosis: { summary: "This site, or something it loads, was at a private or blocked address.", fix: "Retry captures it again and leaves out anything blocked.", retry: true },
+  },
+  // A PDF or another download: there is no page to capture. Agents before this text failed with Playwright's "Download is starting".
+  {
+    match: /^This address opens a PDF file, not a web page/,
+    diagnosis: { summary: "Snip saves web pages, not PDF files.", fix: "Open the PDF in your browser to keep it, or add the web page that links to it.", retry: false },
+  },
+  {
+    match: /^This address downloads a file instead of opening a web page|Download is starting/,
+    diagnosis: { summary: "This link downloads a file instead of opening a web page.", fix: "Download the file in your browser, or add the web page that links to it.", retry: false },
+  },
+  {
+    match: /^The site returned HTTP (\d{3}) for the requested page/,
+    diagnosis: (m) => httpStatus(Number(m[1])),
   },
   {
     match: /Browser install failed/i,
-    diagnosis: { summary: "Snip couldn't download the capture browser.", fix: "Check your internet connection, then retry." },
+    diagnosis: { summary: "Snip couldn't download the capture browser.", fix: "Check your internet connection, then retry.", retry: true },
   },
   {
     match: /Executable doesn't exist at|playwright install/i,
     diagnosis: {
-      summary: "The capture browser isn't installed. This usually happens after Snip updates Playwright.",
+      summary: "The capture browser isn't installed. It may be missing after an update.",
       fix: "Retry installs the browser automatically (about a minute, once), then captures again.",
+      retry: true,
     },
   },
   {
     match: /ERR_NAME_NOT_RESOLVED|ENOTFOUND|getaddrinfo/i,
-    diagnosis: { summary: "The site's address couldn't be found.", fix: "Check the URL and your connection, then retry." },
+    diagnosis: { summary: "The site's address couldn't be found.", fix: "Check the URL and your connection, then retry.", retry: true },
   },
   {
-    match: /Timeout \d+ms exceeded|ERR_TIMED_OUT|ERR_CONNECTION_(?:RESET|CLOSED|REFUSED|TIMED_OUT)|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED/i,
-    diagnosis: { summary: "The site didn't respond in time or dropped the connection.", fix: "Retry usually works. Slow sites can take a second try." },
+    match: /ERR_CERT_DATE_INVALID/,
+    diagnosis: { summary: "The site's security certificate has expired or isn't valid yet.", fix: "Check your device’s date and time. If they’re correct, wait for the site to renew its certificate.", retry: false },
   },
   {
-    match: /Target page, context or browser has been closed|Browser has been closed|browser has disconnected|Target crashed/i,
-    diagnosis: { summary: "The capture browser closed unexpectedly.", fix: "Retry starts a fresh browser." },
+    match: /ERR_CERT_|ERR_SSL_|ERR_BAD_SSL/,
+    diagnosis: { summary: "Snip couldn't verify the site's secure connection.", fix: "Check the address. The site has to fix its certificate before Snip can capture it.", retry: false },
+  },
+  {
+    match: /ERR_TOO_MANY_REDIRECTS/,
+    diagnosis: { summary: "The site kept redirecting to itself and never showed a page.", fix: "Open the address in your browser to check it works, then add the page it ends on.", retry: false },
+  },
+  {
+    match: /^Page took too long to capture|^(?:page|frame|locator|elementHandle)\.(?!goto|waitForLoadState|waitForNavigation|reload)\w+: Timeout \d+ms exceeded/,
+    diagnosis: {
+      summary: "Snip's capture browser couldn’t finish rendering this page in time.",
+      fix: "Retry when no other captures are running.",
+      retry: true,
+    },
+  },
+  {
+    match: /^Page stopped making progress/,
+    diagnosis: { summary: "A capture step didn't respond in time.", fix: "Retry usually works. Slow sites can take a second try.", retry: true },
+  },
+  {
+    match: /Timeout \d+ms exceeded|ERR_TIMED_OUT|ERR_CONNECTION_(?:RESET|CLOSED|REFUSED|TIMED_OUT)|ERR_NETWORK_CHANGED|ERR_INTERNET_DISCONNECTED|ERR_EMPTY_RESPONSE|ERR_HTTP2_|ERR_QUIC_/i,
+    diagnosis: { summary: "The site didn't respond in time or dropped the connection.", fix: "Retry usually works. Slow sites can take a second try.", retry: true },
+  },
+  {
+    match: /Target page, context or browser has been closed|Browser has been closed|browser has disconnected|Target crashed|The capture browser closed/i,
+    diagnosis: { summary: "The capture browser closed unexpectedly.", fix: "Retry starts a fresh browser.", retry: true },
+  },
+  {
+    match: /net::ERR_/,
+    diagnosis: { summary: "Snip couldn't connect to the site.", fix: "Check the address and your connection, then retry.", retry: true },
   },
 ]
 
+/** Anything not recognised above: the raw text is for the log, never for the person. */
+const UNKNOWN: CaptureDiagnosis = { summary: "Snip couldn't capture this page.", fix: "Retry. If it fails again, this page may not work with Snip.", retry: true }
+
+/** What a capture error means for the person, or null when there is no error. Every error gets one: raw text is never shown. */
+export function diagnoseCaptureError(error: string): CaptureDiagnosis
+export function diagnoseCaptureError(error: string | null | undefined): CaptureDiagnosis | null
 export function diagnoseCaptureError(error: string | null | undefined): CaptureDiagnosis | null {
-  if (!error) return null
-  return KNOWN.find((k) => k.match.test(error))?.diagnosis ?? null
+  if (error == null) return null
+  for (const k of KNOWN) {
+    const m = error.match(k.match)
+    if (m) return typeof k.diagnosis === "function" ? k.diagnosis(m) : k.diagnosis
+  }
+  return UNKNOWN
 }

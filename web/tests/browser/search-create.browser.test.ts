@@ -258,11 +258,11 @@ test("an unsaved path on a saved site offers Save page first, then Save linked p
   assert.deepEqual(posted(t), [{ url: "https://stripe.com/careers", mode: "single", maxPages: 1, collectionIds: undefined, allowDuplicate: undefined }])
 })
 
-test("when nothing matches a new URL, the pill and the filtered canvas both say so and point at adding it", async () => {
+test("a new URL offers saving in the pill without filtering the canvas", async () => {
   const { t, page, field } = await home()
   await t.goto(`/?q=${encodeURIComponent("https://example.org")}`)
-  await page.getByText("No matches for “https://example.org”").waitFor()
-  await page.getByText(/It isn't saved yet\. Add it from the search above/).waitFor()
+  await until("address stays out of gallery history", () => !new URL(page.url()).searchParams.has("q"))
+  assert.equal(await page.getByText(/No matches/).count(), 0)
   await field.click()
   await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
   assert.deepEqual(await rows(page), ["Save pageexample.org", "Save linked pagesUp to 25 pages, from example.org", "More optionsAnother page count, sign-in or board"], "the pill lists nothing else either")
@@ -341,6 +341,34 @@ test("a site with a second copy still capturing shows once, capturing, with no t
       assert.equal(await page.getByRole("option", { name: /^\W*stripe\.com(?!\/)/ }).count(), 1, `${q}: one row for stripe.com`)
       assert.equal(await page.getByRole("option", { name: /Re-capture|again/ }).count(), 0, q)
     }
+  } finally {
+    await lib.dispose()
+  }
+})
+
+test("a new page of a site that is queued or capturing: Enter saves that page, and the running site is the row below", async () => {
+  const lib = await realLibrary([
+    { url: "https://react.dev/", title: "React", status: "queued" },
+    { url: "https://vuejs.org/", title: "Vue", status: "capturing", pages: [{ path: "/", title: "Vue" }] },
+  ])
+  try {
+    const { t, page, field } = await home({ lib })
+    for (const [q, domain] of [["https://react.dev/learn", "react.dev"], ["vuejs.org/guide", "vuejs.org"]] as const) {
+      await field.fill(q)
+      await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
+      await until(`${q} answered`, async () => !(await page.getByText("Checking your library").count()))
+      const texts = await rows(page)
+      assert.match(texts[0]!, new RegExp(`^Save page${domain.replace(".", "\\.")}/`), `${q}: ${texts.join(" | ")}`)
+      assert.match((await selected(page).textContent()) ?? "", /^Save page/, `${q}: Save page is the row Enter runs`)
+      assert.ok(texts[1]!.includes(domain) && !/^Save/.test(texts[1]!), `${q}: the running site is still listed below`)
+    }
+    await field.fill("https://react.dev/learn")
+    await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
+    await until("answered", async () => /^Save page/.test((await selected(page).textContent()) ?? ""))
+    await field.press("Enter")
+    await until("POST sent", () => t.count("POST", "/api/references") === 1)
+    assert.deepEqual(posted(t), [{ url: "https://react.dev/learn", mode: "single", maxPages: 1, collectionIds: undefined, allowDuplicate: undefined }])
+    assert.equal(new URL(page.url()).searchParams.get("site"), null, "Enter did not open the running site")
   } finally {
     await lib.dispose()
   }
@@ -511,7 +539,7 @@ test("a page already on its way isn't offered to save again; a site first saved 
   try {
     const { t, page, field } = await home({ lib })
     await field.fill("linear.app/pricing")
-    await page.getByRole("option", { name: /linear\.app.*(Capturing|Waiting)/ }).waitFor()
+    await page.getByRole("option", { name: /linear\.app.*Queued/ }).waitFor()
     let texts = await rows(page)
     assert.ok(!texts.some((x) => /^Save page/.test(x)), texts.join(" | "))
     assert.ok(texts.some((x) => /^Save linked pages/.test(x)), "its linked pages can still be saved")
@@ -557,6 +585,7 @@ test("a reread that fails keeps the rows on screen, and the highlighted row stay
     t.on("GET", "/api/search", async () => (failing ? { status: 500, json: { error: "down" } } : undefined))
     await field.fill("northstar.test/missing")
     await page.getByRole("option", { name: /northstar\.test.*Capturing/ }).waitFor()
+    await field.press("ArrowDown")
     const chosen = page.getByRole("option", { selected: true })
     const before = (await chosen.textContent()) ?? ""
     failing = true
@@ -567,8 +596,9 @@ test("a reread that fails keeps the rows on screen, and the highlighted row stay
     failing = false
     await lib.finish("https://northstar.test/", "Northstar Ledger")
     await until("the row says the capture is done", async () => !/Capturing/.test((await page.getByRole("option", { name: /northstar\.test/ }).first().textContent()) ?? ""), 10000)
-    assert.match((await chosen.textContent()) ?? "", /northstar\.test/, "the highlighted site row stays highlighted")
-    assert.doesNotMatch((await chosen.textContent()) ?? "", /^Save page/, "not the save row that moved into its place")
+    await page.getByRole("option", { name: /northstar\.test.*Open$/ }).first().waitFor()
+    assert.match(before, /Capturing/)
+    assert.match((await chosen.textContent()) ?? "", /northstar\.test.*Open$/, "the site stays selected after moving below More options")
   } finally {
     await lib.dispose()
   }

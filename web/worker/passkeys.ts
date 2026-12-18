@@ -178,6 +178,8 @@ export async function removeDevice(c: Context<AppEnv>) {
   if (!(await db.deletePasskey(c.env.DB, session.ownerId, c.req.param("id")!))) return c.json(badRequest("No such passkey"), 404)
   // A session does not record which passkey signed it in, so a removed device is signed out by ending them all,
   // connected agents included. This one is renewed.
-  await setSessionCookie(c, { ...session, epoch: await signOutAll(c.env, session) })
+  const epoch = await signOutAll(c.env, session)
+  // A local session has no cookie to renew: DEV_LOGIN lets this browser in on its own.
+  if (session.method !== "local") await setSessionCookie(c, { ...session, epoch })
   return c.json({ ok: true })
 }

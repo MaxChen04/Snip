@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import sharp from "sharp"
-import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Frame as PwFrame, Page as PwPage, Response as PwResponse } from "playwright"
+import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Download as PwDownload, Frame as PwFrame, Page as PwPage, Response as PwResponse } from "playwright"
 import type { CrawlState, DesignTokens, Job, JobComplete, MotionEntry, PageSection, PageUpload, PageWarning } from "../../web/shared/types"
 import { JobGoneError, SnipUnreachableError, uploadStyleParts, uploadText, type SnipApi } from "./api"
 import { PAGE_STALL_MS, pageDeadline, within } from "./deadline"
@@ -202,6 +202,14 @@ class InitialPageHttpError extends Error {
   }
 }
 
+/** The address is a file to download, not a web page: there is nothing to capture, and trying again would not change that. */
+class NotAPageError extends Error {
+  constructor(file: string) {
+    // web/shared/capture-errors.ts reads these texts.
+    super(/\.pdf$/i.test(file) ? "This address opens a PDF file, not a web page" : "This address downloads a file instead of opening a web page")
+  }
+}
+
 /** What a loaded page landed on instead of `url` (see landing.ts), from its address, title and visible text. */
 async function landingFor(page: PwPage, url: string, finalUrl: string): Promise<Landing | null> {
   const seen = await page.evaluate(() => {
@@ -271,11 +279,27 @@ async function screenshot(page: PwPage, options?: Parameters<PwPage["screenshot"
 async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick, loadMs = LOAD_MS): Promise<{ status: number | null; response: PwResponse | null; settledUrl: string }> {
   let response: PwResponse | null = null
   const started = Date.now()
+  // An address that is a file (a PDF, an installer) starts a download instead of a page. It is not saved: the browser is told to drop it.
+  // The navigation fails as soon as the download starts; the download itself, with the file's name, is reported a moment later.
+  let downloaded!: (file: string) => void
+  const download = new Promise<string>((resolve) => { downloaded = resolve })
+  const onDownload = (d: PwDownload) => {
+    d.cancel().catch(() => {})
+    downloaded(d.suggestedFilename())
+  }
+  page.on("download", onDownload)
   try {
     response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: loadMs })
   } catch (error) {
     network?.assertAllowed()
+    if (/Download is starting/.test((error as Error).message)) {
+      let file = new URL(url).pathname.split("/").pop() ?? ""
+      await within(1000, download.then((name) => { file = name }))
+      throw new NotAPageError(file)
+    }
     throw error
+  } finally {
+    page.off("download", onDownload)
   }
   network?.assertAllowed()
   tick()
@@ -1099,6 +1123,28 @@ export async function isFlat(shot: Buffer) {
   return (await sharp(shot).stats()).channels.every((c) => c.max - c.min <= FLAT_RANGE)
 }
 
+/**
+ * The top `height` CSS px of a page taller than the shot keeps, asked of Chromium on a CDP session of its own. Playwright's full-page
+ * screenshot sends the same Page.captureScreenshot on its own session, but on a page of very long text (a 160,000 px RFC as
+ * text/plain) Chromium never answers it there, while a fresh session gets the shot in seconds; why is not known (Playwright's
+ * emulation state on its session is the likely difference). tall-text.browser.test.ts fails if an update changes that. At DPR 1
+ * only: mobile shots keep Playwright's path, which scales to the page's DPR. Gives up like Playwright's screenshot does, after 30 s.
+ */
+async function shotPastCap(page: PwPage, width: number, height: number) {
+  await fontsReady(page)
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const { data } = await Promise.race([
+      cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 80, captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } }),
+      new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error("page.screenshot: Timeout 30000ms exceeded.")), 30_000) }),
+    ]).finally(() => clearTimeout(timer))
+    return Buffer.from(data, "base64")
+  } finally {
+    await cdp.detach().catch(() => {})
+  }
+}
+
 async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick) {
   const height = await docHeight(page)
   tick()
@@ -1117,7 +1163,7 @@ async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick) {
     }
   }).catch(() => {})
   try {
-    const buf = await screenshot(page, { type: "jpeg", quality: 80, fullPage: true, clip: { x: 0, y: 0, width, height: clipH } })
+    const buf = height > clipH && dpr === 1 ? await shotPastCap(page, width, clipH) : await screenshot(page, { type: "jpeg", quality: 80, fullPage: true, clip: { x: 0, y: 0, width, height: clipH } })
     tick()
     return { buf, width: Math.round(width * dpr), height: Math.round(clipH * dpr), truncated: height > clipH }
   } finally {
@@ -2006,7 +2052,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         queue.unshift(url)
         continue
       }
-      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError || (account && (e as Error).message === NOT_A_GOOGLE_PAGE)) throw e
+      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError || (e instanceof NotAPageError && url === start) || (account && (e as Error).message === NOT_A_GOOGLE_PAGE)) throw e
       failures++
       if (url === start) startError = e
       log(`  ✗ ${url}: ${(e as Error).message.split("\n")[0]}`)

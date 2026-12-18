@@ -67,7 +67,7 @@ test("several addresses in search open the Add dialog with all of them", async (
   await t.page.getByRole("option", { name: /Save 3 links/ }).waitFor()
   await field.press("Enter")
   const dialog = t.page.getByRole("dialog", { name: "New reference" })
-  await dialog.getByText("3 websites", { exact: true }).waitFor()
+  await dialog.getByText("3 links · 3 websites", { exact: true }).waitFor()
 })
 
 test("a sentence pasted into search gives up just its links", async () => {
@@ -124,7 +124,7 @@ test("the dialog gives the same sentences as the card, and holds Save back", asy
 test("typed addresses in the dialog are added together", async () => {
   const { t, dialog, field } = await dialogOnBoard()
   await field.fill("one.example.com two.example.com")
-  await dialog.getByRole("button", { name: "Save 2 websites" }).click()
+  await dialog.getByRole("button", { name: "Save 2 links" }).click()
   await dialog.waitFor({ state: "detached" })
   assert.deepEqual(posted(t), ["https://one.example.com/", "https://two.example.com/"])
 })
@@ -152,5 +152,5 @@ test("a sentence pasted on the page puts just its links in search, whose Save 2 
   assert.equal(await t.page.getByRole("dialog").count(), 0, "the paste alone opens no dialog")
   await field.press("Enter")
   const dialog = t.page.getByRole("dialog", { name: "New reference" })
-  await dialog.getByText("2 websites", { exact: true }).waitFor()
+  await dialog.getByText("2 links · 2 websites", { exact: true }).waitFor()
 })

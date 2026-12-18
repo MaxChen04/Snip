@@ -12,6 +12,7 @@ import { cn } from "@/lib/utils"
 import { enterSite } from "@/lib/scope"
 import { siteNameOf } from "../../shared/labels"
 import { covers, useAccounts } from "@/lib/accounts"
+import { bareHost } from "@/lib/search-intent"
 
 const MODES: { value: CaptureMode; title: string; description: string; icon: typeof FileIcon }[] = [
   { value: "single", title: "Single page", description: "Just this URL", icon: FileIcon },
@@ -27,15 +28,23 @@ const readLinks = (text: string) => {
   return found.length > 1 ? { url: "", bulk: found } : { url: found[0]?.href ?? text.trim(), bulk: [] }
 }
 
+const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
+/** How many websites these links are on: a site's pages are saved into its one website, as the Worker groups them. */
+const websitesOf = (urls: URL[]) => new Set(urls.map((u) => bareHost(u.hostname))).size
+const shortUrl = (u: URL) => u.hostname + (u.pathname === "/" ? "" : u.pathname) + u.search
+
 export function AddReferenceDialog({
   open,
   onOpenChange,
   onCreated,
+  onSaved,
   defaultCollection,
   defaultUrl,
 }: {
   open: boolean
   onOpenChange: (o: boolean) => void
+  /** Called after a successful submission. */
+  onSaved?: () => void
   /** Each reference as it is created, including the ones saved before a bulk add fails part way. */
   onCreated?: (r: Reference) => void
   defaultCollection?: string
@@ -48,7 +57,7 @@ export function AddReferenceDialog({
     return urls.length > 1 ? { url: "", bulk: urls } : { url: (defaultUrl ?? "").trim(), bulk: [] }
   }, [defaultUrl])
   const [url, setUrl] = useState(initial.url)
-  // Several pasted websites are added together, each as its own reference.
+  // Several pasted links are added together, each into its website.
   const [bulk, setBulk] = useState<URL[]>(initial.bulk)
   const [mode, setMode] = useState<CaptureMode>("single")
   const [maxPages, setMaxPages] = useState(25)
@@ -97,11 +106,15 @@ export function AddReferenceDialog({
   const submitBulk = async () => {
     let added = 0
     let saved = 0
+    // The websites the added links went into, as the Worker answered: two pages of one site are one website.
+    const websites = new Set<string>()
     const failed: URL[] = []
     let lastError = ""
     for (const u of links) {
       try {
-        onCreated?.((await api.addReference(body(u))).reference)
+        const { reference } = await api.addReference(body(u))
+        onCreated?.(reference)
+        websites.add(reference.id)
         added++
       } catch (err) {
         if (err instanceof DuplicateError) saved++
@@ -111,7 +124,7 @@ export function AddReferenceDialog({
         }
       }
     }
-    const summary = [added && `Added ${added} ${added === 1 ? "website" : "websites"}`, saved && `${saved} already saved`].filter(Boolean).join(", ")
+    const summary = [added && `Added ${plural(added, mode === "crawl" ? "link" : "page")} from ${plural(websites.size, "website")}`, saved && `${saved} already saved`].filter(Boolean).join(", ")
     if (added) window.dispatchEvent(new Event("rs:reload"))
     if (failed.length) {
       // Keep the ones that failed in the dialog so they can be retried as they were.
@@ -121,6 +134,7 @@ export function AddReferenceDialog({
       return
     }
     if (!gone.current) onOpenChange(false)
+    onSaved?.()
     notify(summary)
   }
 
@@ -135,6 +149,7 @@ export function AddReferenceDialog({
       onCreated?.(ref)
       window.dispatchEvent(new Event("rs:reload"))
       if (!gone.current) onOpenChange(false)
+      onSaved?.()
       notify(mode === "crawl" ? `Crawling ${links[0].hostname}` : "Added 1 reference", {
         action: { label: "View", onClick: () => enterSite(ref.id) },
       })
@@ -177,7 +192,9 @@ export function AddReferenceDialog({
             {bulk.length ? (
               <div className="well flex flex-col gap-2 rounded-lg p-3">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-medium">{bulk.length} websites</span>
+                  <span className="text-xs font-medium">
+                    {plural(bulk.length, "link")} · {plural(websitesOf(bulk), "website")}
+                  </span>
                   <button type="button" onClick={() => setBulk([])} className="press text-2xs text-ink-11 hover:text-foreground">
                     Clear
                   </button>
@@ -186,14 +203,14 @@ export function AddReferenceDialog({
                   {bulk.map((u) => (
                     <li key={u.href} className="flex items-center gap-2 text-xs text-ink-11">
                       <GlobeIcon className="size-5 shrink-0 text-muted-foreground" />
-                      <span className="truncate">{u.hostname + (u.pathname === "/" ? "" : u.pathname)}</span>
-                      <button type="button" aria-label={`Remove ${u.hostname}`} onClick={() => setBulk((b) => b.filter((x) => x.href !== u.href))} className="press ml-auto grid size-5 shrink-0 place-items-center rounded-full text-ink-10 hover:text-foreground">
+                      <span className="truncate">{shortUrl(u)}</span>
+                      <button type="button" aria-label={`Remove ${shortUrl(u)}`} onClick={() => setBulk((b) => b.filter((x) => x.href !== u.href))} className="press ml-auto grid size-5 shrink-0 place-items-center rounded-full text-ink-10 hover:text-foreground">
                         <XIcon className="size-3" />
                       </button>
                     </li>
                   ))}
                 </ul>
-                <p className="text-2xs text-ink-10">Each website becomes its own reference. Ones already saved are skipped.</p>
+                <p className="text-2xs text-ink-10">Links on the same website are saved into it together. Ones already saved are skipped.</p>
               </div>
             ) : (
             <div>
@@ -383,7 +400,7 @@ export function AddReferenceDialog({
               className="press flex h-10 w-full items-center justify-center gap-2 rounded-lg bg-primary px-3.5 text-sm font-medium tracking-[-0.01em] text-primary-foreground shadow-primary hover:bg-(--primary-hover) disabled:opacity-60 disabled:active:scale-100 dark:disabled:bg-ink-4 dark:disabled:text-ink-8 dark:disabled:opacity-100 dark:disabled:shadow-none"
             >
               {submitting ? <Spinner aria-hidden className="size-3.5" /> : null}
-              {submitting ? "Saving…" : links.length > 1 ? `Save ${links.length} websites` : mode === "crawl" ? "Crawl and save" : "Save reference"}
+              {submitting ? "Saving…" : links.length > 1 ? `Save ${links.length} links` : mode === "crawl" ? "Crawl and save" : "Save reference"}
               {!submitting && (
                 <kbd className="grid size-[18px] place-items-center rounded-xs bg-primary-foreground/15">
                   <CornerDownLeftIcon className="size-3" />
