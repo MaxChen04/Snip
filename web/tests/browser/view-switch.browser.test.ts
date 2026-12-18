@@ -76,7 +76,7 @@ test("Grid reads newest first across the top row, and Tab follows the same order
   await tiles.nth(0).locator("button").first().focus()
   await page.keyboard.press("Tab")
   assert.equal(await tiles.nth(1).locator("button").first().evaluate((el) => el === document.activeElement), true, "Tab goes to the next newest, right of the first")
-  assert.ok(await page.getByText(/saved · newest first/).isVisible(), "Grid says its order")
+  assert.ok(await page.getByText(/^\d+ pages · newest first$/).isVisible(), "Grid says its order, counting the pages it shows")
   assert.deepEqual(t.consoleErrors, [])
 })
 
