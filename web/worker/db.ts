@@ -1291,7 +1291,17 @@ export async function setShareSignedIn(db: D1Database, id: string, allow: boolea
   return result.meta.changes > 0
 }
 
-export async function addPage(db: D1Database, referenceId: string, lease: string, p: PageUpload, assets?: { list: PageAssetUpload[]; status: AssetsStatus }) {
+/** addPage's answer to a partial page at a path an earlier capture already saved: nothing was written, and that page stays. */
+export const KEPT_EARLIER_PAGE = Symbol("kept earlier page")
+
+const samePath = (path: string) => `coalesce(nullif(rtrim(${path}, '/'), ''), '/')`
+/** Pages at path ?2 of website ?1 saved by an earlier capture attempt than its current one: what a page saved at ?2 now replaces. */
+const EARLIER_AT_PATH = `SELECT p.id FROM pages p JOIN refs ON refs.id = p.reference_id WHERE p.reference_id = ?1 AND ${samePath("p.path")} = ${samePath("?2")}
+    AND ${pageAttemptPrefix("p")} IS NOT ${attemptPrefix("refs.id", "refs.capture_attempt")}`
+
+export async function addPage(db: D1Database, referenceId: string, lease: string, p: PageUpload, assets?: { list: PageAssetUpload[]; status: AssetsStatus }): Promise<string | typeof KEPT_EARLIER_PAGE | null> {
+  // A partial page never replaces one a person already has: that page, its files, recordings, assets, text and placements all stay.
+  if (p.partial && await db.prepare(`${EARLIER_AT_PATH} AND refs.status = 'capturing' AND refs.capture_lease = ?3 LIMIT 1`).bind(referenceId, p.path, lease).first()) return KEPT_EARLIER_PAGE
   const pageId = newId()
   const landed = cleanRedirects(p.finalUrl, p.redirects)
   const ts = now()
@@ -1340,9 +1350,7 @@ export async function addPage(db: D1Database, referenceId: string, lease: string
   // its recordings, assets and text), its files are swept from the earlier attempt, and a cover that was its thumbnail becomes
   // this page's. Boards and collections hold pages by path, so they hold this one; a trailing slash doesn't make another page,
   // so their entries move to this page's exact path.
-  const samePath = (path: string) => `coalesce(nullif(rtrim(${path}, '/'), ''), '/')`
-  const replaced = `SELECT p.id FROM pages p JOIN refs ON refs.id = p.reference_id WHERE p.reference_id = ?1 AND ${samePath("p.path")} = ${samePath("?2")}
-    AND p.id != ?3 AND ${pageAttemptPrefix("p")} IS NOT ${attemptPrefix("refs.id", "refs.capture_attempt")} AND EXISTS (SELECT 1 FROM pages WHERE id = ?3)`
+  const replaced = `${EARLIER_AT_PATH} AND p.id != ?3 AND EXISTS (SELECT 1 FROM pages WHERE id = ?3)`
   const replacedPaths = `SELECT path FROM pages WHERE id IN (${replaced}) AND path != ?2`
   stmts.push(
     db.prepare(`UPDATE refs SET cover_key = ?4 WHERE id = ?1 AND cover_key IN (SELECT desktop_thumb_key FROM pages WHERE id IN (${replaced}))`).bind(referenceId, p.path, pageId, p.desktopThumbKey),

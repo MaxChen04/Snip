@@ -415,3 +415,54 @@ test("files are kept for whichever website's rows use them: a page merged into a
     assert.deepEqual((await t.files.list({ prefix: `refs/${ref.id}/` })).objects, [])
   } finally { await t.mf.dispose() }
 })
+
+test("a partial page never replaces a page an earlier capture saved at its path, and a new path saves it as usual", async () => {
+  const t = await setup()
+  try {
+    const { ref } = await t.savedSite()
+    const before = await t.library(ref.id)
+    await db.requeueReference(t.database, ref.id)
+    const job = (await db.claimJob(t.database))!
+    const partialHome = sitePage(ref.id, job.attempt, 0, "/", { partial: true, snapshotKey: null })
+    await t.putPage(partialHome, [])
+    assert.equal(await db.addPage(t.database, ref.id, job.lease, partialHome), db.KEPT_EARLIER_PAGE)
+    await t.sweep()
+    const after = await t.library(ref.id)
+    assert.deepEqual({ ...after, ref: null, files: after.files.filter((k) => !k.includes(job.attempt)) }, { ...before, ref: null }, "the earlier page, its recordings, assets, placements and files all stay")
+    assert.deepEqual({ count: after.ref!.page_count, cover: after.ref!.cover_key }, { count: before.ref!.page_count, cover: before.ref!.cover_key })
+    assert.equal((await t.database.prepare("SELECT count(*) AS n FROM capture_cleanup").first<{ n: number }>())!.n, 0, "nothing is scheduled for cleanup")
+
+    const slashed = sitePage(ref.id, job.attempt, 3, "/about/", { partial: true, snapshotKey: null })
+    await t.putPage(slashed, [])
+    assert.equal(await db.addPage(t.database, ref.id, job.lease, slashed), db.KEPT_EARLIER_PAGE, "a trailing slash is the same path")
+    assert.equal(await db.addPage(t.database, ref.id, "another-lease", slashed), null, "a lost lease is gone, not kept")
+
+    const partialNew = sitePage(ref.id, job.attempt, 2, "/new", { partial: true, snapshotKey: null })
+    await t.putPage(partialNew, [])
+    const id = await db.addPage(t.database, ref.id, job.lease, partialNew)
+    assert.equal(typeof id, "string", "a path saved for the first time takes the partial page")
+    assert.ok((await t.library(ref.id)).pages.some((p) => p.path === "/new"))
+    const again = sitePage(ref.id, job.attempt, 4, "/new", { partial: true, snapshotKey: null })
+    await t.putPage(again, [])
+    assert.equal(typeof await db.addPage(t.database, ref.id, job.lease, again), "string", "a page this capture saved itself is not one to keep")
+  } finally { await t.mf.dispose() }
+})
+
+test("the Worker advertises partial pages and answers a kept one with { kept: true }", async () => {
+  const t = await setup()
+  try {
+    const { ref } = await t.savedSite()
+    await db.requeueReference(t.database, ref.id)
+    const env = { DB: t.database, FILES: t.files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max", CAPTURE_TOKEN: "test-token" } as unknown as Env
+    const pending: Promise<unknown>[] = []
+    const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p.catch(() => {})) }, passThroughOnException() {} } as unknown as ExecutionContext
+    const claim = await app.request("https://snip.test/agent/jobs/claim", { method: "POST", headers: { authorization: "Bearer test-token", "x-snip-capture-protocol": "4" } }, env, ctx)
+    const job = await claim.json() as { attempt: string; lease: string; features: string[] }
+    assert.ok(job.features.includes("partial"))
+    const res = await app.request(`https://snip.test/agent/jobs/${ref.id}/pages`, { method: "POST", body: JSON.stringify(sitePage(ref.id, job.attempt, 0, "/about", { partial: true })),
+      headers: { authorization: "Bearer test-token", "content-type": "application/json", "x-snip-capture-protocol": "4", "x-snip-capture-lease": job.lease } }, env, ctx)
+    assert.equal(res.status, 200)
+    assert.deepEqual(await res.json(), { kept: true })
+    await Promise.all(pending)
+  } finally { await t.mf.dispose() }
+})

@@ -120,9 +120,10 @@ describe("the page deadline", { concurrency: true }, () => {
           upload: async (key: string) => { uploads.push(key); return key },
           addPage: async (_id: string, page: PageUpload) => { saved.push(page) },
         }
-        await captureJob(browser, api as never, { ...crawl(base), mode: "single", resume: null, features: ["incomplete"] } as unknown as Job)
+        await captureJob(browser, api as never, { ...crawl(base), mode: "single", resume: null, features: ["partial", "incomplete"] } as unknown as Job)
         assert.equal(saved.length, 1)
         const page = saved[0]!
+        assert.equal(page.partial, true)
         assert.deepEqual(page.warnings, ["incomplete"])
         assert.equal(uploads.filter((k) => k.endsWith("/desktop.jpg")).length, 1, "the desktop shot is uploaded once")
         assert.ok(page.desktopKey && uploads.includes(page.desktopKey))
@@ -131,6 +132,35 @@ describe("the page deadline", { concurrency: true }, () => {
         assert.equal(uploads.some((k) => k.includes("snapshot.html")), false)
         assert.ok(page.stylesKey && page.tokens, "the styles read before the snapshot failed are kept")
         assert.equal(page.state?.captured, 1)
+      } finally {
+        await browser.close()
+      }
+    })
+  })
+
+  test("without the Worker's partial feature, or when it keeps the page saved earlier, a late failure fails the page as before", async () => {
+    await withServer(() => (_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" })
+      res.end(body(`<script>document.documentElement.cloneNode = () => { throw Error("snapshot failed") }</script>`))
+    }, async (base) => {
+      const browser = await launch()
+      try {
+        const run = async (features: string[], kept: boolean) => {
+          const sent: PageUpload[] = []
+          const api = {
+            control: async () => null, progress: async () => {}, complete: async () => {},
+            upload: async (key: string) => key,
+            addPage: async (_id: string, page: PageUpload) => { sent.push(page); return { kept } },
+          }
+          const error = await captureJob(browser, api as never, { ...crawl(base), mode: "single", resume: null, features } as unknown as Job).then(() => null, (e: Error) => e)
+          return { sent, error }
+        }
+        const older = await run(["incomplete"], false)
+        assert.deepEqual(older.sent, [], "an older Worker is sent no partial page")
+        assert.match(older.error?.message ?? "", /snapshot failed/, "and the page fails with its own error, as on main")
+        const keeping = await run(["partial", "incomplete"], true)
+        assert.equal(keeping.sent.length, 1, "the partial page was offered")
+        assert.equal(keeping.error?.message, "partial result not saved; the earlier complete page is kept", "and counts as failed once the Worker keeps the earlier page")
       } finally {
         await browser.close()
       }
@@ -152,7 +182,7 @@ describe("the page deadline", { concurrency: true }, () => {
           upload: async (key: string) => key,
           addPage: async (_id: string, page: PageUpload) => { saved.push(page) },
         }
-        await captureJob(browser, api as never, { ...crawl(base), mode: "single", resume: null, features: ["incomplete"] } as unknown as Job, stop.signal).catch(() => {})
+        await captureJob(browser, api as never, { ...crawl(base), mode: "single", resume: null, features: ["partial", "incomplete"] } as unknown as Job, stop.signal).catch(() => {})
         assert.equal(stop.signal.aborted, true, "the stop landed during the snapshot")
         assert.deepEqual(saved, [], "nothing was saved")
       } finally {
@@ -183,7 +213,7 @@ describe("the page deadline", { concurrency: true }, () => {
             pause: async () => false,
             complete: async () => {},
           }
-          await captureJob(browser, api as never, crawl(base), undefined, undefined, { pageStallMs: STALL_MS })
+          await captureJob(browser, api as never, crawl(base, kind === "sheets" ? { features: ["partial"] } : {}), undefined, undefined, { pageStallMs: STALL_MS })
           return { kind, base, started, saved, uploads, pagesOpenAtNextPage }
         } finally {
           await closeRenderer()
@@ -201,7 +231,8 @@ describe("the page deadline", { concurrency: true }, () => {
         if (kind === "sheets") {
           assert.deepEqual(saved.map((p) => p.path), ["/stuck", "/ok"])
           const partial = saved[0]!
-          assert.deepEqual(partial.warnings, ["truncated"])
+          assert.equal(partial.partial, true, "sheets: the Worker is told the page is partial")
+          assert.equal(partial.warnings, undefined, "sheets: with no incomplete warning to a Worker that does not show one")
           assert.ok(partial.desktopKey && uploads.includes(partial.desktopKey))
           assert.ok(partial.desktopThumbKey && uploads.includes(partial.desktopThumbKey))
           assert.ok(partial.mobileKey && uploads.includes(partial.mobileKey))

@@ -1901,10 +1901,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         const warnings: PageWarning[] = []
         if ((failedLoads > 0 || empty) && await isFlat(desktopShot.buf)) warnings.push("blank")
         if (desktopShot.truncated) warnings.push("truncated")
-        if (!details) {
-          const warning = features.has("incomplete") ? "incomplete" as PageWarning : "truncated"
-          if (!warnings.includes(warning)) warnings.push(warning)
-        }
+        if (!details && features.has("incomplete")) warnings.push("incomplete" as PageWarning)
         const stylesKey = styles ? await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip")) : null
         const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
           if (!features.has("assets")) return {}
@@ -1942,6 +1939,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           sections: await uploadSections(),
           altScheme: await uploadOtherScheme(),
           ...(warnings.length ? { warnings } : {}),
+          ...(details ? {} : { partial: true as const }),
           ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
           ...(landing ? { landing } : {}),
           ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: landing && landing !== "locale" ? null : pageMeta.siteName ?? null, orgName: landing && landing !== "locale" ? null : pageMeta.orgName ?? null, description: pageMeta.description ?? null } } : {}),
@@ -1952,7 +1950,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         }
         network?.assertAllowed()
         if (!details) signal.throwIfAborted()
-        await api.addPage(job.id, upload)
+        if ((await api.addPage(job.id, upload))?.kept) throw new Error("partial result not saved; the earlier complete page is kept")
         for (const [sig, clip] of newClips) liveSeen.set(sig, clip)
         coverKey ??= upload.desktopThumbKey
         if (styles) allTokens.push(styles.tokens)
@@ -1977,7 +1975,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         // Expired just as the page finished: everything is in hand, so it is saved whole.
         if (details) deadline.clear()
         else {
-          if (account || interrupted() || e instanceof JobGoneError || e instanceof PrivateAddressError || e instanceof SignInAgainError || e instanceof SnipUnreachableError) throw e
+          if (!features.has("partial") || account || interrupted() || e instanceof JobGoneError || e instanceof PrivateAddressError || e instanceof SignInAgainError || e instanceof SnipUnreachableError) throw e
           // Taken now: work that was cut off may still be running, and nothing it finishes later is saved.
           partial = { ...page.got }
           // A stage that failed on its own leaves the mobile page running: it is waited for, within what the deadline still allows.
@@ -1985,7 +1983,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           deadline.clear()
           page.assetWatch?.stop()
           await within(TEARDOWN_MS, Promise.allSettled([closePages(), closeRenderer()]))
-          log(`  ! ${path} saving what was captured, marked incomplete: ${String(e).split("\n")[0]}`)
+          log(`  ! ${path} saving what was captured as a partial page: ${String(e).split("\n")[0]}`)
         }
       }
       network?.assertAllowed()
