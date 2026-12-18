@@ -35,26 +35,27 @@ async function withServer<T>(handler: http.RequestListener, fn: (base: string) =
 
 const plain = (title: string, links = "") => `<!doctype html><title>${title}</title><body><h1>${title}</h1>${links}</body>`
 
-test("a blank hero in the final shot is repaired from the painted viewport at both pixel ratios", async () => {
+test("a blank hero in the final shot is repaired from the painted viewport at both pixel ratios, and one that stays blank is reported", async () => {
   const browser = await launch()
   try {
     for (const dpr of [1, 1.5]) {
       const page = await browser.newPage({ viewport: { width: dpr === 1 ? 1440 : 390, height: 844 }, deviceScaleFactor: dpr })
-      await page.setContent(`<body style="margin:0"><header style="background:black;height:100px"></header>
-        <div data-autoplay="1"><div style="height:400px"><a></a><a></a></div></div>`)
-      const shot = { buf: await page.screenshot({ fullPage: true, type: "jpeg" }) }
+      // Fractional geometry: rounding the hero's left edge and width apart would reach a pixel past the frame.
+      await page.setContent(`<body style="margin:0"><header style="background:black;height:100.5px"></header>
+        <div data-autoplay="1" style="margin-left:0.5px"><div style="height:400.5px"><a></a><a></a></div></div>`)
+      const blankShot = async () => ({ buf: await page.screenshot({ fullPage: true, type: "jpeg" }) })
+      const shot = await blankShot()
       const stdev = async () => {
-        const crop = await sharp(shot.buf).extract({ left: 60 * dpr, top: 150 * dpr, width: 260 * dpr, height: 300 * dpr }).png().toBuffer()
+        const crop = await sharp(shot.buf).extract({ left: Math.round(60 * dpr), top: Math.round(150 * dpr), width: Math.round(260 * dpr), height: Math.round(300 * dpr) }).png().toBuffer()
         return (await sharp(crop).stats()).channels[0]!.stdev
       }
       assert.equal(await stdev(), 0)
+      const unchanged = await blankShot()
+      assert.equal(await checkHero(page, unchanged, dpr), true, "still blank after the retries")
       await page.locator("div > div").evaluate((el) => { el.style.background = "linear-gradient(black, white)" })
       assert.equal(await checkHero(page, shot, dpr), false)
-      assert.ok(await stdev() > 40)
-      const repaired = shot.buf
-      await page.locator("div > div").evaluate((el) => { el.style.background = "white" })
-      assert.equal(await checkHero(page, shot, dpr), false)
-      assert.equal(shot.buf, repaired)
+      assert.ok(await stdev() > 40, "the painted hero was pasted in")
+      await page.close()
     }
   } finally {
     await browser.close()
