@@ -72,6 +72,12 @@ test("adding a website to a deleted board, or taking it off, says the board is g
     const board = JSON.parse((await call("create_collection", { name: "Throwaway" })).content[0].text).id as string
     const added = await call("set_collection_membership", { reference_id: site, collection_id: board, member: true })
     assert.notEqual(added.isError, true)
+    const membership = () => DB.prepare("SELECT reference_id FROM reference_collections WHERE collection_id = ?").bind(board).first("reference_id")
+    assert.equal(await membership(), site)
+    await call("set_collection_membership", { reference_id: site, collection_id: board, member: false })
+    assert.equal(await membership(), null)
+    await call("set_collection_membership", { reference_id: site, collection_id: board, member: true })
+    assert.equal(await membership(), site)
     await db.deleteCollection(DB, board)
 
     for (const id of [board, "0000000000000000"]) {
@@ -90,6 +96,19 @@ test("adding a website to a deleted board, or taking it off, says the board is g
     assert.equal(missing.isError, true)
     assert.match(missing.content[0].text, /^No reference ffffffffffffffff\./)
     assert.deepEqual((await DB.prepare("SELECT count(*) AS n FROM reference_collections").first<{ n: number }>())!.n, 0)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("a database failure during a save never reaches the caller as SQL or URL advice", async () => {
+  const { mf, DB, call } = await setup()
+  try {
+    await DB.prepare("ALTER TABLE refs RENAME TO unavailable_refs").run()
+    const failed = await call("add_reference", { url: "https://example.com/" })
+    assert.equal(failed.isError, true)
+    assert.match(failed.content[0].text, /database error/)
+    assert.doesNotMatch(JSON.stringify(failed), /D1_|SQLITE|no such table|full http/)
   } finally {
     await mf.dispose()
   }

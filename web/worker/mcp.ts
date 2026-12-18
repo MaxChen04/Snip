@@ -1426,7 +1426,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
           return { resultType: "task", ...taskFields(ref, capture) } as unknown as CallToolResult
         return ok({ ...(await summarizeRef(ref)), capture, next: `wait_for_capture(reference_id "${ref.id}")` })
       } catch (e) {
-        if (e instanceof ProtocolError) throw e
+        if (e instanceof ProtocolError || /D1_|SQLITE_/.test(String((e as Error)?.message))) throw e
         return fail(`${(e as Error).message.replace(/\.$/, "")}. Pass a full http(s) URL, e.g. https://linear.app.`)
       }
     },
