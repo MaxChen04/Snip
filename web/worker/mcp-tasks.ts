@@ -70,6 +70,21 @@ export function supersededTaskFields(ref: Reference, run: number) {
 }
 
 /**
+ * A task of a capture that migration 0035 merged into its site's one website (`ref`). The task keeps its own id, and it ended
+ * when the merge moved its pages there, or asked for its capture again as a run of that website.
+ */
+export function mergedTaskFields(taskId: string, ref: Reference) {
+  return {
+    taskId,
+    status: "cancelled" as const,
+    statusMessage: `This capture was merged into website ${ref.id}, which now holds every capture of ${ref.domain}, so this task ended. Pages it saved are kept there. Follow that website with wait_for_capture(reference_id "${ref.id}").`,
+    createdAt: ref.createdAt,
+    lastUpdatedAt: ref.updatedAt,
+    ttlMs: null,
+  }
+}
+
+/**
  * A page or crawl of a saved website that waits for the website's earlier capture to finish (db.saveToSite). It starts on its own,
  * so the task is working; `cancelled` once it was taken out of line, and input_required while the capture ahead of it is paused.
  */
