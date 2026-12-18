@@ -205,6 +205,7 @@ function app({ dialog = macDialog() } = {}) {
     lift(source, /^async function forceQuit\(\) \{\n[\s\S]*?\n\}/m, "forceQuit"),
     lift(source, /^function forceQuitItem\(id\) \{\n[\s\S]*?\n\}/m, "forceQuitItem"),
     lift(source, /^async function drainForQuit\(\) \{\n[\s\S]*?\n\}/m, "drainForQuit"),
+    lift(source, /^function quitNotice\(\) \{\n[\s\S]*?\n\}/m, "quitNotice"),
     lift(source, /^function beforeQuit\(event\) \{\n[\s\S]*?\n\}/m, "beforeQuit"),
   ]
   const logs = fs.mkdtempSync(path.join(os.tmpdir(), "snip-dialogs-"))

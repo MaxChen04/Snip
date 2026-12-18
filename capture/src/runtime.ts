@@ -6,8 +6,19 @@ export type CaptureStatus = {
   type: "snip:capture-status"
   state: "connecting" | "idle" | "busy" | "disconnected" | "stopping"
   jobId?: string
+  /** The host of the page being captured, while busy: what the Mac app names when a quit waits for it. */
+  site?: string
   error?: string
   retryInMs?: number
+}
+
+/** A job's host without www., or undefined when its address does not parse. */
+const siteOf = (url: string) => {
+  try {
+    return new URL(url).hostname.replace(/^www\./, "")
+  } catch {
+    return undefined
+  }
 }
 
 /** A capture added while the agent idles waits at most this long, or one poll interval if that is longer. */
@@ -153,7 +164,7 @@ export class CaptureRuntime<B extends Browser> {
         }
         if (job) {
           this.emptyPolls = 0
-          if (!this.stopping) this.emit({ state: "busy", jobId: job.id })
+          if (!this.stopping) this.emit({ state: "busy", jobId: job.id, site: siteOf(job.url) })
           const abort = this.abort = new AbortController()
           if (this.stopping) abort.abort()
           let timer: ReturnType<typeof setTimeout> | undefined

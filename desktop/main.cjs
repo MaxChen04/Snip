@@ -1032,6 +1032,20 @@ app.on("second-instance", showApp)
 app.on("activate", () => { if (app.isReady()) showApp() })
 app.on("window-all-closed", () => {})
 app.on("will-quit", () => { updates?.dispose(); sourceUpdates?.dispose() })
+/**
+ * A quit that waits for a capture says so at once: the windows go, and one notification names the site and where Force quit
+ * is (clicking it asks the same Force quit question as the menu). Without notifications the windows still go and the
+ * menu-bar text says what is happening.
+ */
+function quitNotice() {
+  if (services.capture.status !== "busy") return
+  for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.hide()
+  try {
+    const note = new Notification({ title: `Finishing a capture before quitting`, body: `${identity.name} is finishing the capture of ${services.capture.site || "a site"} before it quits. Force quit is in the menu bar.` })
+    note.on("click", () => void forceQuit())
+    note.show()
+  } catch (error) { console.error("quit notice:", error) }
+}
 function beforeQuit(event) {
   accounts.stopAll()
   // An open message box answers as cancelled, so it never holds the quit.
@@ -1040,6 +1054,7 @@ function beforeQuit(event) {
   event.preventDefault()
   if (quitting) return
   quitting = true
+  quitNotice()
   void (async () => {
     // Whatever happened while draining, the quit ends: otherwise `quitting` stays set and every later quit is refused above.
     try { await drainForQuit() } catch (error) { console.error("quit:", error) } finally {

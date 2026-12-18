@@ -76,7 +76,10 @@ class Service extends EventEmitter {
         log.write(`${startupFailure}\n`)
       }
       if (message.type === "snip:capture-status" && ["connecting", "idle", "busy", "disconnected", "stopping"].includes(message.state)) {
-        if (!this.stopping) this.status = message.state
+        if (!this.stopping) {
+          this.status = message.state
+          this.site = message.state === "busy" && typeof message.site === "string" ? message.site.slice(0, 253) : null
+        }
         this.detail = typeof message.error === "string" ? message.error.slice(0, 500) : message.state === "busy" ? "Capturing" : ""
         this.changed()
       }
