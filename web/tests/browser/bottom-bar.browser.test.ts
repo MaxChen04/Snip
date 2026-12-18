@@ -19,8 +19,8 @@ const ref = reference({ id: "ref-b", domain: "board.example" })
 const board = collection({ id: "board1", name: "Moodboard" })
 const ISLANDS = '[data-bottom-bar] :is([aria-label="Filter saves"], [aria-label="Canvas tools"], [aria-label="View"], [aria-label="Zoom"])'
 
-async function open(width: number, url: string, opts: { reducedMotion?: boolean } = {}) {
-  const t = await app.session({ viewport: { width, height: HEIGHT }, state: { collections: [board], boards: { board1: boardOf([websiteItem(ref, 0, 0)], [], board) } } })
+async function open(width: number, url: string, opts: { reducedMotion?: boolean; touch?: boolean } = {}) {
+  const t = await app.session({ viewport: { width, height: HEIGHT }, hasTouch: opts.touch, state: { collections: [board], boards: { board1: boardOf([websiteItem(ref, 0, 0)], [], board) } } })
   if (opts.reducedMotion) await t.page.emulateMedia({ reducedMotion: "reduce" })
   const mock = mockLibrary(lib)
   t.on("GET", /^\/api\/(references|pages|sections|animations|images|counts)/, mock)
@@ -83,6 +83,24 @@ for (const width of WIDTHS) {
     }
   })
 }
+
+test("on a 320px touch screen the bottom islands fit, and tapping Lens toggles the lens without zooming", async () => {
+  for (const width of [320, 360]) {
+    const t = await open(width, "/", { touch: true })
+    assert.ok(await t.page.evaluate(() => matchMedia("(pointer: coarse)").matches), "a touch screen")
+    assertLaidOut(await islands(t.page), width, `touch at ${width}`)
+    await assertReachable(t.page, HOME, ["Arrow", "Hand", "Lens"], `touch at ${width}`)
+    const lens = t.page.getByRole("button", { name: "Lens" })
+    const zoom = t.page.getByRole("button", { name: /^Zoom \d+%, reset/ })
+    const before = { pressed: await lens.getAttribute("aria-pressed"), zoom: await zoom.getAttribute("aria-label") }
+    const box = (await lens.boundingBox())!
+    await t.page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)
+    await t.page.waitForTimeout(300)
+    assert.notEqual(await lens.getAttribute("aria-pressed"), before.pressed, `touch at ${width}: Lens toggled`)
+    assert.equal(await zoom.getAttribute("aria-label"), before.zoom, `touch at ${width}: the zoom did not change`)
+    await t.page.context().close()
+  }
+})
 
 test("with search, the islands still keep their gaps at every width", async () => {
   const t = await open(1280, "/")

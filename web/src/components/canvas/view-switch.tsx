@@ -23,7 +23,7 @@ export function ViewSwitch() {
   return (
     <div role="group" aria-label="View" className={cornerIsland}>
       {VIEWS.map((v) => (
-        <button key={v.value} type="button" aria-pressed={view === v.value} title={v.title} onClick={() => setView(v.value)} className={cn(pressable, "w-auto px-3 text-xs font-medium tracking-[-0.01em]")}>
+        <button key={v.value} type="button" aria-pressed={view === v.value} title={v.title} onClick={() => setView(v.value)} className={cn(pressable, "w-auto px-3 text-xs font-medium tracking-[-0.01em] pointer-coarse:w-auto")}>
           {v.label}
         </button>
       ))}

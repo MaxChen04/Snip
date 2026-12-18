@@ -14,6 +14,8 @@ export interface PendingKeyFrames {
   motion: MotionEntry[]
 }
 
+export class QueuePollError extends Error {}
+
 export class CaptureAuthenticationError extends Error {
   constructor() { super("Snip rejected the capture token (401)") }
 }
@@ -94,6 +96,10 @@ export class SnipApi {
       await res.body?.cancel()
       return null
     }
+    if (!res.ok && path === "/agent/jobs/claim") {
+      await res.body?.cancel()
+      throw new QueuePollError(`Capture queue at ${new URL(this.base).origin} returned HTTP ${res.status}.${res.status === 404 ? " Check SNIP_URL." : ""}`)
+    }
     if (!res.ok) throw new Error(`${init.method ?? "GET"} ${path} failed: ${res.status} ${await res.text()}`)
     // Mutations return small acknowledgements. Drain them so a long-lived
     // agent can reuse HTTP connections without relying on garbage collection.
@@ -102,7 +108,14 @@ export class SnipApi {
   }
 
   async claim(): Promise<Job | null> {
-    const res = await this.call("/agent/jobs/claim", { method: "POST" })
+    const res = await this.call("/agent/jobs/claim", { method: "POST" }).catch((error) => {
+      if (!(error instanceof SnipUnreachableError)) throw error
+      const cause = error.cause as { name?: string; cause?: { code?: string } } | undefined
+      const code = cause?.cause?.code
+      const reason = cause?.name === "TimeoutError" ? "request timed out" : code === "ECONNREFUSED" ? "connection refused" : code === "ENOTFOUND" ? "host not found" : "network request failed"
+      const origin = URL.parse(this.base)?.origin ?? "the configured SNIP_URL"
+      throw new QueuePollError(`Cannot reach the capture queue at ${origin}: ${reason}.`)
+    })
     const job = res!.status === 204 ? null : ((await res!.json()) as Job)
     this.lease = job?.lease ?? null
     return job

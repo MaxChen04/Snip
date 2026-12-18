@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { toast } from "sonner"
-import { AlertCircleIcon, CheckIcon, StopIcon, XIcon } from "@/components/icons"
+import { AlertCircleIcon, CheckIcon, ChevronDownIcon, StopIcon, XIcon } from "@/components/icons"
 import { CaptureControls, captureLabel, isStopped, readyReceipt } from "@/components/capture-controls"
 import { diagnoseCaptureError, RetryCaptureButton } from "@/components/capture-retry"
+import { SiteIcon } from "@/components/site-icon"
 import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
@@ -42,11 +43,24 @@ let adopted = false
 export const adoptRunning = async (again = false) => {
   if (adopted && !again) return
   adopted = true
-  // Not paused ones: a crawl paused days ago shouldn't take over the card on every load.
-  const lists = await Promise.all((["capturing", "queued"] as const).map((status) => api.references({ status }, null, 10).catch(() => null)))
-  const running = lists.flatMap((l) => l?.items ?? []).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-  const fresh = running.map((r) => r.id).filter((id) => !session.includes(id))
+  // Not paused ones: a crawl paused days ago shouldn't take over the card on every load. Every page of each, so the card
+  // counts the whole queue, not the first few of it.
+  const lists = await Promise.all((["capturing", "queued"] as const).map((status) => allReferences(status).catch(() => [])))
+  const running = lists.flat().sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+  const fresh = [...new Set(running.map((r) => r.id))].filter((id) => !session.includes(id))
   if (fresh.length) setSession([...fresh, ...session])
+}
+
+async function allReferences(status: Reference["status"]) {
+  const all: Reference[] = []
+  let cursor: string | null = null
+  do {
+    const page: { items: Reference[]; nextCursor: string | null } | null = await api.references({ status }, cursor, 100).catch(() => null)
+    if (!page) break
+    all.push(...page.items)
+    cursor = page.nextCursor
+  } while (cursor)
+  return all
 }
 
 type Detail = { reference: Reference; pages: Page[] }
@@ -186,7 +200,11 @@ export function CaptureStatus({ className }: { className?: string }) {
   const ids = useSyncExternalStore(subscribe, () => session)
   const [details, setDetails] = useState<Record<string, Detail>>({})
   const cur = shown(ids, details)
-  const more = ids.length - 1
+  const more = ids.length - 1 + ids.reduce((n, id) => n + (details[id]?.reference.pending?.length ?? 0), 0)
+  // The rest of the queue, opened from "+N more": what runs now first, then what waits, in the order it will run.
+  const [queueOpen, setQueueOpen] = useState(false)
+  const rest = ids.filter((id) => id !== cur).sort((a, b) => queueOrder(details[a]?.reference) - queueOrder(details[b]?.reference) || (details[a]?.reference.createdAt ?? "").localeCompare(details[b]?.reference.createdAt ?? ""))
+  useEffect(() => { if (more <= 0) setQueueOpen(false) }, [more])
   const seen = useRef(new Map<string, Reference>())
   // The pages each capture's website already had when the card first saw it waiting: the rest are the ones it landed.
   const before = useRef(new Map<string, Set<string>>())
@@ -222,7 +240,12 @@ export function CaptureStatus({ className }: { className?: string }) {
       throw e
     }
     // Each capture by id, so one past the newest 50 references still finishes and leaves the card.
-    const got = await Promise.all(ids.map((id) => api.reference(id).catch(gone(id)).catch(() => null)))
+    const waiting = new Map((ids.length > 1 ? await allReferences("queued") : []).map((ref) => [ref.id, ref]))
+    const got = await Promise.all(ids.map((id) => {
+      const reference = waiting.get(id)
+      if (reference && id !== cur && !reference.pageCount) return { reference, pages: [] }
+      return api.reference(id).catch(gone(id)).catch(() => null)
+    }))
     const fresh: Record<string, Detail> = {}
     got.forEach((d, i) => {
       if (d) fresh[ids[i]] = d
@@ -268,6 +291,8 @@ export function CaptureStatus({ className }: { className?: string }) {
         r={r}
         pages={view?.pages ?? []}
         more={more}
+        queueOpen={queueOpen && more > 0}
+        onQueue={() => setQueueOpen((o) => !o)}
         onChange={() => poll().catch(() => {})}
         onShow={newestKey && r ? () => {
           revealSave(newestKey)
@@ -276,6 +301,30 @@ export function CaptureStatus({ className }: { className?: string }) {
         onOpen={(id) => enterSite(id)}
         onDismiss={r ? () => untrack(r.id) : undefined}
       />
+      {queueOpen && more > 0 && (
+        <ul id="capture-queue" aria-label="Capture queue" className="mt-1 flex max-h-64 flex-col gap-0.5 overflow-y-auto border-t-[0.5px] border-border pt-1.5">
+          {rest.map((id) => {
+            const ref = details[id]?.reference
+            return (
+              <li key={id}>
+                <button type="button" disabled={!ref} onClick={() => ref && enterSite(ref.id)} className="press flex h-9 w-full items-center gap-2 rounded-[14px] px-1.5 text-left text-xs hover:bg-ink-3">
+                  {ref ? <SiteIcon domain={ref.domain} icon={ref.favicon} /> : <Spinner aria-hidden className="size-3.5" />}
+                  <span className="min-w-0 flex-1 truncate text-ink-12">{ref?.domain ?? "Loading…"}</span>
+                  {ref && <span className="flex shrink-0 items-center gap-1.5 text-2xs text-ink-10">{ref.status === "capturing" && <Spinner aria-hidden className="size-3" />}{queueStatus(ref)}</span>}
+                </button>
+              </li>
+            )
+          })}
+          {ids.flatMap((id) => details[id]?.reference.pending?.map((url, index) => (
+            <li key={`${id}-${index}`}>
+              <button type="button" onClick={() => enterSite(id)} className="press flex h-9 w-full items-center gap-2 rounded-[14px] px-1.5 text-left text-xs hover:bg-ink-3">
+                <span className="min-w-0 flex-1 truncate">{url.replace(/^https?:\/\//, "")}</span>
+                <span className="text-2xs text-ink-10">Queued</span>
+              </button>
+            </li>
+          )) ?? [])}
+        </ul>
+      )}
     </div>
   )
 }
@@ -289,10 +338,18 @@ export function CaptureLanding() {
 /** The pages a capture saved that its website did not have before (`had`), oldest first. */
 const landedPages = (pages: Page[], had: Set<string>) => pages.filter((p) => !had.has(p.id))
 
+const QUEUE_ORDER: Reference["status"][] = ["capturing", "queued", "paused", "failed", "ready"]
+const queueOrder = (r: Reference | undefined) => (r ? QUEUE_ORDER.indexOf(r.status) : QUEUE_ORDER.length)
+/** A capture's place in the queue in one word: waiting is Queued, never Capturing. */
+const queueStatus = (r: Reference) =>
+  r.status === "capturing" ? "Capturing" : r.status === "queued" ? "Queued" : r.status === "paused" ? "Paused" : isStopped(r) ? "Stopped" : r.status === "failed" ? "Failed" : "Saved"
+
 function Status({
   r,
   pages,
   more,
+  queueOpen,
+  onQueue,
   onChange,
   onShow,
   onOpen,
@@ -301,13 +358,22 @@ function Status({
   r: Reference | undefined
   pages: Page[]
   more: number
+  /** The rest of the queue is listed under the card. */
+  queueOpen: boolean
+  onQueue: () => void
   onChange: () => void | Promise<void>
   /** Brings the newest page it landed into view in the gallery. */
   onShow?: () => void
   onOpen: (id: string) => void
   onDismiss?: () => void
 }) {
-  const moreNote = more > 0 ? <span className="shrink-0 text-ink-10">+{more} more</span> : null
+  const moreNote =
+    more > 0 ? (
+      <button type="button" aria-expanded={queueOpen} aria-controls={queueOpen ? "capture-queue" : undefined} onClick={onQueue} title={queueOpen ? "Hide the capture queue" : "Show the whole capture queue"} className="press flex h-7 shrink-0 items-center gap-0.5 rounded-full px-2 text-ink-10 hover:bg-ink-3 hover:text-foreground">
+        +{more} more
+        <ChevronDownIcon aria-hidden className={cn("size-3 transition-transform", queueOpen && "rotate-180")} />
+      </button>
+    ) : null
   if (!r) {
     return (
       <div className="flex h-9 items-center gap-2 px-1.5 text-xs text-ink-10">
@@ -431,6 +497,7 @@ function Status({
       <div className="flex min-h-7 items-center gap-2 text-xs max-sm:flex-wrap">
         <p aria-live="polite" className="flex min-w-0 flex-1 items-center gap-2 max-sm:basis-full">
           <span className="truncate text-ink-12">{title}</span>
+          {r.status === "queued" && <span className="truncate text-ink-10">{r.domain}</span>}
           {meta && <span className={cn("min-w-0 truncate text-ink-10 tabular-nums", r.mode === "crawl" && "shrink-0")}>{meta}</span>}
           {moreNote}
         </p>

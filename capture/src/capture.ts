@@ -1143,6 +1143,28 @@ export async function checkHero(page: PwPage, shot: { buf: Buffer }, dpr: number
   return true
 }
 
+/**
+ * The top `height` CSS px of a page taller than the shot keeps, asked of Chromium on a CDP session of its own. Playwright's full-page
+ * screenshot sends the same Page.captureScreenshot on its own session, but on a page of very long text (a 160,000 px RFC as
+ * text/plain) Chromium never answers it there, while a fresh session gets the shot in seconds; why is not known (Playwright's
+ * emulation state on its session is the likely difference). tall-text.browser.test.ts fails if an update changes that. At DPR 1
+ * only: mobile shots keep Playwright's path, which scales to the page's DPR. Gives up like Playwright's screenshot does, after 30 s.
+ */
+async function shotPastCap(page: PwPage, width: number, height: number) {
+  await fontsReady(page)
+  const cdp = await page.context().newCDPSession(page)
+  try {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const { data } = await Promise.race([
+      cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 80, captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } }),
+      new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error("page.screenshot: Timeout 30000ms exceeded.")), 30_000) }),
+    ]).finally(() => clearTimeout(timer))
+    return Buffer.from(data, "base64")
+  } finally {
+    await cdp.detach().catch(() => {})
+  }
+}
+
 async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick) {
   const height = await docHeight(page)
   tick()
@@ -1161,7 +1183,7 @@ async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick) {
     }
   }).catch(() => {})
   try {
-    const buf = await screenshot(page, { type: "jpeg", quality: 80, fullPage: true, clip: { x: 0, y: 0, width, height: clipH } })
+    const buf = height > clipH && dpr === 1 ? await shotPastCap(page, width, clipH) : await screenshot(page, { type: "jpeg", quality: 80, fullPage: true, clip: { x: 0, y: 0, width, height: clipH } })
     tick()
     return { buf, width: Math.round(width * dpr), height: Math.round(clipH * dpr), truncated: height > clipH }
   } finally {

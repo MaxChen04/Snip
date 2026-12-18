@@ -389,12 +389,12 @@ api.delete("/references/:id", async (c) => {
 })
 
 api.put("/references/:id/collections/:cid", async (c) => {
-  await db.setReferenceCollection(c.env.DB, c.req.param("id"), c.req.param("cid"), true)
-  return c.json({ ok: true })
+  const result = await db.setReferenceCollection(c.env.DB, c.req.param("id"), c.req.param("cid"), true)
+  return result === "ok" ? c.json({ ok: true }) : c.json({ error: result === "no collection" ? "collection not found" : "not found" }, 404)
 })
 api.delete("/references/:id/collections/:cid", async (c) => {
-  await db.setReferenceCollection(c.env.DB, c.req.param("id"), c.req.param("cid"), false)
-  return c.json({ ok: true })
+  const result = await db.setReferenceCollection(c.env.DB, c.req.param("id"), c.req.param("cid"), false)
+  return result === "ok" ? c.json({ ok: true }) : c.json({ error: result === "no collection" ? "collection not found" : "not found" }, 404)
 })
 
 // Save selected pages to a collection, or take them out. Pages keep their files and their website.

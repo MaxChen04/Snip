@@ -423,10 +423,15 @@ function siteOption(r: Reference, leave: () => void, label?: ReactNode): Option 
     label: label ?? r.domain,
     running: r.status === "queued" || r.status === "capturing",
     detail: siteNameOf(r) !== r.domain.replace(/^www\./, "") ? siteNameOf(r) : undefined,
-    trail: isRunning(r) ? (
+    // Waiting is Queued, as the site and the capture card say; only a capture that is running spins.
+    trail: r.status === "capturing" ? (
       <>
-        <Spinner aria-hidden className="size-3" /> {r.status === "paused" ? "Paused" : "Capturing"}
+        <Spinner aria-hidden className="size-3" /> Capturing
       </>
+    ) : r.status === "queued" ? (
+      "Queued"
+    ) : r.status === "paused" ? (
+      "Paused"
     ) : r.status === "failed" ? (
       "Capture failed"
     ) : (
