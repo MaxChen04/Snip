@@ -213,8 +213,8 @@ export interface Hop {
   status: number | null
 }
 
-/** "incomplete" means a large image region stayed blank in at least one viewport; "partial", that a late capture stage failed or ran out of time and the page was saved without it (PageUpload.partial). */
-export const PAGE_WARNINGS = ["blank", "truncated", "incomplete", "partial"] as const
+/** "incomplete" means a large image region stayed blank in at least one viewport; "partial", that a late capture stage failed or ran out of time and the page was saved without it (PageUpload.partial); "panel", that the page scrolls inside a panel, so only its first screen was saved. */
+export const PAGE_WARNINGS = ["blank", "truncated", "incomplete", "partial", "panel"] as const
 export type PageWarning = (typeof PAGE_WARNINGS)[number]
 
 /**
@@ -477,9 +477,9 @@ export interface Job {
   /**
    * What the serving Worker stores beyond the basics: page sections, live clips of them, "icon" (it keeps a site icon saved with the capture), "gzip" (it reads text files
    * uploaded under a gzipKey), "sectionThumbs" (it keeps a section's thumbKey), "text" (page text for search), and "style-parts" (split styles files and summaries), "assets" (it keeps a page's images, icons and
-   * videos, see PageAssetUpload), "incomplete" (it shows that page warning), "partial" (it accepts PageUpload.partial and its warning, and never lets one replace a saved page). Older Workers omit this. Not persisted.
+   * videos, see PageAssetUpload), "incomplete" and "panel" (it shows those page warnings), "partial" (it accepts PageUpload.partial and its warning, and never lets one replace a saved page). Older Workers omit this. Not persisted.
    */
-  features?: ("sections" | "live" | "schemes" | "icon" | "gzip" | "sectionThumbs" | "text" | "style-parts" | "assets" | "incomplete" | "partial")[]
+  features?: ("sections" | "live" | "schemes" | "icon" | "gzip" | "sectionThumbs" | "text" | "style-parts" | "assets" | "incomplete" | "partial" | "panel")[]
   /** With "assets": bytes the library may still store for assets. At or below 0, the agent stores none and marks its pages "limit". Not persisted. */
   assetBudget?: number
 }

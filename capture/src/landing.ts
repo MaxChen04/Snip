@@ -24,8 +24,8 @@ const SIGN_IN_PATH = /(^|\/)(log-?in|sign-?in|sso|oauth2?|authorize|accounts?\/(
 /** Paths that are a sign-in page only when the page is short or asks for a password: "/events/register" is often an event. */
 const MAYBE_SIGN_IN_PATH = /(^|\/)(sign-?up|register|auth|authenticate)(\/|$)/i
 const SIGN_IN_HOST = /^(accounts|login|signin|auth|sso|id|identity|idp)\./i
-const WALL_TITLE = /^(just a moment|attention required|access denied|access to this page has been denied|one more step|checking your browser|pardon our interruption|request blocked|blocked\W*($| - )|bot or not|are you a (robot|human)|robot or human|security check|please wait|you have been blocked|verifying)/i
-const WALL_TEXT = /performing security verification|enable javascript and cookies to continue|verify you are (a )?human|checking if the site connection is secure|access to this page has been denied|you have been blocked|unusual traffic from your|press & hold|show us your human side|complete the security check/i
+const WALL_TITLE = /^(just a moment|attention required|access denied|access to this page has been denied|one more step|checking your browser|pardon our interruption|request blocked|blocked\W*($| - )|bot or not|are you a (robot|human)|robot or human|security check|please wait|you have been blocked|verifying|client challenge)/i
+const WALL_TEXT = /performing security verification|enable javascript and cookies to continue|verify you are (a )?human|checking if the site connection is secure|access to this page has been denied|you have been blocked|unusual traffic from your|press & hold|show us your human side|complete the security check|enter the characters (you )?see(n)? in the image/i
 const CONSENT_TEXT = /^(before you continue|we value your privacy|your privacy (choices|matters)|privacy (choices|settings|center)|cookie (consent|settings|preferences)|we use cookies)/i
 const ERROR_TITLE = /^((40[0-9]|50[0-9])\b|(page )?not found\b|error\W*$|oops\b|an error occurred|something went wrong|this page (can.?t|could not) be)/i
 const ERROR_TEXT = /^(unknown error|an error occurred|something went wrong|application error|internal server error|bad gateway|404\b|page not found)/i

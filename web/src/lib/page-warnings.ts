@@ -5,6 +5,7 @@ const WARNING_TEXT: Record<PageWarning, string> = {
   blank: "It looks blank: the site may not have loaded.",
   incomplete: "Part of the page looks blank. An image may not have loaded.",
   truncated: "The page was taller than Snip captures and was cut off.",
+  panel: "Only the first screen was saved. This page scrolls inside a panel, which Snip can't capture yet.",
   partial: "Snip couldn't finish capturing this page. Its screenshots are saved, but some details may be missing.",
 }
 
