@@ -12,6 +12,19 @@ after(async () => app?.stop())
 const BLANK = "It looks blank: the site may not have loaded."
 const TRUNCATED = "The page was taller than Snip captures and was cut off."
 
+test("an incomplete page can be captured again without crawling its site", async () => {
+  const url = "https://example.com/jp/index.html?lang=ja"
+  const t = await website([savedPage({ id: "a" }), savedPage({ id: "b", url, path: "/jp/index.html?lang=ja", title: "Nintendo", warnings: ["incomplete"] })])
+  t.on("POST", "/api/references", () => ({ json: { ...t.state.references.ref1, run: 2, pageUrl: url } }))
+  await t.goto("/?site=ref1&open=page:b")
+  const inspector = t.page.getByRole("dialog")
+  await inspector.getByText("Nintendo").first().waitFor()
+  await inspector.getByText("Part of the page looks blank. An image may not have loaded.").waitFor()
+  await inspector.getByRole("button", { name: "Re-capture page" }).click()
+  await inspector.waitFor({ state: "hidden" })
+  assert.deepEqual(t.requests.filter((r) => r.method === "POST" && r.path === "/api/references").map((r) => r.body), [{ url, mode: "single", allowDuplicate: true, options: null }])
+})
+
 /** A website, with the pages the Worker returns for it. */
 const website = async (pages: ReturnType<typeof savedPage>[]) => {
   const r = reference({ id: "ref1", pageCount: pages.length })

@@ -22,6 +22,7 @@ import {
 import { CollectionPicker } from "@/components/collection-picker"
 import { notify } from "@/components/notify"
 import { RecaptureDialog, trackRecapture } from "@/components/capture-retry"
+import { trackCapture } from "./capture-card"
 import { CssPanel, HtmlPanel, ResizeHandle, useSidebarWidth } from "@/components/page-files"
 import { DeviceSwitch, LiveClips, LiveSwitch, LiveTag, SchemeSwitch, usePageLook, type Device, type LiveReason, type PageLook } from "@/components/page-look"
 import { SelectCheck } from "@/components/prompt-selection"
@@ -402,12 +403,18 @@ function Body({
   const recapturePending = useRef(false)
   const reference = detail?.reference
   const canRecapture = !readOnly && (reference?.status === "ready" || reference?.status === "failed")
-  const recapture = async () => {
+  const recapture = async (onlyPage = false) => {
     if (!reference || recapturePending.current) return
     recapturePending.current = true
     try {
-      await api.recapture(reference.id)
-      trackRecapture(reference.id)
+      if (onlyPage && page) {
+        const options = reference.options || page.signedIn ? { ...reference.options, signedIn: !!page.signedIn } : null
+        const saved = await api.addReference({ url: page.url, mode: "single", allowDuplicate: true, options })
+        trackCapture(saved.reference.id)
+      } else {
+        await api.recapture(reference.id)
+        trackRecapture(reference.id)
+      }
       notify("Re-capture queued")
       reloadCanvas()
       void refresh().catch(() => {})
@@ -550,6 +557,11 @@ function Body({
             <DialogTitle className="line-clamp-2 text-xl leading-7 tracking-tight text-balance text-ink-12">{info.title}</DialogTitle>
             <DialogDescription className="truncate text-xs text-ink-10">{meta}</DialogDescription>
             {showsPage && !!page && hasWarning(page) && <p className="text-xs text-pretty text-ink-11">{warningText(page)}</p>}
+            {showsPage && page?.warnings?.includes("incomplete") && canRecapture && (
+              <Button variant="outline" size="sm" className="w-fit self-start" onClick={() => void recapture(true)}>
+                <RefreshCwIcon /> Re-capture page
+              </Button>
+            )}
             {item.kind === "image" && item.image.source && <ImageFrom source={item.image.source} />}
           </div>
           <div className="flex items-center gap-2 pt-1">

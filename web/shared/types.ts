@@ -175,7 +175,7 @@ export interface Page {
   altScheme: AltScheme | null
   /** Whether sections were looked for at capture. False for older captures; true with no sections for a page that doesn't break into any. */
   sectionsCaptured: boolean
-  /** What the capture agent noticed about this page: it came out blank, or was cut short. Empty when nothing, and for older captures. */
+  /** What the capture agent noticed about this page. Empty when nothing, and for older captures. */
   warnings: PageWarning[]
   /** What kind of page it is ("pricing", "careers", "blog"...), read from its URL, title and first heading. Empty when none fits or not derived yet. */
   tags?: string[]
@@ -213,8 +213,8 @@ export interface Hop {
   status: number | null
 }
 
-/** The two things the capture agent flags on a page it saved: "blank" (nothing visible) and "truncated" (cut off before the end). */
-export const PAGE_WARNINGS = ["blank", "truncated"] as const
+/** "incomplete" means a large image region stayed blank in at least one viewport. */
+export const PAGE_WARNINGS = ["blank", "truncated", "incomplete"] as const
 export type PageWarning = (typeof PAGE_WARNINGS)[number]
 
 /**
@@ -477,9 +477,9 @@ export interface Job {
   /**
    * What the serving Worker stores beyond the basics: page sections, live clips of them, "icon" (it keeps a site icon saved with the capture), "gzip" (it reads text files
    * uploaded under a gzipKey), "sectionThumbs" (it keeps a section's thumbKey), "text" (page text for search), and "style-parts" (split styles files and summaries), "assets" (it keeps a page's images, icons and
-   * videos, see PageAssetUpload), "partial" (it accepts PageUpload.partial and never lets one replace a saved page). Older Workers omit this. Not persisted.
+   * videos, see PageAssetUpload), "incomplete" (it shows that page warning), "partial" (it accepts PageUpload.partial and never lets one replace a saved page). Older Workers omit this. Not persisted.
    */
-  features?: ("sections" | "live" | "schemes" | "icon" | "gzip" | "sectionThumbs" | "text" | "style-parts" | "assets" | "partial")[]
+  features?: ("sections" | "live" | "schemes" | "icon" | "gzip" | "sectionThumbs" | "text" | "style-parts" | "assets" | "incomplete" | "partial")[]
   /** With "assets": bytes the library may still store for assets. At or below 0, the agent stores none and marks its pages "limit". Not persisted. */
   assetBudget?: number
 }

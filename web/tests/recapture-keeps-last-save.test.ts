@@ -466,3 +466,32 @@ test("the Worker advertises partial pages and answers a kept one with { kept: tr
     await Promise.all(pending)
   } finally { await t.mf.dispose() }
 })
+
+test("a partial page is saved marked incomplete; re-captured, another partial keeps it and a complete page replaces it", async () => {
+  const t = await setup()
+  try {
+    const { ref } = await t.savedSite()
+    const warnings = async () => (await t.database.prepare("SELECT id, warnings_json FROM pages WHERE reference_id = ? AND path = '/new'").bind(ref.id).first<{ id: string; warnings_json: string | null }>())
+    await db.requeueReference(t.database, ref.id)
+    let job = (await db.claimJob(t.database))!
+    const first = sitePage(ref.id, job.attempt, 2, "/new", { partial: true, snapshotKey: null, warnings: ["incomplete"] })
+    await t.putPage(first, [])
+    const id = await db.addPage(t.database, ref.id, job.lease, first)
+    assert.equal(typeof id, "string")
+    assert.deepEqual(await warnings(), { id, warnings_json: JSON.stringify(["incomplete"]) })
+    assert.ok(await db.completeJob(t.database, ref.id, job.lease, done))
+
+    await db.requeueReference(t.database, ref.id)
+    job = (await db.claimJob(t.database))!
+    const second = sitePage(ref.id, job.attempt, 2, "/new", { partial: true, snapshotKey: null, warnings: ["incomplete"] })
+    await t.putPage(second, [])
+    assert.equal(await db.addPage(t.database, ref.id, job.lease, second), db.KEPT_EARLIER_PAGE, "a second partial page does not replace the first")
+    assert.deepEqual(await warnings(), { id, warnings_json: JSON.stringify(["incomplete"]) })
+
+    const complete = sitePage(ref.id, job.attempt, 3, "/new")
+    await t.putPage(complete, [])
+    const replaced = await db.addPage(t.database, ref.id, job.lease, complete)
+    assert.equal(typeof replaced, "string")
+    assert.deepEqual(await warnings(), { id: replaced, warnings_json: null }, "a complete page replaces the partial one and its warning")
+  } finally { await t.mf.dispose() }
+})
