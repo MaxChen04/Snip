@@ -98,6 +98,8 @@ const STOPPED_EMPTY = "Stopped before any pages were captured"
 const SIGN_IN_AGAIN = "Your saved Google sign-in has expired or was signed out"
 const NO_GOOGLE_ACCOUNT = "This capture uses your Google account, but no Google account is saved in Snip"
 const NOT_A_GOOGLE_PAGE = "Your Google account signs in to Google pages only, and this isn't one"
+// Same text as PARTIAL_KEPT in web/shared/capture-errors.ts.
+const PARTIAL_KEPT = "Snip couldn't finish this page this time, and kept the copy it saved before"
 const SIGN_OUT_PATH = /(^|\/)(log-?out|sign-?out|log-?off|sign-?off|logoff|servicelogout)(\/|$)/i
 const FONT_BUDGET = 4_000_000
 // Closing what a page opened (its tabs, the helper page) is waited on this long: a browser that no longer answers must not hold up the next page.
@@ -2062,7 +2064,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         }
         network?.assertAllowed()
         if (!details) signal.throwIfAborted()
-        if ((await api.addPage(job.id, upload))?.kept) throw new Error("partial result not saved; the earlier complete page is kept")
+        if ((await api.addPage(job.id, upload))?.kept) throw new Error(PARTIAL_KEPT)
         for (const [sig, clip] of newClips) liveSeen.set(sig, clip)
         coverKey ??= upload.desktopThumbKey
         if (styles) allTokens.push(styles.tokens)

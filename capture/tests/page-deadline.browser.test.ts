@@ -160,7 +160,7 @@ describe("the page deadline", { concurrency: true }, () => {
         assert.match(older.error?.message ?? "", /snapshot failed/, "and the page fails with its own error, as on main")
         const keeping = await run(["partial", "incomplete"], true)
         assert.equal(keeping.sent.length, 1, "the partial page was offered")
-        assert.equal(keeping.error?.message, "partial result not saved; the earlier complete page is kept", "and counts as failed once the Worker keeps the earlier page")
+        assert.equal(keeping.error?.message, "Snip couldn't finish this page this time, and kept the copy it saved before", "and counts as failed once the Worker keeps the earlier page")
       } finally {
         await browser.close()
       }

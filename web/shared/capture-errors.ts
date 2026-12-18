@@ -19,6 +19,9 @@ export const SIGN_IN_AGAIN = "Your saved Google sign-in has expired or was signe
 /** A capture with "Use my Google account" ran with no Google account saved in Snip.app on the capturing Mac. */
 export const NO_GOOGLE_ACCOUNT = "This capture uses your Google account, but no Google account is saved in Snip"
 
+/** A page cut short (PageUpload.partial) at a path the website already has: the Worker kept the earlier page, and this one failed. */
+export const PARTIAL_KEPT = "Snip couldn't finish this page this time, and kept the copy it saved before"
+
 /** A capture marked signed in is not on a Google page (one saved before Google accounts, which used any sign-in file). */
 export const NOT_A_GOOGLE_PAGE = "Your Google account signs in to Google pages only, and this isn't one"
 
@@ -57,6 +60,10 @@ const KNOWN: Known[] = [
   {
     match: /^Stopped before any pages were captured$/,
     diagnosis: { summary: "You stopped this capture before any pages were saved.", fix: "Retry starts it again from the first page.", retry: true },
+  },
+  {
+    match: /^Snip couldn't finish this page this time, and kept the copy it saved before$/,
+    diagnosis: { summary: "Snip couldn't finish this page this time.", fix: "The copy saved before is kept. Retry in a few minutes; slow pages can take a second try.", retry: true },
   },
   {
     match: /^The capture agent stopped responding too many times while capturing this$/,
