@@ -15,8 +15,9 @@ import { packStyles, stylePartsKey, type CapturedStyles, type StyleElement, type
 import { bounded, decodeCursor, encodeCursor } from "./mcp-bounds"
 import { enclosingElement, findInHtml } from "./html-find"
 import {
+  detailedTask,
   TASKS_EXTENSION, WAIT_DEFAULT_SECONDS, WAIT_MAX_SECONDS, WAIT_STEP_MS,
-  clientDeclaresTasks, detailedTask, endedTaskFields, isOver, parseTaskId, supersededTaskFields, taskFields, taskStatus, waitingTaskFields,
+  clientDeclaresTasks, endedTaskFields, isOver, parseTaskId, supersededTaskFields, taskFields, taskStatus, waitingTaskFields,
 } from "./mcp-tasks"
 import { WORKER_VERSION } from "./version"
 import { getAsset, listPageAssets, listReferenceAssets, referenceAssetStatuses } from "./assets"
