@@ -228,7 +228,7 @@ export function CaptureStatus({ className }: { className?: string }) {
       toast.error(readyReceipt(ref).text, { action: { label: "Open", onClick: () => enterSite(ref.id) } })
     if (ref.status === "failed" && !isStopped(ref))
       toast.error(`Couldn't capture ${ref.domain}`, {
-        description: diagnoseCaptureError(ref.error)?.summary ?? ref.error ?? undefined,
+        description: diagnoseCaptureError(ref.error)?.summary,
         action: { label: "Open", onClick: () => enterSite(ref.id) },
       })
   }
@@ -398,7 +398,7 @@ function Status({
               <StopIcon className="size-3" />
             </span>
           )}
-          <span className="min-w-0 text-ink-12" title={failed ? (r.error ?? undefined) : undefined}>
+          <span className="min-w-0 text-ink-12" title={failed ? diagnoseCaptureError(r.error)?.fix : undefined}>
             {receipt.text}
           </span>
           {moreNote}
@@ -458,8 +458,8 @@ function Status({
         ) : (
           <AlertCircleIcon className="size-3.5 shrink-0 text-(--red-11)" />
         )}
-        <span className={cn("min-w-0 text-ink-12", !stopped && "truncate")} title={stopped ? undefined : (r.error ?? undefined)}>
-          {diagnosis?.summary ?? r.error ?? `Couldn't capture ${r.domain}`}
+        <span className={cn("min-w-0 text-ink-12", !stopped && "truncate")} title={stopped ? undefined : diagnosis ? `${diagnosis.summary} ${diagnosis.fix}` : undefined}>
+          {diagnosis?.summary ?? `Couldn't capture ${r.domain}`}
         </span>
         {moreNote}
         <span className="ml-auto flex shrink-0 items-center gap-1">

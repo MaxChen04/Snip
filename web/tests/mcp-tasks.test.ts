@@ -238,6 +238,12 @@ test("a failed capture tells the caller, in plain language, what went wrong and 
     }
     const status = (await call("get_capture_status", { reference_id: id })).result!.structuredContent
     assert.deepEqual(status.diagnosis, expected)
+    const pdf = (await call("add_reference", { url: "https://example.org/report.pdf" })).result!
+    const next = (await db.claimJob(DB))!
+    await db.failJob(DB, next.id, next.lease, "This address opens a PDF file, not a web page")
+    const result = (await task("tasks/get", pdf.taskId)).result!.result
+    assert.equal(result.structuredContent.diagnosis.retry, false)
+    assert.doesNotMatch(result.content[0].text, /retry/i)
   } finally {
     await mf.dispose()
   }

@@ -318,7 +318,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
       // The same plain-language reading the gallery card shows, beside the raw error.
       const diagnosis = diagnoseCaptureError(ref.error)
       return {
-        ...fail(`Capture of ${ref.url} did not finish${ref.error ? `: ${ref.error}` : ""}.${diagnosis ? ` ${diagnosis.summary} ${diagnosis.fix}` : ""} Tell the user; they can retry it from the Snip app (${origin}/r/${ref.id}).`),
+        ...fail(`Capture of ${ref.url} did not finish${ref.error ? `: ${ref.error}` : ""}.${diagnosis ? ` ${diagnosis.summary} ${diagnosis.fix}` : ""} Tell the user; they can ${diagnosis?.retry === false ? "view the details in" : "retry it from"} the Snip app (${origin}/r/${ref.id}).`),
         structuredContent: { ...extra, referenceId: ref.id, state: ref.status, error: ref.error, diagnosis, galleryUrl: `${origin}/r/${ref.id}` },
       }
     }
@@ -352,7 +352,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
         referenceId: full.id,
         state: full.status,
         // A recapture that failed keeps the pages the website had: they are listed, and the error says why it is not fresh.
-        ...(full.error ? { error: full.error, diagnosis: diagnoseCaptureError(full.error), message: `This capture did not finish, so the website keeps the pages it had; any page it saved again was replaced. Tell the user; they can retry it from the Snip app (${origin}/r/${full.id}).` } : {}),
+        ...(full.error ? { error: full.error, diagnosis: diagnoseCaptureError(full.error), message: `This capture did not finish, so the website keeps the pages it had; any page it saved again was replaced. Tell the user; they can ${diagnoseCaptureError(full.error).retry ? "retry it from" : "view the details in"} the Snip app (${origin}/r/${full.id}).` } : {}),
         title: full.title,
         url: full.url,
         domain: full.domain,
