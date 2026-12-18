@@ -42,6 +42,7 @@ function quitApp({ status = "busy", site = "lemonde.fr", notifications = true } 
     app: { quit: () => calls.quits++ },
     quitting: false,
     finishedQuit: false,
+    quitNote: null,
   })
   vm.runInContext(`${lift("quitNotice")}\n${lift("beforeQuit")}`, context)
   const quit = () => {
@@ -73,7 +74,7 @@ test("a second Cmd+Q while the capture finishes changes nothing: no second notic
   assert.deepEqual(calls, { drains: 1, quits: 0, forceQuits: 0, stops: 0 })
 })
 
-test("with notifications not permitted the windows still hide and the quit goes on", () => {
+test("a notification that cannot be made (it throws) still leaves the windows hidden and the quit going on", () => {
   const { quit, windows, shown, calls } = quitApp({ notifications: false })
   quit()
   assert.equal(windows[0].hidden, true)
@@ -88,6 +89,18 @@ test("an idle quit shows nothing new and keeps the windows as they are until it 
     assert.equal(windows[0].hidden, false, status)
     assert.equal(shown.length, 0, status)
     assert.equal(calls.drains, 1, status)
+  }
+})
+
+test("a stop already finishing a capture at quit gets the notice too; a stopped agent with a stale site does not", () => {
+  const stopping = quitApp({ status: "stopping", site: "stripe.com" })
+  stopping.quit()
+  assert.match(stopping.shown[0].options.body, /capture of stripe\.com/)
+  for (const [status, site] of [["stopping", null], ["stopped", "stripe.com"]]) {
+    const { quit, shown, windows } = quitApp({ status, site })
+    quit()
+    assert.equal(shown.length, 0, status)
+    assert.equal(windows[0].hidden, false, status)
   }
 })
 
