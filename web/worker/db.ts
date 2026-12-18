@@ -935,18 +935,20 @@ export async function deleteCollection(db: D1Database, id: string) {
   await db.prepare(`DELETE FROM collections WHERE id = ?`).bind(id).run() // memberships cascade
 }
 
-export async function setReferenceCollection(db: D1Database, referenceId: string, collectionId: string, member: boolean) {
-  if (member) {
-    await db
-      .prepare(`INSERT OR IGNORE INTO reference_collections (reference_id, collection_id, added_at) VALUES (?, ?, ?)`)
-      .bind(referenceId, collectionId, now())
-      .run()
-  } else {
-    await db.batch([
-      db.prepare(`DELETE FROM reference_collections WHERE reference_id = ? AND collection_id = ?`).bind(referenceId, collectionId),
-      db.prepare(`DELETE FROM board_items WHERE item_id = ? AND collection_id = ? AND kind = 'reference'`).bind(referenceId, collectionId),
-    ])
-  }
+/** Add a website to a collection or take it off. Which of the two is missing, if one is; a write never names a missing one. */
+export async function setReferenceCollection(db: D1Database, referenceId: string, collectionId: string, member: boolean): Promise<"ok" | "no collection" | "no reference"> {
+  const both = `EXISTS (SELECT 1 FROM refs WHERE id = ?1) AND EXISTS (SELECT 1 FROM collections WHERE id = ?2)`
+  const [found] = await db.batch<{ reference: number; collection: number }>([
+    db.prepare(`SELECT EXISTS (SELECT 1 FROM refs WHERE id = ?1) AS reference, EXISTS (SELECT 1 FROM collections WHERE id = ?2) AS collection`).bind(referenceId, collectionId),
+    ...(member
+      ? [db.prepare(`INSERT OR IGNORE INTO reference_collections (reference_id, collection_id, added_at) SELECT ?1, ?2, ?3 WHERE ${both}`).bind(referenceId, collectionId, now())]
+      : [
+          db.prepare(`DELETE FROM reference_collections WHERE reference_id = ?1 AND collection_id = ?2`).bind(referenceId, collectionId),
+          db.prepare(`DELETE FROM board_items WHERE item_id = ?1 AND collection_id = ?2 AND kind = 'reference'`).bind(referenceId, collectionId),
+        ]),
+  ])
+  const row = found!.results[0]!
+  return !row.collection ? "no collection" : !row.reference ? "no reference" : "ok"
 }
 
 export const MAX_PAGES_PER_CHANGE = 200
