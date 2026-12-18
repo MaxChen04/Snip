@@ -196,7 +196,7 @@ function lift(source, pattern, what) {
   assert.ok(found, `main.cjs has ${what}`)
   return found[0]
 }
-function app({ dialog = macDialog() } = {}) {
+function app({ dialog = macDialog(), busy = null } = {}) {
   const source = fs.readFileSync(path.join(DESKTOP, "main.cjs"), "utf8")
   const chunks = [
     lift(source, /^const dialogs = createDialogs\(.*\)$/m, "the dialogs wrapper"),
@@ -205,12 +205,21 @@ function app({ dialog = macDialog() } = {}) {
     lift(source, /^async function forceQuit\(\) \{\n[\s\S]*?\n\}/m, "forceQuit"),
     lift(source, /^function forceQuitItem\(id\) \{\n[\s\S]*?\n\}/m, "forceQuitItem"),
     lift(source, /^async function drainForQuit\(\) \{\n[\s\S]*?\n\}/m, "drainForQuit"),
+    lift(source, /^function quitNotice\(\) \{\n[\s\S]*?\n\}/m, "quitNotice"),
     lift(source, /^function beforeQuit\(event\) \{\n[\s\S]*?\n\}/m, "beforeQuit"),
   ]
   const logs = fs.mkdtempSync(path.join(os.tmpdir(), "snip-dialogs-"))
   const { prompts, openPrompt } = fakePrompts()
   const forced = [], launched = []
   const service = name => ({ stop: async () => {}, forceStop: async () => { forced.push(name) } })
+  const notes = []
+  class Notification {
+    constructor(options) { Object.assign(this, { options, handlers: {}, closed: false }) }
+    on(event, fn) { this.handlers[event] = fn }
+    show() { notes.push(this) }
+    close() { this.closed = true }
+  }
+  const windows = [{ hidden: false, isDestroyed: () => false, hide() { this.hidden = true } }]
   const electronApp = {
     refused: 0, done: false,
     getPath: () => logs,
@@ -226,20 +235,20 @@ function app({ dialog = macDialog() } = {}) {
   const context = vm.createContext({
     createDialogs, promptWindows: () => openPrompt, runQuit, bounded, stopServices, createLog, path, Buffer, JSON, Promise, fs, clearTimeout,
     console: { log: () => {}, error: () => {} },
-    dialog, app: electronApp, BrowserWindow: null, ipcMain: null, identity: { name: "Snip" }, nativeTheme: {},
+    dialog, app: electronApp, BrowserWindow: { getAllWindows: () => windows }, Notification, quitNote: null, ipcMain: null, identity: { name: "Snip" }, nativeTheme: {},
     accounts: { stopAll: () => {} },
     sourceUpdates: { phase: "available", behind: 2, commits: ["Fix a", "Fix b"], target: "main", check: async () => {}, launch: async () => { launched.push("update") } },
     node: null, shell: { openPath: async () => {} },
     quitting: false, finishedQuit: false, idleTimer: undefined, readyTimer: undefined, refresh: () => {},
     cloudRun: null, shutdown: null, logs: new Set(), CANCELLATION_GRACE_MS: 10, CAPTURE_DRAIN_MS: 50,
-    services: { capture: service("capture"), web: service("web"), models: service("models") }, stopModels: async () => {},
+    services: { capture: busy ? { ...service("capture"), status: "busy", site: busy.site, stop: () => busy.stopped } : service("capture"), web: service("web"), models: service("models") }, stopModels: async () => {},
     windowStateFile: path.join(logs, "state/window.json"), uiState: {}, position: null, lastUrl: null,
   })
   for (const chunk of chunks) vm.runInContext(chunk, context)
   const finished = async () => {
     for (let i = 0; i < 100 && !electronApp.done; i++) await new Promise(resolve => setTimeout(resolve, 10))
   }
-  return { context, dialog, prompts, forced, launched, electronApp, finished, run: code => vm.runInContext(code, context), quitLog: () => fs.readFileSync(path.join(logs, "quit.log"), "utf8") }
+  return { context, dialog, prompts, forced, launched, electronApp, finished, notes, windows, run: code => vm.runInContext(code, context), quitLog: () => fs.readFileSync(path.join(logs, "quit.log"), "utf8") }
 }
 
 test("with the update offer open, a Dock or AppleScript quit completes and quit.log is written", async () => {
@@ -291,6 +300,27 @@ test("Force quit in its confirmation stops everything and exits", async () => {
   await within(confirm)
   assert.deepEqual(target.forced.sort(), ["capture", "models", "web"])
   assert.equal(target.electronApp.done, true)
+})
+
+test("a quit that waits for a capture: the notice's Force quit question, left open, ends as Keep finishing when the capture is done", async () => {
+  let finish
+  const stopped = new Promise(resolve => (finish = resolve))
+  const target = app({ busy: { site: "lemonde.fr", stopped } })
+  target.context.CAPTURE_DRAIN_MS = 5000
+  target.electronApp.quit()
+  assert.equal(target.windows[0].hidden, true, "the windows go at once")
+  assert.equal(target.notes.length, 1)
+  assert.match(target.notes[0].options.body, /finishing the capture of lemonde\.fr before it quits\. Force quit is in the menu bar\./)
+  target.notes[0].handlers.click()
+  assert.equal(target.prompts.length, 1, "clicking it asks the Force quit question")
+  assert.equal(target.electronApp.done, false, "the capture is still finishing")
+  // A second Cmd+Q while it finishes forces nothing.
+  target.electronApp.quit()
+  finish()
+  await target.finished()
+  assert.equal(target.electronApp.done, true)
+  assert.deepEqual(target.forced, [], "nothing was killed")
+  assert.equal(target.notes[0].closed, true, "the notice leaves Notification Center once the quit is done")
 })
 
 test("a library folder panel opened after quit began is cancelled too", async () => {

@@ -6,7 +6,7 @@ import { keyFramesWorker } from "../src/keyframes-agent"
 import { muxWebm } from "../src/webm"
 import { CaptureRuntime, idlePollDelay, type CaptureStatus } from "../src/runtime"
 
-const job = { id: "job-1" } as Job
+const job = { id: "job-1", url: "https://www.example.com/pricing" } as Job
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const until = async (check: () => boolean) => {
   for (let i = 0; i < 200 && !check(); i++) await delay(5)
@@ -73,7 +73,7 @@ test("browser closes after idle, never during a capture", async () => {
   await until(() => closed === 1)
   runtime.stop()
   await done
-  assert.ok(statuses.some((s) => s.state === "busy" && s.jobId === job.id))
+  assert.ok(statuses.some((s) => s.state === "busy" && s.jobId === job.id && s.site === "example.com"))
 })
 
 test("claim request times out when a server never responds", async () => {

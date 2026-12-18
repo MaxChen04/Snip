@@ -46,6 +46,18 @@ test("IPC readiness and connectivity describe usable services rather than spawne
   assert.deepEqual(f.output, [{ type: "snip:stop" }])
 })
 
+test("a busy capture agent's site is kept until it goes idle, and through a stop", () => {
+  const f = fixture("capture")
+  f.children[0].emit("message", { type: "snip:capture-status", state: "busy", jobId: "ref1", site: "lemonde.fr" })
+  assert.equal(f.service.site, "lemonde.fr")
+  f.children[0].emit("message", { type: "snip:capture-status", state: "idle" })
+  assert.equal(f.service.site, null)
+  f.children[0].emit("message", { type: "snip:capture-status", state: "busy", jobId: "ref2", site: "stripe.com" })
+  void f.service.stop()
+  f.children[0].emit("message", { type: "snip:capture-status", state: "stopping" })
+  assert.equal(f.service.site, "stripe.com", "a quit that waits for it can still name it")
+})
+
 test("web readiness accepts only loopback HTTP IPC and shutdown falls back if IPC closes", () => {
   const f = fixture("web")
   f.children[0].emit("message", { type: "snip:web-ready", url: "https://example.com" })

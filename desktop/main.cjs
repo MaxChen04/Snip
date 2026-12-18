@@ -83,7 +83,7 @@ const labels = { web: "Web app", capture: "Capture agent", models: "Search model
 // The model service's port and bearer for this launch; the local Worker gets both, the renderer neither.
 let models = null, config = readConfig(app.getPath("userData")), loggedConfigError
 let tray, win, node, idleTimer, readyTimer, layout, updates, sourceUpdates
-let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true
+let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true, quitNote = null
 let startupError = "", lastUrl = null, position = null
 let resolvingNode = false
 let cloudLibraryWin = null, cloudState = null, cloudMode = "local"
@@ -1032,6 +1032,23 @@ app.on("second-instance", showApp)
 app.on("activate", () => { if (app.isReady()) showApp() })
 app.on("window-all-closed", () => {})
 app.on("will-quit", () => { updates?.dispose(); sourceUpdates?.dispose() })
+/**
+ * A quit that waits for a capture says so at once: the windows go, and one notification names the site and where Force quit
+ * is (clicking it asks the same Force quit question as the menu). Without notifications the windows still go and the
+ * menu-bar text says what is happening.
+ */
+function quitNotice() {
+  const capture = services.capture
+  // Capturing, or a stop (from the menu, a mode change or a deploy) still finishing a capture: the quit waits for either.
+  if (capture.status !== "busy" && !(capture.status === "stopping" && capture.site)) return
+  try {
+    for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.hide()
+    // Held here, so its click handler outlives the function for as long as the quit waits.
+    quitNote = new Notification({ title: `Finishing a capture before quitting`, body: `${identity.name} is finishing the capture of ${capture.site || "a site"} before it quits. Force quit is in the menu bar.` })
+    quitNote.on("click", () => void forceQuit())
+    quitNote.show()
+  } catch (error) { console.error("quit notice:", error) }
+}
 function beforeQuit(event) {
   accounts.stopAll()
   // An open message box answers as cancelled, so it never holds the quit.
@@ -1040,9 +1057,12 @@ function beforeQuit(event) {
   event.preventDefault()
   if (quitting) return
   quitting = true
+  quitNotice()
   void (async () => {
     // Whatever happened while draining, the quit ends: otherwise `quitting` stays set and every later quit is refused above.
     try { await drainForQuit() } catch (error) { console.error("quit:", error) } finally {
+      // Its capture is over: a notice left in Notification Center would only reopen Snip.
+      try { quitNote?.close() } catch {}
       finishedQuit = true
       app.quit()
     }

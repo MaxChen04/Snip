@@ -9,7 +9,7 @@ class Service extends EventEmitter {
   // one the service stays crashed. Staying up for `stableMs` earns a fresh budget.
   constructor(key, { spawnProcess = spawn, kill = process.kill.bind(process), restart = null, restartDelaysMs = [1000, 5000, 30000], stableMs = 60000 } = {}) {
     super()
-    Object.assign(this, { key, spawnProcess, kill, restart, restartDelaysMs, stableMs, restarts: 0, restartTimer: null, startedAt: 0, proc: null, status: "stopped", detail: "", url: null, tail: "", stopping: false, closed: Promise.resolve() })
+    Object.assign(this, { key, spawnProcess, kill, restart, restartDelaysMs, stableMs, restarts: 0, restartTimer: null, startedAt: 0, proc: null, status: "stopped", detail: "", url: null, site: null, tail: "", stopping: false, closed: Promise.resolve() })
   }
 
   changed() { this.emit("change") }
@@ -17,7 +17,7 @@ class Service extends EventEmitter {
   start({ executable, args, cwd, env, log }) {
     if (this.proc) return
     this.cancelRestart()
-    Object.assign(this, { status: "starting", detail: "", url: null, tail: "", stopping: false, startedAt: Date.now() })
+    Object.assign(this, { status: "starting", detail: "", url: null, site: null, tail: "", stopping: false, startedAt: Date.now() })
     let finish
     this.closed = new Promise(resolve => { finish = resolve })
     let child
@@ -76,7 +76,10 @@ class Service extends EventEmitter {
         log.write(`${startupFailure}\n`)
       }
       if (message.type === "snip:capture-status" && ["connecting", "idle", "busy", "disconnected", "stopping"].includes(message.state)) {
-        if (!this.stopping) this.status = message.state
+        if (!this.stopping) {
+          this.status = message.state
+          this.site = message.state === "busy" && typeof message.site === "string" ? message.site.slice(0, 253) : null
+        }
         this.detail = typeof message.error === "string" ? message.error.slice(0, 500) : message.state === "busy" ? "Capturing" : ""
         this.changed()
       }
