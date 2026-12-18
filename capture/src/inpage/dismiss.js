@@ -126,7 +126,7 @@
     if (el.matches("header, nav, [role=navigation]") || el.querySelector("nav, [role=navigation]") || el.closest("header")) continue
     const r = el.getBoundingClientRect()
     if (r.top < vh * 0.3 || r.bottom < vh * 0.6 || r.height > vh * 0.5 || (r.width * r.height) / (vw * vh) > 0.35) continue
-    if ([...el.querySelectorAll("a[href]")].some((a) => !/^(#|javascript:)/i.test(a.getAttribute("href") || ""))) continue
+    if ([el, ...el.querySelectorAll("a[href]")].some((a) => a.matches("a[href]") && !/^(#|javascript:)/i.test(a.getAttribute("href") || ""))) continue
     if (el.querySelectorAll("button, [role=button]").length > 3) continue
     const corner = r.width < vw * 0.5 && (r.width * r.height) / (vw * vh) < 0.15
     if (INVITE.test((el.innerText || "").slice(0, 400)) || (corner && CHAT_LABEL.test(labels(el)))) hide(el)
