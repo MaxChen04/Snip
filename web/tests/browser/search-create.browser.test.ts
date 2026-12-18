@@ -539,7 +539,7 @@ test("a page already on its way isn't offered to save again; a site first saved 
   try {
     const { t, page, field } = await home({ lib })
     await field.fill("linear.app/pricing")
-    await page.getByRole("option", { name: /linear\.app.*(Capturing|Waiting)/ }).waitFor()
+    await page.getByRole("option", { name: /linear\.app.*Queued/ }).waitFor()
     let texts = await rows(page)
     assert.ok(!texts.some((x) => /^Save page/.test(x)), texts.join(" | "))
     assert.ok(texts.some((x) => /^Save linked pages/.test(x)), "its linked pages can still be saved")
