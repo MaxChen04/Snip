@@ -27,6 +27,10 @@ const PAGE = `<!doctype html><title>Chat widgets</title><style>body{margin:0;fon
 <div id="product-bar" style="position:fixed;right:0;bottom:240px;width:500px;height:56px;background:#f5f5f5">Team Chat Pro — $8/user <button>Add to cart</button></div>
 <div id="tabs" style="position:fixed;left:0;right:0;bottom:300px;height:50px;display:flex"><button>Home</button><button>Chat</button><button>Me</button></div>
 <section class="beacon-container" id="in-flow"><h2>Beacon</h2><p>A section of the page whose class a support widget also uses.</p></section>
+<div id="vendor-promo" style="position:fixed;left:0;right:0;bottom:360px;height:48px">Live chat for your website — free for 14 days <button>Start free trial</button></div>
+<div id="share" style="position:fixed;left:8px;bottom:420px;width:48px;height:100px"><button aria-label="Share on Messenger">m</button><button aria-label="Share on X">x</button></div>
+<div id="chat-widget-container" style="height:400px"><p>The site's own section under a widget's id.</p><div style="position:fixed;right:0;top:0;width:10px;height:10px"></div></div>
+<div id="curly" style="position:fixed;right:110px;bottom:20px;width:220px;height:60px;background:#fff">We’re online! Ask us anything. <button>Open</button></div>
 <aside id="side" style="position:fixed;right:0;top:0;bottom:0;width:240px;background:#fafafa"><h3>Live chat transcripts</h3></aside>
 </body>`
 
@@ -41,8 +45,8 @@ test("chat and support widgets are hidden for the screenshot, and the site's own
         const el = document.getElementById(id)!
         return getComputedStyle(el).display !== "none" && !el.closest("[data-snip-hidden]")
       }, id)
-      for (const id of ["stripe-like", "intercom-container", "chat-frame"]) assert.equal(await shown(id), false, `${viewport.width}: ${id} is hidden`)
-      for (const id of ["hero", "tab-bar", "cta-bar", "side", "talk-bar", "player", "product-bar", "tabs", "in-flow"]) assert.equal(await shown(id), true, `${viewport.width}: ${id} stays`)
+      for (const id of ["stripe-like", "intercom-container", "chat-frame", "curly"]) assert.equal(await shown(id), false, `${viewport.width}: ${id} is hidden`)
+      for (const id of ["hero", "tab-bar", "cta-bar", "side", "talk-bar", "player", "product-bar", "tabs", "in-flow", "vendor-promo", "share", "chat-widget-container"]) assert.equal(await shown(id), true, `${viewport.width}: ${id} stays`)
       await page.close()
     }
   } finally {

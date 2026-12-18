@@ -106,14 +106,20 @@
   // as a chat. A site's own sticky bar ("Talk to sales", a podcast player, a product bar) says none of these, so it stays.
   const CHAT_IDS = new Set(["intercom-container", "intercom-frame", "hubspot-messages-iframe-container", "drift-widget-container", "drift-frame-controller", "crisp-chatbox", "fc_frame", "chat-widget-container", "tidio-chat", "beacon-container", "front-chat-container", "gorgias-chat-container", "ada-button-frame", "zsiq_float"])
   const CHAT_CLASSES = ["intercom-lightweight-app", "crisp-client", "woot-widget-holder"]
-  const INVITE = /\b(chat now|live chat|start (a )?chat|chat with (us|sales|support|an? (expert|agent|human|rep))|message us|(sales )?reps? (are )?(available|online)|agents? (are )?(available|online)|we're (online|here to help))\b/i
-  const CHAT_LABEL = /\bchat\b|messenger|messaging/i
+  const INVITE = /\b(chat now|start (a )?chat|chat with (us|sales|support|an? (expert|agent|human|rep))|message us|(sales )?reps? (are )?(available|online)|agents? (are )?(available|online)|we['’]re (online|here to help))\b/i
+  const CHAT_LABEL = /\bchat\b/i
   const labels = (el) => [el, ...el.querySelectorAll("[aria-label], [title], iframe")].slice(0, 20).map((c) => `${c.getAttribute("aria-label") || ""} ${c.getAttribute("title") || ""} ${c.tagName === "IFRAME" ? `${c.id} ${c.getAttribute("name") || ""}` : ""}`).join(" ")
   for (const el of all) {
     if (!el.isConnected || el.closest?.("[data-snip-hidden]") || !visible(el)) continue
     const fixed = getComputedStyle(el).position === "fixed"
-    if (CHAT_IDS.has(el.id) || CHAT_CLASSES.some((c) => el.classList?.contains(c))) {
-      if (fixed || el.tagName === "IFRAME" || [...el.children].some((c) => getComputedStyle(c).position === "fixed")) hide(el)
+    // A vendor's id on the fixed layer or its iframe. A vendor's class marks a wrapper whose launcher is a fixed child: only that child goes.
+    if (CHAT_IDS.has(el.id) && (fixed || el.tagName === "IFRAME")) {
+      hide(el)
+      continue
+    }
+    if (CHAT_CLASSES.some((c) => el.classList?.contains(c))) {
+      if (fixed) hide(el)
+      else for (const c of el.children) if (getComputedStyle(c).position === "fixed") hide(c)
       continue
     }
     if (!fixed) continue
