@@ -239,7 +239,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     signedIn: intent.kind === "link" && signsInByDefault(intent.url, accounts),
     capture,
     recapture,
-    moreOptions: (url) => addReference(board, url.href),
+    moreOptions: (url) => addReference(board, url.href, () => input.current?.value === query && onQuery("")),
     // Saved, the links leave search as a single save does; something typed meanwhile stays.
     addLinks: (urls) => {
       const asked = query
@@ -541,7 +541,7 @@ function resultOptions(o: {
       const options: Option[] = []
       // A new address saves that page with Enter, whether or not the site is busy (its run waits its turn); the site is the row
       // below. A path already on its way (saved, waiting or being captured) isn't offered again.
-      if (intent.path) options.push(...(saved ? [site, saveLinked, more] : [savePage, saveLinked, more, site]))
+      if (intent.path) options.push(...(saved ? [site, saveLinked, more] : isRunning(same) ? [savePage, site, saveLinked, more] : [savePage, saveLinked, more, site]))
       else {
         // The site's address opens the site; its own page is offered when it was never saved (a site first saved from a page).
         options.push(site, ...(saved ? [] : [savePage]), saveLinked, more)

@@ -36,7 +36,7 @@ import { api, type Filters, type LibraryTypeCounts, type Page, type PageWithRef,
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
 import { masonry, useGridColumns, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
-import { galleryQuery, readQuery } from "@/lib/search-intent"
+import { galleryQuery } from "@/lib/search-intent"
 import { revealed, seenLanded, useWantedSave } from "@/lib/landed"
 import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
@@ -472,7 +472,7 @@ export function CanvasHome({ login }: { login: string }) {
   }
   useEffect(() => {
     const t = setTimeout(() => {
-      const next = query.trim()
+      const next = galleryQuery(query.trim())
       if (next === written) return
       setWritten(next)
       setParams({ q: next || null, open: null })
@@ -825,8 +825,6 @@ export function CanvasHome({ login }: { login: string }) {
                 </button>
                 {" or "}
               </>
-            ) : feedFilter === "all" && readQuery(q).kind === "link" ? (
-              "It isn't saved yet. Add it from the search above, or "
             ) : (
               "Try a different word, or "
             )}

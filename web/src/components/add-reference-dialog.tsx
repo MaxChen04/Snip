@@ -43,7 +43,7 @@ export function AddReferenceDialog({
 }: {
   open: boolean
   onOpenChange: (o: boolean) => void
-  /** Once every link it was given is saved, so whatever handed them over can let go of them. */
+  /** Called after a successful submission. */
   onSaved?: () => void
   /** Each reference as it is created, including the ones saved before a bulk add fails part way. */
   onCreated?: (r: Reference) => void

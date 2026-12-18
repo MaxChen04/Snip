@@ -8,7 +8,7 @@ import { extractUrls } from "@/lib/site-url"
 // One place that owns the "Create" dialogs so the top bar, board views and empty
 // states on any page open the same flow.
 
-/** `onSaved` runs once everything the dialog was opened with is saved (not when it is closed without saving). */
+/** `onSaved` runs after a successful submission (not when it is closed without saving). */
 type Ctx = { addReference: (collectionId?: string, url?: string, onSaved?: () => void) => void; connectMcp: () => void }
 const AddFlowCtx = createContext<Ctx>({ addReference: () => {}, connectMcp: () => {} })
 export const useAddFlow = () => useContext(AddFlowCtx)

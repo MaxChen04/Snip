@@ -29,7 +29,7 @@ export function readQuery(text: string): Intent {
   if (!trimmed) return { kind: "empty" }
   const tokens = trimmed.split(/[\s,]+/).filter(Boolean)
   const links = tokens.map(asLink)
-  if (links.every(Boolean)) {
+  if (links.length && links.every(Boolean)) {
     const urls = [...new Map((links as URL[]).map((u) => [u.href, u])).values()]
     if (urls.length > 1) return { kind: "links", urls }
     const url = urls[0]!
@@ -37,7 +37,7 @@ export function readQuery(text: string): Intent {
     return { kind: "link", url, host: bareHost(url.hostname), path }
   }
   // Words after an address that isn't one ("https://bad address/") are a broken address, not a search.
-  const refused = tokens.length === 1 || looksLikeAddress(tokens[0]!) ? checkSiteUrl(trimmed) : null
+  const refused = tokens.length === 1 || /^https?:\/\//i.test(trimmed) ? checkSiteUrl(trimmed) : null
   if (refused && "error" in refused && looksLikeAddress(trimmed)) return { kind: "refused", text: trimmed, error: refused.error }
   return { kind: "words", text: trimmed }
 }
@@ -46,7 +46,7 @@ export function readQuery(text: string): Intent {
 const looksLikeAddress = (token: string) =>
   /^[a-z][a-z0-9+.-]*:\/\//i.test(token) || /^(javascript|data|mailto|file|blob|about):/i.test(token) || (token.length > MAX_SITE_URL_LENGTH && /^[\w-]+(\.[\w-]+)+[/?#]/.test(token))
 
-/** What a gallery filters by for this query: several links are addresses to save, not words to find, so they filter nothing. */
-export const galleryQuery = (text: string) => (readQuery(text).kind === "links" ? "" : text)
+/** What a gallery filters by for this query: only words filter the gallery. */
+export const galleryQuery = (text: string) => (readQuery(text).kind === "words" ? text : "")
 
 export const isRunning = (site: { status: string }) => site.status === "queued" || site.status === "capturing" || site.status === "paused"
