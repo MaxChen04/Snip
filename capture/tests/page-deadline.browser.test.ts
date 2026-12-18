@@ -106,6 +106,61 @@ const quietly = <T>(fn: () => Promise<T>) => fn()
 
 describe("the page deadline", { concurrency: true }, () => {
 
+  test("a snapshot exception saves the page once with what was captured, marked with the negotiated partial warning", async () => {
+    await withServer(() => (_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" })
+      res.end(body(`<script>document.documentElement.cloneNode = () => { throw Error("snapshot failed") }</script>`))
+    }, async (base) => {
+      const browser = await launch()
+      try {
+        const saved: PageUpload[] = []
+        const uploads: string[] = []
+        const api = {
+          control: async () => null, progress: async () => {}, complete: async () => {},
+          upload: async (key: string) => { uploads.push(key); return key },
+          addPage: async (_id: string, page: PageUpload) => { saved.push(page) },
+        }
+        await captureJob(browser, api as never, { ...crawl(base), mode: "single", resume: null, features: ["incomplete"] } as unknown as Job)
+        assert.equal(saved.length, 1)
+        const page = saved[0]!
+        assert.deepEqual(page.warnings, ["incomplete"])
+        assert.equal(uploads.filter((k) => k.endsWith("/desktop.jpg")).length, 1, "the desktop shot is uploaded once")
+        assert.ok(page.desktopKey && uploads.includes(page.desktopKey))
+        assert.ok(page.mobileKey && uploads.includes(page.mobileKey), "the mobile page still running is waited for")
+        assert.equal(page.snapshotKey, null)
+        assert.equal(uploads.some((k) => k.includes("snapshot.html")), false)
+        assert.ok(page.stylesKey && page.tokens, "the styles read before the snapshot failed are kept")
+        assert.equal(page.state?.captured, 1)
+      } finally {
+        await browser.close()
+      }
+    })
+  })
+
+  test("a stop that lands while a late stage fails is not hidden behind a partial save", async () => {
+    const stop = new AbortController()
+    await withServer(() => (req, res) => {
+      if (req.url === "/abort") { stop.abort(); res.writeHead(204); return void res.end() }
+      res.writeHead(200, { "content-type": "text/html" })
+      res.end(body(`<script>document.documentElement.cloneNode = () => { const x = new XMLHttpRequest(); x.open("GET", "/abort", false); x.send(); throw Error("snapshot failed") }</script>`))
+    }, async (base) => {
+      const browser = await launch()
+      try {
+        const saved: PageUpload[] = []
+        const api = {
+          control: async () => null, progress: async () => {}, complete: async () => {}, pause: async () => true,
+          upload: async (key: string) => key,
+          addPage: async (_id: string, page: PageUpload) => { saved.push(page) },
+        }
+        await captureJob(browser, api as never, { ...crawl(base), mode: "single", resume: null, features: ["incomplete"] } as unknown as Job, stop.signal).catch(() => {})
+        assert.equal(stop.signal.aborted, true, "the stop landed during the snapshot")
+        assert.deepEqual(saved, [], "nothing was saved")
+      } finally {
+        await browser.close()
+      }
+    })
+  })
+
   test("a stuck page is given up on once no step finishes for the stall window, and closed, and the crawl captures the page after it", { timeout: 240_000 }, async () => {
     await quietly(async () => {
       const cases = await Promise.all((Object.keys(STUCK) as (keyof typeof STUCK)[]).map((kind) => withServer(site(kind), async (base) => {
@@ -143,6 +198,18 @@ describe("the page deadline", { concurrency: true }, () => {
         // A page that hangs has waited out the network-idle wait (8 s) on the way.
         assert.ok(spent < STALL_MS + 45_000, `${kind}: and given up on soon after it, took ${spent} ms`)
         assert.equal(pagesOpenAtNextPage, 0, `${kind}: the stuck page and its mobile page were closed before the next page began`)
+        if (kind === "sheets") {
+          assert.deepEqual(saved.map((p) => p.path), ["/stuck", "/ok"])
+          const partial = saved[0]!
+          assert.deepEqual(partial.warnings, ["truncated"])
+          assert.ok(partial.desktopKey && uploads.includes(partial.desktopKey))
+          assert.ok(partial.desktopThumbKey && uploads.includes(partial.desktopThumbKey))
+          assert.ok(partial.mobileKey && uploads.includes(partial.mobileKey))
+          assert.equal(partial.snapshotKey, null)
+          assert.equal(saved[1]!.state!.captured, 2)
+          assert.equal(saved[1]!.state!.failures, 0)
+          continue
+        }
         assert.deepEqual(saved.map((p) => p.path), ["/ok"], `${kind}: the page after it was captured, and the stuck one was not saved`)
         assert.equal(uploads.some((key) => key.includes("/p0/")), false, `${kind}: nothing of the stuck page (ord 0) was uploaded`)
         assert.deepEqual({ captured: saved[0]!.state!.captured, failures: saved[0]!.state!.failures, queue: saved[0]!.state!.queue }, { captured: 1, failures: 1, queue: [] }, `${kind}: the stuck page is counted as failed`)

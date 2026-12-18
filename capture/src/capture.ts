@@ -66,6 +66,9 @@ const MAX_SHOT_PX = 16000 // Chromium texture limit for full-page screenshots
 const THUMB = { desktop: { width: 960 }, mobile: { width: 320 }, section: { width: 640, height: 160 } }
 const thumbnail = (jpeg: Buffer, size: { width: number; height?: number }) => sharp(jpeg).resize({ ...size, fit: "outside", withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer()
 const viewportThumb = async (page: PwPage, size: { width: number }) => thumbnail(await screenshot(page, { type: "jpeg", quality: 75 }), size)
+/** A viewport-like thumbnail cut from the top of a full-page shot, for a page whose own viewport thumbnail was never taken. */
+const shotThumb = (buf: Buffer, width: number, aspect: number) =>
+  sharp(buf).resize({ width, height: Math.round(width * aspect), fit: "cover", position: "top" }).jpeg({ quality: 75 }).toBuffer()
 /** A shot is flat when no channel strays more than this from one level, such as a page of background and film grain. Any text or picture on it strays far more. */
 const FLAT_RANGE = 32
 // Scroll recording: frames are captured at fixed scroll increments and played back at a fixed rate,
@@ -73,6 +76,7 @@ const FLAT_RANGE = 32
 const SCROLL_FPS = Math.min(50, Math.max(5, Number(process.env.SCROLL_FPS ?? 30)))
 const SCROLL_STEP = Math.max(8, Number(process.env.SCROLL_STEP ?? 40)) // px per frame at 1440 wide
 const MAX_SCROLL_FRAMES = Math.max(20, Number(process.env.SCROLL_MAX_FRAMES ?? 360))
+const SCROLL_BUDGET_MS = 40_000
 const SCROLL_SCALE = 2 // scroll recordings are half the viewport size
 const FRAME_JPEG_QUALITY = 97 // scroll frames for video, see recordScroll
 const FIRST_FRAME_MS = 700 // beat at the top before it starts moving
@@ -384,9 +388,9 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
   tick()
   const travel = Math.max(0, height - vh)
   // Small fixed steps for smooth motion; long pages take bigger steps to stay under the frame cap.
-  const step = record ? Math.max(SCROLL_STEP, Math.ceil(travel / (MAX_SCROLL_FRAMES - 1))) : 400
+  let step = record ? Math.max(SCROLL_STEP, Math.ceil(travel / (MAX_SCROLL_FRAMES - 1))) : 400
   const delay = Math.round(1000 / SCROLL_FPS)
-  const frameCount = (h: number) => Math.min(MAX_SCROLL_FRAMES, Math.ceil(Math.max(0, Math.min(h, 40_000) - vh) / step) + 1)
+  const frameCount = (h: number, y: number) => Math.min(MAX_SCROLL_FRAMES, frames.length + Math.ceil(Math.max(0, Math.min(h, 40_000) - vh - y) / step))
   // Frames come from the screencast, scaled on the GPU. A smaller captureScreenshot re-rasters the whole page every frame,
   // so it is only the fallback when no frame arrives in time. Sampled frames keep a full-size JPEG still.
   const cdp = record ? await page.context().newCDPSession(page) : null
@@ -408,7 +412,8 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
     frame.delay = ms
     await writer!.add(png, ms)
   }
-  for (let y = 0; ; y += step) {
+  const started = performance.now()
+  for (let y = 0, count = 1; ; y += step, count++) {
     await page.evaluate((top) => window.scrollTo({ top, behavior: "instant" as ScrollBehavior }), y)
     await cast?.scrolled()
     await Promise.all([encode(frames.at(-1), frames.length === 1 ? FIRST_FRAME_MS : delay), sleep(record ? 30 : 60)])
@@ -426,10 +431,15 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
     }
     const last = y >= Math.min(height, 40_000) - vh || (record && frames.length >= MAX_SCROLL_FRAMES)
     // The sample plan follows the page's current height; buildStills uses the nearest still if it grew later.
-    if (frame && (last || sampleIndexes(frameCount(height)).includes(frames.length - 1)))
+    if (frame && (last || sampleIndexes(frameCount(height, y)).includes(frames.length - 1)))
       frame.still = { jpeg: await shot({ format: "jpeg", quality: 82, optimizeForSpeed: true }), width: vw, height: vh }
     tick() // one scroll step done, frame and still included
     if (last) break
+    const elapsed = performance.now() - started
+    if (count >= 5 && (fallbacks >= 3 || elapsed >= SCROLL_BUDGET_MS / 2)) {
+      const remaining = Math.max(1, Math.floor((SCROLL_BUDGET_MS - elapsed) * count / elapsed))
+      step = Math.max(step, Math.ceil((Math.min(height, 40_000) - vh - y) / remaining))
+    }
   }
   await encode(frames.at(-1), LAST_FRAME_MS)
   await cast?.stop()
@@ -1260,10 +1270,12 @@ async function buildSnapshot(page: PwPage, context: BrowserContext, sidecar: Bro
   const inlineFonts = async (css: string) => {
     const blocks = css.match(/@font-face\s*{[^}]*}/g) ?? []
     for (const block of blocks) {
+      if (page.isClosed()) throw new Error("Snapshot page closed")
       let next = block
       const hasWoff2 = /format\(\s*['"]?woff2/.test(block) || /\.woff2/.test(block)
       const urls = [...block.matchAll(/url\("([^"]+)"\)/g)].map((m) => m[1]!)
       for (const u of urls) {
+        if (page.isClosed()) throw new Error("Snapshot page closed")
         if (u.startsWith("data:")) continue
         if (hasWoff2 && !/woff2/i.test(u)) continue
         let data = fontCache.get(u)
@@ -1291,6 +1303,7 @@ async function buildSnapshot(page: PwPage, context: BrowserContext, sidecar: Bro
 
   let html = snap.html
   for (let i = 0; i < snap.sheets.length; i++) {
+    if (page.isClosed()) throw new Error("Snapshot page closed")
     const s = snap.sheets[i]!
     let css = s.inline
     if (css == null) {
@@ -1498,7 +1511,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   // capture attempt, and its pages may only point at files under their own attempt's prefix.
   const liveSeen = new Map<string, LiveReuse>()
   // Sections and clips are only sent to a Worker that stores them; an older one would accept the files and drop them.
-  const features = new Set(job.features ?? [])
+  const features = new Set<string>(job.features ?? [])
   // Assets go to a Worker that keeps them, never from a capture made with the saved sign-in, and only while the library's limit has room.
   // Files stored by earlier pages of this run cost nothing again; a resumed run is a new attempt, with a prefix of its own.
   const assetBudget: AssetBudget = { uploaded: new Set(), remaining: job.assetBudget ?? 0 }
@@ -1573,7 +1586,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     // The contexts live for the whole job and keep cookies (dismissed banners stay dismissed).
     const open: PwPage[] = []
     // The page's one deadline (see PAGE_STALL_MS) covers everything the site can slow down, up to the screenshots, recordings and
-    // snapshot being in hand. It runs out when no step of the page finishes for a while, not when the page takes long. Each finished
+    // snapshot being in hand. It runs out when a step stalls or the page reaches its ceiling. Each finished
     // step is a tick, and also tells the runtime the capture is moving. The uploads are not part of it: they depend on the
     // connection to the Worker, and every one reports progress.
     const deadline = pageDeadline(pageStallMs)
@@ -1593,7 +1606,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     const closePages = () => Promise.allSettled(open.map((page) => page.close()))
     type MobileShots = { shot: { buf: Buffer; width: number; height: number }; thumb: Buffer; patches: number } | null
     let mobileTask: Promise<MobileShots> | undefined
-    const capture = async () => {
+    let savedMobile: NonNullable<MobileShots>["shot"] | undefined
+    const prepare = async () => {
       // ---- Desktop ----
       const dPage = await newPage(desktop)
       const assetWatch = collectAssets && assetBudget.remaining > 0 ? watchAssets(dPage) : null
@@ -1682,6 +1696,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           }
           await recordScroll(mPage, false, "gif", tick)
           const shot = await fullPageShot(mPage, MOBILE_DPR, tick)
+          savedMobile = { ...shot }
           // Sections that look different in view are patched into the shot; mobile sections are not stored.
           const cuts = features.has("sections") ? await findSections(mPage) : []
           tick()
@@ -1714,223 +1729,266 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       tick()
       await dismissBanners(dPage, tick) // popups that only appear after scrolling
       const desktopShot = await fullPageShot(dPage, 1, tick)
-      const sectionCuts = features.has("sections") ? (await findSections(dPage)).filter((s) => s.y < desktopShot.height) : []
-      tick()
-      // Searchable text, read while the page is at the top like the section cuts it is matched to. Losing it loses only search.
-      const text = features.has("text")
-        ? await run<TextBlock[]>(dPage, TEXT_JS, { max: TEXT_LIMITS.blocks }).then((blocks) => pageText(blocks, sectionCuts), (e) => {
-          log("  page text skipped:", (e as Error).message.split("\n")[0])
-          return undefined
-        })
-        : undefined
-      // Every element that shows an image, icon or video, at the top like the shot its boxes are matched to. Losing it loses only the assets.
-      const domAssets = assetWatch
-        ? await readDomAssets(dPage, sectionCuts).then((found) => (tick(), found), (e) => {
-          log("  assets skipped:", (e as Error).message.split("\n")[0])
-          return null
-        })
-        : null
-      // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
-      const liveOn = features.has("live") && (job.mode !== "crawl" || captured < liveCrawlPages)
-      const inView: InView = { shot: desktopShot.buf, patches: [] }
-      const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick)
-      // Sections that look different scrolled into view replace their band in the full-page shot, before it is cut.
-      if (inView.patches.length) {
-        desktopShot.buf = await patchInView(desktopShot.buf, inView.patches).catch((e) => {
-          log("  in-view patches skipped:", (e as Error).message.split("\n")[0])
-          return desktopShot.buf
-        })
+      const seenHovers = new Set(hoverSeen)
+      // What the late stages finished, kept when a later one fails: a page cut off at its hovers still saves its snapshot and styles.
+      const got: Partial<Details> = {}
+      const enrich = async () => {
+        const sectionCuts = features.has("sections") ? (await findSections(dPage)).filter((s) => s.y < desktopShot.height) : []
         tick()
-      }
-      const desktopThumb = await viewportThumb(dPage, THUMB.desktop)
-      tick()
-      const other = features.has("schemes") ? await captureOtherScheme(dPage, job.options?.colorScheme === "dark" ? "dark" : "light", tick) : null
-      const styles = await run<{ tokens: DesignTokens } & CapturedStyles>(dPage, STYLES_JS, { maxElements: 3000 })
-      tick()
-      const html = await buildSnapshot(dPage, desktop, sidecar, tick)
-      const hovers = await recordHovers(dPage, hoverSeen, recordingFormat, tick)
-      const empty = await dPage.evaluate(() => !document.body?.innerText.trim() && !document.querySelector("img, picture, video, canvas, svg, iframe, object, embed")).catch(() => false)
-      tick()
-      const tech = await run<MotionTech | []>(dPage, MOTION_JS, { op: "tech" }).catch(() => null)
-      styles.tokens.motion = buildMotionProfile(styles.tokens, [
-        { phase: "load", entries: loadMotion },
-        { phase: "scroll", entries: scrollMotion },
-        ...hovers.map((h) => ({ phase: "hover" as const, entries: h.motion, label: h.label })),
-      ], tech && !Array.isArray(tech) ? tech : null)
-      // Bodies are read from the browser while the page is open; a few seconds at most for the last ones.
-      if (assetWatch) await assetWatch.settle(3000)
-      assetWatch?.stop()
-      await dPage.close()
-      tick()
-      const mobileShots = await mobileTask
-      const mobileShot = mobileShots?.shot ?? null
-      const mobileThumb = mobileShots?.thumb ?? null
-
-      network?.assertAllowed()
-      // The browser is done with the page. A page the deadline gave up on may still be running down here; this is where it stops, before it saves anything.
-      deadline.finish()
-
-      // ---- Upload ----
-      const animations: PageUpload["animations"] = []
-      const stills = async (key: string, frames: Frame[], timing: "synthetic" | "measured", observed: Record<string, string> | null, motion: MotionEntry[]) => {
-        try {
-          const s = await buildStills(browser, api, key, frames, timing, observed)
-          return { ...s, meta: s.meta && { ...s.meta, motion } }
-        } catch (e) {
-          log("  contact sheet skipped:", (e as Error).message.split("\n")[0])
-          return { sheetKey: null, meta: null }
-        }
-      }
-      if (scroll.recording) {
-        const rec = scroll.recording
-        animations.push({
-          ...(await stills(`${p}/scroll`, scroll.frames, "synthetic", null, scrollMotion)),
-          kind: "scroll",
-          label: path === "/" ? "Home" : path,
-          selector: null,
-          viewport: "desktop",
-          gifKey: await api.upload(`${p}/scroll.${rec.ext}`, rec.bytes, rec.contentType),
-          width: rec.width,
-          height: rec.height,
-        })
-      }
-      for (let i = 0; i < hovers.length; i++) {
-        const h = hovers[i]!
-        animations.push({
-          ...(await stills(`${p}/hover-${i}`, h.frames, "measured", h.observedStyles, h.motion)),
-          kind: "hover",
-          label: h.label,
-          selector: h.selector,
-          viewport: "desktop",
-          gifKey: await api.upload(`${p}/hover-${i}.${h.recording.ext}`, h.recording.bytes, h.recording.contentType),
-          width: h.recording.width,
-          height: h.recording.height,
-        })
-      }
-
-      // Cut from the full-page screenshot, which is clipped at MAX_SHOT_PX like the sections. A failed crop or section
-      // upload loses the sections; a failed clip upload loses only that clip. Each upload is retried once.
-      const newClips = new Map<string, LiveReuse>() // offered to later pages only once this page is stored
-      const uploadSections = async (): Promise<PageSection[] | undefined> => {
-        if (!features.has("sections")) return undefined
-        try {
-          const crops = await cropBands(browser, desktopShot.buf, sectionCuts)
-          // Sections recorded together share one clip, uploaded once; a clip from an earlier page is reused as is.
-          const clipKeys = new Map<LiveClip, Promise<string | null>>()
-          const clipKey = (clip: LiveClip, i: number) => {
-            if (clip.reuse) return Promise.resolve(clip.reuse.key)
-            if (!clipKeys.has(clip)) {
-              const rec = clip.recording!
-              clipKeys.set(clip, optional(`live clip of "${sectionCuts[i]!.label}"`, () => retryOnce(() => api.upload(`${p}/section-${i}-live.webm`, rec.bytes, rec.contentType))).then((key) => {
-                if (key && clip.sig) newClips.set(clip.sig, { key, height: clip.height, durationMs: clip.durationMs, still: clip.still })
-                return key
-              }))
-            }
-            return clipKeys.get(clip)!
-          }
-          return await pool(sectionCuts, 4, async (s, i) => {
-            const clip = liveClips[i]
-            const key = clip ? await clipKey(clip, i) : null
-            const live = clip && key ? { key, y: clip.y, height: clip.height, durationMs: clip.durationMs } : null
-            const thumbKey = features.has("sectionThumbs") ? await optional(`thumbnail of "${s.label}"`, () => uploadSectionThumb(api, `${p}/section-${i}-thumb.jpg`, crops[i]!)) : null
-            const { fp: _fp, ...section } = s as SectionCut
-            return { ...section, key: await retryOnce(() => api.upload(`${p}/section-${i}.jpg`, crops[i]!, "image/jpeg")), ...(thumbKey ? { thumbKey } : {}), ...(live ? { live } : {}) }
+        // Searchable text, read while the page is at the top like the section cuts it is matched to. Losing it loses only search.
+        const text = features.has("text")
+          ? await run<TextBlock[]>(dPage, TEXT_JS, { max: TEXT_LIMITS.blocks }).then((blocks) => pageText(blocks, sectionCuts), (e) => {
+            log("  page text skipped:", (e as Error).message.split("\n")[0])
+            return undefined
           })
-        } catch (e) {
-          if (e instanceof JobGoneError) throw e
-          log("  sections skipped:", (e as Error).message.split("\n")[0])
-          return []
+          : undefined
+        Object.assign(got, { sectionCuts, text })
+        // Every element that shows an image, icon or video, at the top like the shot its boxes are matched to. Losing it loses only the assets.
+        const domAssets = assetWatch
+          ? await readDomAssets(dPage, sectionCuts).then((found) => (tick(), found), (e) => {
+            log("  assets skipped:", (e as Error).message.split("\n")[0])
+            return null
+          })
+          : null
+        // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
+        const liveOn = features.has("live") && (job.mode !== "crawl" || captured < liveCrawlPages)
+        const inView: InView = { shot: desktopShot.buf, patches: [] }
+        const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick)
+        // Sections that look different scrolled into view replace their band in the full-page shot, before it is cut.
+        if (inView.patches.length) {
+          const patched = await patchInView(desktopShot.buf, inView.patches).catch((e) => {
+            log("  in-view patches skipped:", (e as Error).message.split("\n")[0])
+            return desktopShot.buf
+          })
+          if (!deadline.expired) desktopShot.buf = patched
+          tick()
         }
+        if (!deadline.expired) Object.assign(got, { liveClips, inView })
+        const desktopThumb = await viewportThumb(dPage, THUMB.desktop)
+        tick()
+        const other = features.has("schemes") ? await captureOtherScheme(dPage, job.options?.colorScheme === "dark" ? "dark" : "light", tick) : null
+        Object.assign(got, { desktopThumb, other })
+        const styles = await run<{ tokens: DesignTokens } & CapturedStyles>(dPage, STYLES_JS, { maxElements: 3000 })
+        tick()
+        got.styles = styles
+        const html = await buildSnapshot(dPage, desktop, sidecar, tick)
+        got.html = html
+        const hovers = await recordHovers(dPage, seenHovers, recordingFormat, tick)
+        const empty = await dPage.evaluate(() => !document.body?.innerText.trim() && !document.querySelector("img, picture, video, canvas, svg, iframe, object, embed")).catch(() => false)
+        tick()
+        const tech = await run<MotionTech | []>(dPage, MOTION_JS, { op: "tech" }).catch(() => null)
+        styles.tokens.motion = buildMotionProfile(styles.tokens, [
+          { phase: "load", entries: loadMotion },
+          { phase: "scroll", entries: scrollMotion },
+          ...hovers.map((h) => ({ phase: "hover" as const, entries: h.motion, label: h.label })),
+        ], tech && !Array.isArray(tech) ? tech : null)
+        // Bodies are read from the browser while the page is open; a few seconds at most for the last ones.
+        if (assetWatch) await assetWatch.settle(3000)
+        assetWatch?.stop()
+        await dPage.close()
+        tick()
+        const mobileShots = await mobileTask
+        return { mobileShots, sectionCuts, text, domAssets, liveClips, inView, desktopThumb, other, styles, html, hovers, empty }
       }
-      // The other color scheme: its full-page shot, thumbnail and section crops cut at the same lines.
-      const uploadOtherScheme = async (): Promise<PageUpload["altScheme"]> => {
-        if (!other) return undefined
-        try {
-          // Sections that start below this scheme's (possibly shorter) page have no crop.
-          const inside = sectionCuts.filter((s) => s.y < other.shot.height)
-          const cropped = await cropBands(browser, other.shot.buf, inside)
-          const crop = new Map(inside.map((s, n) => [s, cropped[n]!]))
-          return {
-            scheme: other.scheme,
-            desktopKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}.jpg`, other.shot.buf, "image/jpeg")),
-            desktopThumbKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}-thumb.jpg`, other.thumb, "image/jpeg")),
-            desktopWidth: other.shot.width,
-            desktopHeight: other.shot.height,
-            sectionKeys: await pool(sectionCuts, 4, async (s, i) => {
-              const img = crop.get(s)
-              return img ? retryOnce(() => api.upload(`${p}/section-${i}-${other.scheme}.jpg`, img, "image/jpeg")) : null
-            }),
+      type Details = Awaited<ReturnType<typeof enrich>>
+      const upload = async (details: Details | null, partial: Partial<Details> = {}) => {
+        const { mobileShots, sectionCuts = [], text, domAssets, liveClips = [], inView, other, styles, html, hovers = [], empty } = details ?? partial
+        const mobileShot = mobileShots?.shot ?? (account ? null : savedMobile)
+        const mobileThumb = mobileShots?.thumb ?? (mobileShot && await shotThumb(mobileShot.buf, THUMB.mobile.width, MOBILE.height / MOBILE.width))
+        const desktopThumb = (details ?? partial).desktopThumb ?? await shotThumb(desktopShot.buf, THUMB.desktop.width, DESKTOP.height / DESKTOP.width)
+        if (details) for (const selector of seenHovers) hoverSeen.add(selector)
+        // ---- Upload ----
+        const animations: PageUpload["animations"] = []
+        const stills = async (key: string, frames: Frame[], timing: "synthetic" | "measured", observed: Record<string, string> | null, motion: MotionEntry[]) => {
+          try {
+            const s = await buildStills(browser, api, key, frames, timing, observed)
+            return { ...s, meta: s.meta && { ...s.meta, motion } }
+          } catch (e) {
+            log("  contact sheet skipped:", (e as Error).message.split("\n")[0])
+            return { sheetKey: null, meta: null }
           }
-        } catch (e) {
-          if (e instanceof JobGoneError) throw e
-          log(`  ${other.scheme} scheme not uploaded:`, (e as Error).message.split("\n")[0])
-          return undefined
         }
-      }
-      // Blank: nothing on the page but one flat color, and either files it needed failed to load or the page holds no text or picture.
-      // A real minimal page has text, which no flat shot has. Truncated: the page is taller than the shot.
-      const warnings: PageWarning[] = []
-      if ((failedLoads > 0 || empty) && await isFlat(desktopShot.buf)) warnings.push("blank")
-      if (desktopShot.truncated) warnings.push("truncated")
-      const stylesKey = await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip"))
-      const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
-        if (!features.has("assets")) return {}
-        if (assetBudget.remaining <= 0 && !assetWatch) return { assets: [], assetsStatus: "limit" }
-        if (!assetWatch || !domAssets) return {}
-        try {
-          // Each asset built and each file stored is a step, so a page with many assets isn't taken for a stalled one.
-          const built = await buildPageAssets(assetWatch, domAssets, desktopShot, tick)
-          const { assets, status } = await uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal)
-          return { assets, assetsStatus: status }
-        } catch (e) {
-          if (e instanceof JobGoneError) throw e
-          log("  assets not saved:", (e as Error).message.split("\n")[0])
-          return {}
+        if (scroll.recording) {
+          const rec = scroll.recording
+          animations.push({
+            ...(await stills(`${p}/scroll`, scroll.frames, "synthetic", null, scrollMotion)),
+            kind: "scroll",
+            label: path === "/" ? "Home" : path,
+            selector: null,
+            viewport: "desktop",
+            gifKey: await api.upload(`${p}/scroll.${rec.ext}`, rec.bytes, rec.contentType),
+            width: rec.width,
+            height: rec.height,
+          })
         }
+        for (let i = 0; i < hovers.length; i++) {
+          const h = hovers[i]!
+          animations.push({
+            ...(await stills(`${p}/hover-${i}`, h.frames, "measured", h.observedStyles, h.motion)),
+            kind: "hover",
+            label: h.label,
+            selector: h.selector,
+            viewport: "desktop",
+            gifKey: await api.upload(`${p}/hover-${i}.${h.recording.ext}`, h.recording.bytes, h.recording.contentType),
+            width: h.recording.width,
+            height: h.recording.height,
+          })
+        }
+
+        // Cut from the full-page screenshot, which is clipped at MAX_SHOT_PX like the sections. A failed crop or section
+        // upload loses the sections; a failed clip upload loses only that clip. Each upload is retried once.
+        const newClips = new Map<string, LiveReuse>() // offered to later pages only once this page is stored
+        const uploadSections = async (): Promise<PageSection[] | undefined> => {
+          if (!features.has("sections")) return undefined
+          try {
+            const crops = await cropBands(browser, desktopShot.buf, sectionCuts)
+            // Sections recorded together share one clip, uploaded once; a clip from an earlier page is reused as is.
+            const clipKeys = new Map<LiveClip, Promise<string | null>>()
+            const clipKey = (clip: LiveClip, i: number) => {
+              if (clip.reuse) return Promise.resolve(clip.reuse.key)
+              if (!clipKeys.has(clip)) {
+                const rec = clip.recording!
+                clipKeys.set(clip, optional(`live clip of "${sectionCuts[i]!.label}"`, () => retryOnce(() => api.upload(`${p}/section-${i}-live.webm`, rec.bytes, rec.contentType))).then((key) => {
+                  if (key && clip.sig) newClips.set(clip.sig, { key, height: clip.height, durationMs: clip.durationMs, still: clip.still })
+                  return key
+                }))
+              }
+              return clipKeys.get(clip)!
+            }
+            return await pool(sectionCuts, 4, async (s, i) => {
+              const clip = liveClips[i]
+              const key = clip ? await clipKey(clip, i) : null
+              const live = clip && key ? { key, y: clip.y, height: clip.height, durationMs: clip.durationMs } : null
+              const thumbKey = features.has("sectionThumbs") ? await optional(`thumbnail of "${s.label}"`, () => uploadSectionThumb(api, `${p}/section-${i}-thumb.jpg`, crops[i]!)) : null
+              const { fp: _fp, ...section } = s as SectionCut
+              return { ...section, key: await retryOnce(() => api.upload(`${p}/section-${i}.jpg`, crops[i]!, "image/jpeg")), ...(thumbKey ? { thumbKey } : {}), ...(live ? { live } : {}) }
+            })
+          } catch (e) {
+            if (e instanceof JobGoneError) throw e
+            log("  sections skipped:", (e as Error).message.split("\n")[0])
+            return []
+          }
+        }
+        // The other color scheme: its full-page shot, thumbnail and section crops cut at the same lines.
+        const uploadOtherScheme = async (): Promise<PageUpload["altScheme"]> => {
+          if (!other) return undefined
+          try {
+            // Sections that start below this scheme's (possibly shorter) page have no crop.
+            const inside = sectionCuts.filter((s) => s.y < other.shot.height)
+            const cropped = await cropBands(browser, other.shot.buf, inside)
+            const crop = new Map(inside.map((s, n) => [s, cropped[n]!]))
+            return {
+              scheme: other.scheme,
+              desktopKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}.jpg`, other.shot.buf, "image/jpeg")),
+              desktopThumbKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}-thumb.jpg`, other.thumb, "image/jpeg")),
+              desktopWidth: other.shot.width,
+              desktopHeight: other.shot.height,
+              sectionKeys: await pool(sectionCuts, 4, async (s, i) => {
+                const img = crop.get(s)
+                return img ? retryOnce(() => api.upload(`${p}/section-${i}-${other.scheme}.jpg`, img, "image/jpeg")) : null
+              }),
+            }
+          } catch (e) {
+            if (e instanceof JobGoneError) throw e
+            log(`  ${other.scheme} scheme not uploaded:`, (e as Error).message.split("\n")[0])
+            return undefined
+          }
+        }
+        // Blank: nothing on the page but one flat color, and either files it needed failed to load or the page holds no text or picture.
+        // A real minimal page has text, which no flat shot has. Truncated: the page is taller than the shot.
+        const warnings: PageWarning[] = []
+        if ((failedLoads > 0 || empty) && await isFlat(desktopShot.buf)) warnings.push("blank")
+        if (desktopShot.truncated) warnings.push("truncated")
+        if (!details) {
+          const warning = features.has("incomplete") ? "incomplete" as PageWarning : "truncated"
+          if (!warnings.includes(warning)) warnings.push(warning)
+        }
+        const stylesKey = styles ? await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip")) : null
+        const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
+          if (!features.has("assets")) return {}
+          if (assetBudget.remaining <= 0 && !assetWatch) return { assets: [], assetsStatus: "limit" }
+          if (!assetWatch || !domAssets) return {}
+          try {
+            // Each asset built and each file stored is a step, so a page with many assets isn't taken for a stalled one.
+            const built = await buildPageAssets(assetWatch, domAssets, desktopShot, tick)
+            const { assets, status } = await uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal)
+            return { assets, assetsStatus: status }
+          } catch (e) {
+            if (e instanceof JobGoneError) throw e
+            log("  assets not saved:", (e as Error).message.split("\n")[0])
+            return {}
+          }
+        }
+        const pageAssets = await collectPageAssets()
+        const upload: PageUpload = {
+          url,
+          path,
+          title: pageMeta.title,
+          ord,
+          desktopKey: await api.upload(`${p}/desktop.jpg`, desktopShot.buf, "image/jpeg"),
+          desktopThumbKey: await api.upload(`${p}/desktop-thumb.jpg`, desktopThumb, "image/jpeg"),
+          desktopWidth: desktopShot.width,
+          desktopHeight: desktopShot.height,
+          mobileKey: mobileShot ? await api.upload(`${p}/mobile.jpg`, mobileShot.buf, "image/jpeg") : null,
+          mobileThumbKey: mobileThumb ? await api.upload(`${p}/mobile-thumb.jpg`, mobileThumb, "image/jpeg") : null,
+          mobileWidth: mobileShot?.width ?? null,
+          mobileHeight: mobileShot?.height ?? null,
+          snapshotKey: html == null ? null : await uploadText(api, `${p}/snapshot.html`, html, "text/html; charset=utf-8", features.has("gzip")),
+          stylesKey,
+          stylesSummary: styles && stylesKey && features.has("style-parts") ? await uploadStyleParts(api, stylesKey, styles) : undefined,
+          tokens: styles?.tokens ?? null,
+          sections: await uploadSections(),
+          altScheme: await uploadOtherScheme(),
+          ...(warnings.length ? { warnings } : {}),
+          ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
+          ...(landing ? { landing } : {}),
+          ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: landing && landing !== "locale" ? null : pageMeta.siteName ?? null, orgName: landing && landing !== "locale" ? null : pageMeta.orgName ?? null, description: pageMeta.description ?? null } } : {}),
+          ...pageAssets,
+          animations,
+          // Saved with the page, so a crawl whose agent dies is resumed from its last saved page.
+          state: { ...checkpoint(), captured: captured + 1, tokens: styles ? mergeTokens([...allTokens, styles.tokens]) : mergeTokens(allTokens) },
+        }
+        network?.assertAllowed()
+        if (!details) signal.throwIfAborted()
+        await api.addPage(job.id, upload)
+        for (const [sig, clip] of newClips) liveSeen.set(sig, clip)
+        coverKey ??= upload.desktopThumbKey
+        if (styles) allTokens.push(styles.tokens)
+        captured++
+        unreachable = 0
+        titles.set(url, pageMeta.title)
+        const landed = chain ? normalize(chain.finalUrl, root) : null
+        if (landed && landed !== url && !titles.has(landed)) titles.set(landed, pageMeta.title)
+        log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView?.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${pageAssets.assets ? `, ${pageAssets.assets.length} assets${pageAssets.assetsStatus === "limit" ? " (asset storage full)" : ""}` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
       }
-      const pageAssets = await collectPageAssets()
-      const upload: PageUpload = {
-        url,
-        path,
-        title: pageMeta.title,
-        ord,
-        desktopKey: await api.upload(`${p}/desktop.jpg`, desktopShot.buf, "image/jpeg"),
-        desktopThumbKey: await api.upload(`${p}/desktop-thumb.jpg`, desktopThumb, "image/jpeg"),
-        desktopWidth: desktopShot.width,
-        desktopHeight: desktopShot.height,
-        mobileKey: mobileShot ? await api.upload(`${p}/mobile.jpg`, mobileShot.buf, "image/jpeg") : null,
-        mobileThumbKey: mobileThumb ? await api.upload(`${p}/mobile-thumb.jpg`, mobileThumb, "image/jpeg") : null,
-        mobileWidth: mobileShot?.width ?? null,
-        mobileHeight: mobileShot?.height ?? null,
-        snapshotKey: await uploadText(api, `${p}/snapshot.html`, html, "text/html; charset=utf-8", features.has("gzip")),
-        stylesKey,
-        stylesSummary: features.has("style-parts") ? await uploadStyleParts(api, stylesKey, styles) : undefined,
-        tokens: styles.tokens,
-        sections: await uploadSections(),
-        altScheme: await uploadOtherScheme(),
-        ...(warnings.length ? { warnings } : {}),
-        ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
-        ...(landing ? { landing } : {}),
-        ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: landing && landing !== "locale" ? null : pageMeta.siteName ?? null, orgName: landing && landing !== "locale" ? null : pageMeta.orgName ?? null, description: pageMeta.description ?? null } } : {}),
-        ...pageAssets,
-        animations,
-        // Saved with the page, so a crawl whose agent dies is resumed from its last saved page.
-        state: { ...checkpoint(), captured: captured + 1, tokens: mergeTokens([...allTokens, styles.tokens]) },
-      }
-      await api.addPage(job.id, upload)
-      for (const [sig, clip] of newClips) liveSeen.set(sig, clip)
-      coverKey ??= upload.desktopThumbKey
-      allTokens.push(styles.tokens)
-      captured++
-      unreachable = 0
-      titles.set(url, pageMeta.title)
-      const landed = chain ? normalize(chain.finalUrl, root) : null
-      if (landed && landed !== url && !titles.has(landed)) titles.set(landed, pageMeta.title)
-      log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${pageAssets.assets ? `, ${pageAssets.assets.length} assets${pageAssets.assetsStatus === "limit" ? " (asset storage full)" : ""}` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
+      return { enrich, upload, assetWatch, got }
     }
     try {
-      // Raced, not just awaited: a call into a page whose script never lets go of the thread (page.evaluate has no timeout) never returns.
-      await Promise.race([deadline.expiry, capture()])
+      const page = await Promise.race([deadline.expiry, prepare()])
+      if (!page) continue
+      let details: Awaited<ReturnType<typeof page.enrich>> | null = null
+      let partial: typeof page.got = {}
+      try {
+        details = await Promise.race([deadline.expiry, page.enrich()])
+        deadline.finish()
+      } catch (e) {
+        // Expired just as the page finished: everything is in hand, so it is saved whole.
+        if (details) deadline.clear()
+        else {
+          if (account || interrupted() || e instanceof JobGoneError || e instanceof PrivateAddressError || e instanceof SignInAgainError || e instanceof SnipUnreachableError) throw e
+          // Taken now: work that was cut off may still be running, and nothing it finishes later is saved.
+          partial = { ...page.got }
+          // A stage that failed on its own leaves the mobile page running: it is waited for, within what the deadline still allows.
+          if (!deadline.expired) partial.mobileShots = await Promise.race([deadline.expiry, mobileTask]).catch(() => null)
+          deadline.clear()
+          page.assetWatch?.stop()
+          await within(TEARDOWN_MS, Promise.allSettled([closePages(), closeRenderer()]))
+          log(`  ! ${path} saving what was captured, marked incomplete: ${String(e).split("\n")[0]}`)
+        }
+      }
+      network?.assertAllowed()
+      if (!details) signal.throwIfAborted()
+      await page.upload(details, partial)
     } catch (e) {
       network?.assertAllowed()
       if (e instanceof JobGoneError || e instanceof PrivateAddressError) throw e

@@ -74,6 +74,27 @@ test("screencast is given up after 3 misses in a row, so a browser that sends no
   assert.deepEqual(calls(), ["Page.startScreencast", "Page.stopScreencast"], "and it never restarts")
 })
 
+test("an expensive scroll takes fewer frames but still visits the bottom and returns to the top", async (t) => {
+  const browser = await chromium.launch({ headless: true })
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    await page.setContent("<style>body{margin:0;height:4600px;background:linear-gradient(red,blue)}</style>")
+    let elapsed = 0
+    t.mock.method(performance, "now", () => elapsed)
+    const { frames, recording } = await recordScroll(page, true, "webm", () => { elapsed += 2000 })
+    assert.ok(recording)
+    assert.ok(frames.length > 5 && frames.length < 30, `got ${frames.length} frames instead of 101`)
+    assert.equal(frames.at(-1)?.scrollY, 4000)
+    assert.ok(frames.at(-1)?.still)
+    const stills = frames.flatMap((f, i) => (f.still ? [i] : []))
+    assert.ok(stills.some((i) => i > frames.length / 2 && i < frames.length - 1), `stills keep being sampled after the steps grow, got ${stills} of ${frames.length}`)
+    assert.equal(await page.evaluate(() => scrollY), 0)
+  } finally {
+    await closeRenderer()
+    await browser.close()
+  }
+})
+
 test("stills converted together keep each frame's own image, in order", { timeout: 60_000 }, async () => {
   const browser = await chromium.launch({ headless: true })
   try {
