@@ -228,6 +228,11 @@ export const REF_SUMMARY_SELECT = `SELECT r.id, r.url, r.domain, r.title, r.desc
   FROM refs r`
 
 export type Where = { where: string[]; args: unknown[] }
+/**
+ * `field` contains the next argument, ignoring ASCII case as LIKE does. Not LIKE: D1 refuses a pattern over 50 bytes (a pasted
+ * list of links is far longer), and a typed % or _ is a character to find, not a wildcard.
+ */
+export const contains = (field: string) => `instr(lower(${field}), lower(?)) > 0`
 export const whereSql = (where: string[]) => (where.length ? "WHERE " + where.join(" AND ") : "")
 
 /** The websites feed's filters, everything but the cursor. Alias refs as `r`. */
@@ -238,9 +243,9 @@ export function referenceWhere(f: ListFilter): Where {
     where.push(`r.id IN (SELECT value FROM json_each(?))`)
     args.push(JSON.stringify(f.match.refs))
   } else if (f.q) {
-    where.push(`(r.name LIKE ? OR r.title LIKE ? OR r.url LIKE ? OR r.description LIKE ? OR r.notes LIKE ?)`)
-    const like = `%${f.q}%`
-    args.push(like, like, like, like, like)
+    const fields = ["r.name", "r.title", "r.url", "r.description", "r.notes"]
+    where.push(`(${fields.map(contains).join(" OR ")})`)
+    args.push(...fields.map(() => f.q))
   }
   if (f.collectionId) {
     where.push(`EXISTS (SELECT 1 FROM reference_collections rc WHERE rc.reference_id = r.id AND rc.collection_id = ?)`)
@@ -491,8 +496,8 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
   } else if (f.q) {
     const own = table === "pages" ? ["t.title", "t.path"] : ["t.label"]
     const fields = f.referenceId ? own : ["r.title", "r.url", ...own]
-    where.push(`(${fields.map((x) => `${x} LIKE ?`).join(" OR ")})`)
-    args.push(...fields.map(() => `%${f.q}%`))
+    where.push(`(${fields.map(contains).join(" OR ")})`)
+    args.push(...fields.map(() => f.q))
   }
   if (table === "pages" && f.path) {
     const bare = f.path.replace(/\/$/, "") || "/"
@@ -505,11 +510,10 @@ export function childWhere(table: "pages" | "animations", f: ListFilter): Where 
     const required = f.words.filter((w) => motionTag(w))
     const loose = f.words.filter((w) => !motionTag(w))
     const clause = (word: string) => {
-      const like = `%${word}%`
       const tag = motionTag(word)
       const logged = (tag && MOTION_PROPERTIES[tag]) || []
-      args.push(like, like, like, like, ...(tag ? [tag, `%"${tag}"%`] : []), ...logged.map((prop) => `%"property":"${prop}%`))
-      return `t.label LIKE ? OR r.title LIKE ? OR r.url LIKE ? OR EXISTS (SELECT 1 FROM pages wp WHERE wp.id = t.page_id AND wp.path LIKE ?)${
+      args.push(word, word, word, word, ...(tag ? [tag, `%"${tag}"%`] : []), ...logged.map((prop) => `%"property":"${prop}%`))
+      return `${contains("t.label")} OR ${contains("r.title")} OR ${contains("r.url")} OR EXISTS (SELECT 1 FROM pages wp WHERE wp.id = t.page_id AND ${contains("wp.path")})${
         tag ? ` OR t.kind = ? OR json_extract(t.meta_json, '$.keyFrames.tags') LIKE ?` : ""}${logged.map(() => " OR t.meta_json LIKE ?").join("")}`
     }
     for (const word of required) where.push(`(${clause(word)})`)
@@ -931,18 +935,20 @@ export async function deleteCollection(db: D1Database, id: string) {
   await db.prepare(`DELETE FROM collections WHERE id = ?`).bind(id).run() // memberships cascade
 }
 
-export async function setReferenceCollection(db: D1Database, referenceId: string, collectionId: string, member: boolean) {
-  if (member) {
-    await db
-      .prepare(`INSERT OR IGNORE INTO reference_collections (reference_id, collection_id, added_at) VALUES (?, ?, ?)`)
-      .bind(referenceId, collectionId, now())
-      .run()
-  } else {
-    await db.batch([
-      db.prepare(`DELETE FROM reference_collections WHERE reference_id = ? AND collection_id = ?`).bind(referenceId, collectionId),
-      db.prepare(`DELETE FROM board_items WHERE item_id = ? AND collection_id = ? AND kind = 'reference'`).bind(referenceId, collectionId),
-    ])
-  }
+/** Add a website to a collection or take it off. Which of the two is missing, if one is; a write never names a missing one. */
+export async function setReferenceCollection(db: D1Database, referenceId: string, collectionId: string, member: boolean): Promise<"ok" | "no collection" | "no reference"> {
+  const both = `EXISTS (SELECT 1 FROM refs WHERE id = ?1) AND EXISTS (SELECT 1 FROM collections WHERE id = ?2)`
+  const [found] = await db.batch<{ reference: number; collection: number }>([
+    db.prepare(`SELECT EXISTS (SELECT 1 FROM refs WHERE id = ?1) AS reference, EXISTS (SELECT 1 FROM collections WHERE id = ?2) AS collection`).bind(referenceId, collectionId),
+    ...(member
+      ? [db.prepare(`INSERT OR IGNORE INTO reference_collections (reference_id, collection_id, added_at) SELECT ?1, ?2, ?3 WHERE ${both}`).bind(referenceId, collectionId, now())]
+      : [
+          db.prepare(`DELETE FROM reference_collections WHERE reference_id = ?1 AND collection_id = ?2`).bind(referenceId, collectionId),
+          db.prepare(`DELETE FROM board_items WHERE item_id = ?1 AND collection_id = ?2 AND kind = 'reference'`).bind(referenceId, collectionId),
+        ]),
+  ])
+  const row = found!.results[0]!
+  return !row.collection ? "no collection" : !row.reference ? "no reference" : "ok"
 }
 
 export const MAX_PAGES_PER_CHANGE = 200

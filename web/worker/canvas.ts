@@ -82,8 +82,8 @@ function imageWhere(f: db.ListFilter): db.Where {
   const where: string[] = []
   const args: unknown[] = []
   if (f.q) {
-    where.push(`i.title LIKE ?`)
-    args.push(`%${f.q}%`)
+    where.push(db.contains("i.title"))
+    args.push(f.q)
   }
   if (f.collectionId) {
     where.push(`EXISTS (SELECT 1 FROM image_collections ic WHERE ic.image_id = i.id AND ic.collection_id = ?)`)

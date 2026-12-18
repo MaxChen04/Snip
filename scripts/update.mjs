@@ -125,7 +125,7 @@ export const usesCheckout = (cwd, root) => !cwd || checkoutOf(cwd) === root
 // A terminal dev server or capture agent keeps writing to the database, so a
 // backup or migration taken under it may be inconsistent. Run after Snip.app quits.
 export function terminalServices() {
-  const found = spawnSync("pgrep", ["-f", "tsx[^ ]*( --[^ ]+)* src/index\\.ts|capture/src/index\\.ts|node_modules/\\.bin/vite"], { encoding: "utf8" })
+  const found = spawnSync("pgrep", ["-f", "tsx[^ ]*( --[^ ]+)* src/index\\.ts|capture/src/index\\.ts|node_modules/\\.bin/vite|scripts/dev\\.mjs"], { encoding: "utf8" })
   const root = fs.realpathSync(ROOT)
   return (found.stdout || "").split("\n").filter(Boolean).some(pid => usesCheckout(workingDir(pid), root))
 }
@@ -142,7 +142,7 @@ export async function quitApp() {
 }
 
 // Mirrors the app's own pre-migration backup so CLI and app upgrades are equally safe.
-export function migrate() {
+export function migrate({ checkOnly = false } = {}) {
   const wrangler = path.join(ROOT, "node_modules/wrangler/bin/wrangler.js")
   const env = { ...process.env, CI: "true", WRANGLER_SEND_METRICS: "false" }
   const web = path.join(ROOT, "web")
@@ -150,6 +150,7 @@ export function migrate() {
   const list = spawnSync(process.execPath, [wrangler, "d1", "migrations", "list", ...localArgs], { cwd: web, env, encoding: "utf8" })
   if (list.status !== 0) { process.stderr.write(list.stderr || ""); fail("Could not read the local database's migration status. Nothing was migrated.") }
   if (list.stdout.includes("No migrations to apply")) { log("Local database is already up to date"); return }
+  if (checkOnly) fail("Local migrations are pending. Wait for any migration in progress, or stop Snip and its terminal services and run `npm run db:migrate:local -w web`. Then retry `npm run dev`.")
   const d1 = path.join(web, ".wrangler/state/v3/d1")
   if (fs.existsSync(d1)) {
     const backup = path.join(ROOT, "backups", `d1-${new Date().toISOString().replace(/[:.]/g, "-")}`)
