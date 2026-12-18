@@ -14,7 +14,7 @@
     "test:app": "node --test --test-concurrency=1 desktop/tests/*.test.cjs desktop/tests/*.test.mjs",
     "test:browser": "node --import tsx --test --test-concurrency=1 web/tests/browser/*.browser.test.ts web/tests/browser-cloud-library/*.browser.test.ts",
     "test:desktop": "node desktop/scripts/smoke.cjs",
-    "dev": "npm run dev -w web",
+    "dev": "node scripts/dev.mjs",
     "deploy": "npm run deploy -w web",
     "capture": "npm run start -w capture",
     "typecheck": "npm run typecheck -w web && npm run typecheck -w capture",

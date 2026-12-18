@@ -4,7 +4,7 @@
   "license": "SEE LICENSE IN LICENSE",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node ../scripts/dev.mjs",
     "build": "vite build && vite build --config vite.cloud-library.config.ts",
     "dev:cloud-library": "vite --config vite.cloud-library.config.ts --port 5174 --strictPort --open /cloud-library.html",
     "preview": "npm run build && vite preview",
