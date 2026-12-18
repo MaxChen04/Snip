@@ -1089,6 +1089,45 @@ export async function isFlat(shot: Buffer) {
   return (await sharp(shot).stats()).channels.every((c) => c.max - c.min <= FLAT_RANGE)
 }
 
+function heroRegion(page: PwPage) {
+  return page.evaluate(() => {
+    if (scrollY !== 0) return
+    for (const y of [0.3, 0.5, 0.7]) {
+      for (const el of document.elementsFromPoint(innerWidth / 2, innerHeight * y)) {
+        if (el === document.body || el === document.documentElement) continue
+        const r = el.getBoundingClientRect()
+        if (r.width < innerWidth * 0.6 || r.height < innerHeight * 0.25 || r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) continue
+        const carousel = el.children.length > 1 && el.closest('[data-autoplay], [aria-roledescription="carousel"], [class*="carousel" i], [class*="slider" i]')
+        if (!carousel && !el.matches("img[src], img[srcset]") && !getComputedStyle(el).backgroundImage.includes("url(")) continue
+        return { x: r.left, y: r.top, width: r.width, height: r.height }
+      }
+    }
+  })
+}
+
+export async function checkHero(page: PwPage, shot: { buf: Buffer }, dpr: number) {
+  const region = await heroRegion(page).catch(() => undefined)
+  if (!region) return false
+  const left = Math.round(region.x * dpr)
+  const top = Math.round(region.y * dpr)
+  const width = Math.round(region.width * dpr)
+  const height = Math.round(region.height * dpr)
+  const interior = { left: left + Math.round(width * 0.1), top: top + Math.round(height * 0.1), width: Math.floor(width * 0.8), height: Math.floor(height * 0.8) }
+  const flat = async (buf: Buffer) => isFlat(await sharp(buf).extract(interior).png().toBuffer())
+  if (!(await flat(shot.buf).catch(() => false))) return false
+  for (const delay of [350, 900]) {
+    await page.waitForTimeout(delay)
+    const frame = await screenshot(page, { type: "jpeg", quality: 90 })
+    if (await flat(frame)) continue
+    const next = await heroRegion(page)
+    if (!next || next.x !== region.x || next.y !== region.y || next.width !== region.width || next.height !== region.height) continue
+    const input = await sharp(frame).extract({ left, top, width, height }).toBuffer()
+    shot.buf = await sharp(shot.buf).composite([{ input, left, top }]).jpeg({ quality: 80 }).toBuffer()
+    return false
+  }
+  return true
+}
+
 async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick) {
   const height = await docHeight(page)
   tick()
@@ -1591,7 +1630,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       return page
     }
     const closePages = () => Promise.allSettled(open.map((page) => page.close()))
-    type MobileShots = { shot: { buf: Buffer; width: number; height: number }; thumb: Buffer; patches: number } | null
+    type MobileShots = { shot: { buf: Buffer; width: number; height: number }; thumb: Buffer; patches: number; incomplete: boolean } | null
     let mobileTask: Promise<MobileShots> | undefined
     const capture = async () => {
       // ---- Desktop ----
@@ -1694,9 +1733,10 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             })
             tick()
           }
+          const incomplete = await checkHero(mPage, shot, MOBILE_DPR).catch(() => true)
           const thumb = await viewportThumb(mPage, THUMB.mobile)
           tick()
-          return { shot, thumb, patches: inView.patches.length }
+          return { shot, thumb, patches: inView.patches.length, incomplete }
         } catch (e) {
           log("  mobile capture failed:", (e as Error).message.split("\n")[0])
           return null
@@ -1742,6 +1782,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         })
         tick()
       }
+      const incomplete = await checkHero(dPage, desktopShot, 1).catch(() => true)
       const desktopThumb = await viewportThumb(dPage, THUMB.desktop)
       tick()
       const other = features.has("schemes") ? await captureOtherScheme(dPage, job.options?.colorScheme === "dark" ? "dark" : "light", tick) : null
@@ -1872,6 +1913,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       const warnings: PageWarning[] = []
       if ((failedLoads > 0 || empty) && await isFlat(desktopShot.buf)) warnings.push("blank")
       if (desktopShot.truncated) warnings.push("truncated")
+      if (features.has("incomplete") && (incomplete || mobileShots?.incomplete) && !warnings.includes("blank")) warnings.push("incomplete")
       const stylesKey = await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip"))
       const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
         if (!features.has("assets")) return {}

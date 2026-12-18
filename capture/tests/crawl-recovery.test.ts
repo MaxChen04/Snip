@@ -6,9 +6,10 @@ import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 import { chromium, type Browser } from "playwright"
+import sharp from "sharp"
 import type { CrawlState, Job, JobComplete, PageUpload } from "../../web/shared/types"
 import { JobGoneError, SnipUnreachableError } from "../src/api"
-import { captureJob } from "../src/capture"
+import { captureJob, checkHero } from "../src/capture"
 import { closeRenderer } from "../src/sheet"
 
 // Crawl recovery in capturePages, reached through captureJob with a real browser and a local server.
@@ -33,6 +34,59 @@ async function withServer<T>(handler: http.RequestListener, fn: (base: string) =
 }
 
 const plain = (title: string, links = "") => `<!doctype html><title>${title}</title><body><h1>${title}</h1>${links}</body>`
+
+test("a blank hero in the final shot is repaired from the painted viewport at both pixel ratios", async () => {
+  const browser = await launch()
+  try {
+    for (const dpr of [1, 1.5]) {
+      const page = await browser.newPage({ viewport: { width: dpr === 1 ? 1440 : 390, height: 844 }, deviceScaleFactor: dpr })
+      await page.setContent(`<body style="margin:0"><header style="background:black;height:100px"></header>
+        <div data-autoplay="1"><div style="height:400px"><a></a><a></a></div></div>`)
+      const shot = { buf: await page.screenshot({ fullPage: true, type: "jpeg" }) }
+      const stdev = async () => {
+        const crop = await sharp(shot.buf).extract({ left: 60 * dpr, top: 150 * dpr, width: 260 * dpr, height: 300 * dpr }).png().toBuffer()
+        return (await sharp(crop).stats()).channels[0]!.stdev
+      }
+      assert.equal(await stdev(), 0)
+      await page.locator("div > div").evaluate((el) => { el.style.background = "linear-gradient(black, white)" })
+      assert.equal(await checkHero(page, shot, dpr), false)
+      assert.ok(await stdev() > 40)
+      const repaired = shot.buf
+      await page.locator("div > div").evaluate((el) => { el.style.background = "white" })
+      assert.equal(await checkHero(page, shot, dpr), false)
+      assert.equal(shot.buf, repaired)
+    }
+  } finally {
+    await browser.close()
+  }
+})
+
+test("a persistently blank mobile background warns only a Worker that accepts incomplete", { timeout: 90_000 }, async () => {
+  await withServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" })
+    res.end(`<!doctype html><meta name="viewport" content="width=device-width"><style>
+      body{margin:0} header{height:100px;background:black} main{height:390px;background:linear-gradient(red,blue)}
+      @media(max-width:500px){main{background:url(data:image/png;base64,${PNG.toString("base64")})}}
+      </style><header>Home</header><main></main>`)
+  }, async (url) => {
+    const browser = await launch()
+    try {
+      const warnings: PageUpload["warnings"][] = []
+      const api = {
+        control: async () => null, progress: async () => {}, complete: async () => {},
+        upload: async (key: string) => key,
+        addPage: async (_id: string, page: PageUpload) => { assert.ok(page.mobileKey); warnings.push(page.warnings) },
+      }
+      for (const features of [undefined, ["incomplete"]] as Job["features"][]) {
+        await captureJob(browser, api as never, { id: "hero", url, mode: "single", maxPages: 1, attempt, lease: "b".repeat(32), resume: null, options: null, features })
+      }
+      assert.deepEqual(warnings, [undefined, ["incomplete"]])
+    } finally {
+      await closeRenderer()
+      await browser.close()
+    }
+  })
+})
 
 test("a page whose addPage failed does not lend its ord (file prefix) to the next page", { timeout: 240_000 }, async () => {
   await withServer((req, res) => {

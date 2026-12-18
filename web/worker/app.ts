@@ -477,7 +477,7 @@ agent.post("/jobs/claim", async (c) => {
   return c.json({
     ...job,
     recordingFormats: ["gif", "webm"],
-    features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets"],
+    features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets", "incomplete"],
     assetBudget: storage.limitBytes - storage.usedBytes,
   })
 })
