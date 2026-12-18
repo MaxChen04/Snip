@@ -32,7 +32,7 @@ import {
   type Reference,
   type StorageUsage,
 } from "../shared/types"
-import { ABANDONED, STOPPED_EMPTY, WAITING } from "../shared/capture-errors"
+import { ABANDONED, diagnoseCaptureError, STOPPED_EMPTY, WAITING } from "../shared/capture-errors"
 import { checkSiteUrl } from "../shared/site-url"
 import { cleanRedirects } from "../shared/redirects"
 import { outdatedHalf } from "../shared/capture-protocol"
@@ -1630,10 +1630,12 @@ export async function getCaptureStatus(db: D1Database, ref: Reference): Promise<
   const online = state.kind === "online"
   let advice: string
   let pollAfterSeconds: number | null = null
+  // Advice is what an agent tells the user, so a failure is the plain reading the gallery shows; the raw text stays in `error`.
+  const why = diagnoseCaptureError(ref.error)
   switch (ref.status) {
     case "ready":
-      advice = ref.error
-        ? `This capture failed (${ref.error}). The website keeps the ${ref.pageCount} ${ref.pageCount === 1 ? "page" : "pages"} it has: any page it saved again was replaced, the rest are from before. Use get_reference with part "overview" to see them.`
+      advice = why
+        ? `This capture failed: ${why.summary} The website keeps the ${ref.pageCount} ${ref.pageCount === 1 ? "page" : "pages"} it has: any page it saved again was replaced, the rest are from before. Use get_reference with part "overview" to see them.`
         : ref.cancelled || ref.stopped
         ? `${ref.cancelled ? "Cancelled" : "Stopped before it finished,"} after ${ref.pageCount} ${ref.pageCount === 1 ? "page, which was" : "pages, which were"} kept. Use get_reference with part "overview" to see what was captured.`
         : "Capture finished. Use get_reference with part \"overview\" to see what was captured."
@@ -1644,7 +1646,7 @@ export async function getCaptureStatus(db: D1Database, ref: Reference): Promise<
     case "failed":
       advice = ref.cancelled
         ? "Cancelled before any page was saved, so nothing was kept. The user can recapture from the Snip app."
-        : `Capture failed${ref.error ? `: ${ref.error}` : ""}. Tell the user; they can recapture from the Snip app.`
+        : `Capture failed.${why ? ` ${why.summary} ${why.fix}` : ""} Tell the user; they can ${why?.retry === false ? "see it in" : "recapture from"} the Snip app.`
       break
     case "queued":
       // Queued means waiting for the capture agent, whether it is busy, absent or turned away for its version.

@@ -213,13 +213,14 @@ test("a failed capture completes its task with a tool error, not a failed task",
     const done = (await task("tasks/get", created.taskId)).result!
     assert.equal(done.status, "completed")
     assert.equal(done.result.isError, true)
-    assert.match(done.result.content[0].text, /Navigation timeout/)
+    assert.ok(done.result.content[0].text.includes(diagnoseCaptureError("Navigation timeout").summary))
+    assert.equal(done.result.structuredContent.error, "Navigation timeout")
   } finally {
     await mf.dispose()
   }
 })
 
-test("a failed capture tells the caller, in plain language, what went wrong and what to do, beside the raw error", async () => {
+test("a failed capture tells the caller, in plain language, what went wrong and what to do; the raw error is only a field", async () => {
   const { mf, DB, call, task } = await setup()
   try {
     await db.touchPresence(DB, "idle", null)
@@ -231,19 +232,54 @@ test("a failed capture tells the caller, in plain language, what went wrong and 
     const expected = diagnoseCaptureError(raw)!
     for (const result of [(await task("tasks/get", created.taskId)).result!.result, (await call("wait_for_capture", { reference_id: id })).result!]) {
       assert.equal(result.isError, true)
-      assert.ok(result.content[0].text.includes(raw), "the raw error is kept")
+      assert.ok(!result.content[0].text.includes("ERR_NAME_NOT_RESOLVED"), "the text an agent relays has no raw error")
       assert.ok(result.content[0].text.includes(expected.summary) && result.content[0].text.includes(expected.fix))
       assert.equal(result.structuredContent.error, raw)
       assert.deepEqual(result.structuredContent.diagnosis, expected)
     }
     const status = (await call("get_capture_status", { reference_id: id })).result!.structuredContent
     assert.deepEqual(status.diagnosis, expected)
+    assert.equal(status.error, raw)
     const pdf = (await call("add_reference", { url: "https://example.org/report.pdf" })).result!
     const next = (await db.claimJob(DB))!
     await db.failJob(DB, next.id, next.lease, "This address opens a PDF file, not a web page")
     const result = (await task("tasks/get", pdf.taskId)).result!.result
     assert.equal(result.structuredContent.diagnosis.retry, false)
     assert.doesNotMatch(result.content[0].text, /retry/i)
+  } finally {
+    await mf.dispose()
+  }
+})
+
+test("an expired certificate or an HTTP 429 reaches an agent as plain words in every message it relays, never as the raw error", async () => {
+  const { mf, DB, call, task } = await setup()
+  try {
+    await db.touchPresence(DB, "idle", null)
+    for (const [url, raw] of [
+      ["https://info.cern.ch/", "page.goto: net::ERR_CERT_DATE_INVALID at https://info.cern.ch/"],
+      ["https://www.gnu.org/", "The site returned HTTP 429 for the requested page."],
+    ]) {
+      const created = (await call("add_reference", { url })).result!
+      const id = refOf(created.taskId)
+      const job = (await db.claimJob(DB))!
+      await db.failJob(DB, id, job.lease, raw)
+      const { summary, fix } = diagnoseCaptureError(raw)
+      const status = (await call("get_capture_status", { reference_id: id })).result!.structuredContent
+      const got = (await task("tasks/get", created.taskId)).result!
+      const said = [
+        got.result.content[0].text,
+        (await call("wait_for_capture", { reference_id: id })).result!.content[0].text,
+        status.advice,
+        got.statusMessage,
+      ]
+      assert.ok(typeof got.statusMessage === "string" && got.statusMessage.length > 0)
+      for (const text of said) {
+        assert.ok(!text.includes(raw) && !/net::|ERR_|page\.goto|returned HTTP/.test(text), text)
+      }
+      assert.ok(said[0].includes(summary) && said[0].includes(fix), said[0])
+      assert.ok(status.advice.includes(summary) && status.advice.includes(fix), status.advice)
+      assert.equal(status.error, raw, "the raw error stays a field for the agent")
+    }
   } finally {
     await mf.dispose()
   }
