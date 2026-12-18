@@ -1113,6 +1113,60 @@ export async function isFlat(shot: Buffer) {
   return (await sharp(shot).stats()).channels.every((c) => c.max - c.min <= FLAT_RANGE)
 }
 
+function heroRegion(page: PwPage) {
+  return page.evaluate(() => {
+    if (scrollY !== 0) return
+    for (const y of [0.3, 0.5, 0.7]) {
+      for (const el of document.elementsFromPoint(innerWidth / 2, innerHeight * y)) {
+        if (el === document.body || el === document.documentElement) continue
+        const r = el.getBoundingClientRect()
+        if (r.width < innerWidth * 0.6 || r.height < innerHeight * 0.25 || r.top < 0 || r.bottom > innerHeight || r.left < 0 || r.right > innerWidth) continue
+        const slides = '[data-autoplay], [aria-roledescription="carousel"], [class*="carousel" i], [class*="slider" i]'
+        const carousel = el.children.length > 1 && (el.matches(slides) || el.parentElement?.matches(slides))
+        if (!carousel && !el.matches("img[src], img[srcset]") && !getComputedStyle(el).backgroundImage.includes("url(")) continue
+        return { x: r.left, y: r.top, width: r.width, height: r.height }
+      }
+    }
+  })
+}
+
+/** `region` (CSS px) in an image at `dpr` image px per CSS px, both edges rounded and clamped to the image (see bandRows). */
+const pixelBox = (region: { x: number; y: number; width: number; height: number }, dpr: number, image: { width: number; height: number }) => {
+  const left = Math.min(image.width - 1, Math.max(0, Math.round(region.x * dpr)))
+  const top = Math.min(image.height - 1, Math.max(0, Math.round(region.y * dpr)))
+  return {
+    left,
+    top,
+    width: Math.max(1, Math.min(image.width, Math.round((region.x + region.width) * dpr)) - left),
+    height: Math.max(1, Math.min(image.height, Math.round((region.y + region.height) * dpr)) - top),
+  }
+}
+
+/**
+ * Whether the large image or carousel in the first viewport stayed blank. The final shot can catch it before it paints:
+ * the viewport is shot again twice, and the first one with the region painted is pasted over the shot's. A page whose
+ * own script never fills it (Nintendo's carousel, now and then) stays blank, and is flagged "incomplete".
+ */
+export async function checkHero(page: PwPage, shot: { buf: Buffer }, dpr: number) {
+  const region = await heroRegion(page)
+  if (!region) return false
+  const box = pixelBox(region, dpr, imageSize(shot.buf))
+  const interior = { left: box.left + Math.round(box.width * 0.1), top: box.top + Math.round(box.height * 0.1), width: Math.max(1, Math.floor(box.width * 0.8)), height: Math.max(1, Math.floor(box.height * 0.8)) }
+  const flat = async (buf: Buffer) => isFlat(await sharp(buf).extract(interior).png().toBuffer())
+  if (!(await flat(shot.buf))) return false
+  for (const delay of [350, 900]) {
+    await page.waitForTimeout(delay)
+    const frame = await screenshot(page, { type: "jpeg", quality: 90 })
+    if (await flat(frame)) continue
+    const next = await heroRegion(page)
+    if (!next || next.x !== region.x || next.y !== region.y || next.width !== region.width || next.height !== region.height) continue
+    const input = await sharp(frame).extract(pixelBox(region, dpr, imageSize(frame))).resize({ width: box.width, height: box.height, fit: "fill" }).toBuffer()
+    shot.buf = await sharp(shot.buf).composite([{ input, left: box.left, top: box.top }]).jpeg({ quality: 80 }).toBuffer()
+    return false
+  }
+  return true
+}
+
 /**
  * The top `height` CSS px of a page taller than the shot keeps, asked of Chromium on a CDP session of its own. Playwright's full-page
  * screenshot sends the same Page.captureScreenshot on its own session, but on a page of very long text (a 160,000 px RFC as
@@ -1637,7 +1691,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       return page
     }
     const closePages = () => Promise.allSettled(open.map((page) => page.close()))
-    type MobileShots = { shot: { buf: Buffer; width: number; height: number }; thumb: Buffer; patches: number } | null
+    type MobileShots = { shot: { buf: Buffer; width: number; height: number }; thumb: Buffer; patches: number; incomplete: boolean } | null
     let mobileTask: Promise<MobileShots> | undefined
     const capture = async () => {
       // ---- Desktop ----
@@ -1740,9 +1794,13 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             })
             tick()
           }
+          const incomplete = await checkHero(mPage, shot, MOBILE_DPR).catch((e) => {
+            log("  hero check skipped:", (e as Error).message.split("\n")[0])
+            return false
+          })
           const thumb = await viewportThumb(mPage, THUMB.mobile)
           tick()
-          return { shot, thumb, patches: inView.patches.length }
+          return { shot, thumb, patches: inView.patches.length, incomplete }
         } catch (e) {
           log("  mobile capture failed:", (e as Error).message.split("\n")[0])
           return null
@@ -1788,6 +1846,10 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         })
         tick()
       }
+      const incomplete = await checkHero(dPage, desktopShot, 1).catch((e) => {
+        log("  hero check skipped:", (e as Error).message.split("\n")[0])
+        return false
+      })
       const desktopThumb = await viewportThumb(dPage, THUMB.desktop)
       tick()
       const other = features.has("schemes") ? await captureOtherScheme(dPage, job.options?.colorScheme === "dark" ? "dark" : "light", tick) : null
@@ -1918,6 +1980,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       const warnings: PageWarning[] = []
       if ((failedLoads > 0 || empty) && await isFlat(desktopShot.buf)) warnings.push("blank")
       if (desktopShot.truncated) warnings.push("truncated")
+      if (features.has("incomplete") && (incomplete || mobileShots?.incomplete) && !warnings.includes("blank")) warnings.push("incomplete")
       const stylesKey = await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip"))
       const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
         if (!features.has("assets")) return {}

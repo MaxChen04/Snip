@@ -3,6 +3,7 @@ import type { Page, PageLanding, PageWarning } from "../../shared/types"
 /** What a warning the capture agent put on a page says to the person looking at it. */
 const WARNING_TEXT: Record<PageWarning, string> = {
   blank: "It looks blank: the site may not have loaded.",
+  incomplete: "Part of the page looks blank. An image may not have loaded.",
   truncated: "The page was taller than Snip captures and was cut off.",
 }
 
