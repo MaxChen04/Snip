@@ -11,7 +11,8 @@ import { safeNext } from "../shared/safe-next"
 export type Bindings = Env & { OAUTH_PROVIDER: OAuthHelpers; DEV_LOGIN?: string }
 export type AppEnv = { Bindings: Bindings; Variables: { login: string; session: Session } }
 
-export type SessionMethod = "owner" | "passkey" | "github"
+/** "local" is DEV_LOGIN on localhost: no sign-in happened, so it is never written into a cookie or read from one. */
+export type SessionMethod = "owner" | "passkey" | "github" | "local"
 export type Session = { ownerId: string; label: string; method: SessionMethod; epoch: number }
 
 export const SESSION_COOKIE = "rs_session"
@@ -89,7 +90,7 @@ export function isLocalOrigin(url: string) {
 
 // ---------- Owner identity ----------
 
-const isMethod = (m: string): m is SessionMethod => m === "owner" || m === "passkey" || m === "github"
+const isMethod = (m: string): m is Exclude<SessionMethod, "local"> => m === "owner" || m === "passkey" || m === "github"
 
 type ParsedSession = { session: Session; exp: number }
 
@@ -160,7 +161,7 @@ export async function setSessionCookie(c: Context<AppEnv>, session: Session) {
  */
 export async function getSession(c: Context<AppEnv>): Promise<Session | null> {
   const devLogin = c.env.DEV_LOGIN
-  if (devLogin && isLocalOrigin(c.req.url)) return { ownerId: devLogin, label: "Local", method: "owner", epoch: -1 }
+  if (devLogin && isLocalOrigin(c.req.url)) return { ownerId: devLogin, label: "Local", method: "local", epoch: -1 }
   const payload = await verify(c.env.SESSION_SECRET, getCookie(c, SESSION_COOKIE))
   if (!payload) return null
   const parsed = parseSessionPayload(payload)

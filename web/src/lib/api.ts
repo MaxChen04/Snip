@@ -124,7 +124,7 @@ const qs = (o: Record<string, string | number | undefined | null>) => {
   return p.toString()
 }
 
-export type SessionMethod = "owner" | "passkey" | "github"
+export type SessionMethod = "owner" | "passkey" | "github" | "local"
 export type Me = { login: string; ownerId: string; method: SessionMethod }
 
 export type PasskeyDevice = { id: string; label: string | null; createdAt: string; lastUsedAt: string | null }
