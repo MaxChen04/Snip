@@ -50,14 +50,54 @@ test("signed in, /passkeys lists the devices and who is signed in", async () => 
   await t.page.getByText("Signed in as").waitFor()
 })
 
-test("a local library opened without signing in says so, not that an owner link was used", async () => {
+const LOCAL = { login: "local", ownerId: "local", method: "local" }
+
+test("a local library opened without signing in says so plainly, with no raw login and no owner link anywhere", async () => {
   const t = await open()
-  t.on("GET", "/api/me", () => ({ json: { login: "local", ownerId: "local", method: "local" } }))
+  const { page } = t
+  t.on("GET", "/api/me", () => ({ json: LOCAL }))
+  t.on("GET", "/api/passkeys", () => ({ json: { devices: [] } }))
   await t.goto("/passkeys")
-  await t.page.getByRole("heading", { name: "Your devices" }).waitFor()
-  const line = t.page.locator("section[aria-labelledby=session-safety] > p")
-  assert.match(await line.innerText(), /^Open as local without signing in, because Snip runs on this computer\./)
-  assert.doesNotMatch(await line.innerText(), /owner link/)
+  await page.getByRole("heading", { name: "Your devices" }).waitFor()
+  const line = page.locator("section[aria-labelledby=session-safety] > p")
+  assert.equal(await line.innerText(), "Snip opens on this computer without signing in.")
+  await page.getByText("No passkeys yet. Snip opens on this computer without one.").waitFor()
+  // Signing out everywhere leaves Snip open here, and says so, in the section and in its confirm.
+  const section = page.locator("section[aria-labelledby=session-safety]")
+  assert.match(await section.innerText(), /Snip stays open on this computer/)
+  assert.doesNotMatch(await section.innerText(), /the Snip app's session/)
+  await page.getByRole("button", { name: "Sign out everywhere, including connected agents" }).click()
+  const confirm = page.getByRole("dialog", { name: /Sign out everywhere/ })
+  assert.match(await confirm.innerText(), /Snip stays open on this computer/)
+  const said = [await page.locator("body").innerText(), await confirm.innerText()].join("\n")
+  await confirm.getByRole("button", { name: "Cancel" }).click()
+  await confirm.waitFor({ state: "detached" })
+  assert.doesNotMatch(said, /owner link|Open as local/)
+})
+
+test("removing a passkey on a local library names no owner link; the cloud wording keeps it", async () => {
+  for (const [me, owner] of [[LOCAL, false], [{ login: "tester", ownerId: "owner1", method: "passkey" }, true]] as const) {
+    const t = await open()
+    const { page } = t
+    t.on("GET", "/api/me", () => ({ json: me }))
+    await t.goto("/passkeys")
+    await page.getByRole("button", { name: "Remove Chrome on Mac" }).click()
+    const dialog = page.getByRole("dialog", { name: "Remove this passkey?" })
+    assert.equal(/owner link/.test(await dialog.innerText()), owner, me.method)
+  }
+})
+
+test("inside the Snip app the default device name is the Snip app, not Chrome", async () => {
+  for (const [ua, name] of [
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) SnipDev/0.0.36 Chrome/140.0.0.0 Electron/45.3.0 Safari/537.36", "Snip app on Mac"],
+    ["Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36", "Chrome on Mac"],
+  ]) {
+    const t = await open()
+    await t.page.addInitScript((value) => Object.defineProperty(navigator, "userAgent", { value }), ua)
+    t.on("GET", "/api/me", () => ({ json: LOCAL }))
+    await t.goto("/passkeys")
+    assert.equal(await t.page.getByLabel("Device name").getAttribute("placeholder"), name)
+  }
 })
 
 test("opening /passkeys again asks nothing new, so a network blip after boot cannot sign the page out", async () => {

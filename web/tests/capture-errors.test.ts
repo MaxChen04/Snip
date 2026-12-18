@@ -1,6 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { diagnoseCaptureError } from "../shared/capture-errors"
+import { CAPTURE_ERROR_EXAMPLES, diagnoseCaptureError } from "../shared/capture-errors"
 
 test("known capture errors get a plain-language diagnosis", () => {
   assert.match(diagnoseCaptureError("browserType.launch: Executable doesn't exist at /Users/x/chrome-headless-shell")!.fix, /installs the browser/)
@@ -16,6 +16,12 @@ test("known capture errors get a plain-language diagnosis", () => {
     assert.doesNotMatch(`${d.summary} ${d.fix}`, /[A-Z]{2,}_[A-Z]|\.env/)
   }
   assert.equal(diagnoseCaptureError(null), null)
+})
+
+test("every rule's examples are recognised, so each diagnosis a person can be shown has a recorded error", () => {
+  const unknown = diagnoseCaptureError("Something new")
+  assert.equal(CAPTURE_ERROR_EXAMPLES.at(-1), "Something new")
+  for (const raw of CAPTURE_ERROR_EXAMPLES.slice(0, -1)) assert.notDeepEqual(diagnoseCaptureError(raw), unknown, raw)
 })
 
 // The failures of the pre-beta QA run (SNIP-59), as the capture agent recorded them, plus texts the agent records today.

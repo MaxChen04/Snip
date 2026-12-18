@@ -36,6 +36,8 @@ export function PasskeysPage({ me }: { me: Me | null }) {
   const [addError, setAddError] = useState<string | null>(null)
   const [removing, setRemoving] = useState<PasskeyDevice | null>(null)
   const [signingOut, setSigningOut] = useState(false)
+  // Snip on this computer opens the library without signing in: no owner link, and signing out never closes it here.
+  const local = me?.method === "local"
 
   const load = useCallback(async () => {
     try {
@@ -172,7 +174,7 @@ export function PasskeysPage({ me }: { me: Me | null }) {
               <KeyRound className="size-4" />
             </span>
             <p className="text-[12.5px] leading-relaxed text-muted-foreground">
-              No passkeys yet. Add this device so you can sign in without the owner link.
+              {local ? "No passkeys yet. Snip opens on this computer without one." : "No passkeys yet. Add this device so you can sign in without the owner link."}
             </p>
           </div>
         ) : (
@@ -207,7 +209,9 @@ export function PasskeysPage({ me }: { me: Me | null }) {
               Signed in somewhere you don't recognize?
             </h2>
             <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted-foreground">
-              Signing out everywhere ends every browser session, the Snip app's session and every connected agent. Passkeys stay registered.
+              {local
+                ? "Signing out everywhere ends every other browser session and every connected agent. Snip stays open on this computer, and passkeys stay registered."
+                : "Signing out everywhere ends every browser session, the Snip app's session and every connected agent. Passkeys stay registered."}
             </p>
             <Button variant="destructive" size="sm" className="mt-2.5 h-auto max-w-full py-1.5 text-left whitespace-normal" onClick={() => setSigningOut(true)}>
               <LogOutIcon className="size-3.5" />
@@ -216,10 +220,8 @@ export function PasskeysPage({ me }: { me: Me | null }) {
           </div>
         </div>
         <p className="mt-2 pl-11 text-2xs text-muted-foreground">
-          {me.method === "local" ? (
-            <>
-              Open as <span className="font-medium text-foreground">{me.login}</span> without signing in, because Snip runs on this computer.
-            </>
+          {local ? (
+            "Snip opens on this computer without signing in."
           ) : (
             <>
               Signed in as <span className="font-medium text-foreground">{me.login}</span> using {me.method === "passkey" ? "a passkey" : me.method === "github" ? "GitHub" : "the owner link"}.
@@ -233,7 +235,9 @@ export function PasskeysPage({ me }: { me: Me | null }) {
           <DialogHeader>
             <DialogTitle>Remove this passkey?</DialogTitle>
             <DialogDescription>
-              {removing?.label || "This device"} will no longer open Snip. Every other browser and the Snip app are signed out, and connected agents have to reconnect. If it's your only passkey you'll need a fresh owner link to sign in again.
+              {local
+                ? `${removing?.label || "This device"} will no longer open Snip. Every other browser is signed out, and connected agents have to reconnect. Snip stays open on this computer.`
+                : `${removing?.label || "This device"} will no longer open Snip. Every other browser and the Snip app are signed out, and connected agents have to reconnect. If it's your only passkey you'll need a fresh owner link to sign in again.`}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -250,7 +254,9 @@ export function PasskeysPage({ me }: { me: Me | null }) {
           <DialogHeader>
             <DialogTitle>Sign out everywhere, including connected agents?</DialogTitle>
             <DialogDescription>
-              Every browser, the Snip app and every connected agent stop working immediately. Browsers and the app have to sign in again, and agents have to reconnect. Passkeys stay registered, and the owner link from your Mac is the way back in.
+              {local
+                ? "Every other browser and every connected agent stop working immediately. Browsers have to sign in again, and agents have to reconnect. Snip stays open on this computer, and passkeys stay registered."
+                : "Every browser, the Snip app and every connected agent stop working immediately. Browsers and the app have to sign in again, and agents have to reconnect. Passkeys stay registered, and the owner link from your Mac is the way back in."}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>
@@ -277,10 +283,10 @@ function DeviceIcon({ label }: { label: string | null }) {
   )
 }
 
-/** A sensible default name, taken from the browser rather than an invented one. */
+/** A sensible default name, taken from the browser rather than an invented one. The Snip app's window is not Chrome, though its engine is. */
 function defaultLabel() {
   const ua = navigator.userAgent
-  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "This browser"
+  const browser = /Electron\//.test(ua) ? "Snip app" : /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "This browser"
   const platform = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Mac/.test(ua) ? "Mac" : /Android/.test(ua) ? "Android" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : ""
   return platform ? `${browser} on ${platform}` : browser
 }

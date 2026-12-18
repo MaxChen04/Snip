@@ -316,10 +316,10 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     if (ref.status === "failed" && ref.cancelled)
       return ok({ ...extra, referenceId: ref.id, state: ref.status, pageCount: 0, message: "Cancelled before any page was saved, so nothing was kept.", galleryUrl: `${origin}/r/${ref.id}` })
     if (ref.status === "failed") {
-      // The same plain-language reading the gallery card shows, beside the raw error.
+      // The same plain-language reading the gallery card shows; the raw error is only in structuredContent, for the agent.
       const diagnosis = diagnoseCaptureError(ref.error)
       return {
-        ...fail(`Capture of ${ref.url} did not finish${ref.error ? `: ${ref.error}` : ""}.${diagnosis ? ` ${diagnosis.summary} ${diagnosis.fix}` : ""} Tell the user; they can ${diagnosis?.retry === false ? "view the details in" : "retry it from"} the Snip app (${origin}/r/${ref.id}).`),
+        ...fail(`Capture of ${ref.url} did not finish.${diagnosis ? ` ${diagnosis.summary} ${diagnosis.fix}` : ""} Tell the user; they can ${diagnosis?.retry === false ? "view the details in" : "retry it from"} the Snip app (${origin}/r/${ref.id}).`),
         structuredContent: { ...extra, referenceId: ref.id, state: ref.status, error: ref.error, diagnosis, galleryUrl: `${origin}/r/${ref.id}` },
       }
     }

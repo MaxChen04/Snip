@@ -80,6 +80,11 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   const { addReference } = useAddFlow()
   const { collections } = useCollections()
   const [focused, setFocused] = useState(false)
+  /**
+   * Just saved: search keeps focus so the next link can be typed straight away, but its results stay shut so the capture
+   * card and the receipt under it can be seen. Typing, the arrows, a pointer press on the field or leaving it opens them again.
+   */
+  const [quiet, setQuiet] = useState(false)
   const [recent, setRecent] = useState<Reference[] | null>(null)
   const [found, setFound] = useState<{ query: string; board: string | null; match: SiteMatch } | null>(null)
   /** The chosen row by its key, so a reread that reorders the rows keeps the same row chosen; null is none. */
@@ -167,7 +172,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
 
   const done = () => {
     onQuery("")
-    input.current?.blur()
+    setQuiet(true)
   }
 
   const start = async (fn: () => Promise<unknown>) => {
@@ -208,6 +213,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     const onLink = (e: Event) => {
       e.preventDefault()
       onQuery((e as CustomEvent<string>).detail)
+      setQuiet(false)
       input.current?.focus()
     }
     window.addEventListener(SEARCH_LINK, onLink)
@@ -239,17 +245,18 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     signedIn: intent.kind === "link" && signsInByDefault(intent.url, accounts),
     capture,
     recapture,
-    moreOptions: (url) => addReference(board, url.href, () => input.current?.value === query && onQuery("")),
-    // Saved, the links leave search as a single save does; something typed meanwhile stays.
+    // Saved, the dialog's links leave search as a single save does, and the dialog hands focus back to a quiet field;
+    // something typed meanwhile stays.
+    moreOptions: (url) => addReference(board, url.href, () => input.current?.value === query && done()),
     addLinks: (urls) => {
       const asked = query
-      addReference(board, urls.map((u) => u.href).join(" "), () => input.current?.value === asked && onQuery(""))
+      addReference(board, urls.map((u) => u.href).join(" "), () => input.current?.value === asked && done())
     },
     pickFiles: () => filePicker.current?.click(),
     leave: () => input.current?.blur(),
     searchInstead: onQuery,
   })
-  const open = focused && (!!caption || options.length > 0)
+  const open = focused && !quiet && (!!caption || options.length > 0)
   const at = active === AUTO ? (options.length ? preferred : -1) : active === null ? -1 : options.findIndex((o) => o.key === active)
   shown.current = open && at >= 0 ? options[at]!.key : null
   // A row that says a capture is running is only true until it finishes, so it is read again while it is shown.
@@ -261,6 +268,9 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
       e.preventDefault()
       e.currentTarget.blur()
       resumeTo = { field: e.currentTarget, at: performance.now() }
+    } else if (quiet && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault()
+      setQuiet(false)
     } else if ((e.key === "ArrowDown" || e.key === "ArrowUp") && options.length) {
       e.preventDefault()
       const step = e.key === "ArrowDown" ? 1 : -1
@@ -368,14 +378,22 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
                 void reread()
               }
             }}
-            onBlur={() => setFocused(false)}
-            onChange={(e) => onQuery(e.target.value)}
+            onBlur={() => {
+              setFocused(false)
+              setQuiet(false)
+            }}
+            onPointerDown={() => setQuiet(false)}
+            onChange={(e) => {
+              setQuiet(false)
+              onQuery(e.target.value)
+            }}
             onPaste={(e) => {
               // Pasted text with links in it (a sentence, a list) gives up just its links.
               const text = e.clipboardData.getData("text")
               const links = /https?:\/\//i.test(text) && !e.currentTarget.value ? extractUrls(text) : []
               if (!links.length) return
               e.preventDefault()
+              setQuiet(false)
               onQuery(links.map((u) => u.href).join(" "))
             }}
             onKeyDown={onKeyDown}
@@ -403,7 +421,11 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
         pageCount={recapturing?.pageCount ?? 0}
         open={!!recapturing}
         onOpenChange={(o) => !o && setRecapturing(null)}
-        onConfirm={() => recapturing && void recaptureNow(recapturing)}
+        onConfirm={() => {
+          // The dialog hands focus back to search as it closes: quiet, as after any save.
+          setQuiet(true)
+          if (recapturing) void recaptureNow(recapturing)
+        }}
       />
       <input
         ref={filePicker}

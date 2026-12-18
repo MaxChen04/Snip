@@ -458,7 +458,7 @@ function Status({
         ) : (
           <AlertCircleIcon className="size-3.5 shrink-0 text-(--red-11)" />
         )}
-        <span className={cn("min-w-0 text-ink-12", !stopped && "truncate")} title={stopped ? undefined : diagnosis ? `${diagnosis.summary} ${diagnosis.fix}` : undefined}>
+        <span className="min-w-0 text-ink-12" title={stopped ? undefined : diagnosis ? `${diagnosis.summary} ${diagnosis.fix}` : undefined}>
           {diagnosis?.summary ?? `Couldn't capture ${r.domain}`}
         </span>
         {moreNote}
