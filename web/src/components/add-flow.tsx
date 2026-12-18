@@ -8,7 +8,8 @@ import { extractUrls } from "@/lib/site-url"
 // One place that owns the "Create" dialogs so the top bar, board views and empty
 // states on any page open the same flow.
 
-type Ctx = { addReference: (collectionId?: string, url?: string) => void; connectMcp: () => void }
+/** `onSaved` runs after a successful submission (not when it is closed without saving). */
+type Ctx = { addReference: (collectionId?: string, url?: string, onSaved?: () => void) => void; connectMcp: () => void }
 const AddFlowCtx = createContext<Ctx>({ addReference: () => {}, connectMcp: () => {} })
 export const useAddFlow = () => useContext(AddFlowCtx)
 
@@ -25,10 +26,10 @@ export const currentBoard = () =>
   window.location.pathname.match(/^\/b\/([^/]+)/)?.[1] ?? new URLSearchParams(window.location.search).get("collection") ?? undefined
 
 export function AddFlowProvider({ children }: { children: ReactNode }) {
-  const [adding, setAdding] = useState<{ collection?: string; url?: string; n: number } | null>(null)
+  const [adding, setAdding] = useState<{ collection?: string; url?: string; onSaved?: () => void; n: number } | null>(null)
   const [connecting, setConnecting] = useState(false)
   const [location, navigate] = useLocation()
-  const open = (collection?: string, url?: string) => setAdding((a) => ({ collection, url, n: (a?.n ?? 0) + 1 }))
+  const open = (collection?: string, url?: string, onSaved?: () => void) => setAdding((a) => ({ collection, url, onSaved, n: (a?.n ?? 0) + 1 }))
 
   // The bookmarklet sends the current tab to /add?url=…
   useEffect(() => {
@@ -82,6 +83,7 @@ export function AddFlowProvider({ children }: { children: ReactNode }) {
         defaultCollection={adding?.collection}
         defaultUrl={adding?.url}
         onOpenChange={(o) => !o && setAdding(null)}
+        onSaved={adding?.onSaved}
         // Captures started here show on the canvas capture card too.
         onCreated={(r) => trackCapture(r.id)}
       />

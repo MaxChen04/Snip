@@ -50,7 +50,7 @@ test("with an account, a Google page in the Add dialog is captured with it unles
   const box = dialog.getByRole("checkbox", { name: /Use my Google account/ })
   await box.waitFor()
   assert.equal(await box.isChecked(), true, "on by default once an account exists")
-  await dialog.getByRole("button", { name: /Save 2 websites/ }).click()
+  await dialog.getByRole("button", { name: /Save 2 links/ }).click()
   await until("both saved", () => t.count("POST", "/api/references") === 2)
   assert.deepEqual(posted(t).sort((a, b) => a.url.localeCompare(b.url)), [
     { url: "https://docs.google.com/document/d/1", signedIn: true },

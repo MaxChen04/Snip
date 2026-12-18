@@ -30,6 +30,7 @@ import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, type BoardGroup, type BoardItem, type BoardItemKind, type BoardItemPlacement, type Collection, type LibraryTypeCounts, type SavedImage } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
 import { entry, landedByHistory, providePosition } from "@/lib/scope"
+import { galleryQuery } from "@/lib/search-intent"
 import { cn } from "@/lib/utils"
 import { MAX_NAME, type BoardItemStyle } from "../../../shared/types"
 
@@ -444,7 +445,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
   // The board's search is in its URL, as on All saves: Back to the board brings it back, and each board has its own.
   const query = params.get("q") ?? ""
   const setQuery = useCallback((v: string) => setParams({ q: v || null }), [setParams])
-  const q = useDeferredValue(query.trim().toLowerCase())
+  const q = useDeferredValue(galleryQuery(query).trim().toLowerCase())
 
   // ---- Moving ----
   /** Move items and frames by dx, dy (world px), regroup, save. `front` brings the moved items to the top. */

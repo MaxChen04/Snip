@@ -20,6 +20,8 @@ const viteBin = path.resolve(webDir, "../node_modules/.bin/vite")
 // ---------------------------------------------------------------- fixtures
 
 const NOW = "2026-01-01T00:00:00.000Z"
+/** Each reference the default POST /api/references mock answers is its own website, as different sites would be. */
+let created = 0
 export const collection = (o: Partial<Collection> = {}): Collection => ({
   id: "board1",
   name: "Moodboard",
@@ -295,7 +297,7 @@ export async function startApp() {
       },
       // Writes succeed by default; tests override the ones they care about.
       ({ method, path }) => (method === "POST" && path === "/api/collections" ? { json: { id: "newboard" } } : undefined),
-      ({ method, path, body }) => (method === "POST" && path === "/api/references" ? { json: reference({ id: `new-${Date.now()}`, url: body.url, domain: new URL(body.url).hostname, status: "queued" }) } : undefined),
+      ({ method, path, body }) => (method === "POST" && path === "/api/references" ? { json: reference({ id: `new-${Date.now()}-${++created}`, url: body.url, domain: new URL(body.url).hostname, status: "queued" }) } : undefined),
       ({ method }) => (method !== "GET" ? { json: { ok: true, changed: 1 } } : undefined),
     ]
 
