@@ -795,6 +795,22 @@ export async function saveToSite(
 }
 
 /**
+ * The run of its site's website already running or waiting to save this URL, or null: asking for the same save again while
+ * it is queued is that run, not a second one. As in findSaved, a crawl from the URL is on its way to save its page, and a
+ * crawl is only another crawl from the same URL.
+ */
+export async function queuedRun(db: D1Database, input: string, mode: CaptureMode): Promise<{ reference: Reference; run: number } | null> {
+  const url = normalizeUrl(input)
+  const site = await db.prepare(`SELECT id, capture_run, status, url, mode, run_json, pending_json FROM refs WHERE domain = ? ORDER BY created_at, id LIMIT 1`).bind(domainOf(url)).first<Row>()
+  if (!site) return null
+  const same = (r: { url: string; mode: CaptureMode }) => (mode !== "crawl" || r.mode === "crawl") && URL.canParse(r.url) && siteKey(new URL(r.url)) === siteKey(url)
+  const current = parse<SiteRun>(site.run_json) ?? { url: site.url as string, mode: site.mode as CaptureMode }
+  const run = (parse<SiteRun[]>(site.pending_json) ?? []).find(same)?.run ?? (!["ready", "failed"].includes(site.status as string) && same(current) ? (site.capture_run as number) : null)
+  const reference = run == null ? null : await getReferenceRecord(db, site.id as string)
+  return reference && run != null ? { reference, run } : null
+}
+
+/**
  * A run of the website that isn't its current one: "waiting" while it waits its turn, how it ended once a later run took over
  * (the last 20 are kept), or null when it is neither (older than the log, or never asked for).
  */
