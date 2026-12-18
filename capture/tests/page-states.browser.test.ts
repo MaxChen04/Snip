@@ -3,11 +3,12 @@ import assert from "node:assert/strict"
 import http from "node:http"
 import { chromium } from "playwright"
 import type { Job, JobComplete, PageUpload } from "../../web/shared/types"
+import { BOT_CHECK, diagnoseCaptureError } from "../../web/shared/capture-errors"
 import { captureJob } from "../src/capture"
 import { closeRenderer } from "../src/sheet"
 
-// A capture that ended on a sign-in page or a bot check says so on the page it saves, the website is not named after it,
-// and two links that both landed on the same sign-in page save it once.
+// A capture that ended on a sign-in page says so on the page it saves, the website is not named after it, and two links that
+// both landed on the same sign-in page save it once. One that met a robot check where the page should be saves nothing and says why.
 
 const attempt = "b".repeat(32)
 const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined })
@@ -21,7 +22,10 @@ async function withSite(run: (base: string) => Promise<void>) {
     const send = (body: string) => { res.writeHead(200, { "content-type": "text/html" }); res.end(`<!doctype html>${body}`) }
     if (path === "/app" || path === "/account") { res.writeHead(302, { location: `/login?next=${path}` }); return res.end() }
     if (path === "/login") return send(`<title>Sign in | Acme</title><meta property="og:site_name" content="Okta"><form><input name=email><input type=password name=pw><button>Sign in</button></form>`)
+    if (path === "/sitemap.xml") { res.writeHead(200, { "content-type": "application/xml" }); return res.end(`<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>http://${req.headers.host}/about</loc></url></urlset>`) }
     if (path === "/guarded") return send(`<title>Just a moment...</title><p>Performing security verification</p>`)
+    // Le Monde's CAPTCHA page as Snip met it (SNIP-64): its visible parts.
+    if (path === "/challenge") return send(`<title>Client Challenge</title><div style="width:290px;margin:80px auto;font:12px sans-serif"><p>Enter the characters seen in the image below:</p><div style="height:136px;background:#cde"></div><label>Answer<input></label><button>Submit</button></div>`)
     if (path === "/about") return send(`<title>About | Acme</title><h1>About</h1><p>${prose}</p>`)
     send(`<title>Acme: ship faster</title><h1>Acme</h1><nav><a href="/app">App</a> <a href="/account">Account</a> <a href="/about">About</a> <a href="/login">Log in</a></nav><p>${prose}</p>`)
   })
@@ -50,7 +54,7 @@ async function capture(browser: import("playwright").Browser, url: string, mode:
   return saved
 }
 
-test("pages that landed on a sign-in page or a bot check are labelled so, saved once, and name nothing", { timeout: 180_000 }, async () => {
+test("pages that landed on a sign-in page are labelled so, saved once, and name nothing; a robot check in place of the page fails it plainly", { timeout: 180_000 }, async () => {
   await withSite(async (base) => {
     const browser = await launch()
     try {
@@ -71,9 +75,14 @@ test("pages that landed on a sign-in page or a bot check are labelled so, saved 
       assert.equal(walled.pages[0]!.landing, "sign-in")
       assert.equal(walled.completed?.title, null, "a website is not named \"Sign in | Acme\"")
 
-      const guarded = await capture(browser, `${base}/guarded`, "single")
-      assert.equal(guarded.pages[0]!.landing, "bot-wall")
-      assert.equal(guarded.completed?.title, null)
+      for (const [path, mode] of [["/guarded", "single"], ["/challenge", "single"], ["/challenge", "crawl"]] as const) {
+        const error = await capture(browser, `${base}${path}`, mode).then((saved) => saved, (e: Error) => e)
+        assert.ok(error instanceof Error, `${path} as a ${mode} capture saves no page: a robot check has nothing of the page to save`)
+        assert.equal(error.message, BOT_CHECK)
+        assert.equal(diagnoseCaptureError(error.message).summary, "The site asked Snip to prove it isn't a robot, so there was no page to save.")
+        assert.equal(diagnoseCaptureError(error.message).retry, true, "a later try may not meet the check")
+        // The site's sitemap lists other pages: a crawl that met a robot check at its start doesn't go on to them.
+      }
     } finally {
       await closeRenderer()
       await browser.close()

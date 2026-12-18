@@ -55,3 +55,17 @@ test("another site and a locale version are named, and registrable domains handl
   assert.equal(registrable("www.bbc.co.uk"), "bbc.co.uk")
   assert.equal(registrable("docs.stripe.com"), "stripe.com")
 })
+
+test("a CAPTCHA challenge page is a bot check; a page about CAPTCHAs or a sign-in form protected by one is not", () => {
+  // Le Monde's challenge page as Snip saw it (title and visible text, SNIP-64).
+  const challenge = { title: "Client Challenge", text: "Enter the characters seen in the image below: Answer Submit", textLength: 62 }
+  assert.equal(landingOf(page(challenge)), "bot-wall")
+  assert.equal(landingOf(page({ ...challenge, title: "Le Monde" })), "bot-wall", "its text alone, on a short page")
+  assert.equal(landingOf(page({ title: "What is a CAPTCHA? | Acme blog", text: "A CAPTCHA asks you to enter the characters seen in the image. ".repeat(60), textLength: 3800 })), null, "an article about CAPTCHAs")
+  assert.equal(
+    landingOf(page({ requestedUrl: "https://acme.com/login", finalUrl: "https://acme.com/login", title: "Sign in | Acme", text: "Email Password Sign in This site is protected by reCAPTCHA and the Google Privacy Policy and Terms of Service apply.", textLength: 120, password: true })),
+    null,
+    "a sign-in page asked for, with a reCAPTCHA widget in its form",
+  )
+  assert.equal(landingOf(page({ title: "Contact us | Acme", text: "Name Email Message I'm not a robot reCAPTCHA Privacy - Terms Send", textLength: 70 })), null, "a short contact form with an \"I'm not a robot\" box")
+})

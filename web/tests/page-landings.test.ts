@@ -75,3 +75,8 @@ test("a landing page names neither the site nor its organisation, and the first 
     await mf.dispose()
   }
 })
+
+test("a page the site sent to another website names where it was saved from, as a note rather than a fault", () => {
+  assert.equal(warningText({ landing: "other-site", finalUrl: "https://www.rfc-editor.org/rfc/rfc9110.txt" }), "Saved from rfc-editor.org, where the site sent Snip.")
+  assert.equal(warningText({ landing: "other-site", finalUrl: null }), "Saved from another website, where the site sent Snip.", "a page from before Snip kept where it ended")
+})

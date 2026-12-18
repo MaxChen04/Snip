@@ -98,6 +98,8 @@ const STOPPED_EMPTY = "Stopped before any pages were captured"
 const SIGN_IN_AGAIN = "Your saved Google sign-in has expired or was signed out"
 const NO_GOOGLE_ACCOUNT = "This capture uses your Google account, but no Google account is saved in Snip"
 const NOT_A_GOOGLE_PAGE = "Your Google account signs in to Google pages only, and this isn't one"
+// Same text as BOT_CHECK in web/shared/capture-errors.ts.
+const BOT_CHECK = "The site showed a robot check instead of the page"
 // Same text as PARTIAL_KEPT in web/shared/capture-errors.ts.
 const PARTIAL_KEPT = "Snip couldn't finish this page this time, and kept the copy it saved before"
 const SIGN_OUT_PATH = /(^|\/)(log-?out|sign-?out|log-?off|sign-?off|logoff|servicelogout)(\/|$)/i
@@ -201,6 +203,13 @@ export function skipReason(finalUrl: string, status: number | null, root: URL): 
 class InitialPageHttpError extends Error {
   constructor(status: number) {
     super(`The site returned HTTP ${status} for the requested page.`)
+  }
+}
+
+/** A robot check stood where the page asked for should be: nothing of it to save, and a crawl has no start to go on from. */
+class BotCheckError extends Error {
+  constructor() {
+    super(BOT_CHECK)
   }
 }
 
@@ -1159,6 +1168,28 @@ const pixelBox = (region: { x: number; y: number; width: number; height: number 
  * the viewport is shot again twice, and the first one with the region painted is pasted over the shot's. A page whose
  * own script never fills it (Nintendo's carousel, now and then) stays blank, and is flagged "incomplete".
  */
+/**
+ * Whether the page keeps its content in a panel that scrolls instead of in the document: the document is no taller than the
+ * window, and a pane covering most of it holds at least half its height again below what shows. The full-page shot of such
+ * a page is its first screen. A code block, carousel or sidebar that scrolls on a page that scrolls itself doesn't count.
+ */
+async function scrollsInPanel(page: PwPage) {
+  return page.evaluate(() => {
+    const doc = document.scrollingElement ?? document.documentElement
+    if (doc.scrollHeight > innerHeight + 2) return false
+    for (const el of document.querySelectorAll("body, body *")) {
+      if (el.scrollHeight < el.clientHeight * 1.5) continue
+      const r = el.getBoundingClientRect()
+      if (r.width < innerWidth * 0.5 || r.height < innerHeight * 0.5 || r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) continue
+      if (!/(auto|scroll|overlay)/.test(getComputedStyle(el).overflowY) || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
+      // A dialog left open over the page scrolls on its own; it isn't where the page keeps its content.
+      if (el.closest("dialog, [role=dialog], [aria-modal=true]")) continue
+      return true
+    }
+    return false
+  })
+}
+
 export async function checkHero(page: PwPage, shot: { buf: Buffer }, dpr: number) {
   const region = await heroRegion(page)
   if (!region) return false
@@ -1732,6 +1763,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       const chain = await redirectChain(response, settledUrl).catch(() => null)
       // What it landed on, when that isn't the page asked for: a sign-in page, a bot check, another site...
       const landing = chain ? await landingFor(dPage, url, chain.finalUrl).catch(() => null) : null
+      // A robot check where the page asked for should be has nothing of it to save. Snip doesn't try to pass it; a later try may not meet it.
+      if (landing === "bot-wall" && (job.mode === "single" || url === start)) throw new BotCheckError()
       if (account) {
         const first = !accountChecked
         accountChecked = true
@@ -1835,6 +1868,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       tick()
       await dismissBanners(dPage, tick) // popups that only appear after scrolling
       const desktopShot = await fullPageShot(dPage, 1, tick)
+      const inPanel = features.has("panel") && await scrollsInPanel(dPage).catch(() => false)
       const seenHovers = new Set(hoverSeen)
       // What the late stages finished, kept when a later one fails: a page cut off at its hovers still saves its snapshot and styles.
       const got: Partial<Details> = {}
@@ -2014,6 +2048,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         const warnings: PageWarning[] = []
         if ((failedLoads > 0 || empty) && await isFlat(desktopShot.buf)) warnings.push("blank")
         if (desktopShot.truncated) warnings.push("truncated")
+        if (inPanel) warnings.push("panel")
         if (!details) warnings.push("partial")
         if (features.has("incomplete") && (incomplete || mobileShots?.incomplete) && !warnings.includes("blank")) warnings.push("incomplete")
         const stylesKey = styles ? await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip")) : null
@@ -2120,7 +2155,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         queue.unshift(url)
         continue
       }
-      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError || (e instanceof NotAPageError && url === start) || (account && (e as Error).message === NOT_A_GOOGLE_PAGE)) throw e
+      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError || e instanceof BotCheckError || (e instanceof NotAPageError && url === start) || (account && (e as Error).message === NOT_A_GOOGLE_PAGE)) throw e
       failures++
       if (url === start) startError = e
       log(`  ✗ ${url}: ${(e as Error).message.split("\n")[0]}`)
