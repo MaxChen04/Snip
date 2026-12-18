@@ -10,7 +10,7 @@ Website: [usesnip.dev](https://usesnip.dev) · License: [source-available](#lice
 
 ## Quick start
 
-Snip runs on your machine. The gallery, the API and the capture agent all run from this checkout, and every capture is stored in its library folder. There is no account to create, no server to run and nothing to upload.
+Snip runs on your machine. The gallery, the API and the capture agent all run from this checkout, and every capture is stored in its library folder. There is no account to create, no remote server to run and nothing to upload.
 
 Use **Node 22.18 or later on the 22 line, or Node 24.11 or later on the 24 line**. The capture agent runs wherever Node and Playwright do (tested on macOS and Linux). Snip.app needs native arm64 Node and an **Apple Silicon Mac on macOS 14 or later**.
 
@@ -28,7 +28,7 @@ Snip.app is built and ad-hoc signed on your own Mac, so it isn't notarized by Ap
 
 Open **Snip** from Applications or the menu bar. Paste a link into search. Enter runs **Save page** (or opens the page if it's saved). **Save linked pages** saves it and the pages it links to, up to 25 in all. **More options** sets another page count, sign-in or board. The capture agent starts working, and pages appear as they finish. If something looks off, `npm run doctor` checks the checkout, config, capture browser and connection to the configured Worker. `npm run doctor -- --check` also probes the cloud library when cloud mode is enabled.
 
-<a id="prefer-a-terminal"></a>Prefer a terminal and hot reload (or on Linux)? Run `npm run dev`, then `npm run capture` in a second terminal, and open http://localhost:5173. `npm run dev` applies any pending database migrations before it starts serving. Vite options go after `--`, for example `npm run dev -- --host 127.0.0.1`.
+<a id="prefer-a-terminal"></a>Prefer a terminal and hot reload (or on Linux)? Run `npm run dev`, then `npm run capture` in a second terminal, and open http://localhost:5173. `npm run dev` checks for pending migrations and stops with instructions if your library needs an update. Vite options go after `--`, for example `npm run dev -- --host 127.0.0.1`.
 
 ## Use Snip on your other devices (cloud mode)
 
@@ -259,7 +259,7 @@ Normal successful tool results carry the same JSON as text and as `structuredCon
 
 ```bash
 npm run setup -- --main                           # config, dependencies, database and (on a Mac) Snip.app; follows main
-npm run dev                                       # pending migrations, then http://localhost:5173
+npm run dev                                       # check migrations, then http://localhost:5173
 
 # second terminal
 npm run capture

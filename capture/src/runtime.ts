@@ -1,4 +1,4 @@
-import { CaptureAuthenticationError, CaptureUpgradeError, JobGoneError } from "./api"
+import { CaptureAuthenticationError, CaptureUpgradeError, JobGoneError, QueuePollError } from "./api"
 import { PAGE_STALL_MS } from "./deadline"
 import type { Job } from "../../web/shared/types"
 
@@ -145,8 +145,8 @@ export class CaptureRuntime<B extends Browser> {
           // A rejected token and the refusal's own words (which half to update) carry no detail of the library. Everything else stays generic.
           const refused = error instanceof CaptureAuthenticationError ? "Capture token rejected (401). Check your capture token." : error instanceof CaptureUpgradeError ? error.message : null
           this.emit({ state: "disconnected", error: refused ?? "Unable to reach the capture queue", retryInMs })
-          // The local log names what was unreachable and why; the status above stays generic.
-          this.options.logError?.(refused ? `${refused} Retrying.` : `Couldn't check the capture queue: ${String((error as Error)?.message ?? error).replace(/([^.?!])$/, "$1.")} Retrying in ${Math.round(retryInMs / 1000)} s.`)
+          const message = refused ?? (error instanceof QueuePollError ? error.message : "Could not read the capture queue response. Check SNIP_URL.")
+          this.options.logError?.(`${message} Retrying.`)
           if (this.options.once) break
           await this.wait(retryInMs)
           continue

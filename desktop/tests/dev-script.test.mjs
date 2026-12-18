@@ -22,10 +22,10 @@ function checkout(t) {
   for (const entry of fs.readdirSync(WEB)) {
     if ([".wrangler", ".dev.vars", "dist", "node_modules", "wrangler.local.jsonc"].includes(entry)) continue
     // The config is copied, not linked: it finds wrangler.jsonc and .dev.vars beside itself, and a link can resolve to the real web/.
-    if (entry === "vite.config.ts") fs.copyFileSync(path.join(WEB, entry), path.join(root, "web", entry))
+    if (["vite.config.ts", "wrangler.jsonc", "local-config.mjs"].includes(entry)) fs.copyFileSync(path.join(WEB, entry), path.join(root, "web", entry))
     else fs.symlinkSync(path.join(WEB, entry), path.join(root, "web", entry))
   }
-  fs.writeFileSync(path.join(root, "web/.dev.vars"), "DEV_LOGIN=local\nSESSION_SECRET=test\nCAPTURE_TOKEN=test\n")
+  fs.writeFileSync(path.join(root, "web/.dev.vars"), "DEV_LOGIN=disposable-test\nSESSION_SECRET=test\nCAPTURE_TOKEN=test\n")
   fs.cpSync(path.join(ROOT, "scripts"), path.join(root, "scripts"), { recursive: true })
   fs.copyFileSync(path.join(ROOT, "package.json"), path.join(root, "package.json"))
   fs.symlinkSync(path.join(ROOT, "node_modules"), path.join(root, "node_modules"))
@@ -59,28 +59,26 @@ async function until(what, check, ms = 90_000) {
 
 const get = (url) => fetch(url).then(async (r) => ({ status: r.status, body: await r.text() }), () => null)
 
-test("npm run dev -- --host serves the library on that address from a migrated database, waiting for a migration already running", { timeout: 240_000 }, async (t) => {
+test("dev refuses a pending schema, then serves the migrated library on the requested host", { timeout: 240_000 }, async (t) => {
   const root = checkout(t)
   const port = await freePort()
-  // Another `npm run dev`, setup or db:migrate:local holds the migration: this one waits instead of serving half a schema.
-  const holder = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" })
-  t.after(() => holder.kill())
-  fs.mkdirSync(path.join(root, "web/.wrangler"), { recursive: true })
-  fs.writeFileSync(path.join(root, "web/.wrangler/migrating.pid"), String(holder.pid))
-
-  const dev = start(root, ["--", "--host", "127.0.0.1", "--port", String(port), "--strictPort"])
+  const args = ["--", "--host", "127.0.0.1", "--port", String(port), "--strictPort"]
+  const pending = start(root, args)
+  t.after(() => pending.stop())
+  await until("dev refusing the pending schema", () => pending.child.exitCode !== null, 30_000)
+  assert.equal(await pending.exited, 1)
+  assert.match(pending.output(), /npm run db:migrate:local -w web/)
+  assert.equal(await get(`http://127.0.0.1:${port}/api/counts`), null)
+  const migration = spawnSync(process.execPath, ["scripts/migrate-local.mjs"], { cwd: root, encoding: "utf8" })
+  assert.equal(migration.status, 0, migration.stderr)
+  const dev = start(root, args)
   t.after(() => dev.stop())
-  await until("the wait to be announced", () => dev.output().includes(`Waiting for the database migration already running (process ${holder.pid})`), 30_000)
-  await new Promise((r) => setTimeout(r, 1500))
-  assert.equal(await get(`http://127.0.0.1:${port}/api/counts`), null, "nothing is served while the migration runs")
-
-  holder.kill()
   const counts = await until("the dev server to answer", () => get(`http://127.0.0.1:${port}/api/counts`))
   assert.equal(counts.status, 200, `counts: ${counts.body}`)
   const page = await get(`http://127.0.0.1:${port}/`)
   assert.equal(page.status, 200, "the app itself, not a 404")
   assert.match(page.body, /<div id="root">/)
-  assert.ok(!fs.existsSync(path.join(root, "web/.wrangler/migrating.pid")), "the migration lock is released")
+  assert.equal(JSON.parse((await get(`http://127.0.0.1:${port}/api/me`)).body).login, "disposable-test")
   assert.ok(fs.readdirSync(path.join(root, "web/.wrangler/state/v3/d1")).length > 0, "the server and the migration used this checkout's own database")
 })
 
@@ -88,20 +86,9 @@ test("npm run dev with Vite options but no -- refuses with the fix, instead of s
   const root = checkout(t)
   const dev = start(root, ["--host", "127.0.0.1"])
   t.after(() => dev.stop())
-  const code = await Promise.race([dev.exited, new Promise((r) => setTimeout(() => r("still running"), 30_000))])
+  await until("dev refusing a bare argument", () => dev.child.exitCode !== null, 30_000)
+  const code = await dev.exited
   assert.equal(code, 1, dev.output())
   assert.match(dev.output(), /npm run dev -- --host 127\.0\.0\.1/)
   assert.ok(!fs.existsSync(path.join(root, "web/.wrangler/state")), "nothing was migrated or started")
-})
-
-test("a migration lock left by a process that has exited is taken over", (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "snip-migrate-lock-"))
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const gone = spawnSync(process.execPath, ["-e", "console.log(process.pid)"], { encoding: "utf8" }).stdout.trim()
-  fs.mkdirSync(path.join(root, "web/.wrangler"), { recursive: true })
-  fs.writeFileSync(path.join(root, "web/.wrangler/migrating.pid"), gone)
-  const held = spawnSync(process.execPath, ["--input-type=module", "-e", `const { holdMigrationLock } = await import(${JSON.stringify(path.join(ROOT, "scripts/update.mjs"))}); holdMigrationLock(process.argv[1]); console.log(require("node:fs").readFileSync(process.argv[1] + "/web/.wrangler/migrating.pid", "utf8"))`.replace('require("node:fs")', "(await import('node:fs')).default"), root], { encoding: "utf8", timeout: 10_000 })
-  assert.equal(held.status, 0, held.stderr)
-  assert.notEqual(held.stdout.trim(), gone, "the new process holds it")
-  assert.ok(!fs.existsSync(path.join(root, "web/.wrangler/migrating.pid")), "and releases it on exit")
 })

@@ -83,7 +83,7 @@ async function pollLog(base: string) {
 test("a poll that hits something other than Snip (a 404) names the address and asks whether SNIP_URL is right", async () => {
   await worker(reply(404, "<!doctype html><title>Not found</title>", "text/html"), async (base) => {
     const { statuses, logged } = await pollLog(base)
-    assert.deepEqual(logged, [`Couldn't check the capture queue: POST ${base}/agent/jobs/claim failed: 404 <!doctype html><title>Not found</title>. Is SNIP_URL (${base}) the address Snip is serving on? Retrying in 1 s.`])
+    assert.deepEqual(logged, [`Capture queue at ${base} returned HTTP 404. Check SNIP_URL. Retrying.`])
     assert.equal(statuses.find((s) => s.state === "disconnected")?.error, "Unable to reach the capture queue", "the status shown in the app stays generic")
   })
 })
@@ -94,5 +94,5 @@ test("a poll with nothing listening names the address and says the connection wa
   const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
   await new Promise<void>((resolve) => server.close(() => resolve()))
   const { logged } = await pollLog(base)
-  assert.deepEqual(logged, [`Couldn't check the capture queue: Couldn't reach Snip at ${base}: nothing is listening there (ECONNREFUSED). Retrying in 1 s.`])
+  assert.deepEqual(logged, [`Cannot reach the capture queue at ${base}: connection refused. Retrying.`])
 })
