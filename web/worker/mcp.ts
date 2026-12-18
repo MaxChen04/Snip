@@ -15,6 +15,7 @@ import { packStyles, stylePartsKey, type CapturedStyles, type StyleElement, type
 import { bounded, decodeCursor, encodeCursor } from "./mcp-bounds"
 import { enclosingElement, findInHtml } from "./html-find"
 import {
+  detailedTask,
   TASKS_EXTENSION, WAIT_DEFAULT_SECONDS, WAIT_MAX_SECONDS, WAIT_STEP_MS,
   clientDeclaresTasks, endedTaskFields, isOver, mergedTaskFields, parseTaskId, supersededTaskFields, taskFields, taskStatus, waitingTaskFields,
 } from "./mcp-tasks"
@@ -399,7 +400,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
   server.server.setRequestHandler("tasks/get", taskParams, async ({ taskId }, ctx) => {
     requireTasks(ctx)
     const found = await findTask(taskId)
-    if (found.other === "waiting") return waitingTaskFields(found.ref, found.run, false, found.ref.status === "paused")
+    if (found.other === "waiting") return detailedTask(waitingTaskFields(found.ref, found.run, false, found.ref.status === "paused"))
     if (found.other) {
       const ended = await shown({ ...found.ref, ...found.other })
       const fields = endedTaskFields(ended, found.run)
@@ -409,7 +410,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     if (!found.current) return supersededTaskFields(found.ref, found.run)
     const ref = await shown(found.ref)
     const fields = taskFields(ref, await db.getCaptureStatus(env.DB, ref))
-    if (fields.status !== "completed") return fields
+    if (fields.status !== "completed") return detailedTask(fields)
     return { ...fields, result: await captureResult(ref) }
   })
   server.server.setRequestHandler("tasks/cancel", taskParams, async ({ taskId }, request) => {
@@ -1368,6 +1369,23 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     async () => ok({ collections: (await db.listCollections(env.DB)).map((c) => ({ ...c, appUrl: boardUrl(c.id) })) }),
   )
 
+  /** The answer to a save that is queued: run `run` of `ref`. A task for a client that declared Tasks on this request, else the reference and how to follow it. */
+  async function started(ref: Reference, run: number, ctx: unknown, extra: { alreadySaved?: true; alreadyQueued?: true; advice?: string } = {}): Promise<CallToolResult> {
+    // Another page of a website that is still capturing saves right after it.
+    if (run !== ref.captureRun) {
+      const waiting = waitingTaskFields(ref, run, false, ref.status === "paused")
+      if (clientDeclaresTasks(ctx)) return { resultType: "task", ...waiting } as unknown as CallToolResult
+      return ok({ ...(await summarizeRef(ref)), ...extra, run, capture: { state: "waiting", advice: waiting.statusMessage }, next: `wait_for_capture(reference_id "${ref.id}")` })
+    }
+    const capture = await db.getCaptureStatus(env.DB, ref)
+    // A task only while a capture agent is online: otherwise nothing will move until the user
+    // starts one, so answer now and let the agent tell them.
+    // registerTool's types only know CallToolResult; the SDK passes resultType "task" through on tools/call.
+    if (clientDeclaresTasks(ctx) && (capture.pollAfterSeconds != null || extra.alreadyQueued))
+      return { resultType: "task", ...taskFields(ref, capture) } as unknown as CallToolResult
+    return ok({ ...(await summarizeRef(ref)), ...extra, capture, next: `wait_for_capture(reference_id "${ref.id}")` })
+  }
+
   server.registerTool(
     "add_reference",
     {
@@ -1389,9 +1407,17 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       try {
         if (!args.allow_duplicate) {
           const saved = await db.findSaved(env.DB, args.url, args.mode ?? "single")
-          const existing = saved?.reference
+          const queued = await db.queuedRun(env.DB, args.url, args.mode ?? "single", args.color_scheme ? { colorScheme: args.color_scheme } : null)
+          const existing = queued?.reference ?? saved?.reference
           if (existing && (await withheld()).has(existing.id))
             return ok({ id: existing.id, url: args.url, domain: existing.domain, alreadySaved: true, signedIn: true, withheld: SIGNED_IN_WITHHELD })
+          // Asked again while it is still queued (a retry after a lost answer): the same capture, never a second one.
+          if (queued)
+            return started(queued.reference, queued.run, ctx, {
+              alreadySaved: true,
+              alreadyQueued: true,
+              advice: "This URL is already queued for capture, so nothing new was queued. Follow that capture with wait_for_capture.",
+            })
           if (existing)
             return ok({
               ...(await summarizeRef(existing)),
@@ -1412,19 +1438,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
           notes: args.notes,
           options: args.color_scheme ? { colorScheme: args.color_scheme } : null,
         })
-        // Another page of a website that is still capturing saves right after it.
-        if (run !== ref.captureRun) {
-          const waiting = waitingTaskFields(ref, run, false, ref.status === "paused")
-          if (clientDeclaresTasks(ctx)) return { resultType: "task", ...waiting } as unknown as CallToolResult
-          return ok({ ...(await summarizeRef(ref)), run, capture: { state: "waiting", advice: waiting.statusMessage }, next: `wait_for_capture(reference_id "${ref.id}")` })
-        }
-        const capture = await db.getCaptureStatus(env.DB, ref)
-        // A task only while a capture agent is online: otherwise nothing will move until the user
-        // starts one, so answer now and let the agent tell them.
-        // registerTool's types only know CallToolResult; the SDK passes resultType "task" through on tools/call.
-        if (clientDeclaresTasks(ctx) && capture.pollAfterSeconds != null)
-          return { resultType: "task", ...taskFields(ref, capture) } as unknown as CallToolResult
-        return ok({ ...(await summarizeRef(ref)), capture, next: `wait_for_capture(reference_id "${ref.id}")` })
+        return started(ref, run, ctx)
       } catch (e) {
         if (e instanceof ProtocolError || /D1_|SQLITE_/.test(String((e as Error)?.message))) throw e
         return fail(`${(e as Error).message.replace(/\.$/, "")}. Pass a full http(s) URL, e.g. https://linear.app.`)

@@ -38,7 +38,7 @@ import { useCollections } from "@/lib/collections"
 import { masonry, useGridColumns, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
 import { galleryQuery } from "@/lib/search-intent"
 import { revealed, seenLanded, useWantedSave } from "@/lib/landed"
-import { backLabel, entry, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
+import { backLabel, entry, FILTER_NAMES, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
 import { cn } from "@/lib/utils"
 import { Cursor02Icon, HandIcon, ZoomInAreaIcon } from "@hugeicons/core-free-icons"
@@ -439,6 +439,12 @@ export function useCanvasRoute(title: string) {
   return { filter, open, params, navigate, setParams, onOpen, close }
 }
 
+/** "7 images", "1 page": a count of one dock filter's kind. */
+const kindCount = (n: number, f: CanvasFilter) => {
+  const name = FILTER_NAMES[f].toLowerCase()
+  return `${n} ${n === 1 ? name.replace(/s$/, "") : name}`
+}
+
 /**
  * Home: an infinite canvas around the plaza, scoped to All saves or to one website (?site=). Every place is a URL
  * plus the canvas position kept in its history entry, so leaving a site lands exactly where it was entered from.
@@ -765,7 +771,11 @@ export function CanvasHome({ login }: { login: string }) {
   // Each feed stops at CAP items. Say so, or a big library looks like it lost its older saves.
   const inFilter = counts && feedFilter ? countOf(counts, feedFilter) : 0
   const capped = !firstRun && !q && !!total && list.length >= CAP && list.length < inFilter ? `Showing the newest ${list.length} of ${inFilter}. Search to find older saves.` : undefined
-  const caption = capped ?? (firstRun || q || !total || site ? undefined : `${total} saved · newest first`)
+  // The count of what the gallery shows: under a dock filter that is the filter's, not the whole library's.
+  const shownCount = feedFilter === "all" ? total : inFilter
+  const caption = capped ?? (firstRun || q || !shownCount || site ? undefined : `${feedFilter === "all" ? `${shownCount} saved` : kindCount(shownCount, feedFilter!)} · newest first`)
+  // A dock filter with nothing in it, in a library that has saves: say so, with the way back, as an empty search does.
+  const emptyFilter = !site && !q && !firstRun && !!feedFilter && feedFilter !== "all" && items?.length === 0 && !error
   const index = open ? list.findIndex((it) => keyOf(it) === open) : -1
   // A page asked for by link (an old /r/:id?tab=…&page= link, or Tokens with a page open) may be outside this feed:
   // the site's own pages have it.
@@ -834,12 +844,21 @@ export function CanvasHome({ login }: { login: string }) {
             .
           </p>
         </div>
+      ) : emptyFilter ? (
+        <div className="flex flex-col items-center gap-1 text-center" role="status">
+          <p className="text-sm text-foreground">No {FILTER_NAMES[feedFilter!].toLowerCase()} saved yet</p>
+          <p className="text-xs text-ink-11">
+            <button type="button" data-no-pan onClick={() => setParams({ filter: null, open: null })} className="underline decoration-ink-7 underline-offset-2 hover:text-foreground">
+              Show all saves
+            </button>
+          </p>
+        </div>
       ) : site && items?.length === 0 && !pending.length && detail && siteFilter !== "tokens" ? (
         <p className="text-sm text-ink-11" role="status">
           {emptyText[siteFilter]}
         </p>
       ) : null,
-    [site, error, items, q, domain, setQuery, pending.length, detail, siteFilter],
+    [site, error, items, q, domain, setQuery, pending.length, detail, siteFilter, emptyFilter, feedFilter, setParams],
   )
   const plaza = useMemo(
     () => (
@@ -852,8 +871,8 @@ export function CanvasHome({ login }: { login: string }) {
     [site, firstRun, messages, measurePlaza, free],
   )
   const ghosts = useMemo(
-    () => (!showingTiles || !items || (items.length === 0 && !q && !site) ? <Ghosts loading={!showingTiles || (!items && !error)} plaza={plazaRect} /> : null),
-    [items, q, site, error, plazaRect, showingTiles],
+    () => (!showingTiles || !items || (items.length === 0 && !q && !site && !emptyFilter) ? <Ghosts loading={!showingTiles || (!items && !error)} plaza={plazaRect} /> : null),
+    [items, q, site, error, plazaRect, showingTiles, emptyFilter],
   )
   const pickState = picking ? sel : null
   const { selected, moving } = edit
@@ -1137,7 +1156,7 @@ export function CanvasHome({ login }: { login: string }) {
               <FirstRunPrompt />
               <CaptureLanding />
             </div>
-          ) : items?.length === 0 && !q && !site ? (
+          ) : items?.length === 0 && !q && !site && !emptyFilter ? (
             <div className="flex justify-center"><CaptureLanding /></div>
           ) : (
             <div className="flex flex-col gap-4">

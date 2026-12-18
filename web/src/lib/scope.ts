@@ -58,7 +58,7 @@ export function leaveSite() {
   else navigate("/")
 }
 
-const FILTER_NAMES: Record<CanvasFilter, string> = {
+export const FILTER_NAMES: Record<CanvasFilter, string> = {
   all: "All saves",
   websites: "Websites",
   pages: "Pages",

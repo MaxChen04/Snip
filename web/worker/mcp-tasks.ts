@@ -11,7 +11,9 @@ import { STOPPED_EMPTY } from "../shared/capture-errors"
 // - "failed" is reserved for JSON-RPC errors; a capture that failed is a completed
 //   task whose tool result has isError: true.
 // - "input_required" is a capture only the user can move (paused, or no capture agent). It asks the
-//   client nothing, so there are no input requests; statusMessage says what the user has to do.
+//   client nothing, so tasks/get answers it with empty inputRequests (which that status requires); statusMessage says what
+//   the user has to do.
+// - The same save asked for again while it is queued is the same task (db.queuedRun).
 // - The client honors pollIntervalMs, so it tracks the capture's own poll advice.
 
 export const TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
@@ -32,6 +34,9 @@ export function clientDeclaresTasks(ctx: unknown): boolean {
 }
 
 export type CaptureTaskStatus = "working" | "input_required" | "completed" | "cancelled"
+
+/** tasks/get's answer for a task: one in input_required lists the client requests it waits on, and a capture waits on none. */
+export const detailedTask = <T extends { status: CaptureTaskStatus }>(task: T) => (task.status === "input_required" ? { ...task, inputRequests: {} } : task)
 
 /**
  * Where a capture stands for anyone following it. wait_for_capture and tasks/get both read this,

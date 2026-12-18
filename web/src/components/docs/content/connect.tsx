@@ -193,13 +193,13 @@ export const connect: DocPage = {
           items: [
             {
               label: "MCP Tasks",
-              title: "Claude Code 2.1.319 or later",
+              title: "Claude Code 2.1.319 or later, in an interactive session",
               text: "The capture runs as a background task. Claude gets a message when it is done. If you cancel the task, the capture stops and Snip keeps the pages that are done.",
               paper: "leaf",
             },
             {
               label: "Polling",
-              title: "Codex and other clients",
+              title: "Codex, Cursor and other clients",
               text: ["The agent calls ", { code: "wait_for_capture" }, " until it returns done. Each call waits 40 seconds by default (up to 50), under the 60-second Codex time limit."],
               paper: "sheet",
             },
@@ -209,6 +209,11 @@ export const connect: DocPage = {
           t: "callout",
           kind: "caution",
           text: ["Keep Snip open, or run ", { code: "npm run capture" }, ". If no capture agent checked in recently, ", { code: "add_reference" }, " returns at once and your agent asks you to start Snip."],
+        },
+        {
+          t: "callout",
+          kind: "note",
+          text: ["If your agent asks for the same address again while it is still capturing, Snip returns that capture instead of starting another."],
         },
       ],
     },

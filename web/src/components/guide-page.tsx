@@ -553,6 +553,10 @@ function ConnectSection() {
           For Claude.ai or Claude Desktop, add a custom connector with the same URL. In cloud mode, use your deployed URL in every command and connector above: the client signs
           in with your passkey when it connects, then asks for your approval.
         </p>
+        <p className="text-sm leading-[1.6] text-muted-foreground">
+          When you ask your agent to save a page, clients that support MCP Tasks can follow the capture in the background. Other clients use <code>wait_for_capture</code>.
+          Asking for the same save again while it’s queued returns the existing capture.
+        </p>
       </div>
       <div className="grid max-w-[760px] grid-cols-1 items-start gap-6 md:grid-cols-2">
         {groups.map(({ g, Icon, tools }) => (
