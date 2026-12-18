@@ -62,7 +62,7 @@ const KNOWN: Known[] = [
     diagnosis: { summary: "You stopped this capture before any pages were saved.", fix: "Retry starts it again from the first page.", retry: true },
   },
   {
-    match: /^Snip couldn't finish this page this time, and kept the copy it saved before$/,
+    match: /^(Snip couldn't finish this page this time, and kept the copy it saved before|partial result not saved; the earlier complete page is kept)$/,
     diagnosis: { summary: "Snip couldn't finish this page this time.", fix: "The copy saved before is kept. Retry in a few minutes; slow pages can take a second try.", retry: true },
   },
   {
