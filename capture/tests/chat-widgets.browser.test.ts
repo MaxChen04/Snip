@@ -31,7 +31,7 @@ const PAGE = `<!doctype html><title>Chat widgets</title><style>body{margin:0;fon
 <div id="share" style="position:fixed;left:8px;bottom:420px;width:48px;height:100px"><button aria-label="Share on Messenger">m</button><button aria-label="Share on X">x</button></div>
 <div id="chat-widget-container" style="height:400px"><p>The site's own section under a widget's id.</p><div style="position:fixed;right:0;top:0;width:10px;height:10px"></div></div>
 <div id="curly" style="position:fixed;right:110px;bottom:20px;width:220px;height:60px;background:#fff">We’re online! Ask us anything. <button>Open</button></div>
-<a id="cta-link" href="/contact" style="position:fixed;right:20px;bottom:480px;padding:12px;background:#635bff;color:#fff">Chat with sales</a>
+<a id="cta-link" href="/contact" style="position:fixed;left:120px;bottom:30px;padding:12px;background:#635bff;color:#fff">Chat with sales</a>
 <aside id="side" style="position:fixed;right:0;top:0;bottom:0;width:240px;background:#fafafa"><h3>Live chat transcripts</h3></aside>
 </body>`
 
