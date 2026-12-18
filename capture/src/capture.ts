@@ -1750,6 +1750,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             return null
           })
           : null
+        got.domAssets = domAssets
         // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
         const liveOn = features.has("live") && (job.mode !== "crawl" || captured < liveCrawlPages)
         const inView: InView = { shot: desktopShot.buf, patches: [] }
@@ -1774,6 +1775,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         const html = await buildSnapshot(dPage, desktop, sidecar, tick)
         got.html = html
         const hovers = await recordHovers(dPage, seenHovers, recordingFormat, tick)
+        got.hovers = hovers
         const empty = await dPage.evaluate(() => !document.body?.innerText.trim() && !document.querySelector("img, picture, video, canvas, svg, iframe, object, embed")).catch(() => false)
         tick()
         const tech = await run<MotionTech | []>(dPage, MOTION_JS, { op: "tech" }).catch(() => null)
@@ -1796,7 +1798,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         const mobileShot = mobileShots?.shot ?? (account ? null : savedMobile)
         const mobileThumb = mobileShots?.thumb ?? (mobileShot && await shotThumb(mobileShot.buf, THUMB.mobile.width, MOBILE.height / MOBILE.width))
         const desktopThumb = (details ?? partial).desktopThumb ?? await shotThumb(desktopShot.buf, THUMB.desktop.width, DESKTOP.height / DESKTOP.width)
-        if (details) for (const selector of seenHovers) hoverSeen.add(selector)
+        if ((details ?? partial).hovers) for (const selector of seenHovers) hoverSeen.add(selector)
         // ---- Upload ----
         const animations: PageUpload["animations"] = []
         const stills = async (key: string, frames: Frame[], timing: "synthetic" | "measured", observed: Record<string, string> | null, motion: MotionEntry[]) => {
