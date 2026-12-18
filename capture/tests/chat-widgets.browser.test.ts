@@ -22,6 +22,11 @@ const PAGE = `<!doctype html><title>Chat widgets</title><style>body{margin:0;fon
 <iframe id="chat-frame" title="Chat window" style="position:fixed;left:20px;bottom:20px;width:80px;height:80px;border:0"></iframe>
 <nav id="tab-bar" style="position:fixed;left:0;right:0;bottom:0;height:56px;display:flex;gap:8px;background:#eee"><a href="/">Home</a><a href="/search">Search</a><a href="/chat">Chat</a><a href="/me">Me</a></nav>
 <div id="cta-bar" style="position:fixed;left:0;right:0;bottom:56px;height:48px;background:#333;color:#fff"><a href="/start">Start your free trial</a></div>
+<div id="talk-bar" style="position:fixed;left:0;right:0;bottom:104px;height:48px;background:#111;color:#fff">Ready to scale? Talk to sales <button>Start now</button></div>
+<div id="player" style="position:fixed;left:0;bottom:160px;width:600px;height:64px;background:#222;color:#fff">Now playing: Fireside Chat #42 <button>Play</button><button>Pause</button></div>
+<div id="product-bar" style="position:fixed;right:0;bottom:240px;width:500px;height:56px;background:#f5f5f5">Team Chat Pro — $8/user <button>Add to cart</button></div>
+<div id="tabs" style="position:fixed;left:0;right:0;bottom:300px;height:50px;display:flex"><button>Home</button><button>Chat</button><button>Me</button></div>
+<section class="beacon-container" id="in-flow"><h2>Beacon</h2><p>A section of the page whose class a support widget also uses.</p></section>
 <aside id="side" style="position:fixed;right:0;top:0;bottom:0;width:240px;background:#fafafa"><h3>Live chat transcripts</h3></aside>
 </body>`
 
@@ -37,7 +42,7 @@ test("chat and support widgets are hidden for the screenshot, and the site's own
         return getComputedStyle(el).display !== "none" && !el.closest("[data-snip-hidden]")
       }, id)
       for (const id of ["stripe-like", "intercom-container", "chat-frame"]) assert.equal(await shown(id), false, `${viewport.width}: ${id} is hidden`)
-      for (const id of ["hero", "tab-bar", "cta-bar", "side"]) assert.equal(await shown(id), true, `${viewport.width}: ${id} stays`)
+      for (const id of ["hero", "tab-bar", "cta-bar", "side", "talk-bar", "player", "product-bar", "tabs", "in-flow"]) assert.equal(await shown(id), true, `${viewport.width}: ${id} stays`)
       await page.close()
     }
   } finally {
