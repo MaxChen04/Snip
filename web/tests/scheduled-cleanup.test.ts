@@ -104,7 +104,7 @@ test("the scheduled handler settles a stop or pause left on an agent that went q
     assert.deepEqual(await row(untouched.ref.id), { status: "capturing", capture_control: null, capture_lease: untouched.job.lease, error: null })
     const abandoned = (await row(spent.ref.id))!
     assert.deepEqual({ status: abandoned.status, lease: abandoned.capture_lease }, { status: "failed", lease: null })
-    assert.ok(diagnoseCaptureError(abandoned.error), "the failure is one the app explains")
+    assert.match(diagnoseCaptureError(abandoned.error)!.summary, /kept stopping the capture agent/, "the failure is one the app explains")
     const reclaimed = (await db.claimJob(database))!
     assert.equal(reclaimed.id, untouched.ref.id, "the claim still takes over what the sweep left")
     assert.notEqual(reclaimed.lease, untouched.job.lease)

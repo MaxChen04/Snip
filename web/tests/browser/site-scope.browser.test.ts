@@ -524,7 +524,7 @@ test("a stopped or failed capture's receipt under search has a visible Dismiss, 
     [{ status: "ready", stopped: true, keptPages: 15, captureRun: 2 }, "Stopped · nothing new, 15 pages kept as before"],
     [{ status: "ready", error: "Timeout 30000ms exceeded", keptPages: 15, captureRun: 2 }, "Couldn't capture judgmentlabs.ai again"],
     [{ status: "failed", error: STOPPED_EMPTY, pageCount: 0 }, "You stopped this capture before any pages were saved."],
-    [{ status: "failed", error: "Timeout 30000ms exceeded", pageCount: 0 }, "Timeout 30000ms exceeded"],
+    [{ status: "failed", error: "Timeout 30000ms exceeded", pageCount: 0 }, "The site didn't respond in time or dropped the connection."],
   ]
   for (const [ended, text] of cases) {
     const lib = library()
@@ -569,5 +569,28 @@ test("a stopped or failed capture's receipt under search has a visible Dismiss, 
       await dismiss.waitFor()
     }
     await page.close()
+  }
+})
+
+test("a failed capture's receipt says what happened and what to do in plain words, never the browser's own error, and offers Retry only where it can help", async () => {
+  const cases: [string, RegExp, boolean][] = [
+    ["page.goto: Download is starting", /downloads a file instead of opening a web page/, false],
+    ["page.screenshot: Timeout 30000ms exceeded.", /Snip's capture browser/, true],
+    ["page.goto: net::ERR_CERT_DATE_INVALID at https://judgmentlabs.ai/", /certificate has expired/, false],
+    ["The site returned HTTP 403 for the requested page.", /refused to show this page/, false],
+  ]
+  for (const [error, said, retry] of cases) {
+    const lib = library()
+    lib.references = lib.references.map((r) => (r.id === "judgment" ? { ...r, status: "failed", error, pageCount: 0 } : r))
+    const t = await app.session({ viewport: { width: 1280, height: 800 } })
+    t.on("GET", /^\/api\//, mockLibrary(lib))
+    await t.goto("/?site=judgment")
+    const { page } = t
+    const receipt = page.getByRole("alert").filter({ hasText: said })
+    await receipt.waitFor()
+    const text = (await receipt.innerText()).replace(/\s+/g, " ")
+    assert.match(text, /Download the file|Retry when|Check your device|Try a public page/)
+    assert.doesNotMatch(text, /page\.\w+|net::|ERR_|Timeout \d+ms|Download is starting/, `${error}: ${text}`)
+    assert.equal(await receipt.getByRole("button", { name: "Retry" }).count(), retry ? 1 : 0, `${error}: Retry ${retry ? "offered" : "not offered"}`)
   }
 })
