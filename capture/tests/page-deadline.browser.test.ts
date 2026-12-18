@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs"
 import http from "node:http"
 import { chromium, type Browser } from "playwright"
 import type { CrawlState, Job, PageUpload } from "../../web/shared/types"
-import { diagnoseCaptureError } from "../../web/shared/capture-errors"
+import { diagnoseCaptureError, PARTIAL_KEPT } from "../../web/shared/capture-errors"
 import { captureJob, loadForTest, screenshotForTest } from "../src/capture"
 import { CaptureRuntime } from "../src/runtime"
 import { closeRenderer } from "../src/sheet"
@@ -160,7 +160,8 @@ describe("the page deadline", { concurrency: true }, () => {
         assert.match(older.error?.message ?? "", /snapshot failed/, "and the page fails with its own error, as on main")
         const keeping = await run(["partial", "incomplete"], true)
         assert.equal(keeping.sent.length, 1, "the partial page was offered")
-        assert.equal(keeping.error?.message, "partial result not saved; the earlier complete page is kept", "and counts as failed once the Worker keeps the earlier page")
+        assert.equal(keeping.error?.message, PARTIAL_KEPT, "and counts as failed once the Worker keeps the earlier page")
+        assert.equal(diagnoseCaptureError(keeping.error.message).summary, "Snip couldn't finish this page this time.", "with the text the app reads plainly")
       } finally {
         await browser.close()
       }
