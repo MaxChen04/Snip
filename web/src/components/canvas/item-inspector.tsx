@@ -557,7 +557,7 @@ function Body({
             <DialogTitle className="line-clamp-2 text-xl leading-7 tracking-tight text-balance text-ink-12">{info.title}</DialogTitle>
             <DialogDescription className="truncate text-xs text-ink-10">{meta}</DialogDescription>
             {showsPage && !!page && hasWarning(page) && <p className="text-xs text-pretty text-ink-11">{warningText(page)}</p>}
-            {showsPage && page?.warnings?.includes("incomplete") && canRecapture && (
+            {showsPage && page?.warnings?.some((w) => w === "incomplete" || w === "partial") && canRecapture && (
               <Button variant="outline" size="sm" className="w-fit self-start" onClick={() => void recapture(true)}>
                 <RefreshCwIcon /> Re-capture page
               </Button>

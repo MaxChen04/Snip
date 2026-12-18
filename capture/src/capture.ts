@@ -1869,10 +1869,12 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           tick()
         }
         if (!deadline.expired) Object.assign(got, { liveClips, inView })
-        const incomplete = await checkHero(dPage, desktopShot, 1).catch((e) => {
+        const hero = { buf: desktopShot.buf }
+        const incomplete = await checkHero(dPage, hero, 1).catch((e) => {
           log("  hero check skipped:", (e as Error).message.split("\n")[0])
           return false
         })
+        if (!deadline.expired) desktopShot.buf = hero.buf
         got.incomplete = incomplete
         const desktopThumb = await viewportThumb(dPage, THUMB.desktop)
         tick()
@@ -2010,8 +2012,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         const warnings: PageWarning[] = []
         if ((failedLoads > 0 || empty) && await isFlat(desktopShot.buf)) warnings.push("blank")
         if (desktopShot.truncated) warnings.push("truncated")
-        // Saved without its late stages, or a large image in the first viewport that stayed blank (unless the whole page is).
-        if (features.has("incomplete") && (!details || ((incomplete || mobileShots?.incomplete) && !warnings.includes("blank")))) warnings.push("incomplete")
+        if (!details) warnings.push("partial")
+        if (features.has("incomplete") && (incomplete || mobileShots?.incomplete) && !warnings.includes("blank")) warnings.push("incomplete")
         const stylesKey = styles ? await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip")) : null
         const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
           if (!features.has("assets")) return {}

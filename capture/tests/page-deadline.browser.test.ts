@@ -124,7 +124,7 @@ describe("the page deadline", { concurrency: true }, () => {
         assert.equal(saved.length, 1)
         const page = saved[0]!
         assert.equal(page.partial, true)
-        assert.deepEqual(page.warnings, ["incomplete"])
+        assert.deepEqual(page.warnings, ["partial"])
         assert.equal(uploads.filter((k) => k.endsWith("/desktop.jpg")).length, 1, "the desktop shot is uploaded once")
         assert.ok(page.desktopKey && uploads.includes(page.desktopKey))
         assert.ok(page.mobileKey && uploads.includes(page.mobileKey), "the mobile page still running is waited for")
@@ -232,7 +232,7 @@ describe("the page deadline", { concurrency: true }, () => {
           assert.deepEqual(saved.map((p) => p.path), ["/stuck", "/ok"])
           const partial = saved[0]!
           assert.equal(partial.partial, true, "sheets: the Worker is told the page is partial")
-          assert.equal(partial.warnings, undefined, "sheets: with no incomplete warning to a Worker that does not show one")
+          assert.deepEqual(partial.warnings, ["partial"], "sheets: marked partial, a warning every Worker that takes partial pages shows")
           assert.ok(partial.desktopKey && uploads.includes(partial.desktopKey))
           assert.ok(partial.desktopThumbKey && uploads.includes(partial.desktopThumbKey))
           assert.ok(partial.mobileKey && uploads.includes(partial.mobileKey))
