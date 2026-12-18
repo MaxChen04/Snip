@@ -477,7 +477,7 @@ agent.post("/jobs/claim", async (c) => {
   return c.json({
     ...job,
     recordingFormats: ["gif", "webm"],
-    features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets", "incomplete"],
+    features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets", "incomplete", "partial"],
     assetBudget: storage.limitBytes - storage.usedBytes,
   })
 })
@@ -594,6 +594,7 @@ agent.post("/jobs/:id/pages", async (c) => {
     return c.json({ error: "bad altScheme" }, 400)
   if (page.text !== undefined && !validText(page.text)) return c.json({ error: "bad text" }, 400)
   if (page.warnings !== undefined && !validWarnings(page.warnings)) return c.json({ error: "bad warnings" }, 400)
+  if (page.partial !== undefined && page.partial !== true) return c.json({ error: "bad partial" }, 400)
   if (page.landing !== undefined && !(PAGE_LANDINGS as readonly unknown[]).includes(page.landing)) return c.json({ error: "bad landing" }, 400)
   const keys = [page.desktopKey, page.desktopThumbKey, page.mobileKey, page.mobileThumbKey, page.snapshotKey, page.stylesKey, ...(page.sections ?? []).flatMap((s) => [s.key, s.thumbKey, s.live?.key]), alt?.desktopKey, alt?.desktopThumbKey, ...(alt?.sectionKeys ?? []), ...page.animations.flatMap((a) => [a.gifKey, a.sheetKey])]
   if (keys.some((key) => key && !key.startsWith(prefix))) return c.json({ error: "bad file key" }, 400)
@@ -615,6 +616,7 @@ agent.post("/jobs/:id/pages", async (c) => {
   // A summary that doesn't check out is dropped, not refused: the page still has its full styles file.
   const stylesSummary = page.stylesKey && validStylesSummary(page.stylesSummary, prefix) ? page.stylesSummary : null
   const pageId = await db.addPage(c.env.DB, id, lease, { ...page, stylesSummary }, assets)
+  if (pageId === db.KEPT_EARLIER_PAGE) return c.json({ kept: true })
   // Files the agent uploaded for assets that were not kept would sit unlisted and uncounted until the website goes: remove those no page uses.
   if (pageId && assets && !assets.list.length && page.assets?.length) c.executionCtx.waitUntil(dropUnlisted(c.env.DB, c.env.FILES, page.assets))
   return pageId ? c.json({ id: pageId }) : c.json({ error: "job is gone" }, 410)

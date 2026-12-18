@@ -1,10 +1,20 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { diagnoseCaptureError } from "../../web/shared/capture-errors"
-import { PageDeadlineError, pageDeadline, within } from "../src/deadline"
+import { PAGE_STALL_MS, PageDeadlineError, pageDeadline, within } from "../src/deadline"
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const never = () => new Promise<never>(() => {})
+
+test("even steady progress cannot extend the default page budget beyond three minutes", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] })
+  const deadline = pageDeadline(PAGE_STALL_MS)
+  for (let minute = 1; minute <= 3; minute++) {
+    t.mock.timers.tick(60_000)
+    assert.equal(deadline.tick(), minute < 3)
+  }
+  await assert.rejects(deadline.expiry, /Page took too long to capture: Timeout 180000ms exceeded/)
+})
 
 test("a page that finishes no step is freed when its stall clock runs out, with a reason the app already explains", async () => {
   const deadline = pageDeadline(40)

@@ -213,8 +213,8 @@ export interface Hop {
   status: number | null
 }
 
-/** "incomplete" means a large image region stayed blank in at least one viewport. */
-export const PAGE_WARNINGS = ["blank", "truncated", "incomplete"] as const
+/** "incomplete" means a large image region stayed blank in at least one viewport; "partial", that a late capture stage failed or ran out of time and the page was saved without it (PageUpload.partial). */
+export const PAGE_WARNINGS = ["blank", "truncated", "incomplete", "partial"] as const
 export type PageWarning = (typeof PAGE_WARNINGS)[number]
 
 /**
@@ -477,9 +477,9 @@ export interface Job {
   /**
    * What the serving Worker stores beyond the basics: page sections, live clips of them, "icon" (it keeps a site icon saved with the capture), "gzip" (it reads text files
    * uploaded under a gzipKey), "sectionThumbs" (it keeps a section's thumbKey), "text" (page text for search), and "style-parts" (split styles files and summaries), "assets" (it keeps a page's images, icons and
-   * videos, see PageAssetUpload). Older Workers omit this. Not persisted.
+   * videos, see PageAssetUpload), "incomplete" (it shows that page warning), "partial" (it accepts PageUpload.partial and its warning, and never lets one replace a saved page). Older Workers omit this. Not persisted.
    */
-  features?: ("sections" | "live" | "schemes" | "icon" | "gzip" | "sectionThumbs" | "text" | "style-parts" | "assets" | "incomplete")[]
+  features?: ("sections" | "live" | "schemes" | "icon" | "gzip" | "sectionThumbs" | "text" | "style-parts" | "assets" | "incomplete" | "partial")[]
   /** With "assets": bytes the library may still store for assets. At or below 0, the agent stores none and marks its pages "limit". Not persisted. */
   assetBudget?: number
 }
@@ -528,6 +528,11 @@ export interface PageUpload {
   altScheme?: AltScheme
   /** Each code at most once. Older agents send none. */
   warnings?: PageWarning[]
+  /**
+   * The page's late stages failed or ran out of time after its screenshots, so some of what a page has is missing. Sent only to a
+   * Worker with "partial", which keeps an earlier saved page at the same path instead and answers { kept: true }.
+   */
+  partial?: true
   /** Where the page ended up, without query or fragment. Older agents send none. */
   finalUrl?: string
   /** The hops on the way to finalUrl, at most 20. Sent only when there were some. */

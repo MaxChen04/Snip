@@ -134,8 +134,11 @@ export class SnipApi {
     return key
   }
 
-  async addPage(jobId: string, page: PageUpload, signal?: AbortSignal) {
-    await this.call(`/agent/jobs/${jobId}/pages`, { ...json(page), signal })
+  /** `kept`: a Worker with "partial" kept the page an earlier capture saved at this path instead of this partial one. */
+  async addPage(jobId: string, page: PageUpload, signal?: AbortSignal): Promise<{ kept?: boolean }> {
+    const res = await this.call(`/agent/jobs/${jobId}/pages`, { ...json(page), signal }, { read: true })
+    const body = (await res!.json().catch(() => null)) as { kept?: unknown } | null
+    return { kept: body?.kept === true }
   }
 
   async complete(jobId: string, c: JobComplete, signal?: AbortSignal) {

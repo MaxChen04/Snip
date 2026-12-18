@@ -2,18 +2,20 @@
  * How long a page may go without finishing a step before it is given up on and the capture goes on to the next page.
  * "Stuck" means no step finished in this long, never "took long": a heavy page that keeps finishing steps (a scroll frame, a
  * section, a hover, a stylesheet) is working and is left alone. So every step's own limit must sit below this, and a wait that
- * may never be answered has a short cap of its own. This is the one number the limits around a page follow: the page's ceiling
- * and the runtime's hang watchdog (runtime.ts) are multiples of it, and captureJob takes it as its default (tests pass a short one).
+ * may never be answered has a short cap of its own. This is the one number the limits around a page follow: the runtime's hang
+ * watchdog (runtime.ts) is a multiple of it, and captureJob takes it as its default (tests pass a short one).
  * 90 s is twice the slowest step with a limit of its own (a 45 s navigation) and twice the worst gap measured between
  * finished steps on healthy pages under load.
  */
 export const PAGE_STALL_MS = 90_000
 
 /**
- * The most a page may take in all, however steadily it progresses: 10 stalls is about 3x the slowest healthy page seen
- * under load, and every loop in a page is capped as well.
+ * The most a page may take in all, however steadily it progresses. A page that reaches it after its full-page shot is saved
+ * with what it has (marked incomplete) rather than failed, so the cap bounds a capture without losing the page. Healthy public
+ * pages take 5-30 s; a scroll is budgeted at 40 s (SCROLL_BUDGET_MS in capture.ts), which leaves the rest for loading and the
+ * late stages. Short stall windows (tests) keep their ceiling at 10 stalls.
  */
-const CEILING_FACTOR = 10
+const PAGE_CEILING_MS = 180_000
 
 /**
  * Why a page was given up on. Both texts follow Playwright's own timeout messages ("page.goto: Timeout 45000ms exceeded."), so
@@ -33,7 +35,7 @@ export class PageDeadlineError extends Error {
  * and it must call finish() before it does anything with effects outside the browser (uploading), which refuses once the
  * page has been given up on.
  */
-export function pageDeadline(stallMs: number, ceilingMs = stallMs * CEILING_FACTOR) {
+export function pageDeadline(stallMs: number, ceilingMs = Math.min(stallMs * 10, PAGE_CEILING_MS)) {
   let expired = false
   let ended = false
   let reason: PageDeadlineError | undefined

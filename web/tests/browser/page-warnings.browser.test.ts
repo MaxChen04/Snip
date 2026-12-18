@@ -25,6 +25,19 @@ test("an incomplete page can be captured again without crawling its site", async
   assert.deepEqual(t.requests.filter((r) => r.method === "POST" && r.path === "/api/references").map((r) => r.body), [{ url, mode: "single", allowDuplicate: true, options: null }])
 })
 
+test("a page saved without its late stages says so, and can be captured again the same way", async () => {
+  const url = "https://example.com/slow"
+  const t = await website([savedPage({ id: "a" }), savedPage({ id: "b", url, path: "/slow", title: "Slow page", warnings: ["partial"] })])
+  t.on("POST", "/api/references", () => ({ json: { ...t.state.references.ref1, run: 2, pageUrl: url } }))
+  await t.goto("/?site=ref1&open=page:b")
+  const inspector = t.page.getByRole("dialog")
+  await inspector.getByText("Snip couldn't finish capturing this page. Its screenshots are saved, but some details may be missing.").waitFor()
+  assert.equal(await inspector.getByText("Part of the page looks blank. An image may not have loaded.").count(), 0, "a partial page is not called blank")
+  await inspector.getByRole("button", { name: "Re-capture page" }).click()
+  await inspector.waitFor({ state: "hidden" })
+  assert.deepEqual(t.requests.filter((r) => r.method === "POST" && r.path === "/api/references").map((r) => r.body), [{ url, mode: "single", allowDuplicate: true, options: null }])
+})
+
 /** A website, with the pages the Worker returns for it. */
 const website = async (pages: ReturnType<typeof savedPage>[]) => {
   const r = reference({ id: "ref1", pageCount: pages.length })
