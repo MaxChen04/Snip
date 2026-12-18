@@ -8,7 +8,7 @@ import { reloadCanvas } from "@/components/canvas/types"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, NotFoundError } from "@/lib/api"
 import { cn } from "@/lib/utils"
-import { diagnoseCaptureError, NO_GOOGLE_ACCOUNT, NOT_A_GOOGLE_PAGE, SIGN_IN_AGAIN, STOPPED_EMPTY } from "../../shared/capture-errors"
+import { diagnoseCaptureError, NO_GOOGLE_ACCOUNT, SIGN_IN_AGAIN, STOPPED_EMPTY } from "../../shared/capture-errors"
 import { addGoogleAccount, useAccounts } from "@/lib/accounts"
 
 export { diagnoseCaptureError }
@@ -61,8 +61,9 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
   const accounts = useAccounts()
   const diagnosis = diagnoseCaptureError(error)
   const stopped = error === STOPPED_EMPTY
-  // Retrying can't help a non-Google page marked signed in (saved before Google accounts): it is added again instead.
-  if (error === NOT_A_GOOGLE_PAGE) return null
+  // Retrying can't help where the page itself is the problem: a PDF, a site that refuses Snip, an expired certificate. The
+  // diagnosis says what to do instead. A non-Google page marked signed in (saved before Google accounts) is added again.
+  if (diagnosis && !diagnosis.retry) return null
   // Signed out of Google, or no account yet: in the Mac app the button signs in first, then retries by itself. An account
   // added since the failure needs no second sign-in: plain Retry.
   const signIn = accounts.available && (error === SIGN_IN_AGAIN || (error === NO_GOOGLE_ACCOUNT && !accounts.google))
@@ -106,7 +107,7 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
         setBusy(true)
         try {
           await api.recapture(id)
-          notify(stopped ? "Re-capture queued" : diagnosis ? "Retrying with a fix" : "Retry queued")
+          notify(stopped ? "Re-capture queued" : "Retry queued")
           onRetried()
         } catch (err) {
           notify(`Couldn't retry: ${(err as Error).message}`)

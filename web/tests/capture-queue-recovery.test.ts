@@ -279,7 +279,7 @@ test("a capture whose agent keeps dying is failed after a few stale reclaims ins
     assert.ok(after.error, "the failure carries an error message")
     const again = await db.claimJob(database)
     assert.equal(again, null)
-    assert.ok(diagnoseCaptureError(after.error), "the error is one the app explains")
+    assert.match(diagnoseCaptureError(after.error)!.summary, /kept stopping the capture agent/, "the error is one the app explains")
 
     // A Recapture starts the budget over.
     await db.requeueReference(database, ref.id)

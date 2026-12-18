@@ -202,8 +202,9 @@ test("a capture the user stopped is a neutral state with Re-capture and Delete, 
   await page.keyboard.press("Escape")
 
   await t.goto("/?site=ref2")
-  await page.getByText("Capture failed.").waitFor()
-  await page.getByText("Something odd happened").waitFor()
+  // An error Snip has no words for still reads as a failure in plain words, with Retry; its raw text stays in the log.
+  await page.getByText("Snip couldn't capture this page.").waitFor()
+  assert.equal(await page.getByText("Something odd happened").count(), 0, "the raw error is not shown")
   await page.getByRole("button", { name: "Retry" }).waitFor()
 })
 

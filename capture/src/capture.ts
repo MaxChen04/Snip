@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import sharp from "sharp"
-import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Frame as PwFrame, Page as PwPage, Response as PwResponse } from "playwright"
+import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Download as PwDownload, Frame as PwFrame, Page as PwPage, Response as PwResponse } from "playwright"
 import type { CrawlState, DesignTokens, Job, JobComplete, MotionEntry, PageSection, PageUpload, PageWarning } from "../../web/shared/types"
 import { JobGoneError, SnipUnreachableError, uploadStyleParts, uploadText, type SnipApi } from "./api"
 import { PAGE_STALL_MS, pageDeadline, within } from "./deadline"
@@ -198,6 +198,14 @@ class InitialPageHttpError extends Error {
   }
 }
 
+/** The address is a file to download, not a web page: there is nothing to capture, and trying again would not change that. */
+class NotAPageError extends Error {
+  constructor(file: string) {
+    // web/shared/capture-errors.ts reads these texts.
+    super(/\.pdf$/i.test(file) ? "This address opens a PDF file, not a web page" : "This address downloads a file instead of opening a web page")
+  }
+}
+
 /** What a loaded page landed on instead of `url` (see landing.ts), from its address, title and visible text. */
 async function landingFor(page: PwPage, url: string, finalUrl: string): Promise<Landing | null> {
   const seen = await page.evaluate(() => {
@@ -267,11 +275,27 @@ async function screenshot(page: PwPage, options?: Parameters<PwPage["screenshot"
 async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick, loadMs = LOAD_MS): Promise<{ status: number | null; response: PwResponse | null; settledUrl: string }> {
   let response: PwResponse | null = null
   const started = Date.now()
+  // An address that is a file (a PDF, an installer) starts a download instead of a page. It is not saved: the browser is told to drop it.
+  // The navigation fails as soon as the download starts; the download itself, with the file's name, is reported a moment later.
+  let downloaded!: (file: string) => void
+  const download = new Promise<string>((resolve) => { downloaded = resolve })
+  const onDownload = (d: PwDownload) => {
+    d.cancel().catch(() => {})
+    downloaded(d.suggestedFilename())
+  }
+  page.on("download", onDownload)
   try {
     response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: loadMs })
   } catch (error) {
     network?.assertAllowed()
+    if (/Download is starting/.test((error as Error).message)) {
+      let file = new URL(url).pathname.split("/").pop() ?? ""
+      await within(1000, download.then((name) => { file = name }))
+      throw new NotAPageError(file)
+    }
     throw error
+  } finally {
+    page.off("download", onDownload)
   }
   network?.assertAllowed()
   tick()
@@ -2033,7 +2057,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         queue.unshift(url)
         continue
       }
-      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError || (account && (e as Error).message === NOT_A_GOOGLE_PAGE)) throw e
+      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError || (e instanceof NotAPageError && url === start) || (account && (e as Error).message === NOT_A_GOOGLE_PAGE)) throw e
       failures++
       if (url === start) startError = e
       log(`  ✗ ${url}: ${(e as Error).message.split("\n")[0]}`)
