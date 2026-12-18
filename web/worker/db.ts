@@ -785,27 +785,30 @@ export async function saveToSite(
       `UPDATE refs SET ${ifIdle("runs_json", RUN_LOGGED)}, ${ifIdle("run_json", "?1")}, ${ifIdle("status", "'queued'")}, ${ifIdle("progress", `'${WAITING}'`)}, ${ifIdle("error", "NULL")},
         ${ifIdle("claimed_at", "NULL")}, ${ifIdle("capture_control", "NULL")}, ${ifIdle("crawl_state", "NULL")}, ${ifIdle("stale_reclaims", "0")}, ${ifIdle("capture_run", NEXT_RUN)},
         pending_json = CASE WHEN ${IDLE} THEN NULL ELSE json_insert(coalesce(pending_json, '[]'), '$[#]', json_set(?1, '$.run', ${NEXT_RUN})) END,
-        updated_at = ?2 WHERE id = ?3 RETURNING capture_run, pending_json`,
-    ).bind(JSON.stringify(run), ts, id),
+        updated_at = ?2 WHERE id = ?3 AND capture_run = ?4 AND pending_json IS ?5 AND status = ?6 RETURNING capture_run, pending_json`,
+    ).bind(JSON.stringify(run), ts, id, site.capture_run, site.pending_json, site.status),
     ...extras,
   ])
   const row = started!.results[0] as Row
+  if (!row) return saveToSite(db, input)
   const queued = parse<SiteRun[]>(row.pending_json)
   return { reference: (await getReference(db, id))!.reference, run: queued?.at(-1)?.run ?? (row.capture_run as number), url: run.url }
 }
 
 /**
  * The run of its site's website already running or waiting to save this URL, or null: asking for the same save again while
- * it is queued is that run, not a second one. As in findSaved, a crawl from the URL is on its way to save its page, and a
- * crawl is only another crawl from the same URL.
+ * it is queued is that run, not a second one. Only the requested mode and options identify the same cancellable capture.
  */
-export async function queuedRun(db: D1Database, input: string, mode: CaptureMode): Promise<{ reference: Reference; run: number } | null> {
+export async function queuedRun(db: D1Database, input: string, mode: CaptureMode, options: CaptureOptions | null): Promise<{ reference: Reference; run: number } | null> {
   const url = normalizeUrl(input)
-  const site = await db.prepare(`SELECT id, capture_run, status, url, mode, run_json, pending_json FROM refs WHERE domain = ? ORDER BY created_at, id LIMIT 1`).bind(domainOf(url)).first<Row>()
+  const site = await db.prepare(`SELECT id, capture_run, status, url, mode, capture_options, run_json, pending_json FROM refs WHERE domain = ? ORDER BY created_at, id LIMIT 1`).bind(domainOf(url)).first<Row>()
   if (!site) return null
-  const same = (r: { url: string; mode: CaptureMode }) => (mode !== "crawl" || r.mode === "crawl") && URL.canParse(r.url) && siteKey(new URL(r.url)) === siteKey(url)
-  const current = parse<SiteRun>(site.run_json) ?? { url: site.url as string, mode: site.mode as CaptureMode }
-  const run = (parse<SiteRun[]>(site.pending_json) ?? []).find(same)?.run ?? (!["ready", "failed"].includes(site.status as string) && same(current) ? (site.capture_run as number) : null)
+  const current = parse<SiteRun>(site.run_json) ?? { url: site.url as string, mode: site.mode as CaptureMode, options: parse<CaptureOptions>(site.capture_options) }
+  const runs = [
+    ...(["ready", "failed"].includes(site.status as string) ? [] : [{ ...current, run: site.capture_run as number }]),
+    ...(parse<SiteRun[]>(site.pending_json) ?? []),
+  ]
+  const run = runs.find((r) => r.mode === mode && JSON.stringify(cleanOptions(r.options)) === JSON.stringify(cleanOptions(options)) && URL.canParse(r.url) && siteKey(new URL(r.url)) === siteKey(url))?.run
   const reference = run == null ? null : await getReferenceRecord(db, site.id as string)
   return reference && run != null ? { reference, run } : null
 }

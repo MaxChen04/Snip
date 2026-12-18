@@ -1371,7 +1371,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
     // A task only while a capture agent is online: otherwise nothing will move until the user
     // starts one, so answer now and let the agent tell them.
     // registerTool's types only know CallToolResult; the SDK passes resultType "task" through on tools/call.
-    if (clientDeclaresTasks(ctx) && capture.pollAfterSeconds != null)
+    if (clientDeclaresTasks(ctx) && (capture.pollAfterSeconds != null || extra.alreadyQueued))
       return { resultType: "task", ...taskFields(ref, capture) } as unknown as CallToolResult
     return ok({ ...(await summarizeRef(ref)), ...extra, capture, next: `wait_for_capture(reference_id "${ref.id}")` })
   }
@@ -1397,7 +1397,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       try {
         if (!args.allow_duplicate) {
           const saved = await db.findSaved(env.DB, args.url, args.mode ?? "single")
-          const queued = saved?.page ? null : await db.queuedRun(env.DB, args.url, args.mode ?? "single")
+          const queued = await db.queuedRun(env.DB, args.url, args.mode ?? "single", args.color_scheme ? { colorScheme: args.color_scheme } : null)
           const existing = queued?.reference ?? saved?.reference
           if (existing && (await withheld()).has(existing.id))
             return ok({ id: existing.id, url: args.url, domain: existing.domain, alreadySaved: true, signedIn: true, withheld: SIGNED_IN_WITHHELD })

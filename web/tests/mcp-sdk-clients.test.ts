@@ -51,7 +51,7 @@ async function setup() {
     clients.push(client)
     return client
   }
-  async function finish(id: string) {
+  async function finish(id: string, beforeComplete?: () => Promise<void>) {
     const job = (await db.claimJob(DB))!
     assert.equal(job.id, id)
     const key = `refs/${id}/${job.attempt}/p0/desktop-thumb.jpg`
@@ -62,6 +62,7 @@ async function setup() {
       mobileKey: null, mobileThumbKey: null, mobileWidth: null, mobileHeight: null,
       snapshotKey: null, stylesKey: null, tokens: null, animations: [],
     }))
+    await beforeComplete?.()
     assert.ok(await db.completeJob(DB, id, job.lease, { title: "Example", description: null, favicon: null, coverKey: key, tokens: null }))
   }
   const queued = async () => {
@@ -97,14 +98,42 @@ test("a Tasks client gets add_reference as a task it can follow to the finished 
     const paused = await tasks.get(taskId)
     assert.equal(paused.status, "input_required")
     assert.deepEqual(paused.status === "input_required" && paused.inputRequests, {})
+    const retry = async () => {
+      const answer = await tasks.callTool({ name: "add_reference", arguments: { url: "https://example.com" } })
+      assert.equal(answer.kind === "task" && answer.task.taskId, taskId)
+    }
+    await retry()
     assert.equal(await db.resumeReference(DB, id), true)
 
-    await finish(id)
+    await finish(id, retry)
     const done = await tasks.waitFor(taskId)
     assert.equal(done.status, "completed")
     const result = done.status === "completed" ? (done.result as { structuredContent: { galleryUrl: string; pageCount: number } }) : null
     assert.equal(result?.structuredContent.galleryUrl, `http://localhost/r/${id}`)
     assert.equal(result?.structuredContent.pageCount, 1)
+  } finally {
+    await dispose()
+  }
+})
+
+test("concurrent retries share a waiting run without taking over a different capture", async () => {
+  const { DB, tasksClient, queued, dispose } = await setup()
+  try {
+    await db.touchPresence(DB, "idle", null)
+    const tasks = await tasksClient()
+    const save = async (url: string, extra = {}) => {
+      const answer = await tasks.callTool({ name: "add_reference", arguments: { url, ...extra } })
+      assert.equal(answer.kind, "task")
+      return answer.task.taskId
+    }
+    const home = "https://example.com/"
+    const first = await save(home)
+    const crawl = await save(home, { mode: "crawl", allow_duplicate: true })
+    assert.notEqual(first, crawl)
+    assert.equal(await save(home), first)
+    const pages = await Promise.all([save(`${home}pricing`), save(`${home}pricing`)])
+    assert.equal(pages[0], pages[1])
+    assert.equal((await queued())[0]!.waiting, 2)
   } finally {
     await dispose()
   }
