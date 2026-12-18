@@ -210,7 +210,7 @@ export function PasskeysPage({ me }: { me: Me | null }) {
             </h2>
             <p className="mt-0.5 text-[12.5px] leading-relaxed text-muted-foreground">
               {local
-                ? "Signing out everywhere ends every other browser session and every connected agent. Snip stays open on this computer, and passkeys stay registered."
+                ? "Signing out everywhere ends every signed-in browser session and every connected agent. Snip stays open on this computer, and passkeys stay registered."
                 : "Signing out everywhere ends every browser session, the Snip app's session and every connected agent. Passkeys stay registered."}
             </p>
             <Button variant="destructive" size="sm" className="mt-2.5 h-auto max-w-full py-1.5 text-left whitespace-normal" onClick={() => setSigningOut(true)}>
@@ -236,7 +236,7 @@ export function PasskeysPage({ me }: { me: Me | null }) {
             <DialogTitle>Remove this passkey?</DialogTitle>
             <DialogDescription>
               {local
-                ? `${removing?.label || "This device"} will no longer open Snip. Every other browser is signed out, and connected agents have to reconnect. Snip stays open on this computer.`
+                ? `${removing?.label || "This device"} will no longer open Snip. Every signed-in browser is signed out, and connected agents have to reconnect. Snip stays open on this computer.`
                 : `${removing?.label || "This device"} will no longer open Snip. Every other browser and the Snip app are signed out, and connected agents have to reconnect. If it's your only passkey you'll need a fresh owner link to sign in again.`}
             </DialogDescription>
           </DialogHeader>
@@ -255,7 +255,7 @@ export function PasskeysPage({ me }: { me: Me | null }) {
             <DialogTitle>Sign out everywhere, including connected agents?</DialogTitle>
             <DialogDescription>
               {local
-                ? "Every other browser and every connected agent stop working immediately. Browsers have to sign in again, and agents have to reconnect. Snip stays open on this computer, and passkeys stay registered."
+                ? "Every signed-in browser and every connected agent stop working immediately. Those browsers have to sign in again, and agents have to reconnect. Snip stays open on this computer, and passkeys stay registered."
                 : "Every browser, the Snip app and every connected agent stop working immediately. Browsers and the app have to sign in again, and agents have to reconnect. Passkeys stay registered, and the owner link from your Mac is the way back in."}
             </DialogDescription>
           </DialogHeader>

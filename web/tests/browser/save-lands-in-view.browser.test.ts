@@ -4,7 +4,7 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import type { Page } from "playwright"
-import { reference, searchField, sleep, startApp, until, type App } from "./harness.ts"
+import { gate, reference, searchField, sleep, startApp, until, type App } from "./harness.ts"
 
 let app: App
 before(async () => void (app = await startApp()))
@@ -96,4 +96,41 @@ test("after More options saves one link from the Add dialog, nothing covers the 
   await landed(page, "More options")
   await page.keyboard.type("v")
   assert.equal(await field.inputValue(), "v", "a letter goes to search, not to a canvas shortcut")
+})
+
+test("search left while a save starts, or after it, opens its results again when the person comes back with / or a click", async () => {
+  const t = await app.session()
+  const held = gate()
+  t.on("POST", "/api/references", async (req) => {
+    await held.opened
+    const r = reference({ id: "site-figma", url: req.body.url, domain: "figma.com", status: "queued", progress: null, coverKey: null })
+    t.state.references[r.id] = r
+    return { status: 201, json: r }
+  })
+  await t.goto("/")
+  const { page } = t
+  const field = searchField(page)
+  await field.fill("figma.com")
+  await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
+  await field.press("Enter")
+  // The person moves on while the save starts.
+  await page.mouse.click(40, 500)
+  assert.equal(await focused(page), false)
+  held.open()
+  await until("saved", () => t.count("POST", "/api/references") === 1)
+  await card(page).waitFor()
+  await sleep(300)
+  await page.keyboard.press("/")
+  await page.getByRole("listbox", { name: "Search results" }).waitFor()
+
+  // Escape out of a quiet field, then back with /: the results open.
+  await field.fill("rauno.me")
+  await page.getByRole("option", { name: /^\W*Save page/ }).waitFor()
+  await field.press("Enter")
+  await until("saved", () => t.count("POST", "/api/references") === 2)
+  await landed(page, "Enter on one link")
+  await page.keyboard.press("Escape")
+  await page.mouse.click(40, 500)
+  await page.keyboard.press("/")
+  await page.getByRole("listbox", { name: "Search results" }).waitFor()
 })

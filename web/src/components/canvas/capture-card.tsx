@@ -390,15 +390,15 @@ function Status({
     if (receipt.kind !== "done") {
       const failed = receipt.kind === "failed"
       return (
-        <div role={failed ? "alert" : "status"} className="flex items-center gap-2 px-1.5 py-1 text-xs">
+        <div role={failed ? "alert" : "status"} className="flex items-start gap-2 px-1.5 py-1 text-xs">
           {failed ? (
-            <AlertCircleIcon className="size-3.5 shrink-0 text-(--red-11)" />
+            <AlertCircleIcon className="mt-[7px] size-3.5 shrink-0 text-(--red-11)" />
           ) : (
-            <span className="grid size-5 shrink-0 place-items-center rounded-full bg-ink-3 text-ink-11">
+            <span className="mt-1 grid size-5 shrink-0 place-items-center rounded-full bg-ink-3 text-ink-11">
               <StopIcon className="size-3" />
             </span>
           )}
-          <span className="min-w-0 text-ink-12" title={failed ? diagnoseCaptureError(r.error)?.fix : undefined}>
+          <span className="min-w-0 py-1.5 text-ink-12" title={failed ? diagnoseCaptureError(r.error)?.fix : undefined}>
             {receipt.text}
           </span>
           {moreNote}
@@ -450,15 +450,15 @@ function Status({
     const diagnosis = diagnoseCaptureError(r.error)
     const stopped = isStopped(r)
     return (
-      <div role={stopped ? "status" : "alert"} className="flex items-center gap-2 px-1.5 py-1 text-xs">
+      <div role={stopped ? "status" : "alert"} className="flex items-start gap-2 px-1.5 py-1 text-xs">
         {stopped ? (
-          <span className="grid size-5 shrink-0 place-items-center rounded-full bg-ink-3 text-ink-11">
+          <span className="mt-1 grid size-5 shrink-0 place-items-center rounded-full bg-ink-3 text-ink-11">
             <StopIcon className="size-3" />
           </span>
         ) : (
-          <AlertCircleIcon className="size-3.5 shrink-0 text-(--red-11)" />
+          <AlertCircleIcon className="mt-[7px] size-3.5 shrink-0 text-(--red-11)" />
         )}
-        <span className="min-w-0 text-ink-12" title={stopped ? undefined : diagnosis ? `${diagnosis.summary} ${diagnosis.fix}` : undefined}>
+        <span className="min-w-0 py-1.5 text-ink-12" title={stopped ? undefined : diagnosis ? `${diagnosis.summary} ${diagnosis.fix}` : undefined}>
           {diagnosis?.summary ?? `Couldn't capture ${r.domain}`}
         </span>
         {moreNote}

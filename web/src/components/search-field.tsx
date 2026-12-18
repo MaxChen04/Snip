@@ -83,8 +83,11 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
   /**
    * Just saved: search keeps focus so the next link can be typed straight away, but its results stay shut so the capture
    * card and the receipt under it can be seen. Typing, the arrows, a pointer press on the field or leaving it opens them again.
+   * A save made in a dialog is quiet when the dialog hands focus back, within a second of the save; any later focus is not.
+   * On a touch screen search lets go instead, so the on-screen keyboard does not cover the card.
    */
   const [quiet, setQuiet] = useState(false)
+  const quietReturnBy = useRef(0)
   const [recent, setRecent] = useState<Reference[] | null>(null)
   const [found, setFound] = useState<{ query: string; board: string | null; match: SiteMatch } | null>(null)
   /** The chosen row by its key, so a reread that reorders the rows keeps the same row chosen; null is none. */
@@ -172,7 +175,13 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
 
   const done = () => {
     onQuery("")
-    setQuiet(true)
+    if (matchMedia("(pointer: coarse)").matches) input.current?.blur()
+    else if (document.activeElement === input.current) setQuiet(true)
+  }
+  /** Done, from a dialog: quiet as the dialog hands focus back. */
+  const doneInDialog = () => {
+    quietReturnBy.current = performance.now() + 1000
+    done()
   }
 
   const start = async (fn: () => Promise<unknown>) => {
@@ -202,6 +211,8 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
       reloadCanvas()
       done()
     } catch (err) {
+      quietReturnBy.current = 0
+      setQuiet(false)
       toast.error((err as Error).message)
     }
   }
@@ -247,10 +258,10 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     recapture,
     // Saved, the dialog's links leave search as a single save does, and the dialog hands focus back to a quiet field;
     // something typed meanwhile stays.
-    moreOptions: (url) => addReference(board, url.href, () => input.current?.value === query && done()),
+    moreOptions: (url) => addReference(board, url.href, () => input.current?.value === query && doneInDialog()),
     addLinks: (urls) => {
       const asked = query
-      addReference(board, urls.map((u) => u.href).join(" "), () => input.current?.value === asked && done())
+      addReference(board, urls.map((u) => u.href).join(" "), () => input.current?.value === asked && doneInDialog())
     },
     pickFiles: () => filePicker.current?.click(),
     leave: () => input.current?.blur(),
@@ -275,7 +286,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
       e.preventDefault()
       const step = e.key === "ArrowDown" ? 1 : -1
       setActive(options[at < 0 ? (step > 0 ? 0 : options.length - 1) : (at + step + options.length) % options.length]!.key)
-    } else if (e.key === "Enter" && at >= 0) {
+    } else if (e.key === "Enter" && open && at >= 0) {
       e.preventDefault()
       options[at]!.run()
     } else if (e.key === "Enter" && intent.kind === "link" && !match) {
@@ -370,8 +381,12 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
             id={inputId}
             data-search
             value={query}
-            onFocus={() => {
+            onFocus={(e) => {
               setFocused(true)
+              const back = performance.now() < quietReturnBy.current
+              quietReturnBy.current = 0
+              if (back && matchMedia("(pointer: coarse)").matches) return e.currentTarget.blur()
+              setQuiet(back)
               if (!scope) loadRecent()
               if (stale.current) {
                 stale.current = false
@@ -423,7 +438,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
         onOpenChange={(o) => !o && setRecapturing(null)}
         onConfirm={() => {
           // The dialog hands focus back to search as it closes: quiet, as after any save.
-          setQuiet(true)
+          quietReturnBy.current = performance.now() + 1000
           if (recapturing) void recaptureNow(recapturing)
         }}
       />

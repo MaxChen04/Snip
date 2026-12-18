@@ -185,6 +185,9 @@ const KNOWN: Known[] = [
 /** Anything not recognised above: the raw text is for the log, never for the person. */
 const UNKNOWN: CaptureDiagnosis = { summary: "Snip couldn't capture this page.", fix: "Retry. If it fails again, this page may not work with Snip.", retry: true }
 
+/** The rules in the order they are tried, each with the recorded errors it reads. */
+export const CAPTURE_ERROR_RULES: readonly Pick<Known, "match" | "examples">[] = KNOWN
+
 /** One recorded error for every diagnosis a person can be shown, the unrecognised one last. */
 export const CAPTURE_ERROR_EXAMPLES: readonly string[] = [...KNOWN.flatMap((k) => k.examples), "Something new"]
 

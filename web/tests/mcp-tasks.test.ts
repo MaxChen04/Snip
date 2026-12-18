@@ -270,8 +270,9 @@ test("an expired certificate or an HTTP 429 reaches an agent as plain words in e
         got.result.content[0].text,
         (await call("wait_for_capture", { reference_id: id })).result!.content[0].text,
         status.advice,
-        got.statusMessage ?? "",
+        got.statusMessage,
       ]
+      assert.ok(typeof got.statusMessage === "string" && got.statusMessage.length > 0)
       for (const text of said) {
         assert.ok(!text.includes(raw) && !/net::|ERR_|page\.goto|returned HTTP/.test(text), text)
       }
