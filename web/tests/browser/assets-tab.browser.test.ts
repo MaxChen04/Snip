@@ -82,6 +82,32 @@ test("a page's assets are grouped under its sections in page order, and the role
   assert.match((await hero.getAttribute("aria-label"))!, /^A mountain at dawn\. Image · 1600 × 900 · 176 KB$/)
 })
 
+test("All assets puts focus back on the asset that was opened, so Tab carries on through the grid", async () => {
+  const { t } = await site()
+  await t.goto("/?site=ref1&open=page:page1")
+  await openAssets(t)
+  await tiles(t).first().waitFor()
+  const focused = () => t.page.evaluate(() => {
+    const el = document.activeElement
+    return el?.getAttribute("data-asset") ?? (el?.getAttribute("role") === "dialog" ? "the dialog" : el?.textContent?.trim() ?? null)
+  })
+  for (const via of ["keyboard", "pointer"] as const) {
+    await t.page.locator('[data-asset="hero"]').focus()
+    await t.page.keyboard.press("Enter")
+    const back = t.page.getByRole("button", { name: "All assets" })
+    await back.waitFor()
+    await until("the detail focuses All assets", async () => (await focused()) === "All assets")
+    if (via === "keyboard") await t.page.keyboard.press("Enter")
+    else await back.click()
+    await tiles(t).first().waitFor()
+    // The dialog's own focus restore runs a frame after the detail goes; focus must still be on the tile after it.
+    await t.page.waitForTimeout(300)
+    assert.equal(await focused(), "hero", `${via}: focus returns to the opened asset`)
+    await t.page.keyboard.press("Tab")
+    assert.equal(await focused(), "clip", `${via}: Tab moves on to the next asset, not back to the top of the dialog`)
+  }
+})
+
 test("a section's Assets tab asks for that section only, and Found in shows the section on the page", async () => {
   const { t, asked } = await site()
   await t.goto("/?site=ref1&open=section:page1:1")
