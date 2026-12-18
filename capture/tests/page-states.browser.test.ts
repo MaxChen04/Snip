@@ -22,6 +22,7 @@ async function withSite(run: (base: string) => Promise<void>) {
     const send = (body: string) => { res.writeHead(200, { "content-type": "text/html" }); res.end(`<!doctype html>${body}`) }
     if (path === "/app" || path === "/account") { res.writeHead(302, { location: `/login?next=${path}` }); return res.end() }
     if (path === "/login") return send(`<title>Sign in | Acme</title><meta property="og:site_name" content="Okta"><form><input name=email><input type=password name=pw><button>Sign in</button></form>`)
+    if (path === "/sitemap.xml") { res.writeHead(200, { "content-type": "application/xml" }); return res.end(`<?xml version="1.0"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"><url><loc>http://${req.headers.host}/about</loc></url></urlset>`) }
     if (path === "/guarded") return send(`<title>Just a moment...</title><p>Performing security verification</p>`)
     // Le Monde's CAPTCHA page as Snip met it (SNIP-64): its visible parts.
     if (path === "/challenge") return send(`<title>Client Challenge</title><div style="width:290px;margin:80px auto;font:12px sans-serif"><p>Enter the characters seen in the image below:</p><div style="height:136px;background:#cde"></div><label>Answer<input></label><button>Submit</button></div>`)
@@ -80,6 +81,7 @@ test("pages that landed on a sign-in page are labelled so, saved once, and name 
         assert.equal(error.message, BOT_CHECK)
         assert.equal(diagnoseCaptureError(error.message).summary, "The site asked Snip to prove it isn't a robot, so there was no page to save.")
         assert.equal(diagnoseCaptureError(error.message).retry, true, "a later try may not meet the check")
+        // The site's sitemap lists other pages: a crawl that met a robot check at its start doesn't go on to them.
       }
     } finally {
       await closeRenderer()

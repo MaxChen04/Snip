@@ -19,6 +19,14 @@ const PAGES: Record<string, string> = {
   "/scrolls": `<style>body{margin:0}aside{position:fixed;top:0;left:0;width:280px;height:100vh;overflow-y:auto}article{margin-left:300px}
     pre{height:300px;overflow:auto}#chat{position:fixed;right:20px;bottom:20px;width:360px;height:480px;overflow-y:auto}</style>
     <title>Guide</title><aside>${prose(80)}</aside><article>${prose(60)}<pre>${"const x = 1\n".repeat(80)}</pre>${prose(60)}</article><div id=chat>${prose(40)}</div>`,
+  // The body scrolls instead of the document.
+  "/body": `<style>html{height:100%;overflow:hidden}body{margin:0;height:100%;overflow-y:auto}</style><title>Body</title>${prose(90)}`,
+  // A window-high page whose only scroll area is a small chat pane.
+  "/chat": `<style>html,body{margin:0;height:100%;overflow:hidden}#chat{position:absolute;right:20px;bottom:20px;width:360px;height:300px;overflow-y:auto}</style>
+    <title>App</title><h1>App</h1><div id=chat>${prose(40)}</div>`,
+  // A dialog left open over a page locked in place (body fixed) scrolls on its own.
+  "/dialog": `<style>body{margin:0;position:fixed;top:0;left:0;right:0;height:100%}[role=dialog]{position:fixed;inset:10%;overflow-y:auto;background:#fff}</style>
+    <title>Offer</title>${prose(10)}<div role=dialog>${prose(90)}</div>`,
   // Fits the window, nothing more to show.
   "/short": `<style>html,body{margin:0;height:100%;overflow:hidden}main{height:100%;overflow-y:auto}</style><title>Short</title><main>${prose(3)}</main>`,
 }
@@ -55,6 +63,9 @@ test("a page that scrolls inside a panel is saved with a warning; pages that scr
       assert.deepEqual(await warnings("/panel"), ["panel"])
       assert.deepEqual(await warnings("/scrolls"), [], "a sidebar, code block and chat pane on a page that scrolls")
       assert.deepEqual(await warnings("/short"), [], "a pane with nothing more to show")
+      assert.deepEqual(await warnings("/body"), ["panel"], "the body as the panel")
+      assert.deepEqual(await warnings("/chat"), [], "a small chat pane on a page that fits the window")
+      assert.deepEqual(await warnings("/dialog"), [], "a dialog left open over a locked page")
       assert.deepEqual(await warnings("/panel", []), [], "a Worker that doesn't show the warning isn't sent it")
     } finally {
       await closeRenderer()

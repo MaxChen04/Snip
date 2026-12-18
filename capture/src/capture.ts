@@ -206,6 +206,13 @@ class InitialPageHttpError extends Error {
   }
 }
 
+/** A robot check stood where the page asked for should be: nothing of it to save, and a crawl has no start to go on from. */
+class BotCheckError extends Error {
+  constructor() {
+    super(BOT_CHECK)
+  }
+}
+
 /** The address is a file to download, not a web page: there is nothing to capture, and trying again would not change that. */
 class NotAPageError extends Error {
   constructor(file: string) {
@@ -1170,10 +1177,13 @@ async function scrollsInPanel(page: PwPage) {
   return page.evaluate(() => {
     const doc = document.scrollingElement ?? document.documentElement
     if (doc.scrollHeight > innerHeight + 2) return false
-    for (const el of document.querySelectorAll("body *")) {
+    for (const el of document.querySelectorAll("body, body *")) {
       if (el.scrollHeight < el.clientHeight * 1.5) continue
       const r = el.getBoundingClientRect()
-      if (r.width < innerWidth * 0.5 || r.height < innerHeight * 0.5 || !/(auto|scroll|overlay)/.test(getComputedStyle(el).overflowY)) continue
+      if (r.width < innerWidth * 0.5 || r.height < innerHeight * 0.5 || r.bottom <= 0 || r.top >= innerHeight || r.right <= 0 || r.left >= innerWidth) continue
+      if (!/(auto|scroll|overlay)/.test(getComputedStyle(el).overflowY) || !el.checkVisibility({ visibilityProperty: true, opacityProperty: true })) continue
+      // A dialog left open over the page scrolls on its own; it isn't where the page keeps its content.
+      if (el.closest("dialog, [role=dialog], [aria-modal=true]")) continue
       return true
     }
     return false
@@ -1754,7 +1764,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       // What it landed on, when that isn't the page asked for: a sign-in page, a bot check, another site...
       const landing = chain ? await landingFor(dPage, url, chain.finalUrl).catch(() => null) : null
       // A robot check where the page asked for should be has nothing of it to save. Snip doesn't try to pass it; a later try may not meet it.
-      if (landing === "bot-wall" && (job.mode === "single" || url === start)) throw new Error(BOT_CHECK)
+      if (landing === "bot-wall" && (job.mode === "single" || url === start)) throw new BotCheckError()
       if (account) {
         const first = !accountChecked
         accountChecked = true
@@ -2145,7 +2155,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         queue.unshift(url)
         continue
       }
-      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError || (e instanceof NotAPageError && url === start) || (account && (e as Error).message === NOT_A_GOOGLE_PAGE)) throw e
+      if (e instanceof InitialPageHttpError || e instanceof SignInAgainError || e instanceof BotCheckError || (e instanceof NotAPageError && url === start) || (account && (e as Error).message === NOT_A_GOOGLE_PAGE)) throw e
       failures++
       if (url === start) startError = e
       log(`  ✗ ${url}: ${(e as Error).message.split("\n")[0]}`)
