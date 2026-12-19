@@ -198,6 +198,12 @@ test("a prompt whose cancelId is no button (setup: close is not Quit) can be ans
   assert.equal(await within(prompt.result), -1)
 })
 
+test("prompt.html gives the default button keyboard focus on load and whenever the window comes forward without one", () => {
+  const html = fs.readFileSync(path.join(DESKTOP, "prompt.html"), "utf8")
+  assert.match(html, /addEventListener\("focus", \(\) => \{ if \(!footer\.contains\(document\.activeElement\)\) footer\.querySelector\(`\[data-index="\$\{defaultId\}"\]`\)\?\.focus\(\) \}\)/)
+  assert.match(html, /event\.key === "Enter" && !\(event\.target instanceof HTMLButtonElement\)\) window\.snipPrompt\.answer\(defaultId\)/)
+})
+
 test("prompt.html renders text only as text, under a CSP that loads nothing", () => {
   const html = fs.readFileSync(path.join(DESKTOP, "prompt.html"), "utf8")
   assert.match(html, /http-equiv="Content-Security-Policy" content="default-src 'none';/)
@@ -303,6 +309,13 @@ test("a Force quit confirmation closed by quit keeps the capture running instead
   assert.equal(target.context.finishedQuit, false)
 })
 
+test("the menu's Force quit question names the app by its own name", async () => {
+  const target = app()
+  target.context.identity = { name: "Snip Dev" }
+  void target.context.forceQuit()
+  assert.match(target.prompts[0].options.detail, /when Snip Dev starts again\.$/)
+})
+
 test("Force quit in its confirmation stops everything and exits", async () => {
   const target = app()
   const confirm = target.context.forceQuit()
@@ -330,10 +343,14 @@ test("quitting while a capture runs hides the main windows and at once asks, by 
   assert.equal(target.prompts.length, 1, "one question window")
   const { message, detail, buttons, defaultId } = target.prompts[0].options
   assert.equal(message, "Stopping the capture of raycast.com")
-  assert.equal(detail, "Snip Dev quits by itself as soon as it has. The capture carries on from where it stopped the next time Snip Dev opens.")
+  assert.equal(detail, [
+    "Snip Dev quits by itself once the page in progress is stopped. The capture carries on the next time Snip Dev opens, unless you had paused or stopped it.",
+    "Quit now stops it at once; the capture carries on a minute or two after Snip Dev opens again.",
+    "A capture interrupted three times in a row before it saves a page stops there and needs Retry.",
+  ].join("\n\n"))
   assert.deepEqual([[...buttons], defaultId], [["Wait", "Quit now"], 0])
   assert.doesNotMatch(`${message} ${detail}`, /\bSnip\b(?! Dev)/, "one name throughout: the app's own")
-  assert.doesNotMatch(detail, /retr/i, "nothing is left to retry by hand")
+
   assert.equal(target.electronApp.done, false, "the quit waits for the capture")
 })
 

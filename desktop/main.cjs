@@ -861,17 +861,22 @@ async function stopWeb() {
 /**
  * The Force quit question. While a quit waits for a capture it is that wait's own window, and says what the quit does: the
  * agent stops the page in flight and hands the capture back, then the app exits; the next launch resumes it from its
- * checkpoint. Quitting now kills the agent instead, and the Worker requeues the capture once its claim goes stale, so it
- * resumes all the same.
+ * checkpoint. Quitting now kills the agent instead, and the Worker requeues the capture once its claim goes stale (90 s), so it
+ * resumes all the same. Both count toward the Worker's limit of reclaims without a saved page, past which it fails for Retry;
+ * a capture the person paused or stopped stays as they left it.
  */
 async function forceQuit() {
   const asked = quitWaiting
     ? {
         message: quitWaiting.site ? `Stopping the capture of ${quitWaiting.site}` : "Stopping a capture",
-        detail: `${identity.name} quits by itself as soon as it has. The capture carries on from where it stopped the next time ${identity.name} opens.`,
+        detail: [
+          `${identity.name} quits by itself once the page in progress is stopped. The capture carries on the next time ${identity.name} opens, unless you had paused or stopped it.`,
+          `Quit now stops it at once; the capture carries on a minute or two after ${identity.name} opens again.`,
+          "A capture interrupted three times in a row before it saves a page stops there and needs Retry.",
+        ].join("\n\n"),
         buttons: ["Wait", "Quit now"],
       }
-    : { message: "Interrupt the current capture?", detail: "An unfinished capture may need to be retried when Snip starts again.", buttons: ["Keep finishing", "Force quit"] }
+    : { message: "Interrupt the current capture?", detail: `An unfinished capture may need to be retried when ${identity.name} starts again.`, buttons: ["Keep finishing", "Force quit"] }
   const { response } = await dialogs.messageBox({ type: "warning", defaultId: 0, cancelId: 0, ...asked })
   if (response !== 1) return
   quitting = true
