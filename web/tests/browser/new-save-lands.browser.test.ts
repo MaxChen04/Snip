@@ -18,10 +18,10 @@ const old = Array.from({ length: 40 }, (_, i) => ({
 const freshPage = (id = "fresh", title = "Fresh page") => savedPage({ id, referenceId: "ref1", title, path: `/${id}`, url: `https://fresh.example/${id}`, createdAt: new Date(Date.UTC(2026, 0, 2)).toISOString() })
 
 /** Home with one capture of fresh.example running; `finish()` lands its page and marks the capture ready. */
-async function open(url: string, opts: { view?: "grid"; had?: ReturnType<typeof freshPage>[]; clock?: boolean } = {}) {
+async function open(url: string, opts: { view?: "grid"; had?: ReturnType<typeof freshPage>[] } = {}) {
   let cur = ref(opts.had ? { status: "queued", progress: null } : {})
   let pages = opts.had ?? []
-  const t = await app.session({ state: { references: { ref1: cur } }, viewport, clock: opts.clock })
+  const t = await app.session({ state: { references: { ref1: cur } }, viewport })
   t.on("GET", "/api/references", (req) => (["capturing", "queued"].includes(req.query.get("status")!) && cur.status === req.query.get("status") ? { json: { items: [cur], nextCursor: null } } : undefined))
   t.on("GET", "/api/references/ref1", () => ({ json: { reference: cur, pages, animations: [] } }))
   t.on("GET", "/api/pages", () => ({ json: { items: [...pages.map((p) => ({ ...p, reference: summary })).reverse(), ...old], nextCursor: null } }))
@@ -47,16 +47,16 @@ const onScreen = async (t: { page: import("playwright").Page }, name: string) =>
 const fresh = (t: { page: import("playwright").Page }) => t.page.getByRole("button", { name: "Fresh page", exact: true })
 
 test("on the Canvas, a page that lands out of view keeps its receipt, and Show page brings it into view with a New chip", async () => {
-  const t = await open("/", { clock: true })
+  const t = await open("/")
   const { page } = t
   await page.getByRole("button", { name: "Page 0", exact: true }).waitFor()
   await page.getByRole("region", { name: /^All saves/ }).focus()
   for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowDown")
   for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowRight")
-  await sleep(400)
+  await until("the camera panned away from Page 0", async () => !(await onScreen(t, "Page 0")))
   t.finish()
   await card(t).getByText("Saved 1 page from fresh.example").waitFor()
-  await page.clock.fastForward(7000)
+  await sleep(7000)
   assert.equal(await onScreen(t, "Fresh page"), false, "the camera stayed where the person left it")
   const show = card(t).getByRole("button", { name: "Show page" })
   assert.ok(await show.isVisible(), "the receipt waits while its page is out of view")
@@ -68,14 +68,13 @@ test("on the Canvas, a page that lands out of view keeps its receipt, and Show p
 })
 
 test("in Grid, a page that lands in view lets the receipt go by itself; opening it clears New", async () => {
-  const t = await open("/", { view: "grid", clock: true })
+  const t = await open("/", { view: "grid" })
   const { page } = t
   await page.getByRole("button", { name: "Page 0", exact: true }).waitFor()
   t.finish()
   await card(t).getByText("Saved 1 page from fresh.example").waitFor()
   await until("the new page is on screen", () => onScreen(t, "Fresh page"))
   assert.equal(await fresh(t).locator("[data-new-save]").count(), 1)
-  await page.clock.fastForward(7000)
   await until("the receipt leaves", async () => (await card(t).count()) === 0, 10_000)
   await fresh(t).click()
   await page.getByRole("dialog").waitFor()
@@ -86,13 +85,13 @@ test("in Grid, a page that lands in view lets the receipt go by itself; opening 
 })
 
 test("in a scrolled Grid, Show page scrolls back to the new page", async () => {
-  const t = await open("/", { view: "grid", clock: true })
+  const t = await open("/", { view: "grid" })
   const { page } = t
   await page.getByRole("button", { name: "Page 39", exact: true }).scrollIntoViewIfNeeded()
   await sleep(200)
   t.finish()
   await card(t).getByText("Saved 1 page from fresh.example").waitFor()
-  await page.clock.fastForward(2500)
+  await sleep(2500)
   assert.equal(await onScreen(t, "Fresh page"), false, "Grid did not scroll by itself")
   await card(t).getByRole("button", { name: "Show page" }).click()
   await until("the new page is on screen", () => onScreen(t, "Fresh page"))
