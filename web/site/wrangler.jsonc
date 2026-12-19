@@ -1,5 +1,5 @@
 {
-  "$schema": "../node_modules/wrangler/config-schema.json",
+  "$schema": "../../node_modules/wrangler/config-schema.json",
   // The public site on usesnip.dev. Separate from the app Worker (../wrangler.jsonc):
   // static files only, no D1/R2/KV, no login. Deploy with `npm run deploy:site`.
   "name": "snip-site",
