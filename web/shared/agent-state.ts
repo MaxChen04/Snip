@@ -15,7 +15,7 @@ export type AgentState =
 export type AgentAudience = "assistant" | "browser" | "desktop"
 
 /** `headline` is what is true; `action` is what to do about it. Commands are in backticks. */
-export type AgentAdvice = { headline: string; action: string }
+type AgentAdvice = { headline: string; action: string }
 
 /** What `GET /api/agent` returns; `refused` is absent from a Worker before 1.5.0. */
 type Presence = Pick<AgentPresence, "lastSeenAt" | "freshness" | "activity"> & { refused?: AgentPresence["refused"] }

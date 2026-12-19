@@ -143,7 +143,6 @@ export const siteSeo: Record<SitePath, PageSeo> = {
 }
 
 export const isSitePath = (path: string): path is SitePath => (ALL_SITE_PATHS as readonly string[]).includes(path)
-export const isDocPath = (path: string): path is DocPath => (DOC_PATHS as readonly string[]).includes(path)
 export const isAlternativesHubPath = (path: string): path is AlternativesHubPath => path === ALTERNATIVES_HUB_PATH
 export const isComparePath = (path: string): path is ComparePath => (COMPARE_PATHS as readonly string[]).includes(path)
 

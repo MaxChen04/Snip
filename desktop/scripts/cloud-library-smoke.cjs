@@ -7,72 +7,31 @@ const assert = require("node:assert/strict")
 const fs = require("node:fs/promises")
 const fsSync = require("node:fs")
 const path = require("node:path")
-const os = require("node:os")
 const http = require("node:http")
-const { _electron } = require("playwright")
+const { DESKTOP_DIR: desktop, until: waitUntil, listen, stageSourceTree, launchElectron } = require("./smoke-helpers.cjs")
 
-const ROOT = path.resolve(__dirname, "../..")
-const desktop = path.join(ROOT, "desktop")
 const fixture = path.join(desktop, "tests/fixtures/fake-cloud-cli.cjs")
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms))
-async function until(check, message, timeout = 60000) {
-  const start = Date.now()
-  while (Date.now() - start < timeout) {
-    if (await check()) return
-    await sleep(100)
-  }
-  throw new Error(message)
-}
-async function listen(server) {
-  await new Promise((resolve, reject) => {
-    server.once("error", reject)
-    server.listen(0, "127.0.0.1", resolve)
+const until = (check, message, timeout = 60000) => waitUntil(check, message, timeout)
+
+function prepare() {
+  return stageSourceTree({
+    prefix: "snip-cloud-library-smoke-",
+    desktopFiles: ["loading.html", "cloud-unreachable.html", "package.json"],
+    captureEnvExtra: "POLL_SECONDS=1\nBROWSER_IDLE_SECONDS=2\n",
   })
-  return server.address().port
-}
-async function freePort() {
-  const server = http.createServer()
-  const port = await listen(server)
-  await new Promise(resolve => server.close(resolve))
-  return port
-}
-async function copy(from, to) {
-  await fs.mkdir(path.dirname(to), { recursive: true })
-  await fs.cp(from, to, { recursive: true })
 }
 
-async function prepare() {
-  const temp = await fs.mkdtemp(path.join(os.tmpdir(), "snip-cloud-library-smoke-"))
-  const root = path.join(temp, "repo")
-  const appDir = path.join(root, "desktop")
-  await fs.mkdir(root, { recursive: true })
-  await fs.mkdir(appDir)
-  for (const name of ["capture/src", "web/dist", "web/dist-cloud-library", "web/migrations", "web/public"]) await copy(path.join(ROOT, name), path.join(root, name))
-  for (const name of ["package.json", "web/wrangler.jsonc"]) await copy(path.join(ROOT, name), path.join(root, name))
-  await fs.symlink(path.join(ROOT, "node_modules"), path.join(root, "node_modules"), "dir")
-  for (const name of await fs.readdir(desktop)) {
-    if (name.endsWith(".cjs") || ["loading.html", "cloud-unreachable.html", "package.json"].includes(name)) await fs.copyFile(path.join(desktop, name), path.join(appDir, name))
-  }
-  await fs.symlink(path.join(desktop, "node_modules"), path.join(appDir, "node_modules"), "dir")
-  await fs.writeFile(path.join(appDir, "repo.json"), JSON.stringify({ root }))
-
-  const port = await freePort()
-  const origin = `http://localhost:${port}`
-  await fs.writeFile(path.join(root, "web/.dev.vars"), `DEV_LOGIN=reviewer\nSESSION_SECRET=synthetic-local-session\nCAPTURE_TOKEN=synthetic-capture-token\nPUBLIC_URL=${origin}\n`)
-  await fs.writeFile(path.join(root, "capture/.env"), `SNIP_URL=${origin}\nCAPTURE_TOKEN=synthetic-capture-token\nPOLL_SECONDS=1\nBROWSER_IDLE_SECONDS=2\n`)
-  return { temp, root, appDir, port, origin }
-}
-
-async function launch({ appDir, ...overrides }) {
-  const env = {
-    ...process.env,
-    SNIP_CLOUD_ENGINE: fixture,
-    // Slow enough that a person (and this test) can see each human step.
-    SNIP_FAKE_DELAY: "250",
-    ...overrides,
-  }
-  for (const key of ["ELECTRON_RUN_AS_NODE", "SNIP_URL", "CAPTURE_TOKEN", "DEV_LOGIN"]) delete env[key]
-  return _electron.launch({ executablePath: require("electron"), args: [appDir], env, timeout: 30000 })
+function launch({ appDir, ...overrides }) {
+  return launchElectron({
+    args: [appDir],
+    env: {
+      SNIP_CLOUD_ENGINE: fixture,
+      // Slow enough that a person (and this test) can see each human step.
+      SNIP_FAKE_DELAY: "250",
+      ...overrides,
+    },
+    stripEnv: ["ELECTRON_RUN_AS_NODE", "SNIP_URL", "CAPTURE_TOKEN", "DEV_LOGIN"],
+  })
 }
 
 async function main() {

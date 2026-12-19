@@ -1,7 +1,8 @@
 import { gzip as zlibGzip } from "node:zlib"
 import { promisify } from "node:util"
-import type { AnimationFrame, AnimationKind, CaptureControl, CrawlState, Job, JobComplete, KeyFrames, MotionEntry, PageUpload } from "../../web/shared/types"
-import { packStyles, stylePartsKey, type CapturedStyles, type StylesSummary } from "./style-parts"
+import { gzipKey, type AnimationFrame, type AnimationKind, type CaptureControl, type CrawlState, type Job, type JobComplete, type KeyFrames, type MotionEntry, type PageUpload } from "../../web/shared/types"
+import { packStyles, stylePartsKey, type CapturedStyles, type StylesSummary } from "../../web/shared/style-parts"
+import { AGENT_OLDER_MESSAGE, CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, CLOUD_OLDER_MESSAGE, MISMATCH_MESSAGE } from "../../web/shared/capture-protocol"
 
 /** A recording the Worker asks key frames for (GET /agent/key-frames/pending). */
 export interface PendingKeyFrames {
@@ -30,12 +31,7 @@ export class SnipUnreachableError extends Error {
   constructor(cause: unknown) { super(`Snip could not be reached: ${(cause as Error)?.message ?? cause}`, { cause }) }
 }
 
-// Copies of web/shared/capture-protocol.ts: released apps ship capture/src without web/shared, and web/tests/capture-protocol-copies.test.ts keeps them equal.
-export const CAPTURE_PROTOCOL = 4
-export const CAPTURE_PROTOCOL_HEADER = "x-snip-capture-protocol"
-export const AGENT_OLDER_MESSAGE = "This capture agent is older than your cloud library. Update the Snip app."
-export const CLOUD_OLDER_MESSAGE = "Your cloud library is older than this Snip. In Snip, open Cloud library… from the account menu and choose Update cloud library, or run npm run update."
-export const MISMATCH_MESSAGE = "This capture agent and your cloud library are on different versions. Update the Snip app, then update cloud (npm run update)."
+export { AGENT_OLDER_MESSAGE, CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, CLOUD_OLDER_MESSAGE, MISMATCH_MESSAGE }
 
 /**
  * The Worker refused this agent's protocol (426). `outdated` is the half that needs updating: "app" is this agent, which the Snip app carries,
@@ -184,12 +180,10 @@ const gzipAsync = promisify(zlibGzip)
 /**
  * Uploads a text file, gzipped under a `.gz.` key when `gzip` is true. Pass `features.has("gzip")` from the claimed job:
  * a Worker that doesn't advertise it would serve the compressed bytes as they are. Returns the key it stored.
- * The key rule is gzipKey in web/shared/types.ts, copied because released apps ship capture/src without web/shared;
- * web/tests/gzip-files.test.ts keeps the two equal.
  */
 export async function uploadText(api: Pick<SnipApi, "upload">, key: string, text: string, contentType: string, gzip: boolean) {
   if (!gzip) return api.upload(key, text, contentType)
-  return api.upload(key.replace(/\.(html|json)$/, ".gz.$1"), await gzipAsync(text, { level: 9 }), contentType)
+  return api.upload(gzipKey(key), await gzipAsync(text, { level: 9 }), contentType)
 }
 
 const json = (body: unknown): RequestInit => ({

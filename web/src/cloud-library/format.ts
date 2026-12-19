@@ -29,27 +29,29 @@ const date = (iso: string | null, options: Intl.DateTimeFormatOptions) => {
   return new Intl.DateTimeFormat("en-GB", options).format(new Date(at))
 }
 
-/** "Snapshot from 6 Nov, 10:12 — 812 MB", the one line the Cloud library window shows. */
-export function snapshotLabel(snapshot: SnapshotRecord | null): string | null {
+function snapshotParts(snapshot: SnapshotRecord | null): { when: string; size: string | null } | null {
   if (!snapshot?.takenAt) return null
-  const day = date(snapshot.takenAt, { day: "numeric", month: "short" })
+  const day = shortDate(snapshot.takenAt)
   const time = date(snapshot.takenAt, { hour: "2-digit", minute: "2-digit", hour12: false })
   if (!day || !time) return null
-  const size = formatBytes(snapshot.bytes)
-  return size ? `Snapshot from ${day}, ${time} — ${size}` : `Snapshot from ${day}, ${time}`
+  return { when: `${day}, ${time}`, size: formatBytes(snapshot.bytes) }
+}
+
+/** "Snapshot from 6 Nov, 10:12 — 812 MB", the one line the Cloud library window shows. */
+export function snapshotLabel(snapshot: SnapshotRecord | null): string | null {
+  const parts = snapshotParts(snapshot)
+  if (!parts) return null
+  return parts.size ? `Snapshot from ${parts.when} — ${parts.size}` : `Snapshot from ${parts.when}`
 }
 
 /**
- * "the snapshot from 6 Nov, 02:12 (812 MB)", for a sentence that needs an object.
+ * "its library from 6 Nov, 02:12 (812 MB)", for a sentence that needs an object.
  * The row label keeps its own format; a sentence cannot carry an em dash cleanly.
  */
 export function snapshotPhrase(snapshot: SnapshotRecord | null): string | null {
-  if (!snapshot?.takenAt) return null
-  const day = date(snapshot.takenAt, { day: "numeric", month: "short" })
-  const time = date(snapshot.takenAt, { hour: "2-digit", minute: "2-digit", hour12: false })
-  if (!day || !time) return null
-  const size = formatBytes(snapshot.bytes)
-  return `its library from ${day}, ${time}${size ? ` (${size})` : ""}`
+  const parts = snapshotParts(snapshot)
+  if (!parts) return null
+  return parts.size ? `its library from ${parts.when} (${parts.size})` : `its library from ${parts.when}`
 }
 
 /** The directory name the engine checks a delete against. Never built in main. */

@@ -1,10 +1,36 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import channels from './channels.cjs'
+import updates from './updates.cjs'
 
-export const REPOSITORY = 'MaxChen04/Snip'
-export const APP_FILES = Object.freeze(['package.json', 'main.cjs', 'channels.cjs', 'local-server.cjs', 'runtime-layout.cjs', 'updates.cjs', 'source-updates.cjs', 'node-runtime.cjs', 'rotating-log.cjs', 'service.cjs', 'quit.cjs', 'dialogs.cjs', 'prompt-window.cjs', 'prompt.html', 'preload-prompt.cjs', 'preload.cjs', 'preload-cloud-library.cjs', 'loading.html', 'cloud-unreachable.html', 'cloud-state.cjs', 'cloud-engine.cjs', 'cloud-session.cjs', 'cloud-confirm.cjs', 'cloud-link.cjs', 'models.cjs', 'config.cjs', 'window-origin.cjs', 'window-chrome.cjs', 'cloud-library-assets.cjs', 'accounts.cjs', 'provision'])
-export const stableVersion = value => typeof value === 'string' && /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(value) && value.split('.').every(n => Number.isSafeInteger(Number(n)))
+export const REPOSITORY = updates.REPOSITORY
+export const APP_FILES = Object.freeze(['package.json', 'main.cjs', 'channels.cjs', 'local-server.cjs', 'storage-identity.cjs', 'runtime-layout.cjs', 'updates.cjs', 'source-updates.cjs', 'node-runtime.cjs', 'rotating-log.cjs', 'service.cjs', 'quit.cjs', 'dialogs.cjs', 'prompt-window.cjs', 'prompt.html', 'preload-prompt.cjs', 'preload.cjs', 'preload-cloud-library.cjs', 'loading.html', 'cloud-unreachable.html', 'cloud-state.cjs', 'cloud-engine.cjs', 'cloud-session.cjs', 'cloud-confirm.cjs', 'cloud-link.cjs', 'models.cjs', 'config.cjs', 'window-origin.cjs', 'window-chrome.cjs', 'cloud-library-assets.cjs', 'accounts.cjs', 'provision'])
+// The only web/shared/ files imported at runtime by capture/src/ or desktop/provision/.
+export const RUNTIME_SHARED_FILES = Object.freeze(['style-parts.ts', 'capture-protocol.ts', 'capture-protocol.json', 'types.ts'])
+export const PACKAGE_PLATFORM = 'darwin'
+export const PACKAGE_ARCH = 'arm64'
+export const APP_CATEGORY = 'public.app-category.developer-tools'
+export const MIN_MACOS_VERSION = '14.0'
+export const stableVersion = value => updates.parseVersion(value) !== null
+export function packagerDefaults({ desktopDir, identity }) {
+  return {
+    name: identity.name,
+    electronVersion: JSON.parse(fs.readFileSync(path.join(desktopDir, 'node_modules/electron/package.json'), 'utf8')).version,
+    download: { checksums: JSON.parse(fs.readFileSync(path.join(desktopDir, 'node_modules/electron/checksums.json'), 'utf8')) },
+    platform: PACKAGE_PLATFORM,
+    arch: PACKAGE_ARCH,
+    // The native Node child must be able to read local-server.cjs directly.
+    asar: false,
+    overwrite: true,
+    icon: path.join(desktopDir, 'assets', identity.icon),
+    appBundleId: identity.bundleId,
+    appCategoryType: APP_CATEGORY,
+    extendInfo: { LSMinimumSystemVersion: MIN_MACOS_VERSION },
+    prune: false,
+  }
+}
+export const adHocSignArgs = bundlePath => ['--force', '--deep', '--sign', '-', bundlePath]
+export const adHocSign = (bundlePath, run) => run('codesign', adHocSignArgs(bundlePath))
 export function releaseOptions(args, manifestVersion, env = {}) {
   const nightly = args.includes('--nightly'), beta = args.includes('--beta')
   if (args.some(arg => !['--nightly', '--beta'].includes(arg)) || (beta && nightly)) {

@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const net = require('node:net');
 const path = require('node:path');
 const { StepError } = require('./engine.cjs');
+const { readOptionalJson } = require('./lib.cjs');
 
 const localStatePath = (dataRoot) => path.join(dataRoot, 'web/.wrangler/state');
 
@@ -85,9 +86,7 @@ function createLocalApi(origin, { fetchImpl = fetch, timeoutMs = 20_000 } = {}) 
         data: { cause: error.message },
       });
     }
-    const text = await response.text();
-    let json = null;
-    if (text) { try { json = JSON.parse(text); } catch {} }
+    const { body: json, text } = await readOptionalJson(response);
     return { status: response.status, ok: response.ok, body: json, text };
   }
 

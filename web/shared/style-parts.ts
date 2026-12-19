@@ -1,8 +1,7 @@
 // A page's computed styles, split into independent gzip members (index, rules, element chunks) that an R2 range read
 // can fetch one at a time; their byte ranges live in pages.styles_summary_json.
 //
-// No imports: capture/src/style-parts.ts is an identical copy (released apps ship capture/src without web/shared), and
-// web/tests/style-parts.test.ts keeps the two equal.
+// Shared directly between the Worker (web/worker) and capture agent (capture/src); keep free of external imports.
 
 export const STYLE_PARTS_VERSION = 1
 /** Elements per chunk. A get_page_styles call returns at most 200, so it touches at most two chunks. */

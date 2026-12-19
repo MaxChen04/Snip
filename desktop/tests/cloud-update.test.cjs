@@ -52,7 +52,7 @@ function setup() {
     trustedCloudLibrarySender: event => event?.trusted === true,
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
   })
-  for (const name of ["applyMode", "finishCloudRun", "startCloudRun", "registerCloudIpc"]) vm.runInContext(functionSource(name), context)
+  for (const name of ["guardedHandler", "applyMode", "finishCloudRun", "startCloudRun", "registerCloudIpc"]) vm.runInContext(functionSource(name), context)
   context.registerCloudIpc()
   return {
     context, calls, drained, handlers,

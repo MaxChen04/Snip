@@ -1,7 +1,7 @@
 // The home canvas's far view: below reading size every save is drawn on one canvas at its saved place and size, and the
 // DOM tiles take over at reading size with nothing moving. Free of "@/" imports so its tests run under node. Writes no position.
 
-import type { Geometry } from "./fisheye"
+import { lensStrengthAtZoom, type Geometry } from "./fisheye"
 import { COLUMN, GAP, SITE_GAP, type Placement, type Rect } from "./home-layout"
 
 /** The far view's sizes, in screen px: a resting tile's width (every tile is COLUMN world px wide). */
@@ -49,13 +49,8 @@ export function sourceFor(devicePx: number): number {
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v))
-const smooth = (t: number) => {
-  const u = clamp(t, 0, 1)
-  return u * u * (3 - 2 * u)
-}
-
 /** The zoom's share of the lens: 1 while tiles are under fullPx on screen, easing to 0 at readPx. */
-export const lensGate = (zoom: number) => 1 - smooth((COLUMN * zoom - FAR.fullPx) / (FAR.readPx - FAR.fullPx))
+export const lensGate = (zoom: number) => lensStrengthAtZoom(zoom, COLUMN, FAR.fullPx, FAR.readPx)
 export const isFar = (zoom: number) => zoom < HANDOVER_ZOOM
 
 const apart = (a: Rect, b: Rect) => Math.hypot(

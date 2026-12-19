@@ -1,11 +1,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readdir, readFile } from "node:fs/promises"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { app } from "../worker/app"
 import * as db from "../worker/db"
 import type { CrawlState, PageUpload } from "../shared/types"
 import { STOPPED_EMPTY } from "../shared/capture-errors"
+import { applyMigrations } from "./helpers/d1"
 
 const page = (id: string, attempt: string, ord: number): PageUpload => {
   const key = `refs/${id}/${attempt}/p${ord}/desktop.jpg`
@@ -26,12 +26,7 @@ const cancelRun = (run: unknown): RequestInit => ({ method: "POST", body: JSON.s
 async function setup() {
   const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', d1Databases: ["DB"], r2Buckets: ["FILES"] }))
   const database = await mf.getD1Database("DB") as unknown as D1Database
-  const dir = new URL("../migrations/", import.meta.url)
-  for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
-    const sql = await readFile(new URL(migration, dir), "utf8")
-    const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
-    await database.batch(statements.map((statement) => database.prepare(statement)))
-  }
+  await applyMigrations(database)
   return { mf, database }
 }
 

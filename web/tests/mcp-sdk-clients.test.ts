@@ -1,6 +1,5 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readdir, readFile } from "node:fs/promises"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { Client, StreamableHTTPClientTransport } from "@modelcontextprotocol/client"
 import { TasksClientExtension } from "@modelcontextprotocol/client/ext/tasks"
@@ -8,6 +7,7 @@ import { Client as LegacyClient } from "@modelcontextprotocol/sdk/client/index.j
 import { StreamableHTTPClientTransport as LegacyTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js"
 import { mcpApiHandler } from "../worker/mcp"
 import * as db from "../worker/db"
+import { applyMigrations } from "./helpers/d1"
 
 // Snip's MCP server driven by the real client SDKs, over its real HTTP handler: the Tasks client of the official
 // TypeScript SDK (TasksClientExtension, protocol 2026-07-28), the same SDK without Tasks, and the v1 SDK on the
@@ -17,12 +17,7 @@ async function setup() {
   const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', d1Databases: ["DB"], r2Buckets: ["FILES"] }))
   const DB = (await mf.getD1Database("DB")) as unknown as D1Database
   const FILES = (await mf.getR2Bucket("FILES")) as unknown as R2Bucket
-  const dir = new URL("../migrations/", import.meta.url)
-  for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
-    const sql = await readFile(new URL(migration, dir), "utf8")
-    const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
-    await DB.batch(statements.map((statement) => DB.prepare(statement)))
-  }
+  await applyMigrations(DB)
   const env = { DB, FILES, SESSION_SECRET: "test-secret" } as unknown as Env
   const fetch = (input: string | URL | Request, init?: RequestInit) => {
     const request = new Request(input, init)

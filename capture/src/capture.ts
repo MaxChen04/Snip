@@ -4,7 +4,7 @@ import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Downlo
 import type { CrawlState, DesignTokens, Job, JobComplete, MotionEntry, PageSection, PageUpload, PageWarning } from "../../web/shared/types"
 import { JobGoneError, SnipUnreachableError, uploadStyleParts, uploadText, type SnipApi } from "./api"
 import { PAGE_STALL_MS, pageDeadline, within } from "./deadline"
-import type { CapturedStyles } from "./style-parts"
+import type { CapturedStyles } from "../../web/shared/style-parts"
 import { imageSize, type Frame } from "./gif"
 import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddressError } from "./network-guard"
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
@@ -91,8 +91,8 @@ const HOVER_LEAVE = { min: 250, max: 600 }
 const HOVER_QUIET_MS = 150 // no new frame for this long after the minimum: the effect has finished
 const HOVER_CSS_PAD_MS = 150
 const MAX_SAVED_QUEUE = 2000 // URLs kept when a crawl pauses
-// Same text as STOPPED_EMPTY in web/shared/capture-errors.ts. Released apps ship capture/src without
-// web/shared, so the agent may only import types from there.
+// Same text as STOPPED_EMPTY in web/shared/capture-errors.ts (not in RUNTIME_SHARED_FILES, so released apps do not
+// ship that file).
 const STOPPED_EMPTY = "Stopped before any pages were captured"
 // Same texts as SIGN_IN_AGAIN, NO_GOOGLE_ACCOUNT and NOT_A_GOOGLE_PAGE in web/shared/capture-errors.ts.
 const SIGN_IN_AGAIN = "Your saved Google sign-in has expired or was signed out"

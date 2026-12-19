@@ -235,6 +235,28 @@ export type Where = { where: string[]; args: unknown[] }
 export const contains = (field: string) => `instr(lower(${field}), lower(?)) > 0`
 export const whereSql = (where: string[]) => (where.length ? "WHERE " + where.join(" AND ") : "")
 
+export function addFeedSeek(filter: Where, sortKey: string, idKey: string, direction: "ASC" | "DESC", cursor: [string | number, string] | null) {
+  if (!cursor) return
+  const [value, id] = cursor
+  const after = direction === "ASC" ? ">" : "<"
+  filter.where.push(`(${sortKey} ${after} ? OR (${sortKey} = ? AND ${idKey} ${after} ?))`)
+  filter.args.push(value, value, id)
+}
+
+/** The query's final placeholder is LIMIT; the extra row tells whether the last returned row needs a cursor. */
+export async function readFeedPage<T>(
+  statement: D1PreparedStatement,
+  args: unknown[],
+  limit: number,
+  map: (row: Row) => T,
+  cursorFor: (row: Row) => [string | number, string],
+): Promise<Paged<T>> {
+  const { results } = await statement.bind(...args, limit + 1).all<Row>()
+  const page = results.slice(0, limit)
+  const last = results.length > limit ? page[page.length - 1] : undefined
+  return { items: page.map(map), nextCursor: last ? encodeCursor(...cursorFor(last)) : null }
+}
+
 /** The websites feed's filters, everything but the cursor. Alias refs as `r`. */
 export function referenceWhere(f: ListFilter): Where {
   const where: string[] = []
@@ -271,20 +293,14 @@ export function referenceWhere(f: ListFilter): Where {
 /** `summary` reads only what an MCP summary returns (REF_SUMMARY_SELECT); the gallery reads whole rows. */
 export async function listReferences(db: D1Database, f: ListFilter & { summary?: boolean }): Promise<Paged<Reference>> {
   const limit = Math.min(Math.max(f.limit ?? 24, 1), 100)
-  const { where, args } = referenceWhere(f)
+  const filter = referenceWhere(f)
   const ranked = rankedBy(f.match?.refs, f.sort, "r")
   // One expression is the sort key: it orders the rows, bounds the next page and is read back for the cursor.
   const key = ranked?.key ?? (f.sort === "name" ? `lower(coalesce(r.name, r.title, r.domain))` : `r.created_at`)
-  const [dir, after] = ranked || f.sort === "name" || f.sort === "oldest" ? ["ASC", ">"] : ["DESC", "<"]
-  const cur = cursorValue(ranked, decodeCursor(f.cursor))
-  if (cur) {
-    where.push(`(${key} ${after} ? OR (${key} = ? AND r.id ${after} ?))`)
-    args.push(cur[0], cur[0], cur[1])
-  }
-  const sql = `${(f.summary ? REF_SUMMARY_SELECT : REF_SELECT).replace("SELECT", `SELECT ${key} AS sort_key,`)}${ranked?.join ?? ""} ${whereSql(where)} ORDER BY ${key} ${dir}, r.id ${dir} LIMIT ?`
-  const { results } = await db.prepare(sql).bind(...(ranked?.args ?? []), ...args, limit + 1).all<Row>()
-  const last = results.length > limit ? results[limit - 1] : null
-  return { items: results.slice(0, limit).map(toReference), nextCursor: last ? encodeCursor(markCursor(ranked, last.sort_key), last.id as string) : null }
+  const dir = ranked || f.sort === "name" || f.sort === "oldest" ? "ASC" : "DESC"
+  addFeedSeek(filter, key, "r.id", dir, cursorValue(ranked, decodeCursor(f.cursor)))
+  const sql = `${(f.summary ? REF_SUMMARY_SELECT : REF_SELECT).replace("SELECT", `SELECT ${key} AS sort_key,`)}${ranked?.join ?? ""} ${whereSql(filter.where)} ORDER BY ${key} ${dir}, r.id ${dir} LIMIT ?`
+  return readFeedPage(db.prepare(sql), [...(ranked?.args ?? []), ...filter.args], limit, toReference, (r) => [markCursor(ranked, r.sort_key), r.id as string])
 }
 
 /** The website an id names: itself, or for a capture merged into its site's one website (migration 0035), that website. */
@@ -571,28 +587,16 @@ async function listChildren<T>(
   f: ListFilter,
 ): Promise<Paged<T & { reference: RefSummary }>> {
   const limit = Math.min(Math.max(f.limit ?? 24, 1), 100)
-  const { where, args } = childWhere(table, f)
+  const filter = childWhere(table, f)
   const ranked = table === "pages" ? rankedBy(f.match?.pages, f.sort, "t") : null
   const key = ranked?.key ?? "t.created_at"
-  const asc = !!ranked || f.sort === "oldest"
-  const cur = cursorValue(ranked, decodeCursor(f.cursor))
-  if (cur) {
-    where.push(asc ? `(${key} > ? OR (${key} = ? AND t.id > ?))` : `(${key} < ? OR (${key} = ? AND t.id < ?))`)
-    args.push(cur[0], cur[0], cur[1])
-  }
-  const dir = asc ? "ASC" : "DESC"
-  const sql = `SELECT ${table === "pages" ? `${PAGE_LIST_COLUMNS}, ${PAGE_COLLECTIONS}` : "t.*"}, ${key} AS sort_key, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon FROM ${table} t JOIN refs r ON r.id = t.reference_id${ranked?.join ?? ""} ${whereSql(where)} ORDER BY ${key} ${dir}, t.id ${dir} LIMIT ?`
-  const { results } = await db.prepare(sql).bind(...(ranked?.args ?? []), ...args, limit + 1).all<Row>()
-  const page = results.slice(0, limit)
-  const items = page.map((r) => ({
-    ...map(r),
-    reference: refSummary(r),
-  }))
-  const last = page[page.length - 1]
-  return {
-    items,
-    nextCursor: results.length > limit && last ? encodeCursor(markCursor(ranked, last.sort_key), last.id as string) : null,
-  }
+  const dir = ranked || f.sort === "oldest" ? "ASC" : "DESC"
+  addFeedSeek(filter, key, "t.id", dir, cursorValue(ranked, decodeCursor(f.cursor)))
+  const sql = `SELECT ${table === "pages" ? `${PAGE_LIST_COLUMNS}, ${PAGE_COLLECTIONS}` : "t.*"}, ${key} AS sort_key, r.title AS ref_title, r.name AS ref_name, r.domain AS ref_domain, r.favicon AS ref_favicon FROM ${table} t JOIN refs r ON r.id = t.reference_id${ranked?.join ?? ""} ${whereSql(filter.where)} ORDER BY ${key} ${dir}, t.id ${dir} LIMIT ?`
+  return readFeedPage(db.prepare(sql), [...(ranked?.args ?? []), ...filter.args], limit,
+    (r) => ({ ...map(r), reference: refSummary(r) }),
+    (r) => [markCursor(ranked, r.sort_key), r.id as string],
+  )
 }
 
 // Lists leave out each page's design tokens (about 26 KB a page, most of the response); getPage and getReference carry them.
@@ -600,7 +604,7 @@ export const listPages = (db: D1Database, f: ListFilter) => listChildren(db, "pa
 export const listAnimations = (db: D1Database, f: ListFilter) => listChildren(db, "animations", toAnimation, f)
 
 /** The URL a user adds, normalised, or an Error whose message is the sentence to show them. The rule lives in shared/site-url.ts, which the app imports too. */
-export function normalizeUrl(input: string): URL {
+function normalizeUrl(input: string): URL {
   const checked = checkSiteUrl(input)
   if ("error" in checked) throw new Error(checked.error)
   return checked.url
@@ -886,7 +890,7 @@ export async function deleteReference(db: D1Database, id: string) {
   ])
 }
 
-export async function deletePrefix(files: R2Bucket, prefix: string, keep: (key: string) => boolean = () => false) {
+async function deletePrefix(files: R2Bucket, prefix: string, keep: (key: string) => boolean) {
   let cursor: string | undefined
   do {
     const list = await files.list({ prefix, cursor })

@@ -1,0 +1,35 @@
+/* Shared 12-step warm neutral (Radix sand) light ink and green palette tokens.
+   Imported by index.css (app) and site.css (public site) without pulling Tailwind
+   or dark-mode tokens into the public site bundle. `:where(:root)` keeps zero
+   specificity so `.dark` in index.css always wins regardless of stylesheet order,
+   while `.snip-site` pins the light scale for public pages even inside `html.dark`. */
+:where(:root),
+.snip-site {
+  --root-ink-1: #fdfdfc;
+  --root-ink-2: #f9f9f8;
+  --root-ink-3: #f1f0ef;
+  --root-ink-4: #e9e8e6;
+  --root-ink-5: #e2e1de;
+  --root-ink-6: #dad9d6;
+  --root-ink-7: #cfceca;
+  --root-ink-8: #bcbbb5;
+  --root-ink-9: #8d8d86;
+  --root-ink-10: #7a7a74;
+  --root-ink-11: #63635e;
+  --root-ink-12: #21201c;
+  --ink-1: var(--root-ink-1);
+  --ink-2: var(--root-ink-2);
+  --ink-3: var(--root-ink-3);
+  --ink-4: var(--root-ink-4);
+  --ink-5: var(--root-ink-5);
+  --ink-6: var(--root-ink-6);
+  --ink-7: var(--root-ink-7);
+  --ink-8: var(--root-ink-8);
+  --ink-9: var(--root-ink-9);
+  --ink-10: var(--root-ink-10);
+  --ink-11: var(--root-ink-11);
+  --ink-12: var(--root-ink-12);
+  --green-3: #e9f6e9;
+  --green-9: #30a46c;
+  --green-11: #218358;
+}

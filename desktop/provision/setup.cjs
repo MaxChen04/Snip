@@ -28,6 +28,19 @@ const {
 } = require('./lib.cjs');
 const cloud = require('./cloud.cjs');
 const snapshotModule = require('./snapshot.cjs');
+
+/** Reads the single-source capture protocol constants from web/shared/capture-protocol.json. */
+function captureProtocol(root) {
+  const candidates = [
+    root && path.join(root, 'web/shared/capture-protocol.json'),
+    path.join(__dirname, '../../web/shared/capture-protocol.json'),
+    path.join(__dirname, '../../runtime/web/shared/capture-protocol.json'),
+  ].filter(Boolean);
+  for (const file of candidates) {
+    if (fs.existsSync(file)) return JSON.parse(fs.readFileSync(file, 'utf8'));
+  }
+  throw new Error('Could not find web/shared/capture-protocol.json.');
+}
 const deploy = require('./deploy.cjs');
 const local = require('./local.cjs');
 const { isGzipKey, mintOwnerLink, ownerSecretHash, startLoopback } = require('./transfer.cjs');
@@ -582,9 +595,10 @@ function secretsStep() {
       // `/agent/ping` is a GET; a 426 there would mean the protocol header is
       // missing, which is also a failure of this check.
       try {
+        const protocol = captureProtocol(ctx.root);
         const ping = await ctx.deps.fetch(new URL('/agent/ping', ctx.cloud.url), {
           method: 'GET',
-          headers: { authorization: `Bearer ${next.captureToken}`, 'x-snip-capture-protocol': '4' },
+          headers: { authorization: `Bearer ${next.captureToken}`, [protocol.CAPTURE_PROTOCOL_HEADER]: String(protocol.CAPTURE_PROTOCOL) },
           signal: AbortSignal.timeout(15000),
         });
         proof.captureToken = ping.ok;

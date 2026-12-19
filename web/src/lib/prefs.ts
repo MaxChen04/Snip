@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
+import { placeInShortestColumns } from "./masonry"
 
 export type GridSize = "s" | "m" | "l"
 
@@ -18,22 +19,58 @@ export const writePref = (key: string, v: string) => {
   }
 }
 
+/**
+ * Typed `localStorage`-backed preference hook synchronized across hook instances via a window custom event,
+ * and optionally across tabs via the `storage` event.
+ */
+export function useStoredPref<T, S extends string>(
+  key: string,
+  event: string,
+  fallback: S,
+  options: { crossTab?: boolean; decode: (raw: S) => T; encode: (value: T) => S },
+): [T, (value: T) => void]
+export function useStoredPref<T extends string>(
+  key: string,
+  event: string,
+  fallback: T,
+  options?: { crossTab?: boolean },
+): [T, (value: T) => void]
+export function useStoredPref<T, S extends string>(
+  key: string,
+  event: string,
+  fallback: S,
+  options?: { crossTab?: boolean; decode?: (raw: S) => T; encode?: (value: T) => S },
+): [T, (value: T) => void] {
+  const read = () => {
+    const raw = readPref(key, fallback)
+    return options?.decode ? options.decode(raw) : (raw as unknown as T)
+  }
+  const readRef = useRef(read)
+  readRef.current = read
+  const [value, setValue] = useState<T>(read)
+  const crossTab = options?.crossTab ?? false
+  useEffect(() => {
+    const sync = () => setValue(readRef.current())
+    window.addEventListener(event, sync)
+    if (crossTab) window.addEventListener("storage", sync)
+    return () => {
+      window.removeEventListener(event, sync)
+      if (crossTab) window.removeEventListener("storage", sync)
+    }
+  }, [key, event, fallback, crossTab])
+  return [
+    value,
+    (next) => {
+      writePref(key, options?.encode ? options.encode(next) : String(next))
+      window.dispatchEvent(new Event(event))
+    },
+  ]
+}
+
 const EVENT = "rs:grid"
 
 export function useGridSize(): [GridSize, (g: GridSize) => void] {
-  const [grid, setGrid] = useState<GridSize>(() => readPref("rs.grid", "m"))
-  useEffect(() => {
-    const on = () => setGrid(readPref("rs.grid", "m"))
-    window.addEventListener(EVENT, on)
-    return () => window.removeEventListener(EVENT, on)
-  }, [])
-  return [
-    grid,
-    (g) => {
-      writePref("rs.grid", g)
-      window.dispatchEvent(new Event(EVENT))
-    },
-  ]
+  return useStoredPref<GridSize>("rs.grid", EVENT, "m")
 }
 
 export type HomeView = "canvas" | "grid"
@@ -41,42 +78,19 @@ const VIEW_EVENT = "rs:view"
 
 /** Home as the infinite canvas or a scrolling grid; shared by every hook user, like useGridSize. */
 export function useHomeView(): [HomeView, (v: HomeView) => void] {
-  const [view, setView] = useState<HomeView>(() => readPref("rs.view", "canvas"))
-  useEffect(() => {
-    const on = () => setView(readPref("rs.view", "canvas"))
-    window.addEventListener(VIEW_EVENT, on)
-    return () => window.removeEventListener(VIEW_EVENT, on)
-  }, [])
-  return [
-    view,
-    (v) => {
-      writePref("rs.view", v)
-      window.dispatchEvent(new Event(VIEW_EVENT))
-    },
-  ]
+  return useStoredPref<HomeView>("rs.view", VIEW_EVENT, "canvas")
 }
 
 const LENS_EVENT = "rs:lens"
+const LENS_PREF = {
+  crossTab: true,
+  decode: (raw: "on" | "off") => raw === "on",
+  encode: (on: boolean): "on" | "off" => (on ? "on" : "off"),
+}
 
 /** The fisheye lens on the zoomed-out home canvas: on unless the user turned it off; shared by every hook user. */
 export function useLensPref(): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(() => readPref("rs.lens", "on") === "on")
-  useEffect(() => {
-    const sync = () => setOn(readPref("rs.lens", "on") === "on")
-    window.addEventListener(LENS_EVENT, sync)
-    window.addEventListener("storage", sync)
-    return () => {
-      window.removeEventListener(LENS_EVENT, sync)
-      window.removeEventListener("storage", sync)
-    }
-  }, [])
-  return [
-    on,
-    (next) => {
-      writePref("rs.lens", next ? "on" : "off")
-      window.dispatchEvent(new Event(LENS_EVENT))
-    },
-  ]
+  return useStoredPref("rs.lens", LENS_EVENT, "on", LENS_PREF)
 }
 
 /** Whether the system asks for reduced motion, kept current. */
@@ -119,12 +133,5 @@ export function useGridColumns(size: GridSize) {
  * item's column and top, and the tallest column's height, for columns `width` wide with `gap` between items.
  */
 export function masonry(aspects: number[], columns: number, width: number, gap: number) {
-  const heights = Array.from({ length: Math.max(1, columns) }, () => 0)
-  const at = aspects.map((aspect) => {
-    const column = heights.indexOf(Math.min(...heights))
-    const top = heights[column]!
-    heights[column] = top + width / aspect + gap
-    return { column, top }
-  })
-  return { at, height: Math.max(0, Math.max(...heights) - gap) }
+  return placeInShortestColumns(aspects.map((aspect) => width / aspect), columns, gap)
 }

@@ -13,7 +13,6 @@ function cloudPaths(dataRoot) {
     dir: snip,
     state: path.join(snip, "cloud.json"),
     lock: path.join(snip, "cloud.lock"),
-    secrets: path.join(snip, "cloud-secrets.bin"),
   }
 }
 
@@ -180,11 +179,6 @@ function cloudMode(state) {
   return state && MODES.has(state.mode) ? state.mode : "local"
 }
 
-/** True when the app should open the cloud URL instead of the local Worker. */
-function usesCloud(state) {
-  return cloudMode(state) === "cloud" && typeof state?.cloud?.url === "string"
-}
-
 /**
  * What it takes to make the services and the window match `mode`. `applied` is the
  * kind of library they were last set up for. A running capture agent keeps the
@@ -284,7 +278,6 @@ module.exports = {
   modeServices,
   runsModels,
   cloudMode,
-  usesCloud,
   modePlan,
   captureEnvFiles,
   selectCaptureEnvFile,

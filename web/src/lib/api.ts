@@ -90,21 +90,39 @@ export class DuplicateError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
-    ...init,
-    headers: { "content-type": "application/json", ...(init?.headers ?? {}) },
-  })
+export interface FetchJsonOptions {
+  /** Fallback prefix when the server returns no JSON `error` string (default `"Request failed"`). */
+  errorLabel?: string
+  /** Set `content-type: application/json` automatically unless `init.body` is `FormData` (default `true`). */
+  jsonContentType?: boolean
+  /** Map 404/409 responses into domain errors (`NotFoundError`, `DuplicateError`, `NoteConflictError`); default `true`. */
+  domainErrors?: boolean
+}
+
+export async function fetchJson<T>(path: string, init?: RequestInit, options?: FetchJsonOptions): Promise<T> {
+  const isFormData = typeof FormData !== "undefined" && init?.body instanceof FormData
+  const setJsonHeader = (options?.jsonContentType ?? true) && !isFormData
+  const res = await fetch(
+    path,
+    setJsonHeader
+      ? { ...init, headers: { "content-type": "application/json", ...(init?.headers ?? {}) } }
+      : init,
+  )
   if (res.status === 401) throw signedOut()
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { error?: string; existing?: Reference; page?: Page | null; notes?: string | null }
-    if (res.status === 409 && body.existing) throw new DuplicateError(body.existing, body.page ?? null)
-    if (res.status === 409 && "notes" in body) throw new NoteConflictError(body.notes ?? null)
-    const message = body.error ?? `Request failed (${res.status})`
-    throw res.status === 404 ? new NotFoundError(message) : new ApiError(res.status, message)
+    if (options?.domainErrors ?? true) {
+      if (res.status === 409 && body.existing) throw new DuplicateError(body.existing, body.page ?? null)
+      if (res.status === 409 && "notes" in body) throw new NoteConflictError(body.notes ?? null)
+    }
+    const message = body.error ?? `${options?.errorLabel ?? "Request failed"} (${res.status})`
+    if ((options?.domainErrors ?? true) && res.status === 404) throw new NotFoundError(message)
+    throw new ApiError(res.status, message)
   }
   return res.json() as Promise<T>
 }
+
+const request = <T,>(path: string, init?: RequestInit) => fetchJson<T>(path, init)
 
 export type Sort = "newest" | "oldest" | "name"
 export interface Filters {
@@ -165,11 +183,8 @@ export const api = {
     if (body.collectionId) form.set("collectionId", body.collectionId)
     // Saved from a page's assets: the image keeps a link back to the page and section it came from.
     if (body.assetId) form.set("assetId", body.assetId)
-    // No content-type header: the browser sets the multipart boundary.
-    const res = await fetch("/api/images", { method: "POST", body: form })
-    if (res.status === 401) throw signedOut()
-    if (!res.ok) throw new Error(((await res.json().catch(() => ({}))) as { error?: string }).error ?? `Upload failed (${res.status})`)
-    return (await res.json()) as SavedImage
+    // FormData skips the JSON content-type header so the browser sets the multipart boundary.
+    return fetchJson<SavedImage>("/api/images", { method: "POST", body: form }, { errorLabel: "Upload failed", domainErrors: false })
   },
   deleteImage: (id: string) => request<{ ok: true }>(`/api/images/${id}`, { method: "DELETE" }),
   /** Put images on a board or take them off. */

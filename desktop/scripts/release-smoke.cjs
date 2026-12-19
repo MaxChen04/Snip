@@ -4,24 +4,18 @@ const fs = require('node:fs/promises')
 const os = require('node:os')
 const path = require('node:path')
 const http = require('node:http')
-const { _electron } = require('playwright')
 const { prepareRuntimeLayout } = require('../runtime-layout.cjs')
 const { within, closeApp, watchdog, noMainErrors } = require('./bounded.cjs')
+const { freePort, launchElectron, listen } = require('./smoke-helpers.cjs')
 const { execFile } = require('node:child_process')
 const run = require('node:util').promisify(execFile)
 
-async function listen(server) {
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve) })
-  return server.address().port
-}
 async function main() {
   const bundle = path.resolve(process.argv[2] || path.join(__dirname, '../dist/Snip-darwin-arm64/Snip.app'))
   await run('codesign', ['--verify', '--deep', '--strict', bundle])
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'snip-release-smoke-'))
   const profile = path.join(temp, 'profile')
-  const reservation = http.createServer()
-  const port = await listen(reservation)
-  await new Promise(resolve => reservation.close(resolve))
+  const port = await freePort()
   const resourcesPath = path.join(bundle, 'Contents/Resources')
   const config = JSON.parse(await fs.readFile(path.join(resourcesPath, 'app/release.json'), 'utf8'))
   const manifest = JSON.parse(await fs.readFile(path.join(resourcesPath, 'app/package.json'), 'utf8'))
@@ -52,7 +46,7 @@ async function main() {
   const cancelWatchdog = watchdog('release-smoke', 10 * 60000, () => application)
   const movedBundle = path.join(temp, 'Updated Snip.app')
   const origin = `http://localhost:${port}`
-  const launch = location => _electron.launch({ executablePath: path.join(location, `Contents/MacOS/${name}`), env: { ...process.env, SNIP_DESKTOP_PROFILE: profile, SNIP_DESKTOP_PORT: String(port), WRANGLER_SEND_METRICS: 'false', WRANGLER_WRITE_LOGS: 'false' }, timeout: 30000 })
+  const launch = location => launchElectron({ executablePath: path.join(location, `Contents/MacOS/${name}`), env: { SNIP_DESKTOP_PROFILE: profile, SNIP_DESKTOP_PORT: String(port), WRANGLER_SEND_METRICS: 'false', WRANGLER_WRITE_LOGS: 'false' } })
   // Native macOS runners may leave a launched app behind another window, where Chromium throttles it, as smoke.cjs notes.
   const foreground = () => within(application.evaluate(({ app }) => { app.emit('activate'); app.focus({ steal: true }) }), 30000, 'the app did not come to the front')
   try {

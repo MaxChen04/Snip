@@ -5,10 +5,14 @@ const { channelConfig } = require("./channels.cjs")
 
 const REPOSITORY = "MaxChen04/Snip"
 const CHECK_INTERVAL = 6 * 60 * 60 * 1000
-const versionParts = version => /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version) ? version.split(".").map(Number) : null
+function parseVersion(version) {
+  if (typeof version !== "string" || !/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.test(version)) return null
+  const parts = version.split(".").map(Number)
+  return parts.every(Number.isSafeInteger) ? parts : null
+}
 function newer(candidate, current) {
-  const a = versionParts(candidate), b = versionParts(current)
-  if (!a || !b || [...a, ...b].some(n => !Number.isSafeInteger(n))) return false
+  const a = parseVersion(candidate), b = parseVersion(current)
+  if (!a || !b) return false
   for (let i = 0; i < 3; i++) { if (a[i] !== b[i]) return a[i] > b[i] }
   return false
 }
@@ -105,4 +109,4 @@ class Updates extends EventEmitter {
   }
 }
 
-module.exports = { Updates, newer, releaseFrom, latestRelease, CHECK_INTERVAL, REPOSITORY }
+module.exports = { Updates, parseVersion, newer, releaseFrom, latestRelease, CHECK_INTERVAL, REPOSITORY }

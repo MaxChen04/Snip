@@ -4,8 +4,8 @@ import { readFile } from "node:fs/promises"
 import { AGENT_OLDER_MESSAGE, CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, CLOUD_OLDER_MESSAGE, MISMATCH_MESSAGE } from "../shared/capture-protocol"
 import * as agent from "../../capture/src/api"
 
-// The agent, the doctor and the provisioning engine ship without web/shared, so each keeps its own copy of the protocol number and the
-// agent of its messages. These tests keep every copy equal to web/shared/capture-protocol.ts, which the Worker and the app read.
+// The agent imports web/shared/capture-protocol and the provisioning engine reads web/shared/capture-protocol.json,
+// while scripts/doctor.mjs keeps its own literal. These tests keep every copy equal to web/shared/capture-protocol.ts.
 
 test("the capture agent speaks, and words its refusals in, what the Worker and the app do", () => {
   assert.equal(agent.CAPTURE_PROTOCOL, CAPTURE_PROTOCOL)
@@ -16,12 +16,18 @@ test("the capture agent speaks, and words its refusals in, what the Worker and t
 })
 
 test("the doctor and the provisioning engine send the protocol the Worker expects", async () => {
-  for (const file of ["scripts/doctor.mjs", "desktop/provision/setup.cjs"]) {
-    const source = await readFile(new URL(`../../${file}`, import.meta.url), "utf8")
-    const sent = [...source.matchAll(/["']x-snip-capture-protocol["']\s*:\s*["'](\d+)["']/g)].map((m) => m[1])
-    assert.ok(sent.length > 0, `${file} sends the header`)
-    for (const protocol of sent) assert.equal(protocol, String(CAPTURE_PROTOCOL), file)
-  }
+  const doctor = await readFile(new URL("../../scripts/doctor.mjs", import.meta.url), "utf8")
+  const sent = [...doctor.matchAll(/["']x-snip-capture-protocol["']\s*:\s*["'](\d+)["']/g)].map((m) => m[1])
+  assert.ok(sent.length > 0, "scripts/doctor.mjs sends the header")
+  for (const protocol of sent) assert.equal(protocol, String(CAPTURE_PROTOCOL), "scripts/doctor.mjs")
+
+  const sharedJson = JSON.parse(await readFile(new URL("../shared/capture-protocol.json", import.meta.url), "utf8"))
+  assert.equal(sharedJson.CAPTURE_PROTOCOL, CAPTURE_PROTOCOL)
+  assert.equal(sharedJson.CAPTURE_PROTOCOL_HEADER, CAPTURE_PROTOCOL_HEADER)
+
+  const setup = await readFile(new URL("../../desktop/provision/setup.cjs", import.meta.url), "utf8")
+  assert.match(setup, /captureProtocol\(ctx\.root\)/)
+  assert.match(setup, /\[protocol\.CAPTURE_PROTOCOL_HEADER\]:\s*String\(protocol\.CAPTURE_PROTOCOL\)/)
 })
 
 test("the agent keeps assets within the caps the Worker enforces, and strips SVG to what the Worker accepts", async () => {

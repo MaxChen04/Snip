@@ -288,6 +288,16 @@ function compareFiles(expected, listed) {
   return { missing, mismatch, present: expected.length - missing.length };
 }
 
+/** Read a fetch Response as text and parse JSON when present; non-JSON bodies resolve with body: null. */
+async function readOptionalJson(response) {
+  const text = await response.text();
+  let body = null;
+  if (text) {
+    try { body = JSON.parse(text); } catch {}
+  }
+  return { body, text };
+}
+
 module.exports = {
   BUCKET_NAME,
   D1_NAME,
@@ -308,6 +318,7 @@ module.exports = {
   originHost,
   parseCreatedId,
   patchDeployConfig,
+  readOptionalJson,
   readRatelimits,
   readTriggers,
   publicUrlFrom,

@@ -1,5 +1,6 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { existsSync } from "node:fs"
 import { readdir, readFile } from "node:fs/promises"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { mcpApiHandler } from "../worker/mcp"
@@ -8,11 +9,24 @@ import { readStylePart } from "../worker/files"
 import { encodeCursor } from "../worker/mcp-bounds"
 import { STYLE_CHUNK_ELEMENTS, packStyles, stylePartsKey, validStylesSummary, type CapturedStyles, type StyleIndexEntry } from "../shared/style-parts"
 import type { PageUpload } from "../shared/types"
+import { uploadStyleParts } from "../../capture/src/api"
 
-test("the capture agent carries an identical copy of style-parts", async () => {
-  const shared = await readFile(new URL("../shared/style-parts.ts", import.meta.url), "utf8")
-  const capture = await readFile(new URL("../../capture/src/style-parts.ts", import.meta.url), "utf8")
-  assert.equal(capture, shared)
+test("the capture agent imports web/shared/style-parts directly instead of carrying a copy", async () => {
+  assert.equal(existsSync(new URL("../../capture/src/style-parts.ts", import.meta.url)), false)
+  for (const file of ["../../capture/src/api.ts", "../../capture/src/capture.ts"]) {
+    const source = await readFile(new URL(file, import.meta.url), "utf8")
+    assert.match(source, /from "\.\.\/\.\.\/web\/shared\/style-parts"/)
+    assert.doesNotMatch(source, /from "\.\/style-parts"/)
+  }
+  const uploaded = new Map<string, Buffer>()
+  const summary = await uploadStyleParts(
+    { upload: async (key, body) => { uploaded.set(key, Buffer.from(body)); return key } },
+    "refs/r/a/p0/styles.json",
+    styles(10),
+  )
+  assert.ok(summary && validStylesSummary(summary, "refs/r/a/"))
+  assert.equal(summary.parts.key, "refs/r/a/p0/styles-parts.gzm")
+  assert.ok(uploaded.has(summary.parts.key))
 })
 
 test("the parts file sits next to the styles file", () => {

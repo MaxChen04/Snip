@@ -6,6 +6,7 @@
 const http = require('node:http');
 const crypto = require('node:crypto');
 const { StepError } = require('./engine.cjs');
+const { readOptionalJson } = require('./lib.cjs');
 
 // Capture files and the owner's uploaded images.
 const KEY_RE = /^(refs|uploads)\/[a-z0-9]+\/[A-Za-z0-9._\/-]+$/;
@@ -57,9 +58,7 @@ function createTransfer({ url, token, fetchImpl = fetch, timeoutMs = 60_000 } = 
       });
     }
     if (options.raw) return response;
-    const text = await response.text();
-    let body = null;
-    if (text) { try { body = JSON.parse(text); } catch {} }
+    const { body, text } = await readOptionalJson(response);
     return { response, status: response.status, ok: response.ok, body, text };
   }
 

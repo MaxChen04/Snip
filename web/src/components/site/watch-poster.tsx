@@ -7,19 +7,7 @@
  * chunk stays off the initial home page entirely.
  */
 
-const chapters = [
-  {
-    id: "capture",
-    num: "01",
-    short: "Paste once",
-    title: "Paste once. Watch pages land.",
-    desc: "Paste a link in search. Enter saves that page; Save linked pages reads the sitemap, then follows the site\u2019s own links, pricing first.",
-  },
-  { id: "lens", num: "02", short: "The lens", title: "Skim it all with the lens.", desc: "" },
-  { id: "board", num: "03", short: "Boards", title: "Make a board of the good bits.", desc: "" },
-  { id: "styles", num: "04", short: "Styles", title: "Read the styles it really uses.", desc: "" },
-  { id: "agent", num: "05", short: "Agent", title: "Your agent asks. Snip answers.", desc: "" },
-] as const
+import { WATCH_CHAPTERS as chapters } from "./watch-chapters"
 
 export function WatchPoster() {
   return (

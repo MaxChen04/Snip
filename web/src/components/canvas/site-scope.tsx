@@ -28,17 +28,18 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
-import { keepBoth, keepMineInToast, NoteConflict } from "@/components/canvas/note-conflict"
-import { api, NoteConflictError, NotFoundError, type Animation, type Page, type Reference } from "@/lib/api"
+import { NoteConflict, useNoteEditor } from "@/components/canvas/note-conflict"
+import { api, NotFoundError, type Reference } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { useCollections } from "@/lib/collections"
 import { exportReference } from "@/lib/export-reference"
+import { loadReferenceDetail, setReferenceDetail, type ReferenceDetail } from "@/lib/reference-detail"
 import { leaveSite } from "@/lib/scope"
 import { cn } from "@/lib/utils"
 import { WAITING } from "../../../shared/capture-errors"
 import { siteNameOf } from "../../../shared/labels"
 
-export type SiteDetail = { reference: Reference; pages: Page[]; animations: Animation[] }
+export type SiteDetail = ReferenceDetail
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`
 export const isBusy = (r: Reference) => r.status === "queued" || r.status === "capturing" || r.status === "paused"
@@ -56,10 +57,10 @@ export function useSite(id: string | null) {
   const active = useRef(id)
   active.current = id
   const shown = useRef<Reference | null>(null)
-  const load = useCallback(() => {
+  const fetchSite = useCallback((fresh = false) => {
     if (!id || active.current !== id) return Promise.resolve()
     const request = ++latest.current
-    return api.reference(id).then(
+    return loadReferenceDetail(id, { fresh }).then(
       (detail) => {
         if (request !== latest.current) return
         // New pages or recordings: everything else holding a copy of this site (the inspector's) refreshes.
@@ -72,19 +73,28 @@ export function useSite(id: string | null) {
       (error: Error) => request === latest.current && setState((s) => ({ id, detail: s?.id === id && !(error instanceof NotFoundError) ? s.detail : null, error })),
     )
   }, [id])
-  useEffect(() => void load(), [load])
-  // A change made elsewhere (the inspector's note, an upload, a capture) reloads the site too.
+  const reload = useCallback(() => fetchSite(true), [fetchSite])
+  // Always revalidate on entering a site scope so a snapshot cached by the inspector never masks newer server state.
+  useEffect(() => void fetchSite(true), [fetchSite])
+  // A change made elsewhere (the inspector's note, an upload, a capture) reloads the site too; the shared cache already
+  // cleared on RELOAD_EVENT, so this deduplicates with an open inspector reading the same reference.
   useEffect(() => {
-    const onReload = () => void load()
+    const onReload = () => void fetchSite(false)
     window.addEventListener(RELOAD_EVENT, onReload)
     return () => window.removeEventListener(RELOAD_EVENT, onReload)
-  }, [load])
+  }, [fetchSite])
   const current = state?.id === id ? state : undefined
   const r = current?.detail?.reference
   // Paused too, at the default backoff: a resume from another window or the Mac app must reach this one.
-  usePoll(load, !!r && isBusy(r), r?.status === "capturing" ? LIVE_POLL : undefined)
-  const update = (fn: (d: SiteDetail) => SiteDetail) => setState((s) => (s?.id === id && s.detail ? { ...s, detail: fn(s.detail) } : s))
-  return { detail: current?.detail ?? null, error: current?.error ?? null, missing: current?.error instanceof NotFoundError, reload: load, update }
+  usePoll(reload, !!r && isBusy(r), r?.status === "capturing" ? LIVE_POLL : undefined)
+  const update = (fn: (d: SiteDetail) => SiteDetail) =>
+    setState((s) => {
+      if (s?.id !== id || !s.detail || !id) return s
+      const detail = fn(s.detail)
+      setReferenceDetail(id, detail)
+      return { ...s, detail }
+    })
+  return { detail: current?.detail ?? null, error: current?.error ?? null, missing: current?.error instanceof NotFoundError, reload, update }
 }
 
 /**
@@ -92,73 +102,33 @@ export function useSite(id: string | null) {
  * edit. A newer note another writer saved meanwhile is shown instead, with the person's text kept beside it to use.
  */
 function NoteField({ r, onSaved, onCancel }: { r: Reference; onSaved: (notes: string | null) => void; onCancel: () => void }) {
-  const [value, setValue] = useState(r.notes ?? "")
-  const [mine, setMine] = useState<string | null>(null)
   const cancelling = useRef(false)
-  /** The note as this field last read it: what a save goes over. */
-  const base = useRef(r.notes ?? "")
-  const typed = useRef(value)
-  typed.current = value
-  const kept = useRef(mine)
-  kept.current = mine
-  const mounted = useRef(true)
-  // A newer note read from the library replaces the field only while nothing typed here is unsaved.
-  useEffect(() => {
-    if (typed.current !== base.current) return
-    base.current = r.notes ?? ""
-    setValue(base.current)
-  }, [r.notes])
-  // Closing with the person's text still beside a newer note keeps it where they can still use it.
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      if (kept.current !== null) keepMineInToast(r.id, kept.current, base.current, onSaved)
-    }
-  }, [r.id])
-  const save = async () => {
+  const editor = useNoteEditor({
+    referenceId: r.id,
+    notes: r.notes,
+    onChange: onSaved,
+    onSaveError: (e) => void toast.error(e.message),
+  })
+  const onBlur = () => {
     if (cancelling.current) {
       cancelling.current = false
       return
     }
-    const next = typed.current.trim()
-    if (next === base.current) return
-    try {
-      await api.setNotes(r.id, next, base.current)
-      base.current = next
-      if (mounted.current) setValue(next)
-      onSaved(next || null)
-    } catch (e) {
-      if (!(e instanceof NoteConflictError)) return void toast.error((e as Error).message)
-      const latest = keepBoth(kept.current, typed.current.trim())
-      base.current = e.notes ?? ""
-      onSaved(e.notes)
-      // Closed while the save was on its way (a click outside): the text stays in a toast instead.
-      if (!mounted.current) return keepMineInToast(r.id, latest, e.notes, onSaved)
-      setMine(latest)
-      setValue(base.current)
-    }
-  }
-  const useMine = () => {
-    if (mine === null) return
-    typed.current = mine
-    setValue(mine)
-    setMine(null)
-    void save()
+    void editor.save()
   }
   return (
     <>
     <textarea
-      value={value}
-      onChange={(e) => setValue(e.target.value)}
-      onBlur={save}
+      value={editor.value}
+      onChange={(e) => editor.setValue(e.target.value)}
+      onBlur={onBlur}
       onKeyDown={(e) => {
         if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) e.currentTarget.blur()
         if (e.key === "Escape") {
           // Discard the edit and keep the popover open: the next Escape closes it.
           e.stopPropagation()
           cancelling.current = true
-          setValue(r.notes ?? "")
+          editor.reset(r.notes ?? "")
           onCancel()
         }
       }}
@@ -168,7 +138,7 @@ function NoteField({ r, onSaved, onCancel }: { r: Reference; onSaved: (notes: st
       placeholder="Add a note: what to borrow from it"
       className="field-sizing-content max-h-40 min-h-16 w-full resize-none rounded-lg bg-ink-2 px-3 py-2 text-xs text-foreground outline-none placeholder:text-ink-9 focus-visible:outline-2 focus-visible:outline-offset-2 dark:bg-ink-3"
     />
-    {mine !== null && <NoteConflict mine={mine} onUse={useMine} onDiscard={() => setMine(null)} />}
+    {editor.mine !== null && <NoteConflict mine={editor.mine} onUse={editor.useMine} onDiscard={editor.discardMine} />}
     </>
   )
 }

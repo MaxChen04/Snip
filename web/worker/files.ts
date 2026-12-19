@@ -1,5 +1,31 @@
 import { isGzipKey } from "../shared/types"
 
+export const DEFAULT_OBJECT_CONTENT_TYPE = "application/octet-stream"
+
+// Keep the key grammar in sync with the desktop transfer client.
+const KEY_RE = /^(refs|uploads)\/[a-z0-9]+\/[A-Za-z0-9._\/-]+$/
+export const validKey = (key: unknown): key is string => typeof key === "string" && KEY_RE.test(key) && !key.includes("..")
+
+export function objectKeyFromPath(path: string, prefix: string, { decode = true } = {}): string | null {
+  if (!path.startsWith(prefix)) return null
+  const suffix = path.slice(prefix.length)
+  const key = decode ? decodeURIComponent(suffix) : suffix
+  return validKey(key) ? key : null
+}
+
+/** Raw transfers describe the stored bytes; file serving applies metadata before choosing a range or encoding. */
+export function objectResponseHeaders(object: R2Object, mode: "stored" | "metadata"): Headers {
+  const headers = new Headers()
+  if (mode === "stored") {
+    headers.set("content-length", String(object.size))
+    headers.set("content-type", object.httpMetadata?.contentType ?? DEFAULT_OBJECT_CONTENT_TYPE)
+  } else {
+    object.writeHttpMetadata(headers)
+  }
+  headers.set("etag", object.httpEtag)
+  return headers
+}
+
 /**
  * The one place that knows a stored file may be gzipped: a `gzipKey` comes back unzipped unless `unzip: false`, any
  * other key untouched. Reading depends on the name alone, so every later version must keep this reader; to stop

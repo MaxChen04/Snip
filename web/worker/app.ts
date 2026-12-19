@@ -1,6 +1,6 @@
 import { Hono, type Context, type Next } from "hono"
 import { ASSET_LIMITS, ASSETS_STATUSES, PAGE_LANDINGS, PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
-import { acceptsGzip, getFile } from "./files"
+import { acceptsGzip, DEFAULT_OBJECT_CONTENT_TYPE, getFile, objectKeyFromPath, objectResponseHeaders } from "./files"
 import {
   type AppEnv,
   finishLogin,
@@ -27,7 +27,7 @@ import { signInPath } from "../shared/safe-next"
 import { CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, parseProtocol, refusalMessage } from "../shared/capture-protocol"
 import { loginOptions, loginVerify, registerOptions, registerVerify, listDevices, removeDevice } from "./passkeys"
 import { escapeHtml, ownerLinkPage, ownerLinkSubmit } from "./owner"
-import { transfer, validKey } from "./transfer"
+import { transfer } from "./transfer"
 import { WORKER_VERSION } from "./version"
 import { cachedStorageUsage } from "./storage-usage"
 
@@ -140,12 +140,9 @@ app.post("/authorize", async (c) => {
 
 // ---------- Files (R2) ----------
 
-// Capture files. The agent may only write these.
-const KEY_RE = /^refs\/[a-z0-9]+\/[A-Za-z0-9._\/-]+$/
-
 app.get("/files/*", async (c) => {
-  const key = decodeURIComponent(c.req.path.slice("/files/".length))
-  if (!validKey(key)) return c.notFound()
+  const key = objectKeyFromPath(c.req.path, "/files/")
+  if (!key) return c.notFound()
   const signedOk = await verifyFileSig(c.env, key, c.req.query("exp"), c.req.query("sig"))
   if (!signedOk && !(await getSession(c))) return c.json({ error: "unauthorized" }, 401)
   // Byte ranges, which Safari needs before it will play a video. R2 reads the Range header itself. A gzipped file has
@@ -160,10 +157,9 @@ app.get("/files/*", async (c) => {
     : await getFile(c.env.FILES, key, undefined, { unzip: !passthrough })
   if (!file) return c.notFound()
   const obj = file.object
-  const headers = new Headers()
-  obj.writeHttpMetadata(headers)
+  const headers = objectResponseHeaders(obj, "metadata")
   // R2's ETag names the stored bytes. The unzipped body is the same content in another encoding: a weak validator.
-  headers.set("etag", gzipped && !passthrough ? `W/${obj.httpEtag}` : obj.httpEtag)
+  if (gzipped && !passthrough) headers.set("etag", `W/${obj.httpEtag}`)
   headers.set("accept-ranges", gzipped ? "none" : "bytes")
   if (gzipped) headers.set("vary", "accept-encoding")
   // No content-length on either: the unzipped size isn't stored, and the edge may re-encode a passed-through body.
@@ -512,16 +508,16 @@ agent.post("/jobs/:id/pause", async (c) => {
 })
 
 agent.put("/files/*", async (c) => {
-  const key = c.req.path.slice("/agent/files/".length)
+  const key = objectKeyFromPath(c.req.path, "/agent/files/", { decode: false })
   const lease = leaseFrom(c)
-  if (!KEY_RE.test(key) || key.includes("..")) return c.json({ error: "bad key" }, 400)
+  if (!key?.startsWith("refs/")) return c.json({ error: "bad key" }, 400)
   const parts = key.split("/")
   // The file goes in the namespace of the capture this lease holds.
   const attempt = await db.leasedAttempt(c.env.DB, parts[1]!, lease)
   if (!attempt || parts[2] !== attempt) return c.json({ error: "job is gone" }, 410)
   const upload = await db.beginUpload(c.env.DB, parts[1]!, lease, key)
   if (!upload) return c.json({ error: "job is gone" }, 410)
-  let contentType = c.req.header("content-type") ?? "application/octet-stream"
+  let contentType = c.req.header("content-type") ?? DEFAULT_OBJECT_CONTENT_TYPE
   let body: ReadableStream | ArrayBuffer | null = c.req.raw.body
   // An asset file is untrusted bytes from a website: its type comes from its name, never the agent's header, and it is checked before it is kept.
   if (parts[3] === "assets") {

@@ -17,10 +17,9 @@ import { createRequire } from "node:module"
 import fs from "node:fs"
 import os from "node:os"
 import path from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { pathToFileURL } from "node:url"
 import { localConfigPath } from "../web/local-config.mjs"
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
+import { ROOT, createRunner, fail, git, log } from "./cli.mjs"
 const BRANCH = "main"
 const APP_ID = "dev.snip.desktop"
 const { newestRelease } = createRequire(import.meta.url)("../desktop/source-updates.cjs")
@@ -82,25 +81,7 @@ export function resolveTarget(git, channel) {
   return { label, target, behind: count(`HEAD..${target}`), ahead: count(`${target}..HEAD`) }
 }
 
-const log = message => console.log(`\x1b[1m›\x1b[0m ${message}`)
-const fail = message => { console.error(`\n\x1b[31m✗\x1b[0m ${message}`); process.exit(1) }
-const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim()
-function run(label, cmd, args, options = {}) {
-  log(label)
-  const result = spawnSync(cmd, args, { cwd: ROOT, stdio: "inherit", ...options })
-  if (result.status !== 0) {
-    fail(`${label} failed. Fix the error above, then run \`npm run update\` again to finish.`)
-  }
-}
-function npmCommand() {
-  if (process.env.npm_execpath?.endsWith(".js")) return [process.execPath, [process.env.npm_execpath]]
-  const sibling = path.join(path.dirname(process.execPath), "npm")
-  return [fs.existsSync(sibling) ? sibling : "npm", []]
-}
-function npm(label, args, options) {
-  const [cmd, prefix] = npmCommand()
-  run(label, cmd, [...prefix, ...args], options)
-}
+const { run, npm } = createRunner("then run `npm run update` again to finish.")
 
 const mac = process.platform === "darwin"
 const installedApp = () => ["/Applications/Snip.app", path.join(os.homedir(), "Applications/Snip.app")].find(dir => fs.existsSync(dir))
