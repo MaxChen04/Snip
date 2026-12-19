@@ -871,8 +871,8 @@ async function forceQuit() {
         message: quitWaiting.site ? `Stopping the capture of ${quitWaiting.site}` : "Stopping a capture",
         detail: [
           `${identity.name} quits by itself once the page in progress is stopped. The capture carries on the next time ${identity.name} opens, unless you had paused or stopped it.`,
-          `Quit now stops it at once; the capture carries on a minute or two after ${identity.name} opens again.`,
-          "A capture interrupted three times in a row before it saves a page stops there and needs Retry.",
+          `Quit now stops it at once; the capture carries on within a couple of minutes of quitting, once ${identity.name} is open.`,
+          "A capture interrupted four times in a row without saving a page stops there and needs Retry.",
         ].join("\n\n"),
         buttons: ["Wait", "Quit now"],
       }
