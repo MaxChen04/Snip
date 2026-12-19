@@ -83,7 +83,8 @@ const labels = { web: "Web app", capture: "Capture agent", models: "Search model
 // The model service's port and bearer for this launch; the local Worker gets both, the renderer neither.
 let models = null, config = readConfig(app.getPath("userData")), loggedConfigError
 let tray, win, node, idleTimer, readyTimer, layout, updates, sourceUpdates
-let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true, quitNote = null
+/** quitWaiting: the capture a quit waits for ({ site }), so the quit's own question can name it; null when the quit waits for none. */
+let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true, quitWaiting = null
 let startupError = "", lastUrl = null, position = null
 let resolvingNode = false
 let cloudLibraryWin = null, cloudState = null, cloudMode = "local"
@@ -362,7 +363,11 @@ function recreateWindow() {
   createWindow()
 }
 function showApp() {
-  if (quitting) return
+  // A quit waiting for a capture opens no main window; the Dock brings its question back to the front instead.
+  if (quitting) {
+    if (quitWaiting && !finishedQuit) void forceQuit()
+    return
+  }
   clearTimeout(idleTimer)
   if (!win || win.isDestroyed()) createWindow()
   if (win.isMinimized()) win.restore()
@@ -853,8 +858,13 @@ async function stopWeb() {
   refresh()
   try { await shutdown } finally { shutdown = null; refresh() }
 }
+/** The Force quit question. While a quit waits for a capture it is that wait's own window: it names the site and says Snip quits by itself. */
 async function forceQuit() {
-  const { response } = await dialogs.messageBox({ type: "warning", buttons: ["Keep finishing", "Force quit"], defaultId: 0, cancelId: 0, message: "Interrupt the current capture?", detail: "An unfinished capture may need to be retried when Snip starts again." })
+  const retry = "An unfinished capture may need to be retried when Snip starts again."
+  const asked = quitWaiting
+    ? { message: quitWaiting.site ? `Finishing the capture of ${quitWaiting.site}` : "Finishing a capture", detail: `${identity.name} will quit by itself when it is done. ${retry}` }
+    : { message: "Interrupt the current capture?", detail: retry }
+  const { response } = await dialogs.messageBox({ type: "warning", buttons: ["Keep finishing", "Force quit"], defaultId: 0, cancelId: 0, ...asked })
   if (response !== 1) return
   quitting = true
   try { cloudRun?.child?.kill("SIGKILL") } catch {}
@@ -1033,36 +1043,33 @@ app.on("activate", () => { if (app.isReady()) showApp() })
 app.on("window-all-closed", () => {})
 app.on("will-quit", () => { updates?.dispose(); sourceUpdates?.dispose() })
 /**
- * A quit that waits for a capture says so at once: the windows go, and one notification names the site and where Force quit
- * is (clicking it asks the same Force quit question as the menu). Without notifications the windows still go and the
- * menu-bar text says what is happening.
+ * A quit that waits for a capture says so at once, in a window of Snip's own (no notification permission needed): the main
+ * windows go and the Force quit question names the site and says Snip quits by itself. It closes when the quit ends.
  */
-function quitNotice() {
+function quitQuestion() {
   const capture = services.capture
   // Capturing, or a stop (from the menu, a mode change or a deploy) still finishing a capture: the quit waits for either.
   if (capture.status !== "busy" && !(capture.status === "stopping" && capture.site)) return
+  quitWaiting = { site: capture.site || null }
   try {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.hide()
-    // Held here, so its click handler outlives the function for as long as the quit waits.
-    quitNote = new Notification({ title: `Finishing a capture before quitting`, body: `${identity.name} is finishing the capture of ${capture.site || "a site"} before it quits. Force quit is in the menu bar.` })
-    quitNote.on("click", () => void forceQuit())
-    quitNote.show()
-  } catch (error) { console.error("quit notice:", error) }
+  } catch (error) { console.error("quit question:", error) }
+  void forceQuit()
 }
 function beforeQuit(event) {
   accounts.stopAll()
-  // An open message box answers as cancelled, so it never holds the quit.
-  dialogs.closeAll()
+  // Quit again while waiting for a capture: its question stays and comes forward. Otherwise an open message box answers as
+  // cancelled, so it never holds the quit, and the quit's own question closes as it ends.
+  if (quitting && quitWaiting && !finishedQuit) void forceQuit()
+  else dialogs.closeAll()
   if (finishedQuit) return
   event.preventDefault()
   if (quitting) return
   quitting = true
-  quitNotice()
+  quitQuestion()
   void (async () => {
     // Whatever happened while draining, the quit ends: otherwise `quitting` stays set and every later quit is refused above.
     try { await drainForQuit() } catch (error) { console.error("quit:", error) } finally {
-      // Its capture is over: a notice left in Notification Center would only reopen Snip.
-      try { quitNote?.close() } catch {}
       finishedQuit = true
       app.quit()
     }

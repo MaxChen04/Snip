@@ -88,7 +88,7 @@ test("before-quit always ends with the app quitting, even when draining throws",
   let quits = 0, settle
   const quitted = new Promise(resolve => (settle = resolve))
   const context = vm.createContext({
-    quitNotice: () => {}, quitNote: null, accounts: { stopAll: () => {} }, dialogs: { closeAll: () => {} }, finishedQuit: false, quitting: false, console: { error: () => {} },
+    quitQuestion: () => {}, quitWaiting: null, accounts: { stopAll: () => {} }, dialogs: { closeAll: () => {} }, finishedQuit: false, quitting: false, console: { error: () => {} },
     drainForQuit: async () => { throw new Error("state write failed") },
     app: { quit: () => { quits++; settle() } },
   })
