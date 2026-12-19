@@ -858,13 +858,21 @@ async function stopWeb() {
   refresh()
   try { await shutdown } finally { shutdown = null; refresh() }
 }
-/** The Force quit question. While a quit waits for a capture it is that wait's own window: it names the site and says Snip quits by itself. */
+/**
+ * The Force quit question. While a quit waits for a capture it is that wait's own window, and says what the quit does: the
+ * agent stops the page in flight and hands the capture back, then the app exits; the next launch resumes it from its
+ * checkpoint. Quitting now kills the agent instead, and the Worker requeues the capture once its claim goes stale, so it
+ * resumes all the same.
+ */
 async function forceQuit() {
-  const retry = "An unfinished capture may need to be retried when Snip starts again."
   const asked = quitWaiting
-    ? { message: quitWaiting.site ? `Finishing the capture of ${quitWaiting.site}` : "Finishing a capture", detail: `${identity.name} will quit by itself when it is done. ${retry}` }
-    : { message: "Interrupt the current capture?", detail: retry }
-  const { response } = await dialogs.messageBox({ type: "warning", buttons: ["Keep finishing", "Force quit"], defaultId: 0, cancelId: 0, ...asked })
+    ? {
+        message: quitWaiting.site ? `Stopping the capture of ${quitWaiting.site}` : "Stopping a capture",
+        detail: `${identity.name} quits by itself as soon as it has. The capture carries on from where it stopped the next time ${identity.name} opens.`,
+        buttons: ["Wait", "Quit now"],
+      }
+    : { message: "Interrupt the current capture?", detail: "An unfinished capture may need to be retried when Snip starts again.", buttons: ["Keep finishing", "Force quit"] }
+  const { response } = await dialogs.messageBox({ type: "warning", defaultId: 0, cancelId: 0, ...asked })
   if (response !== 1) return
   quitting = true
   try { cloudRun?.child?.kill("SIGKILL") } catch {}
@@ -955,7 +963,7 @@ function configureSourceUpdates() {
   let notified
   sourceUpdates.on("change", () => {
     refresh()
-    if (sourceUpdates.phase === "available" && sourceUpdates.head && notified !== sourceUpdates.head) {
+    if (!quitting && sourceUpdates.phase === "available" && sourceUpdates.head && notified !== sourceUpdates.head) {
       notified = sourceUpdates.head
       const note = new Notification({ title: "A Snip update is available", body: sourceUpdates.target === "main" ? `${sourceUpdates.behind} new ${sourceUpdates.behind === 1 ? "change" : "changes"} on GitHub. Click to update.` : `Snip ${sourceUpdates.target} is ready to install. Click to update.` })
       note.on("click", () => void sourceUpdateDialog())
@@ -974,7 +982,7 @@ function configureUpdates() {
   let notifiedVersion
   updates.on("change", () => {
     refresh()
-    if (updates.phase === "available" && notifiedVersion !== updates.release.version) {
+    if (!quitting && updates.phase === "available" && notifiedVersion !== updates.release.version) {
       notifiedVersion = updates.release.version
       const note = new Notification({ title: "A Snip update is available", body: `${identity.name} ${updates.release.version} is ready to download from the menu bar.` })
       note.on("click", () => void updateDialog())
