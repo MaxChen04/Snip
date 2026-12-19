@@ -302,10 +302,10 @@ npm run typecheck
 npm run build -w web
 npx playwright install chromium # needed by the capture and UI browser tests
 npm test               # core (web and capture), desktop app tests, and UI browser tests
-npm run test:browser   # gallery and Cloud library browser suites, one test file at a time
+npm run test:browser   # gallery and Cloud library browser suites, built once and run concurrently against shared servers
 ```
 
-CI runs `test:core` and `test:app` in the core job, `test:browser` in a separate path-gated job, and native Mac smoke and build checks as applicable. Docs-only pull requests skip those jobs. `npm run test:desktop` runs the Mac app smoke test locally.
+CI splits `core` into parallel jobs (`migration-history`, `web-unit`, `capture-unit`, `capture-browser`, `desktop-unit`), splits `browser` into four weighted `browser-tests` shards plus `site-load` (mobile/desktop) and `site-runtime-csp` behind path-gated aggregator checks, and runs native Mac checks and standalone builds in parallel. Docs-only pull requests skip the code and web jobs. `npm run test:desktop` runs the Mac app smoke test locally.
 
 ## Stack
 
