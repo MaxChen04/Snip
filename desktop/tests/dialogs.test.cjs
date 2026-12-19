@@ -343,11 +343,7 @@ test("quitting while a capture runs hides the main windows and at once asks, by 
   assert.equal(target.prompts.length, 1, "one question window")
   const { message, detail, buttons, defaultId } = target.prompts[0].options
   assert.equal(message, "Stopping the capture of raycast.com")
-  assert.equal(detail, [
-    "Snip Dev quits by itself once the page in progress is stopped. The capture carries on the next time Snip Dev opens, unless you had paused or stopped it.",
-    "Quit now stops it at once; the capture carries on within a couple of minutes of quitting, once Snip Dev is open.",
-    "A capture interrupted four times in a row without saving a page stops there and needs Retry.",
-  ].join("\n\n"))
+  assert.equal(detail, "Snip Dev will quit by itself within a few minutes. Anything unfinished carries on the next time you open it.")
   assert.deepEqual([[...buttons], defaultId], [["Wait", "Quit now"], 0])
   assert.doesNotMatch(`${message} ${detail}`, /\bSnip\b(?! Dev)/, "one name throughout: the app's own")
 

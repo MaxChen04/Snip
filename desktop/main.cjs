@@ -859,21 +859,16 @@ async function stopWeb() {
   try { await shutdown } finally { shutdown = null; refresh() }
 }
 /**
- * The Force quit question. While a quit waits for a capture it is that wait's own window, and says what the quit does: the
- * agent stops the page in flight and hands the capture back, then the app exits; the next launch resumes it from its
- * checkpoint. Quitting now kills the agent instead, and the Worker requeues the capture once its claim goes stale (90 s), so it
- * resumes all the same. Both count toward the Worker's limit of reclaims without a saved page, past which it fails for Retry;
- * a capture the person paused or stopped stays as they left it.
+ * The Force quit question. While a quit waits for a capture it is that wait's own window: the agent stops the page in flight
+ * and hands the capture back (a wait capped at CAPTURE_DRAIN_MS), then the app exits; the next launch resumes it. Quitting now kills
+ * the agent instead, and the Worker requeues the capture once its claim goes stale. A capture that keeps being interrupted
+ * without saving a page fails with its own Retry receipt, so the question does not mention it.
  */
 async function forceQuit() {
   const asked = quitWaiting
     ? {
         message: quitWaiting.site ? `Stopping the capture of ${quitWaiting.site}` : "Stopping a capture",
-        detail: [
-          `${identity.name} quits by itself once the page in progress is stopped. The capture carries on the next time ${identity.name} opens, unless you had paused or stopped it.`,
-          `Quit now stops it at once; the capture carries on within a couple of minutes of quitting, once ${identity.name} is open.`,
-          "A capture interrupted four times in a row without saving a page stops there and needs Retry.",
-        ].join("\n\n"),
+        detail: `${identity.name} will quit by itself within a few minutes. Anything unfinished carries on the next time you open it.`,
         buttons: ["Wait", "Quit now"],
       }
     : { message: "Interrupt the current capture?", detail: `An unfinished capture may need to be retried when ${identity.name} starts again.`, buttons: ["Keep finishing", "Force quit"] }
