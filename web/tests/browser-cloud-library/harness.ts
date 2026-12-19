@@ -20,6 +20,9 @@ export interface Server {
 }
 
 export async function startVite(): Promise<Server> {
+  if (process.env.SNIP_TEST_CLOUD_URL) {
+    return { url: process.env.SNIP_TEST_CLOUD_URL, stop: async () => {} }
+  }
   // Port 0: the OS picks a free port and Vite prints the one it bound. A port picked here instead could be taken by the
   // time Vite binds it, or be one fetch and Chromium refuse to open (6566, 6665-6669, 6697: "bad port").
   const child: ChildProcess = spawn(viteBin, ["--config", "vite.cloud-library.config.ts", "--port", "0", "--strictPort", "--host", "127.0.0.1", "--logLevel", "info"], {
@@ -77,6 +80,9 @@ export async function startVite(): Promise<Server> {
 }
 
 export async function launch(): Promise<Browser> {
+  if (process.env.SNIP_TEST_BROWSER_WS) {
+    return chromium.connect(process.env.SNIP_TEST_BROWSER_WS)
+  }
   return chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
 }
 

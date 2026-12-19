@@ -16,6 +16,17 @@ export default defineConfig({
   cacheDir: path.join(os.tmpdir(), `snip-browser-vite-${process.env.SNIP_BROWSER_PORT ?? "x"}`),
   plugins: [react(), tailwindcss()],
   resolve: { alias: { "@": path.join(web, "src") } },
+  build: {
+    outDir: "dist-browser",
+    emptyOutDir: true,
+    // Keep site/home.html in the self-hosted variant (no VITE_PUBLIC_SITE=1) for the /site/home.html browser tests.
+    rollupOptions: {
+      input: {
+        index: path.join(web, "index.html"),
+        siteHome: path.join(web, "site/home.html"),
+      },
+    },
+  },
   server: { fs: { allow: [path.resolve(web, "..")] } },
   clearScreen: false,
 })

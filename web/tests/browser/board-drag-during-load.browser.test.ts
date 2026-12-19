@@ -39,9 +39,11 @@ test("an item dragged while a load is in flight stays where it was dropped", asy
   await page.mouse.move(px + 100, py, { steps: 5 })
   await page.mouse.move(px + 200, py, { steps: 5 })
   await page.mouse.up()
-  await sleep(100)
-  const dropped = (await x.boundingBox())!
-  assert.ok(Math.abs(dropped.x - (start.x + 200)) < 2, `precondition: the drag should have moved X by 200px (moved ${dropped.x - start.x})`)
+  // The drop spring settles from the drag offset (~3px short at mouseup) over ~300ms.
+  const dropped = await until("the drag moves X by 200px", async () => {
+    const b = (await x.boundingBox())!
+    return Math.abs(b.x - (start.x + 200)) < 2 ? b : undefined
+  }, 2000)
 
   release.open()
   await sleep(700)

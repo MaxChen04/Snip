@@ -20,8 +20,12 @@ jobs:
     if: github.repository == 'MaxChen04/Snip' && (github.ref == 'refs/heads/main' || inputs.dry_run)
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     outputs:
       build: ${{ steps.last.outputs.build }}
+      checks_passed: ${{ steps.checks.outputs.passed }}
     steps:
       - id: last
         env:
@@ -36,6 +40,21 @@ jobs:
           else
             echo "Last published nightly: ${TAG:-none}. Building $COMMIT."
             echo 'build=true' >> "$GITHUB_OUTPUT"
+          fi
+      - id: checks
+        if: steps.last.outputs.build == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          PASSED="$(gh api "repos/$GH_REPO/actions/workflows/check.yml/runs?head_sha=$COMMIT&event=push&status=completed&per_page=20" --jq 'any(.workflow_runs[]; .conclusion == "success")' 2>/dev/null || echo 'false')"
+          if [[ "$PASSED" == "true" ]]; then
+            echo "Checks workflow already passed on $COMMIT; nightly will skip duplicate test:core && test:app."
+            echo 'passed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "No successful Checks run found on $COMMIT; nightly will run test:core && test:app."
+            echo 'passed=false' >> "$GITHUB_OUTPUT"
           fi
   nightly:
     needs: gate
@@ -65,9 +84,18 @@ jobs:
       - run: npm ci --prefix desktop
       - run: npm run typecheck
       - run: npm run build -w web
-      - run: npx --no-install playwright install chromium
-      # The pull request's browser check covers the UI suite; a flaky UI test must not block a shipped build.
-      - run: npm run test:core && npm run test:app
+      - id: pw
+        run: echo "version=$(node -p 'require("./node_modules/playwright/package.json").version')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ steps.pw.outputs.version }}
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx --no-install playwright install chromium
+      # Skip re-running test:core && test:app on macos-15 when Checks already passed on this exact commit.
+      - if: needs.gate.outputs.checks_passed != 'true'
+        run: npm run test:core && npm run test:app
       - run: npm run test:desktop
       - name: Build Snip Dev
         env:

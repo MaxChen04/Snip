@@ -38,13 +38,13 @@ jobs:
           grep -qx 'qa/migration-history.mjs' <<< "$files" && code=true
           grep -qE '^(web/|desktop/provision/|package(-lock)?\.json$|\.github/workflows/check\.yml$)' <<< "$files" && web=true
           echo "code=$code" >> "$GITHUB_OUTPUT"; echo "web=$web" >> "$GITHUB_OUTPUT"
-  # core and browser are required checks, so both report on every pull request: a skipped job counts as passed.
-  # If changes itself fails, both run rather than skip, so a broken diff cannot pass the gate silently.
-  core:
+
+  # ---- core checks (parallelized behind the required `core` aggregator job) ----
+  migration-history:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -54,22 +54,198 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      # Every migration set a release tag shipped still upgrades, and no shipped migration was edited (needs the tags fetch-depth 0 brings).
+      # Every migration set a release tag shipped still upgrades, and no shipped migration was edited (needs fetch-depth 0 for tags).
       - run: node qa/migration-history.mjs
+
+  web-unit:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
       - run: npm run typecheck
       - run: npm run build -w web
       - run: npm run build:site -w web
       - run: node web/scripts/generate-llms.mjs --outDir web/dist-site --check
       - run: node web/scripts/bench-site.mjs --assert-static
-      - run: npx --no-install playwright install --with-deps chromium
-      # The UI browser suite has its own job and budget; do not run it twice.
-      - run: npm run test:core && npm run test:app
-  # The UI suite drives web/ (and the engine's loopback in desktop/provision/), so a change elsewhere cannot break it.
-  browser:
+      - run: node --import tsx --test web/tests/*.test.ts
+
+  capture-unit:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - id: pw
+        run: echo "version=$(node -p 'require("./node_modules/playwright/package.json").version')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ steps.pw.outputs.version }}
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx --no-install playwright install --with-deps chromium
+      - if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx --no-install playwright install-deps chromium
+      - name: Run capture unit tests
+        run: |
+          mapfile -t files < <(find capture/tests -maxdepth 1 -name '*.test.ts' ! -name '*.browser.test.ts' | sort)
+          test "${#files[@]}" -gt 0
+          node --import tsx --test "${files[@]}"
+
+  capture-browser:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - id: pw
+        run: echo "version=$(node -p 'require("./node_modules/playwright/package.json").version')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ steps.pw.outputs.version }}
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx --no-install playwright install --with-deps chromium
+      - if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx --no-install playwright install-deps chromium
+      - run: node --import tsx --test capture/tests/*.browser.test.ts
+
+  desktop-unit:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.code == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - id: pw
+        run: echo "version=$(node -p 'require("./node_modules/playwright/package.json").version')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ steps.pw.outputs.version }}
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx --no-install playwright install --with-deps chromium
+      - if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx --no-install playwright install-deps chromium
+      - run: npm run test:app
+
+  # Preserve the exact required status check name `core` from branch protection.
+  core:
+    needs: [changes, migration-history, web-unit, capture-unit, capture-browser, desktop-unit]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          CODE: ${{ needs.changes.outputs.code }}
+          MIGRATION: ${{ needs.migration-history.result }}
+          WEB: ${{ needs.web-unit.result }}
+          CAP_UNIT: ${{ needs.capture-unit.result }}
+          CAP_BROWSER: ${{ needs.capture-browser.result }}
+          DESKTOP: ${{ needs.desktop-unit.result }}
+        run: |
+          if [[ "$CHANGES" == "success" && "$CODE" == "false" ]]; then
+            for r in "$MIGRATION" "$WEB" "$CAP_UNIT" "$CAP_BROWSER" "$DESKTOP"; do
+              if [[ "$r" != "skipped" && "$r" != "success" ]]; then
+                echo "Unexpected core result while code=false: $r"
+                exit 1
+              fi
+            done
+            echo "No code changes; core skipped."
+            exit 0
+          fi
+          for pair in "migration-history:$MIGRATION" "web-unit:$WEB" "capture-unit:$CAP_UNIT" "capture-browser:$CAP_BROWSER" "desktop-unit:$DESKTOP"; do
+            if [[ "${pair#*:}" != "success" ]]; then
+              echo "Required core job did not succeed: $pair"
+              exit 1
+            fi
+          done
+
+  # ---- browser checks (4 weighted shards + split bench-site behind the required `browser` aggregator job) ----
+  browser-tests:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: ${{ matrix.shard == 1 && 0 || 2 }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - id: pw
+        run: echo "version=$(node -p 'require("./node_modules/playwright/package.json").version')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ matrix.shard == 1 && 'chromium-webkit' || 'chromium' }}-${{ steps.pw.outputs.version }}
+      # WebKit stands in for Safari in site-hero-inspector (pinned to shard 1).
+      - if: matrix.shard == 1 && steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx --no-install playwright install --with-deps chromium webkit
+      - if: matrix.shard == 1 && steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx --no-install playwright install-deps chromium webkit
+      - if: matrix.shard != 1 && steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx --no-install playwright install --with-deps chromium
+      - if: matrix.shard != 1 && steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx --no-install playwright install-deps chromium
+      - if: matrix.shard == 1
+        run: npm run build:site -w web
+      - env:
+          SNIP_PREBUILT_SITE: ${{ matrix.shard == 1 && '1' || '' }}
+        run: node web/scripts/run-browser-tests.mjs --shard=${{ matrix.shard }}/4 --concurrency=4
+
+  site-load:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [mobile, desktop]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -79,8 +255,75 @@ jobs:
           node-version: '24'
           cache: npm
       - run: npm ci
-      # WebKit stands in for Safari where the site behaves differently there (focus after a click).
-      - run: npx --no-install playwright install --with-deps chromium webkit
-      - run: npm run test:browser
+      - id: pw
+        run: echo "version=$(node -p 'require("./node_modules/playwright/package.json").version')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ steps.pw.outputs.version }}
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx --no-install playwright install --with-deps chromium
+      - if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx --no-install playwright install-deps chromium
       - run: npm run build:site -w web
-      - run: node web/scripts/bench-site.mjs --load --runtime --csp --runs=3
+      - run: node web/scripts/bench-site.mjs --load --profiles=${{ matrix.profile }} --runs=3
+
+  site-runtime-csp:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - id: pw
+        run: echo "version=$(node -p 'require("./node_modules/playwright/package.json").version')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ steps.pw.outputs.version }}
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx --no-install playwright install --with-deps chromium
+      - if: steps.pw-cache.outputs.cache-hit == 'true'
+        run: npx --no-install playwright install-deps chromium
+      - run: npm run build:site -w web
+      - run: node web/scripts/bench-site.mjs --runtime --csp
+
+  # Preserve the exact required status check name `browser` from branch protection.
+  browser:
+    needs: [changes, browser-tests, site-load, site-runtime-csp]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          WEB: ${{ needs.changes.outputs.web }}
+          SHARDS: ${{ needs.browser-tests.result }}
+          LOAD: ${{ needs.site-load.result }}
+          RUNTIME_CSP: ${{ needs.site-runtime-csp.result }}
+        run: |
+          if [[ "$CHANGES" == "success" && "$WEB" == "false" ]]; then
+            for r in "$SHARDS" "$LOAD" "$RUNTIME_CSP"; do
+              if [[ "$r" != "skipped" && "$r" != "success" ]]; then
+                echo "Unexpected browser result while web=false: $r"
+                exit 1
+              fi
+            done
+            echo "No web changes; browser skipped."
+            exit 0
+          fi
+          for pair in "browser-tests:$SHARDS" "site-load:$LOAD" "site-runtime-csp:$RUNTIME_CSP"; do
+            if [[ "${pair#*:}" != "success" ]]; then
+              echo "Required browser job did not succeed: $pair"
+              exit 1
+            fi
+          done

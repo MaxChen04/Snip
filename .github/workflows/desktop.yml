@@ -33,9 +33,9 @@ concurrency:
   group: desktop-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  apple-silicon:
+  desktop-checks:
     runs-on: macos-15
-    timeout-minutes: 35
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -63,7 +63,15 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix desktop
       - run: npm run build -w web
-      - run: npx --no-install playwright install chromium
+      - id: pw
+        run: echo "version=$(node -p 'require("./node_modules/playwright/package.json").version')" >> "$GITHUB_OUTPUT"
+      - id: pw-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/ms-playwright
+          key: ${{ runner.os }}-playwright-chromium-${{ steps.pw.outputs.version }}
+      - if: steps.pw-cache.outputs.cache-hit != 'true'
+        run: npx --no-install playwright install chromium
       - run: npm run test:app
       - run: node --import tsx --test capture/tests/network.browser.test.ts
       - run: npm run test:desktop
@@ -75,20 +83,72 @@ jobs:
         run: codesign --verify --deep --strict 'desktop/dist/Snip Dev-darwin-arm64/Snip Dev.app'
       - if: steps.channels.outputs.all == 'true'
         run: node desktop/scripts/dev-smoke.cjs
-      - name: Build standalone release runtime (unsigned)
+
+  desktop-standalone:
+    runs-on: macos-15
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Decide which channels to build
+        id: channels
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [[ "$EVENT" != pull_request ]] || git diff --name-only HEAD^1 HEAD | grep -qE '^(desktop/|package(-lock)?\.json$|\.github/workflows/)'; then
+            echo 'all=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'all=false' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            desktop/package-lock.json
+      - run: node -e "if (process.arch !== 'arm64') process.exit(1)"
+      - run: npm ci
+      - run: npm ci --prefix desktop
+      # Stage the standalone runtime once and package every channel from that staged tree.
+      - name: Stage and package standalone release runtimes (unsigned)
+        env:
+          ALL: ${{ steps.channels.outputs.all }}
         run: |
           export SNIP_NODE_DISTRIBUTION="$(dirname "$(dirname "$(command -v node)")")"
-          node desktop/release.mjs
-      - run: node desktop/scripts/release-smoke.cjs
-      - name: Build and verify isolated Snip Dev runtime
-        if: steps.channels.outputs.all == 'true'
+          STAGE="$RUNNER_TEMP/snip-release-stage"
+          node desktop/release.mjs --prepare-stage "$STAGE"
+          node desktop/release.mjs --from-stage "$STAGE"
+          if [[ "$ALL" == "true" ]]; then
+            SNIP_NIGHTLY_BUILD=1 node desktop/release.mjs --from-stage "$STAGE" --nightly
+            rm -rf "$RUNNER_TEMP/snip-nightly-bundle"
+            mv 'desktop/dist/Snip Dev-darwin-arm64' "$RUNNER_TEMP/snip-nightly-bundle"
+            node desktop/release.mjs --from-stage "$STAGE" --beta
+          fi
+      # Run smokes sequentially because each calls app.focus({ steal: true }) and launches a full Electron + Chromium capture.
+      - name: Smoke-test standalone bundles
+        env:
+          ALL: ${{ steps.channels.outputs.all }}
         run: |
-          export SNIP_NODE_DISTRIBUTION="$(dirname "$(dirname "$(command -v node)")")"
-          SNIP_NIGHTLY_BUILD=1 node desktop/release.mjs --nightly
-          node desktop/scripts/release-smoke.cjs 'desktop/dist/Snip Dev-darwin-arm64/Snip Dev.app'
-      - name: Build and verify versioned manual-install beta
-        if: steps.channels.outputs.all == 'true'
+          node desktop/scripts/release-smoke.cjs
+          if [[ "$ALL" == "true" ]]; then
+            node desktop/scripts/release-smoke.cjs "$RUNNER_TEMP/snip-nightly-bundle/Snip Dev.app"
+            SNIP_EXPECTED_VERSION="$(node -p 'require("./desktop/package.json").version')" SNIP_EXPECT_MANUAL_ONLY=1 node desktop/scripts/release-smoke.cjs 'desktop/dist/Snip Dev-darwin-arm64/Snip Dev.app'
+          fi
+
+  # Preserve the exact `apple-silicon` check name.
+  apple-silicon:
+    needs: [desktop-checks, desktop-standalone]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          CHECKS: ${{ needs.desktop-checks.result }}
+          STANDALONE: ${{ needs.desktop-standalone.result }}
         run: |
-          export SNIP_NODE_DISTRIBUTION="$(dirname "$(dirname "$(command -v node)")")"
-          node desktop/release.mjs --beta
-          SNIP_EXPECTED_VERSION="$(node -p 'require("./desktop/package.json").version')" SNIP_EXPECT_MANUAL_ONLY=1 node desktop/scripts/release-smoke.cjs 'desktop/dist/Snip Dev-darwin-arm64/Snip Dev.app'
+          if [[ "$CHECKS" != "success" || "$STANDALONE" != "success" ]]; then
+            echo "Desktop job did not succeed: desktop-checks=$CHECKS desktop-standalone=$STANDALONE"
+            exit 1
+          fi

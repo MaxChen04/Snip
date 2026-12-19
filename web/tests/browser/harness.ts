@@ -10,7 +10,7 @@ import { spawn, type ChildProcess } from "node:child_process"
 import net from "node:net"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
-import { chromium, type Browser, type Locator, type Page } from "playwright"
+import { chromium, type Browser, type BrowserContext, type Locator, type Page } from "playwright"
 import type { BoardCanvas, BoardGroup, BoardItem, Collection, LibraryPosition, LibraryPositionsSnapshot, Page as SavedPage, Reference, SavedImage } from "../../shared/types.ts"
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -226,12 +226,18 @@ const killTree = (proc: ChildProcess) => {
 }
 
 export async function startApp() {
-  const { proc, url } = await startVite()
-  const browser: Browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
-  const contexts: Page[] = []
-  // Make sure a crash of the test process does not leave the server behind.
-  const bye = () => killTree(proc)
-  process.once("exit", bye)
+  const sharedUrl = process.env.SNIP_TEST_GALLERY_URL
+  const sharedWs = process.env.SNIP_TEST_BROWSER_WS
+  const started = sharedUrl ? null : await startVite()
+  const url = sharedUrl ?? started!.url
+  const proc = started?.proc ?? null
+  const browser: Browser = sharedWs
+    ? await chromium.connect(sharedWs)
+    : await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined })
+  const contexts = new Set<BrowserContext>()
+  // Make sure a crash of the test process does not leave a locally spawned server behind.
+  const bye = () => { if (proc) killTree(proc) }
+  if (proc) process.once("exit", bye)
 
   async function session(
     opts: {
@@ -245,7 +251,11 @@ export async function startApp() {
   ) {
     const context = await browser.newContext({ viewport: opts.viewport ?? { width: 1280, height: 800 }, hasTouch: opts.hasTouch, deviceScaleFactor: opts.deviceScaleFactor, serviceWorkers: "block" })
     const page = await context.newPage()
-    contexts.push(page)
+    contexts.add(context)
+    page.once("close", () => {
+      contexts.delete(context)
+      void context.close().catch(() => {})
+    })
     const state: State = {
       collections: [collection()],
       references: {},
@@ -354,9 +364,11 @@ export async function startApp() {
     url,
     session,
     async stop() {
-      process.off("exit", bye)
+      if (proc) process.off("exit", bye)
+      await Promise.all([...contexts].map((c) => c.close().catch(() => {})))
+      contexts.clear()
       await browser.close().catch(() => {})
-      killTree(proc)
+      if (proc) killTree(proc)
     },
   }
 }

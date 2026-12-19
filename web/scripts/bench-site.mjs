@@ -1650,10 +1650,10 @@ function aggregateRuns(runs) {
   }
 }
 
-async function runLoad(report, opts, base) {
+async function runLoad(report, opts, base, sharedBrowser = null) {
   const area = 'load'
-  const { chromium } = await loadPlaywright()
-  const browser = await chromium.launch({ headless: true })
+  const ownsBrowser = !sharedBrowser
+  const browser = sharedBrowser ?? await (await loadPlaywright()).chromium.launch({ headless: true })
   const result = { profiles: {} }
   try {
     for (const name of opts.profiles) {
@@ -1696,7 +1696,7 @@ async function runLoad(report, opts, base) {
       report.check(area, `${name} every run records an interaction after the scroll`, quiet === 0, quiet ? `${quiet} of ${coldRuns.length} runs recorded none; INP would be empty` : `${cold.interactionCount.min}–${cold.interactionCount.max} interactions per run`)
     }
   } finally {
-    await browser.close()
+    if (ownsBrowser) await browser.close()
   }
   return result
 }
@@ -1781,10 +1781,10 @@ async function watchMutations(page, seconds) {
   }, seconds)
 }
 
-async function runRuntime(report, opts, base) {
+async function runRuntime(report, opts, base, sharedBrowser = null) {
   const area = 'runtime'
-  const { chromium } = await loadPlaywright()
-  const browser = await chromium.launch({ headless: true })
+  const ownsBrowser = !sharedBrowser
+  const browser = sharedBrowser ?? await (await loadPlaywright()).chromium.launch({ headless: true })
   const result = {}
   try {
     const profile = PROFILES.desktop
@@ -1880,7 +1880,7 @@ async function runRuntime(report, opts, base) {
       await context.close()
     }
   } finally {
-    await browser.close()
+    if (ownsBrowser) await browser.close()
   }
   return result
 }
@@ -1889,53 +1889,82 @@ async function runRuntime(report, opts, base) {
 // --csp
 // ---------------------------------------------------------------------------
 
-async function runCsp(report, opts, base) {
+async function runCsp(report, opts, base, sharedBrowser = null) {
   const area = 'csp'
-  const { chromium } = await loadPlaywright()
-  const browser = await chromium.launch({ headless: true })
+  const ownsBrowser = !sharedBrowser
+  const browser = sharedBrowser ?? await (await loadPlaywright()).chromium.launch({ headless: true })
   const result = { routes: {} }
   const routes = await siteRoutes(base, opts)
   const list = routes.length
     ? routes
     : ['/', '/docs/install', '/docs/use', '/docs/connect', '/docs/cloud', '/docs/privacy', '/docs/develop', '/alternatives', '/alternatives/mobbin', '/alternatives/cosmos', '/alternatives/refero']
+  const outcomes = new Array(list.length)
+  let next = 0
+  const workers = Math.min(6, list.length)
   try {
-    for (const route of list) {
-      const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, ignoreHTTPSErrors: true })
-      const page = await context.newPage()
-      const violations = []
-      const consoleErrors = []
-      await page.addInitScript(() => {
-        window.__csp = []
-        document.addEventListener('securitypolicyviolation', (event) => {
-          window.__csp.push({
-            directive: event.violatedDirective,
-            blocked: event.blockedURI,
-            sample: (event.sample || '').slice(0, 120),
-            source: (event.sourceFile || '').slice(0, 120),
-          })
-        })
-      })
-      page.on('console', (message) => {
-        if (message.type() === 'error') consoleErrors.push(message.text().slice(0, 240))
-      })
-      const response = await page.goto(base.origin + route, { waitUntil: 'load', timeout: 60000 })
-      const cspHeader = response ? response.headers()['content-security-policy'] : undefined
-      await page.waitForTimeout(1500)
-      await scrollThrough(page)
-      await page.evaluate(() => document.querySelector('#watch')?.scrollIntoView({ block: 'center' }))
-      await page.waitForTimeout(1500)
-      violations.push(...(await page.evaluate(() => window.__csp)))
-      result.routes[route] = { status: response?.status() ?? null, csp: cspHeader ? cspHeader.slice(0, 400) : null, violations, consoleErrors }
+    await Promise.all(
+      Array.from({ length: workers }, async () => {
+        for (;;) {
+          const index = next
+          next += 1
+          if (index >= list.length) return
+          const route = list[index]
+          const context = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, ignoreHTTPSErrors: true })
+          try {
+            const page = await context.newPage()
+            const violations = []
+            const consoleErrors = []
+            await page.addInitScript(() => {
+              window.__csp = []
+              document.addEventListener('securitypolicyviolation', (event) => {
+                window.__csp.push({
+                  directive: event.violatedDirective,
+                  blocked: event.blockedURI,
+                  sample: (event.sample || '').slice(0, 120),
+                  source: (event.sourceFile || '').slice(0, 120),
+                })
+              })
+            })
+            page.on('console', (message) => {
+              if (message.type() === 'error') consoleErrors.push(message.text().slice(0, 240))
+            })
+            const response = await page.goto(base.origin + route, { waitUntil: 'load', timeout: 60000 })
+            const cspHeader = response ? response.headers()['content-security-policy'] : undefined
+            await page.waitForTimeout(1500)
+            await scrollThrough(page)
+            const hasWatch = await page.evaluate(() => {
+              const el = document.querySelector('#watch')
+              if (!el) return false
+              el.scrollIntoView({ block: 'center' })
+              return true
+            })
+            if (hasWatch) await page.waitForTimeout(1500)
+            violations.push(...(await page.evaluate(() => window.__csp)))
+            outcomes[index] = {
+              route,
+              status: response?.status() ?? null,
+              cspHeader,
+              violations,
+              consoleErrors,
+            }
+          } finally {
+            await context.close()
+          }
+        }
+      }),
+    )
+    for (const outcome of outcomes) {
+      const { route, status, cspHeader, violations, consoleErrors } = outcome
+      result.routes[route] = { status, csp: cspHeader ? cspHeader.slice(0, 400) : null, violations, consoleErrors }
       if (!cspHeader) {
         report.warn(area, `${route} CSP header`, 'no Content-Security-Policy header; violations cannot be detected')
       } else {
         report.check(area, `${route} CSP violations`, violations.length === 0, violations.slice(0, 3).map((v) => `${v.directive} ${v.blocked}`).join(' | ') || 'none')
       }
       report.check(area, `${route} no console errors`, consoleErrors.length === 0, consoleErrors.slice(0, 2).join(' | ') || 'clean')
-      await context.close()
     }
   } finally {
-    await browser.close()
+    if (ownsBrowser) await browser.close()
   }
   return result
 }
@@ -2199,14 +2228,20 @@ async function main() {
     if (opts.modes.includes('assert-static')) {
       await runAssertStatic(report, opts, base)
     }
-    if (opts.modes.includes('load')) {
-      result.load = await runLoad(report, opts, base)
-    }
-    if (opts.modes.includes('runtime')) {
-      result.runtime = await runRuntime(report, opts, base)
-    }
-    if (opts.modes.includes('csp')) {
-      result.csp = await runCsp(report, opts, base)
+    const needsBrowser = opts.modes.some((mode) => ['load', 'runtime', 'csp'].includes(mode))
+    const browser = needsBrowser ? await (await loadPlaywright()).chromium.launch({ headless: true }) : null
+    try {
+      if (opts.modes.includes('load')) {
+        result.load = await runLoad(report, opts, base, browser)
+      }
+      if (opts.modes.includes('runtime')) {
+        result.runtime = await runRuntime(report, opts, base, browser)
+      }
+      if (opts.modes.includes('csp')) {
+        result.csp = await runCsp(report, opts, base, browser)
+      }
+    } finally {
+      if (browser) await browser.close()
     }
     if (opts.modes.includes('lighthouse')) {
       runLighthouse(report, opts, base, result)
