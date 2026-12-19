@@ -79,6 +79,8 @@
         if (event.key === "Tab") document.body.classList.add("keyboard")
       })
       footer.querySelector(`[data-index="${defaultId}"]`)?.focus()
+      // Whenever the window comes forward with no button focused, the default takes focus, so Return chooses it.
+      addEventListener("focus", () => { if (!footer.contains(document.activeElement)) footer.querySelector(`[data-index="${defaultId}"]`)?.focus() })
       const report = () => window.snipPrompt.size(document.querySelector("main").getBoundingClientRect().height)
       report()
       document.fonts?.ready.then(report)

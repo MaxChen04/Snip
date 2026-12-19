@@ -83,7 +83,8 @@ const labels = { web: "Web app", capture: "Capture agent", models: "Search model
 // The model service's port and bearer for this launch; the local Worker gets both, the renderer neither.
 let models = null, config = readConfig(app.getPath("userData")), loggedConfigError
 let tray, win, node, idleTimer, readyTimer, layout, updates, sourceUpdates
-let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true, quitNote = null
+/** quitWaiting: the capture a quit waits for ({ site }), so the quit's own question can name it; null when the quit waits for none. */
+let quitting = false, finishedQuit = false, shutdown = null, autoCapture = true, quitWaiting = null
 let startupError = "", lastUrl = null, position = null
 let resolvingNode = false
 let cloudLibraryWin = null, cloudState = null, cloudMode = "local"
@@ -362,7 +363,11 @@ function recreateWindow() {
   createWindow()
 }
 function showApp() {
-  if (quitting) return
+  // A quit waiting for a capture opens no main window; the Dock brings its question back to the front instead.
+  if (quitting) {
+    if (quitWaiting && !finishedQuit) void forceQuit()
+    return
+  }
   clearTimeout(idleTimer)
   if (!win || win.isDestroyed()) createWindow()
   if (win.isMinimized()) win.restore()
@@ -853,8 +858,21 @@ async function stopWeb() {
   refresh()
   try { await shutdown } finally { shutdown = null; refresh() }
 }
+/**
+ * The Force quit question. While a quit waits for a capture it is that wait's own window: the agent stops the page in flight
+ * and hands the capture back (a wait capped at CAPTURE_DRAIN_MS), then the app exits; the next launch resumes it. Quitting now kills
+ * the agent instead, and the Worker requeues the capture once its claim goes stale. A capture that keeps being interrupted
+ * without saving a page fails with its own Retry receipt, so the question does not mention it.
+ */
 async function forceQuit() {
-  const { response } = await dialogs.messageBox({ type: "warning", buttons: ["Keep finishing", "Force quit"], defaultId: 0, cancelId: 0, message: "Interrupt the current capture?", detail: "An unfinished capture may need to be retried when Snip starts again." })
+  const asked = quitWaiting
+    ? {
+        message: quitWaiting.site ? `Stopping the capture of ${quitWaiting.site}` : "Stopping a capture",
+        detail: `${identity.name} will quit by itself within a few minutes. Anything unfinished carries on the next time you open it.`,
+        buttons: ["Wait", "Quit now"],
+      }
+    : { message: "Interrupt the current capture?", detail: `An unfinished capture may need to be retried when ${identity.name} starts again.`, buttons: ["Keep finishing", "Force quit"] }
+  const { response } = await dialogs.messageBox({ type: "warning", defaultId: 0, cancelId: 0, ...asked })
   if (response !== 1) return
   quitting = true
   try { cloudRun?.child?.kill("SIGKILL") } catch {}
@@ -945,7 +963,7 @@ function configureSourceUpdates() {
   let notified
   sourceUpdates.on("change", () => {
     refresh()
-    if (sourceUpdates.phase === "available" && sourceUpdates.head && notified !== sourceUpdates.head) {
+    if (!quitting && sourceUpdates.phase === "available" && sourceUpdates.head && notified !== sourceUpdates.head) {
       notified = sourceUpdates.head
       const note = new Notification({ title: "A Snip update is available", body: sourceUpdates.target === "main" ? `${sourceUpdates.behind} new ${sourceUpdates.behind === 1 ? "change" : "changes"} on GitHub. Click to update.` : `Snip ${sourceUpdates.target} is ready to install. Click to update.` })
       note.on("click", () => void sourceUpdateDialog())
@@ -964,7 +982,7 @@ function configureUpdates() {
   let notifiedVersion
   updates.on("change", () => {
     refresh()
-    if (updates.phase === "available" && notifiedVersion !== updates.release.version) {
+    if (!quitting && updates.phase === "available" && notifiedVersion !== updates.release.version) {
       notifiedVersion = updates.release.version
       const note = new Notification({ title: "A Snip update is available", body: `${identity.name} ${updates.release.version} is ready to download from the menu bar.` })
       note.on("click", () => void updateDialog())
@@ -1006,7 +1024,7 @@ function forceQuitItem(id) {
 function refresh() {
   if (!tray) return
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: identity.name, submenu: [{ role: "about" }, { id: "snip-cloud-library", label: "Cloud library…", enabled: !quitting, click: openCloudLibrary }, ...updateItems(), { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, forceQuitItem("snip-force-quit"), { label: `Quit ${identity.name}`, enabled: !quitting, accelerator: "Cmd+Q", click: () => app.quit() }] },
+    { label: identity.name, submenu: [{ role: "about" }, { id: "snip-cloud-library", label: "Cloud library…", enabled: !quitting, click: openCloudLibrary }, ...updateItems(), { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, forceQuitItem("snip-force-quit"), { label: `Quit ${identity.name}`, enabled: !quitting || !!quitWaiting, accelerator: "Cmd+Q", click: () => app.quit() }] },
     { role: "editMenu" },
     // Back and Forward through the gallery's places (a site scope, a filter, an open item). Trackpad swipes stay off: the canvas pans with them.
     { label: "Go", submenu: [
@@ -1033,36 +1051,33 @@ app.on("activate", () => { if (app.isReady()) showApp() })
 app.on("window-all-closed", () => {})
 app.on("will-quit", () => { updates?.dispose(); sourceUpdates?.dispose() })
 /**
- * A quit that waits for a capture says so at once: the windows go, and one notification names the site and where Force quit
- * is (clicking it asks the same Force quit question as the menu). Without notifications the windows still go and the
- * menu-bar text says what is happening.
+ * A quit that waits for a capture says so at once, in a window of Snip's own (no notification permission needed): the main
+ * windows go and the Force quit question names the site and says Snip quits by itself. It closes when the quit ends.
  */
-function quitNotice() {
+function quitQuestion() {
   const capture = services.capture
   // Capturing, or a stop (from the menu, a mode change or a deploy) still finishing a capture: the quit waits for either.
   if (capture.status !== "busy" && !(capture.status === "stopping" && capture.site)) return
+  quitWaiting = { site: capture.site || null }
   try {
     for (const w of BrowserWindow.getAllWindows()) if (!w.isDestroyed()) w.hide()
-    // Held here, so its click handler outlives the function for as long as the quit waits.
-    quitNote = new Notification({ title: `Finishing a capture before quitting`, body: `${identity.name} is finishing the capture of ${capture.site || "a site"} before it quits. Force quit is in the menu bar.` })
-    quitNote.on("click", () => void forceQuit())
-    quitNote.show()
-  } catch (error) { console.error("quit notice:", error) }
+  } catch (error) { console.error("quit question:", error) }
+  void forceQuit()
 }
 function beforeQuit(event) {
   accounts.stopAll()
-  // An open message box answers as cancelled, so it never holds the quit.
-  dialogs.closeAll()
+  // Quit again while waiting for a capture: its question stays and comes forward. Otherwise an open message box answers as
+  // cancelled, so it never holds the quit, and the quit's own question closes as it ends.
+  if (quitting && quitWaiting && !finishedQuit) void forceQuit()
+  else dialogs.closeAll()
   if (finishedQuit) return
   event.preventDefault()
   if (quitting) return
   quitting = true
-  quitNotice()
+  quitQuestion()
   void (async () => {
     // Whatever happened while draining, the quit ends: otherwise `quitting` stays set and every later quit is refused above.
     try { await drainForQuit() } catch (error) { console.error("quit:", error) } finally {
-      // Its capture is over: a notice left in Notification Center would only reopen Snip.
-      try { quitNote?.close() } catch {}
       finishedQuit = true
       app.quit()
     }

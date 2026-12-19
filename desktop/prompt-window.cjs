@@ -38,20 +38,31 @@ function promptWindows({ BrowserWindow, ipcMain, app, title, background }) {
         if (!window.isDestroyed()) window.destroy()
       }
     })
-    // Brought forward without showing the dock: the main window's close hides it, and a prompt must not undo that.
+    // Shown first, so macOS has a window to activate; then Snip is made the frontmost app, even from behind another app (a Dock
+    // or menu-bar quit), and the page gets keyboard focus, so Return answers the default button at once. The dock is not shown:
+    // the main window's close hides it, and a prompt must not undo that.
+    const front = () => {
+      window.show()
+      window.moveTop()
+      app.focus({ steal: true })
+      window.focus()
+      window.webContents.focus()
+    }
     const prompt = { window, settle, count: buttons.length, cancelId, shown: false, show: () => {
       if (prompt.shown || window.isDestroyed()) return
       prompt.shown = true
-      app.focus({ steal: true })
-      window.show()
-      window.focus()
+      front()
     } }
     open.set(id, prompt)
     window.on("closed", () => settle(cancelId))
     window.once("ready-to-show", () => setTimeout(prompt.show, 100))
     const query = { message, detail, buttons: JSON.stringify(buttons), defaultId: String(defaultId), cancelId: String(cancelId) }
     void window.loadFile(path.join(__dirname, "prompt.html"), { query }).catch(() => settle(cancelId))
-    return { result, close: () => settle(cancelId), focus: () => { if (!window.isDestroyed()) { window.show(); window.focus() } } }
+    // Brought forward from behind other apps; one not laid out yet shows itself, centred, when it is ready.
+    const focus = () => {
+      if (prompt.shown && !window.isDestroyed()) front()
+    }
+    return { result, close: () => settle(cancelId), focus }
   }
 }
 
