@@ -1016,7 +1016,7 @@ function forceQuitItem(id) {
 function refresh() {
   if (!tray) return
   Menu.setApplicationMenu(Menu.buildFromTemplate([
-    { label: identity.name, submenu: [{ role: "about" }, { id: "snip-cloud-library", label: "Cloud library…", enabled: !quitting, click: openCloudLibrary }, ...updateItems(), { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, forceQuitItem("snip-force-quit"), { label: `Quit ${identity.name}`, enabled: !quitting, accelerator: "Cmd+Q", click: () => app.quit() }] },
+    { label: identity.name, submenu: [{ role: "about" }, { id: "snip-cloud-library", label: "Cloud library…", enabled: !quitting, click: openCloudLibrary }, ...updateItems(), { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "unhide" }, { type: "separator" }, forceQuitItem("snip-force-quit"), { label: `Quit ${identity.name}`, enabled: !quitting || !!quitWaiting, accelerator: "Cmd+Q", click: () => app.quit() }] },
     { role: "editMenu" },
     // Back and Forward through the gallery's places (a site scope, a filter, an open item). Trackpad swipes stay off: the canvas pans with them.
     { label: "Go", submenu: [

@@ -134,9 +134,10 @@ function promptHarness() {
     show() { this.shown = true } focus() {}
     loadFile(file, options) { this.loaded = { file, options }; return Promise.resolve() }
   }
-  const openPrompt = promptWindows({ BrowserWindow: FakeWindow, ipcMain: ipc, app: { focus: () => {} }, title: () => "Snip", background: () => "#fff" })
+  const stolen = []
+  const openPrompt = promptWindows({ BrowserWindow: FakeWindow, ipcMain: ipc, app: { focus: options => stolen.push(options) }, title: () => "Snip", background: () => "#fff" })
   const send = (channel, window, value) => ipc.emit(channel, { sender: { id: window ? window.webContents.id : 999 } }, value)
-  return { windows, openPrompt, send }
+  return { windows, openPrompt, send, stolen }
 }
 
 test("a prompt window is sandboxed, loads prompt.html, and only its own window can answer it", async () => {
@@ -164,6 +165,19 @@ test("a prompt window is sandboxed, loads prompt.html, and only its own window c
   send("snip:prompt-answer", window, 0)
   assert.equal(await within(prompt.result), 0)
   assert.equal(window.destroyed, true)
+})
+
+test("bringing a prompt forward waits until it is laid out, then takes focus from other apps", () => {
+  const { windows, openPrompt, send, stolen } = promptHarness()
+  const prompt = openPrompt({ message: "Finishing the capture of raycast.com", detail: "", buttons: ["Keep finishing", "Force quit"], defaultId: 0, cancelId: 0 })
+  const [window] = windows
+  prompt.focus()
+  assert.equal(window.shown, undefined, "not shown before it is sized and centred")
+  send("snip:prompt-size", window, 150)
+  assert.deepEqual([window.centered, window.shown, stolen.length], [1, true, 1])
+  prompt.focus()
+  assert.equal(stolen.length, 2, "a later focus brings Snip in front of other apps")
+  assert.deepEqual(stolen[1], { steal: true })
 })
 
 test("closing a prompt window answers with cancelId", async () => {
@@ -196,7 +210,7 @@ function lift(source, pattern, what) {
   assert.ok(found, `main.cjs has ${what}`)
   return found[0]
 }
-function app({ dialog = macDialog(), busy = null } = {}) {
+function app({ dialog = macDialog(), busy = null, hideThrows = false } = {}) {
   const source = fs.readFileSync(path.join(DESKTOP, "main.cjs"), "utf8")
   const chunks = [
     lift(source, /^const dialogs = createDialogs\(.*\)$/m, "the dialogs wrapper"),
@@ -213,7 +227,7 @@ function app({ dialog = macDialog(), busy = null } = {}) {
   const { prompts, openPrompt } = fakePrompts()
   const forced = [], launched = [], created = []
   const service = name => ({ stop: async () => {}, forceStop: async () => { forced.push(name) } })
-  const windows = [{ hidden: false, isDestroyed: () => false, hide() { this.hidden = true } }]
+  const windows = [{ hidden: false, isDestroyed: () => false, hide() { this.hidden = true } }, { hidden: false, isDestroyed: () => true, hide() { this.hidden = true } }]
   const electronApp = {
     refused: 0, done: false,
     getPath: () => logs,
@@ -229,7 +243,7 @@ function app({ dialog = macDialog(), busy = null } = {}) {
   const context = vm.createContext({
     createDialogs, promptWindows: () => openPrompt, runQuit, bounded, stopServices, createLog, path, Buffer, JSON, Promise, fs, clearTimeout,
     console: { log: () => {}, error: () => {} },
-    dialog, app: electronApp, BrowserWindow: { getAllWindows: () => windows }, quitWaiting: null, win: null, createWindow: () => { created.push("main") }, ipcMain: null, identity: { name: "Snip" }, nativeTheme: {},
+    dialog, app: electronApp, BrowserWindow: { getAllWindows: () => { if (hideThrows) throw new Error("window list gone"); return windows } }, quitWaiting: null, win: null, createWindow: () => { created.push("main") }, ipcMain: null, identity: { name: "Snip" }, nativeTheme: {},
     accounts: { stopAll: () => {} },
     sourceUpdates: { phase: "available", behind: 2, commits: ["Fix a", "Fix b"], target: "main", check: async () => {}, launch: async () => { launched.push("update") } },
     node: null, shell: { openPath: async () => {} },
@@ -297,10 +311,10 @@ test("Force quit in its confirmation stops everything and exits", async () => {
 })
 
 // A quit that waits for a running capture explains itself in Snip's own window, whatever the notification permission.
-function waitingQuit({ site = "raycast.com" } = {}) {
+function waitingQuit({ site = "raycast.com", hideThrows = false } = {}) {
   let finish
   const stopped = new Promise(resolve => (finish = resolve))
-  const target = app({ busy: { site, stopped } })
+  const target = app({ busy: { site, stopped }, hideThrows })
   target.context.CAPTURE_DRAIN_MS = 5000
   target.electronApp.quit()
   return { ...target, finish }
@@ -309,6 +323,7 @@ function waitingQuit({ site = "raycast.com" } = {}) {
 test("quitting while a capture runs hides the main windows and at once asks, by name, whether to keep finishing", () => {
   const target = waitingQuit()
   assert.equal(target.windows[0].hidden, true, "the main windows go at once")
+  assert.equal(target.windows[1].hidden, false, "a destroyed window is left alone")
   assert.equal(target.prompts.length, 1, "one question window")
   const { message, detail, buttons, defaultId } = target.prompts[0].options
   assert.equal(message, "Finishing the capture of raycast.com")
@@ -361,7 +376,7 @@ test("the Dock icon during the wait brings the question forward, or asks it agai
   assert.equal(target.electronApp.done, true)
 })
 
-test("a second Cmd+Q during the wait kills nothing and keeps the question up, in front", async () => {
+test("quitting again during the wait (Cmd+Q, Dock or AppleScript) kills nothing and keeps the question up, in front", async () => {
   const target = waitingQuit()
   target.electronApp.quit()
   assert.equal(target.prompts[0].closed, false, "the question stays")
@@ -375,13 +390,23 @@ test("a second Cmd+Q during the wait kills nothing and keeps the question up, in
   assert.equal(target.electronApp.done, true)
 })
 
+test("the question still shows when the windows cannot be listed to hide", () => {
+  const target = waitingQuit({ hideThrows: true })
+  assert.equal(target.prompts[0].options.message, "Finishing the capture of raycast.com")
+})
+
+test("while a quit waits for a capture, the app menu's Quit stays enabled so Cmd+Q brings the question back", () => {
+  const source = fs.readFileSync(path.join(DESKTOP, "main.cjs"), "utf8")
+  assert.match(source, /\{ label: `Quit \$\{identity\.name\}`, enabled: !quitting \|\| !!quitWaiting, accelerator: "Cmd\+Q"/)
+})
+
 test("a capture agent that did not send its site still gets a plain question", () => {
   const target = waitingQuit({ site: null })
   assert.equal(target.prompts[0].options.message, "Finishing a capture")
 })
 
 test("a quit with no capture running asks nothing, hides nothing and exits as before", async () => {
-  for (const status of [undefined, "idle", "connecting", "stopped"]) {
+  for (const status of [undefined, "idle", "connecting", "disconnected", "stopped"]) {
     const target = app()
     target.context.services.capture.status = status
     target.electronApp.quit()

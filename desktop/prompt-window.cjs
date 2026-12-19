@@ -51,7 +51,14 @@ function promptWindows({ BrowserWindow, ipcMain, app, title, background }) {
     window.once("ready-to-show", () => setTimeout(prompt.show, 100))
     const query = { message, detail, buttons: JSON.stringify(buttons), defaultId: String(defaultId), cancelId: String(cancelId) }
     void window.loadFile(path.join(__dirname, "prompt.html"), { query }).catch(() => settle(cancelId))
-    return { result, close: () => settle(cancelId), focus: () => { if (!window.isDestroyed()) { window.show(); window.focus() } } }
+    // Brought forward from behind other apps; one not laid out yet shows itself, centred, when it is ready.
+    const focus = () => {
+      if (!prompt.shown || window.isDestroyed()) return
+      app.focus({ steal: true })
+      window.show()
+      window.focus()
+    }
+    return { result, close: () => settle(cancelId), focus }
   }
 }
 
