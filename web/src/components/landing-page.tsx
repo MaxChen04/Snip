@@ -412,7 +412,7 @@ function Faq() {
 
 function Closing() {
   return (
-    <section className="relative flex min-h-[600px] flex-col items-center overflow-clip md:aspect-[5/3] md:max-h-[940px] md:min-h-[660px]">
+    <section className="relative flex min-h-[600px] w-full flex-col items-center overflow-clip md:aspect-[3/2] md:min-h-0">
       <picture>
         <source type="image/avif" srcSet="/site/coast.avif" />
         <img
@@ -426,11 +426,11 @@ function Closing() {
           className="pointer-events-none absolute inset-0 size-full object-cover object-bottom"
         />
       </picture>
-      <div className={cn("relative z-10 flex w-full max-w-[1184px] flex-col items-center gap-4 pt-20 text-center md:gap-5 md:pt-[160px]", gutter)}>
-        <h2 className={cn("[font-family:var(--play-display)] text-[40px] leading-[0.98] font-semibold tracking-[-0.044em] text-balance text-(--dev-paper) min-[375px]:text-[46px] min-[414px]:text-[52px] md:text-[92px]")}>
+      <div className={cn("relative z-10 mx-auto flex w-full max-w-[1184px] flex-col items-center gap-4 pt-20 text-center md:absolute md:inset-x-0 md:top-0 md:h-[64%] md:justify-center md:gap-3 md:pt-0 lg:gap-5", gutter)}>
+        <h2 className="[font-family:var(--play-display)] text-[40px] leading-[0.98] font-semibold tracking-[-0.044em] text-balance text-(--dev-paper) min-[375px]:text-[46px] min-[414px]:text-[52px] md:text-[clamp(48px,6.4vw,92px)]">
           What will you snip first?
         </h2>
-        <p className="max-w-[620px] text-lg leading-[1.45] text-(--dev-paper) md:text-[22px]">
+        <p className="max-w-[620px] text-lg leading-[1.45] text-(--dev-paper) md:text-[18px] lg:text-[22px]">
           {PUBLIC_SITE ? "Install Snip, paste your first link, and let it do the filing." : "Sign in, paste your first link, and let it do the filing."}
         </p>
         <div className="flex w-full flex-col gap-2.5 pt-3 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center sm:justify-center sm:gap-3 sm:pt-2">
