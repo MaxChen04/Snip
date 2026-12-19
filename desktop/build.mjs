@@ -62,7 +62,7 @@ const [outDir] = await packager({
   appCategoryType: "public.app-category.developer-tools",
   extendInfo: { LSMinimumSystemVersion: "14.0" },
   // The launcher has no runtime dependencies, so ship only its own files.
-  ignore: [/^\/(dist|build|assets|node_modules|tests|scripts)(\/|$)/, /^\/(repo\.json|build\.mjs|install\.mjs|package-lock\.json|\.gitignore|README[^/]*)$/i],
+  ignore: [/^\/(dist|build|assets|node_modules|tests|scripts)(\/|$)/, /^\/(repo\.json|build\.mjs|install\.mjs|release\.mjs|release-contract\.mjs|package-lock\.json|\.gitignore|README[^/]*|RELEASING\.md)$/i],
   afterCopy: [async ({ buildPath }) => {
     fs.writeFileSync(path.join(buildPath, "repo.json"), JSON.stringify({ root, channel }) + "\n")
   }],

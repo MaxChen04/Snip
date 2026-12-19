@@ -1,5 +1,5 @@
 {
-  "$schema": "node_modules/wrangler/config-schema.json",
+  "$schema": "../node_modules/wrangler/config-schema.json",
   "name": "snip",
   "main": "worker/index.ts",
   "compatibility_date": "2026-10-01",
@@ -52,6 +52,6 @@
   //   SESSION_SECRET, CAPTURE_TOKEN, OWNER_LINK_SECRET: required. OWNER_LINK_SECRET is separate so
   //   rotating it does not invalidate sessions or signed file URLs.
   //   TRANSFER_TOKEN: only during a move or pull; /transfer/* 404s without it.
-  // `npm run cf-typegen` regenerates worker/worker-configuration.d.ts. Every name above must be
-  // present in .dev.vars for the run, or its binding disappears from the generated Env.
+  // `npm run cf-typegen` regenerates worker/worker-configuration.d.ts. Secrets and local-only vars
+  // are also declared in worker/env.secrets.d.ts so running it without .dev.vars cannot drop them.
 }
