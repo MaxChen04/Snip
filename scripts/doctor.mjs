@@ -12,22 +12,18 @@ import { spawnSync } from "node:child_process"
 import fs from "node:fs"
 import { createRequire } from "node:module"
 import path from "node:path"
-import { fileURLToPath, pathToFileURL } from "node:url"
+import { pathToFileURL } from "node:url"
+import { ROOT } from "./cli.mjs"
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
 const require = createRequire(import.meta.url)
 // One shape definition for cloud.json: the engine that writes it also reads it.
 const readCloudState = require(path.join(ROOT, "desktop/provision/state.cjs")).readState
 // The app's own choice of capture env file, so the doctor checks the file the agent loads.
 const { cloudModeFor, selectCaptureEnvFile } = require(path.join(ROOT, "desktop/cloud-state.cjs"))
+// Snip.app's own rule (desktop/node-runtime.cjs): 22.18+ on the 22 line, 24.11+ on the 24 line, or 25 and later.
+export const { supportedNode } = require(path.join(ROOT, "desktop/node-runtime.cjs"))
 const at = (...p) => path.join(ROOT, ...p)
 
-/** KEY=value lines, ignoring comments. */
-/** Snip.app's own rule (desktop/node-runtime.cjs): 22.18+ on the 22 line, 24.11+ on the 24 line, or 25 and later. */
-export function supportedNode(version) {
-  const [major, minor] = version.split(".").map(Number)
-  return (major === 22 && minor >= 18) || (major === 24 && minor >= 11) || major >= 25
-}
 export const NODE_HELP = "Install Node 22.18 or later on the 22 line, or Node 24.11 or later on the 24 line."
 
 export function parseEnv(text) {

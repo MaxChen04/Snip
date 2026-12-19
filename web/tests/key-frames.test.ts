@@ -1,11 +1,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFile, readdir } from "node:fs/promises"
 import { Miniflare, convertV4MiniflareOptions } from "miniflare"
 import { app } from "../worker/app"
 import * as db from "../worker/db"
 import { mcpApiHandler } from "../worker/mcp"
 import type { AnimationMeta, Job, KeyFrames, MotionEntry } from "../shared/types"
+import { applyMigrations } from "./helpers/d1"
 
 const motion = (o: Partial<MotionEntry>): MotionEntry => ({
   type: "transition", target: "div.card", property: "opacity", durationMs: 400, delayMs: 0, easing: "ease-out", iterations: 1,
@@ -32,12 +32,7 @@ test("the capture agent fetches pending recordings and stores key frames, which 
   try {
     const database = (await mf.getD1Database("DB")) as unknown as D1Database
     const files = (await mf.getR2Bucket("FILES")) as unknown as R2Bucket
-    const dir = new URL("../migrations/", import.meta.url)
-    for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
-      const sql = await readFile(new URL(migration, dir), "utf8")
-      const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
-      await database.batch(statements.map((statement) => database.prepare(statement)))
-    }
+    await applyMigrations(database)
     const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p) }, passThroughOnException() {}, props: { ownerId: "max" } } as unknown as ExecutionContext
     const env = { DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max", CAPTURE_TOKEN: "test-token" } as unknown as Env
     const agent = (path: string, init: RequestInit = {}) => app.request(`http://localhost/agent${path}`, {
@@ -149,12 +144,7 @@ async function localWorker() {
   const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', d1Databases: ["DB"], r2Buckets: ["FILES"] }))
   const database = (await mf.getD1Database("DB")) as unknown as D1Database
   const files = (await mf.getR2Bucket("FILES")) as unknown as R2Bucket
-  const dir = new URL("../migrations/", import.meta.url)
-  for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql")).sort()) {
-    const sql = await readFile(new URL(migration, dir), "utf8")
-    const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
-    await database.batch(statements.map((statement) => database.prepare(statement)))
-  }
+  await applyMigrations(database)
   const pending: Promise<unknown>[] = []
   const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p) }, passThroughOnException() {}, props: { ownerId: "max" } } as unknown as ExecutionContext
   const env = { DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max", CAPTURE_TOKEN: "test-token" } as unknown as Env

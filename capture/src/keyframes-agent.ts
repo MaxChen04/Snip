@@ -5,7 +5,7 @@ import type { KeyFrames, MotionBox } from "../../web/shared/types"
 import { JobGoneError, type PendingKeyFrames, type SnipApi } from "./api"
 import { analyzeHover, analyzeScroll, KEY_FRAMES_VERSION, type GrayFrames } from "./keyframes"
 import { within } from "./deadline"
-import { closeRenderer, fenceRenderer, renderer } from "./sheet"
+import { closeRenderer, escapeHtml, fenceRenderer, imageDataUrl, renderer, renderJpegDocument } from "./sheet"
 import { demuxWebm } from "./webm"
 
 // Works out key frames for recordings that lack them, while the agent has no capture to do: new captures within
@@ -109,8 +109,6 @@ async function decodeGif(bytes: Buffer, kind: PendingKeyFrames["kind"], keep: nu
   return { gray: { width: small.width, height: small.height, frames, ms }, recWidth: width, recHeight: height, frames: pages, durationMs: t, images }
 }
 
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
-
 /** Tile the key frames with what moves outlined. Hovers stay at their own size; scroll frames take a third of the sheet. */
 export async function keyFrameSheet(browser: Browser, kind: PendingKeyFrames["kind"], frames: { image: Buffer; label: string; boxes: MotionBox[] }[], frameW: number, frameH: number) {
   const columns = kind === "scroll"
@@ -125,18 +123,12 @@ export async function keyFrameSheet(browser: Browser, kind: PendingKeyFrames["ki
   const height = rows * (cellH + labelH)
   const cells = frames.map((f) => {
     const boxes = f.boxes.map((b) => `<i style="left:${Math.round(b[0] * k)}px;top:${Math.round(b[1] * k)}px;width:${Math.max(2, Math.round(b[2] * k))}px;height:${Math.max(2, Math.round(b[3] * k))}px"></i>`).join("")
-    return `<figure><figcaption>${esc(f.label)}</figcaption><div><img src="data:image/jpeg;base64,${f.image.toString("base64")}" width="${cellW}" height="${cellH}">${boxes}</div></figure>`
+    return `<figure><figcaption>${escapeHtml(f.label)}</figcaption><div><img src="${imageDataUrl(f.image)}" width="${cellW}" height="${cellH}">${boxes}</div></figure>`
   }).join("")
-  const page = await renderer(browser)
-  await page.setViewportSize({ width, height })
-  await page.setContent(
-    `<style>*{margin:0;box-sizing:border-box}body{display:grid;grid-template-columns:repeat(${columns},${cellW}px);background:#fff}
+  const html = `<style>*{margin:0;box-sizing:border-box}body{display:grid;grid-template-columns:repeat(${columns},${cellW}px);background:#fff}
     figcaption{height:${labelH}px;font:11px/${labelH}px ui-monospace,Menlo,monospace;padding:0 5px;color:#111;background:#fafafa;white-space:nowrap;overflow:hidden}
-    div{position:relative;height:${cellH}px}img{display:block}i{position:absolute;border:2px solid #ff2d2d;box-shadow:0 0 0 1px #fff}</style>${cells}`,
-  )
-  await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode())))
-  const buf = await page.screenshot({ type: "jpeg", quality: 80 })
-  await page.setContent("")
+    div{position:relative;height:${cellH}px}img{display:block}i{position:absolute;border:2px solid #ff2d2d;box-shadow:0 0 0 1px #fff}</style>${cells}`
+  const buf = await renderJpegDocument(browser, { width, height, html, quality: 80 })
   return { buf, width, height, columns }
 }
 

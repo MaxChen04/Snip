@@ -4,13 +4,39 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { execFileSync, spawnSync } from "node:child_process"
 
+function migrationStatements(sql: string): string[] {
+  const tokens = /--[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[a-z_][\w$]*|\S/gi
+  const statements: string[] = []
+  let start = 0
+  let prefix: string[] = []
+  let previous = ""
+  let beforePrevious = ""
+  for (const { 0: token, index } of sql.matchAll(tokens)) {
+    if (token.startsWith("--") || token.startsWith("/*")) continue
+    if (!prefix.length) start = index
+    const word = token.toUpperCase()
+    if (prefix.length < 3) prefix.push(word)
+    const trigger = prefix[0] === "CREATE" && (prefix[1] === "TRIGGER" ||
+      ((prefix[1] === "TEMP" || prefix[1] === "TEMPORARY") && prefix[2] === "TRIGGER"))
+    // A trigger's body has its own semicolons; only a standalone END after one closes it.
+    if (word === ";" && (!trigger || (beforePrevious === ";" && previous === "END"))) {
+      const statement = sql.slice(start, index).trim()
+      if (statement) statements.push(statement)
+      prefix = []
+    }
+    beforePrevious = previous
+    previous = word
+  }
+  if (prefix.length) statements.push(sql.slice(start).trim())
+  return statements
+}
+
 /** Applies every migration in web/migrations (or those `only` picks) to a D1 database, in order. */
 export async function applyMigrations(database: D1Database, only: (file: string) => boolean = () => true) {
   const dir = new URL("../../migrations/", import.meta.url)
   for (const migration of (await readdir(dir)).filter((f) => f.endsWith(".sql") && only(f)).sort()) {
     const sql = await readFile(new URL(migration, dir), "utf8")
-    const statements = sql.replace(/^--.*$/gm, "").split(";").map((s) => s.trim()).filter(Boolean)
-    await database.batch(statements.map((statement) => database.prepare(statement)))
+    await database.batch(migrationStatements(sql).map((statement) => database.prepare(statement)))
   }
 }
 

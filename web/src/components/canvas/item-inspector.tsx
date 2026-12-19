@@ -39,42 +39,30 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { SiteLink, siteOf } from "@/components/canvas/tiles"
 import { AssetsPanel, forgetSavedImage } from "@/components/canvas/assets-panel"
 import { RELOAD_EVENT, reloadCanvas, type CanvasItem } from "@/components/canvas/types"
-import { keepBoth, keepMineInToast, NoteConflict } from "@/components/canvas/note-conflict"
-import { NoteConflictError, api, fileUrl, NotFoundError, type Animation, type Page, type Reference, type SavedImage, type SectionItem } from "@/lib/api"
+import { NoteConflict, useNoteEditor } from "@/components/canvas/note-conflict"
+import { api, fileUrl, NotFoundError, type Animation, type Page, type Reference, type SavedImage, type SectionItem } from "@/lib/api"
 import { useCollections } from "@/lib/collections"
+import { invalidateReferenceDetail, loadReferenceDetail, setReferenceDetail, type ReferenceDetail } from "@/lib/reference-detail"
 import type { Entry } from "@/lib/scope"
 import { cn } from "@/lib/utils"
 import type { PageView, Scheme } from "../../../shared/selection"
 import { isVideoKey, type ImageSource } from "../../../shared/types"
 import { siteNameOf } from "../../../shared/labels"
 
-type Detail = Awaited<ReturnType<typeof api.reference>>
+type Detail = ReferenceDetail
 export type PagePrompt = { views: Record<string, PageView>; onView: (pageId: string, view: PageView | null) => void }
 type Tab = "sections" | "assets" | "palette" | "tokens" | "motion" | "html" | "css"
 
-// One fetch per website while the app is open, so stepping through a site's pages doesn't refetch.
-// Anything that adds or removes material drops the lot.
-const details = new Map<string, Promise<Detail>>()
 // Board membership changed here this session ("page:<id>", "reference:<id>", "image:<id>"), newer than the canvas's copy.
-// A reload brings fresh copies, so both caches go.
+// A reload brings fresh copies, so this cache goes alongside the shared reference detail cache.
 const memberships = new Map<string, string[]>()
 window.addEventListener(RELOAD_EVENT, () => {
-  details.clear()
   memberships.clear()
 })
 /** The board took an item off itself or put it back ("page:<id>", "reference:<id>", "image:<id>"): a membership this session recorded follows. */
 export function boardMembershipChanged(key: string, boardId: string, on: boolean) {
   const ids = memberships.get(key)
   if (ids) memberships.set(key, on ? [...new Set([...ids, boardId])] : ids.filter((x) => x !== boardId))
-}
-const loadDetail = (id: string) => {
-  let p = details.get(id)
-  if (!p) {
-    p = api.reference(id)
-    details.set(id, p)
-    p.catch(() => details.delete(id))
-  }
-  return p
 }
 
 function useDetail(id: string | null) {
@@ -84,7 +72,7 @@ function useDetail(id: string | null) {
     if (!id) return
     let live = true
     setState({ id })
-    loadDetail(id).then(
+    loadReferenceDetail(id).then(
       (data) => live && setState({ id, data }),
       (e: Error) => live && setState({ id, error: e.message, gone: e instanceof NotFoundError }),
     )
@@ -96,7 +84,7 @@ function useDetail(id: string | null) {
   useEffect(() => {
     if (!id) return
     let live = true
-    const reread = () => void loadDetail(id).then((data) => live && setState((s) => (s?.id === id ? { id, data } : s)), () => {})
+    const reread = () => void loadReferenceDetail(id).then((data) => live && setState((s) => (s?.id === id ? { id, data } : s)), () => {})
     window.addEventListener(RELOAD_EVENT, reread)
     return () => {
       live = false
@@ -111,10 +99,14 @@ function useDetail(id: string | null) {
     if (!id || !latest.current) return
     const data = fn(latest.current)
     latest.current = data
-    details.set(id, Promise.resolve(data))
+    setReferenceDetail(id, data)
     setState({ id, data })
   }
-  return { detail: current?.data, error: current?.error, gone: !!current?.gone, retry: () => setAttempt((n) => n + 1), update }
+  const retry = () => {
+    if (id) invalidateReferenceDetail(id)
+    setAttempt((n) => n + 1)
+  }
+  return { detail: current?.data, error: current?.error, gone: !!current?.gone, retry, update }
 }
 
 const savedOn = (iso: string) => {
@@ -1123,89 +1115,15 @@ function Empty({ title, text }: { title: string; text: string }) {
  */
 function Notes({ reference, onChange }: { reference: Reference; onChange: (notes: string | null) => void }) {
   const id = useId()
-  const [value, setValue] = useState(reference.notes ?? "")
-  const [status, setStatus] = useState<"idle" | "saving" | "saved" | "failed">("idle")
-  /** The person's text that a newer note replaced in the field, until they use or discard it. */
-  const [mine, setMine] = useState<string | null>(null)
-  const mineRef = useRef(mine)
-  mineRef.current = mine
-  const saved = useRef(reference.notes ?? "")
-  const draft = useRef(value)
-  const saving = useRef(false)
-  const timer = useRef<number | undefined>(undefined)
-  const mounted = useRef(true)
-
-  // A newer note read from the library (another writer, after a reload) shows when nothing typed here is unsaved and no
-  // save is on its way (a reread may still carry the note from before it).
-  useEffect(() => {
-    const stored = reference.notes ?? ""
-    if (saving.current || stored === saved.current || draft.current.trim() !== saved.current) return
-    saved.current = stored
-    draft.current = stored
-    setValue(stored)
-  }, [reference.notes])
-
-  const savedFromToast = (notes: string | null) => {
-    onChange(notes)
-    reloadCanvas()
-  }
-
-  const save = useCallback(async () => {
-    window.clearTimeout(timer.current)
-    const next = draft.current.trim()
-    const before = saved.current
-    if (next === before) return
-    saved.current = next
-    // Cache first, so stepping to the next item and back shows the edit.
-    onChange(next || null)
-    setStatus("saving")
-    saving.current = true
-    try {
-      await api.setNotes(reference.id, next, before)
-      // The site's own copy (its details in a site scope) picks up the note.
-      reloadCanvas()
-      if (mounted.current) setStatus("saved")
-    } catch (e) {
-      if (e instanceof NoteConflictError) {
-        // Everything typed so far, including what came after this save left, is the person's text.
-        const kept = keepBoth(mineRef.current, draft.current.trim())
-        saved.current = e.notes ?? ""
-        draft.current = saved.current
-        onChange(e.notes)
-        reloadCanvas()
-        if (mounted.current) {
-          setValue(saved.current)
-          setMine(kept)
-          setStatus("idle")
-        } else keepMineInToast(reference.id, kept, e.notes, savedFromToast)
-        return
-      }
-      saved.current = before
-      onChange(before || null)
-      if (mounted.current) setStatus("failed")
-      else toast.error("Couldn't save your note")
-    } finally {
-      saving.current = false
-    }
-  }, [reference.id])
-
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-      // Closing with the person's text still beside a newer note keeps it where they can still use it.
-      if (mineRef.current !== null) keepMineInToast(reference.id, mineRef.current, saved.current, savedFromToast)
-      void save()
-    }
-  }, [save])
-
-  const useMine = () => {
-    if (mine === null) return
-    setValue(mine)
-    draft.current = mine
-    setMine(null)
-    void save()
-  }
+  const editor = useNoteEditor({
+    referenceId: reference.id,
+    notes: reference.notes,
+    onChange,
+    onCommit: reloadCanvas,
+    optimistic: true,
+    debounceMs: 800,
+    saveOnUnmount: true,
+  })
 
   return (
     <>
@@ -1213,13 +1131,13 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
         <label htmlFor={id} className="text-2xs text-ink-10">
           Website note
         </label>
-        <span aria-live="polite" className={cn("flex items-center gap-1.5 text-2xs text-ink-10", status === "failed" && "text-(--red-11)")}>
-          {status === "saving" && "Saving…"}
-          {status === "saved" && "Saved"}
-          {status === "failed" && (
+        <span aria-live="polite" className={cn("flex items-center gap-1.5 text-2xs text-ink-10", editor.status === "failed" && "text-(--red-11)")}>
+          {editor.status === "saving" && "Saving…"}
+          {editor.status === "saved" && "Saved"}
+          {editor.status === "failed" && (
             <>
               Couldn't save
-              <button type="button" onClick={() => void save()} className="press underline underline-offset-2 hover:text-ink-12">
+              <button type="button" onClick={() => void editor.save()} className="press underline underline-offset-2 hover:text-ink-12">
                 Retry
               </button>
             </>
@@ -1228,21 +1146,15 @@ function Notes({ reference, onChange }: { reference: Reference; onChange: (notes
       </div>
       <textarea
         id={id}
-        value={value}
-        onChange={(e) => {
-          setValue(e.target.value)
-          draft.current = e.target.value
-          setStatus("idle")
-          window.clearTimeout(timer.current)
-          timer.current = window.setTimeout(() => void save(), 800)
-        }}
-        onBlur={() => void save()}
+        value={editor.value}
+        onChange={(e) => editor.setValue(e.target.value)}
+        onBlur={() => void editor.save()}
         maxLength={2000}
         rows={2}
         placeholder="What to borrow from it"
         className="well field-sizing-content max-h-40 min-h-16 w-full resize-none rounded-md p-3 text-xs leading-snug text-ink-12 outline-none placeholder:text-ink-10 pointer-coarse:text-base"
       />
-      {mine !== null && <NoteConflict mine={mine} onUse={useMine} onDiscard={() => setMine(null)} />}
+      {editor.mine !== null && <NoteConflict mine={editor.mine} onUse={editor.useMine} onDiscard={editor.discardMine} />}
     </>
   )
 }

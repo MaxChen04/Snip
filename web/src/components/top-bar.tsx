@@ -323,22 +323,3 @@ export function Segmented<T extends string>({
     </div>
   )
 }
-
-/** Circular icon button with a caption underneath (Cosmos collection actions). */
-export function ActionCircle({ icon, label, onClick, href }: { icon: React.ReactNode; label: string; onClick?: () => void; href?: string }) {
-  const inner = (
-    <>
-      <span className="tactile press grid size-9 place-items-center rounded-full group-active:scale-[0.94] [&_svg]:size-4 [&_svg]:text-ink-11">{icon}</span>
-      <span className="text-2xs text-ink-11">{label}</span>
-    </>
-  )
-  return href ? (
-    <a href={href} target="_blank" rel="noreferrer" className="group flex flex-col items-center gap-1.5">
-      {inner}
-    </a>
-  ) : (
-    <button onClick={onClick} className="group flex flex-col items-center gap-1.5">
-      {inner}
-    </button>
-  )
-}

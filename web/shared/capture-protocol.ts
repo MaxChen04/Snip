@@ -1,11 +1,11 @@
 // The capture protocol: the number an agent sends in `x-snip-capture-protocol` and the Worker requires, and what each side says
-// when the other is on another one. The Worker (web/worker/app.ts) reads this module. The capture agent, the doctor
-// (scripts/doctor.mjs) and the provisioning engine (desktop/provision) ship without web/shared, so each keeps a copy;
-// web/tests/capture-protocol-copies.test.ts keeps every copy equal to this one.
+// when the other is on another one. The Worker (web/worker/app.ts) and capture agent (capture/src/api.ts) read this module;
+// CJS callers (desktop/provision/setup.cjs) read the sibling capture-protocol.json directly.
+import protocol from "./capture-protocol.json"
 
 /** Bump it when the agent and the Worker can no longer work with one that has the old number. Worker 1.4.0 and earlier: 3. */
-export const CAPTURE_PROTOCOL = 4
-export const CAPTURE_PROTOCOL_HEADER = "x-snip-capture-protocol"
+export const CAPTURE_PROTOCOL = protocol.CAPTURE_PROTOCOL
+export const CAPTURE_PROTOCOL_HEADER = protocol.CAPTURE_PROTOCOL_HEADER
 
 /** The agent is on a lower protocol than the Worker: the Snip app, which carries the agent, is the older half. */
 export const AGENT_OLDER_MESSAGE = "This capture agent is older than your cloud library. Update the Snip app."

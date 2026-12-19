@@ -1,6 +1,8 @@
 // Board canvas geometry: auto-placing new items, fitting group frames, moving items in and out of frames,
 // reading order. Pure and free of `@/` imports: web/tests/canvas-board-layout.test.ts runs it under node.
 
+import { placeInShortestColumns } from "../../lib/masonry"
+
 export type Box = { x: number; y: number; w: number; h: number }
 /** Something on the board: `key` is unique, `groupId` the frame it belongs to. */
 export type Placed = Box & { key: string; groupId: string | null; style?: { locked?: boolean } }
@@ -34,17 +36,11 @@ export function autoPlace(placed: Box[], sizes: { w: number; h: number }[]): { x
   if (!sizes.length) return []
   const pitch = Math.max(...sizes.map((s) => s.w)) + GAP
   const cols = Math.min(sizes.length, Math.max(3, Math.min(8, Math.ceil(Math.sqrt(sizes.length * 1.6)))))
-  const heights = new Array<number>(cols).fill(0)
-  const out = sizes.map((s) => {
-    const c = heights.indexOf(Math.min(...heights))
-    const at = { x: c * pitch, y: heights[c]! }
-    heights[c]! += s.h + GAP
-    return at
-  })
+  const { at, height } = placeInShortestColumns(sizes.map((s) => s.h), cols, GAP)
   const area = bounds(placed)
   const dx = area ? area.x : -(cols * pitch - GAP) / 2
-  const dy = area ? area.y + area.h + GAP * 2 : -(Math.max(...heights) - GAP) / 2
-  return out.map((p) => ({ x: p.x + dx, y: p.y + dy }))
+  const dy = area ? area.y + area.h + GAP * 2 : -height / 2
+  return at.map((p) => ({ x: p.column * pitch + dx, y: p.top + dy }))
 }
 
 /** A row of items centred on a point (images dropped onto the board). */

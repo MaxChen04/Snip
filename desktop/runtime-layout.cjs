@@ -130,4 +130,4 @@ function selectExistingLibrary(options, dataRoot, { replace = false } = {}) {
   writePointer(pointerPath, selected, replace);
   return resolveRuntimeLayout(options);
 }
-module.exports = { resolveRuntimeLayout, prepareRuntimeLayout, selectExistingLibrary, validateDataRoot };
+module.exports = { resolveRuntimeLayout, prepareRuntimeLayout, selectExistingLibrary };

@@ -7,6 +7,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { StepError } = require('./engine.cjs');
+const { readOptionalJson } = require('./lib.cjs');
 
 const ANSI = /\x1b\[[0-9;]*m/g;
 
@@ -179,11 +180,7 @@ function createApi({ fetchImpl = fetch, token = readWranglerToken, base = 'https
     } catch (error) {
       throw new ApiError('NETWORK', 'Could not reach Cloudflare.', { hint: 'Check this Mac’s internet connection, then try again.', data: { cause: error.message } });
     }
-    let body = null;
-    const text = await response.text();
-    if (text) {
-      try { body = JSON.parse(text); } catch { body = null; }
-    }
+    const { body } = await readOptionalJson(response);
     return { status: response.status, ok: response.ok, body };
   }
 

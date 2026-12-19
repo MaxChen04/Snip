@@ -72,4 +72,4 @@ function modelsBridge({ service, endpoint, available, web = () => null, config =
   }
 }
 
-module.exports = { freePort, modelsEndpoint, endpointFor, modelsBridge }
+module.exports = { modelsEndpoint, endpointFor, modelsBridge }

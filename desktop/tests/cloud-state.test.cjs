@@ -11,7 +11,6 @@ const {
   normalizeCloudState,
   readCloudState,
   cloudMode,
-  usesCloud,
   modePlan,
   modeServices,
   cloudModeFor,

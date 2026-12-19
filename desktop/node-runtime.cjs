@@ -6,14 +6,19 @@ const { promisify } = require("node:util")
 const execFileAsync = promisify(execFile)
 const PROBE = "JSON.stringify({platform:process.platform,arch:process.arch,version:process.versions.node})"
 
+function supportedNode(version) {
+  const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(version ?? ""))
+  if (!match) return false
+  const major = Number(match[1]), minor = Number(match[2])
+  return (major === 22 && minor >= 18) || (major === 24 && minor >= 11) || major >= 25
+}
+
 async function validNode(executable, env) {
   try {
     const { stdout } = await execFileAsync(executable, ["-p", PROBE], { env, timeout: 2000, maxBuffer: 16384 })
     const { platform, arch, version } = JSON.parse(stdout.trim())
-    const match = /^(\d+)\.(\d+)\.(\d+)/.exec(version)
-    if (!match || platform !== "darwin" || arch !== "arm64") return false
-    const major = Number(match[1]), minor = Number(match[2])
-    return (major === 22 && minor >= 18) || (major === 24 && minor >= 11) || major >= 25
+    if (platform !== "darwin" || arch !== "arm64") return false
+    return supportedNode(version)
   } catch { return false }
 }
 
@@ -59,4 +64,4 @@ async function resolveNode({ cacheFile, env = process.env } = {}) {
   throw new Error("Snip requires native Apple Silicon Node.js 22.18+ or 24.11+.")
 }
 
-module.exports = { resolveNode }
+module.exports = { resolveNode, supportedNode }

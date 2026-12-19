@@ -1,7 +1,10 @@
 import { Hono } from "hono"
 import { ownerSecretHash, timingSafeEqual } from "./auth"
 import * as db from "./db"
+import { DEFAULT_OBJECT_CONTENT_TYPE, objectKeyFromPath, objectResponseHeaders } from "./files"
 import { WORKER_VERSION } from "./version"
+
+export { validKey } from "./files"
 
 // The transfer surface exists only while TRANSFER_TOKEN is set: the provisioning engine sets it
 // before a move or a pull and deletes it afterwards. It is mounted outside /api so it inherits
@@ -16,9 +19,7 @@ export const MANIFEST_HEAD_CONCURRENCY = 8
 // Capture files and uploaded images: a move carries both. A gzipped capture file (see isGzipKey) is an ordinary
 // object here: listed, sized, read and written as the bytes R2 holds, so manifests and size checks stay exact. Only
 // `/files/*` and worker/files.ts unzip it. Before copying one, the engine checks `reads` below (setup.cjs, import).
-const KEY_RE = /^(refs|uploads)\/[a-z0-9]+\/[A-Za-z0-9._\/-]+$/
-export const validKey = (key: string) => KEY_RE.test(key) && !key.includes("..")
-const keyFromPath = (path: string) => decodeURIComponent(path.slice("/transfer/file/".length))
+const FILE_PREFIX = "/transfer/file/"
 
 export const transfer = new Hono<{ Bindings: Env }>()
 
@@ -95,7 +96,7 @@ function manifestStream(bucket: R2Bucket, tables: Record<string, number>, exclud
         }
         stats.heads++
         const head = await bucket.head(object.key)
-        out[i] = head?.httpMetadata?.contentType ?? "application/octet-stream"
+        out[i] = head?.httpMetadata?.contentType ?? DEFAULT_OBJECT_CONTENT_TYPE
       }
     }
     await Promise.all(Array.from({ length: Math.min(MANIFEST_HEAD_CONCURRENCY, objects.length) }, worker))
@@ -142,32 +143,23 @@ transfer.get("/manifest", async (c) => {
 })
 
 transfer.on("HEAD", "/file/*", async (c) => {
-  const key = keyFromPath(c.req.path)
-  if (!validKey(key)) return c.json({ error: "bad key" }, 400)
+  const key = objectKeyFromPath(c.req.path, FILE_PREFIX)
+  if (!key) return c.json({ error: "bad key" }, 400)
   const object = await c.env.FILES.head(key)
   if (!object) return c.body(null, 404)
-  return c.body(null, 200, {
-    "content-length": String(object.size),
-    "content-type": object.httpMetadata?.contentType ?? "application/octet-stream",
-    etag: object.httpEtag,
-  })
+  return c.body(null, { status: 200, headers: objectResponseHeaders(object, "stored") })
 })
 
 // A pull has to read the bytes and holds only TRANSFER_TOKEN, never a session cookie. Streamed
 // like the upload; no Range support, whole object only.
 transfer.get("/file/*", async (c) => {
-  const key = keyFromPath(c.req.path)
-  if (!validKey(key)) return c.json({ error: "bad key" }, 400)
+  const key = objectKeyFromPath(c.req.path, FILE_PREFIX)
+  if (!key) return c.json({ error: "bad key" }, 400)
   const object = await c.env.FILES.get(key)
   if (!object) return c.body(null, 404)
-  return new Response(object.body, {
-    headers: {
-      "content-type": object.httpMetadata?.contentType ?? "application/octet-stream",
-      "content-length": String(object.size),
-      etag: object.httpEtag,
-      "cache-control": "no-store",
-    },
-  })
+  const headers = objectResponseHeaders(object, "stored")
+  headers.set("cache-control", "no-store")
+  return new Response(object.body, { headers })
 })
 
 /** Counts bytes as they pass, so an upload without a content-length is still bounded. */
@@ -187,8 +179,8 @@ function guardSize(body: ReadableStream<Uint8Array>) {
 const TOO_LARGE = `files are limited to ${MAX_TRANSFER_BYTES} bytes`
 
 transfer.put("/file/*", async (c) => {
-  const key = keyFromPath(c.req.path)
-  if (!validKey(key)) return c.json({ error: "bad key" }, 400)
+  const key = objectKeyFromPath(c.req.path, FILE_PREFIX)
+  if (!key) return c.json({ error: "bad key" }, 400)
   const declared = Number(c.req.header("content-length") ?? NaN)
   if (Number.isFinite(declared) && declared > MAX_TRANSFER_BYTES) return c.json({ error: TOO_LARGE }, 413)
   if (!c.req.raw.body) return c.json({ error: "expected a request body" }, 400)
@@ -198,7 +190,7 @@ transfer.put("/file/*", async (c) => {
   const body = Number.isFinite(declared) ? c.req.raw.body : guardSize(c.req.raw.body)
   try {
     const object = await c.env.FILES.put(key, body, {
-      httpMetadata: { contentType: c.req.header("content-type") ?? "application/octet-stream" },
+      httpMetadata: { contentType: c.req.header("content-type") ?? DEFAULT_OBJECT_CONTENT_TYPE },
     })
     if (!object) return c.json({ error: "upload failed" }, 500)
     return c.json({ ok: true, size: object.size })

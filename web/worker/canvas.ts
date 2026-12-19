@@ -96,16 +96,10 @@ function imageWhere(f: db.ListFilter): db.Where {
 
 async function listImages(database: D1Database, f: db.ListFilter): Promise<Paged<SavedImage>> {
   const limit = pageLimit(f.limit)
-  const { where, args } = imageWhere(f)
-  const cur = db.decodeCursor(f.cursor)
-  if (cur) {
-    where.push(`(i.created_at < ? OR (i.created_at = ? AND i.id < ?))`)
-    args.push(cur[0], cur[0], cur[1])
-  }
-  const { results } = await database.prepare(`${IMAGE_SELECT} ${db.whereSql(where)} ORDER BY i.created_at DESC, i.id DESC LIMIT ?`).bind(...args, limit + 1).all<db.Row>()
-  const items = results.slice(0, limit).map(toImage)
-  const last = items[items.length - 1]
-  return { items, nextCursor: results.length > limit && last ? db.encodeCursor(last.createdAt, last.id) : null }
+  const filter = imageWhere(f)
+  db.addFeedSeek(filter, "i.created_at", "i.id", "DESC", db.decodeCursor(f.cursor))
+  const sql = `${IMAGE_SELECT} ${db.whereSql(filter.where)} ORDER BY i.created_at DESC, i.id DESC LIMIT ?`
+  return db.readFeedPage(database.prepare(sql), filter.args, limit, toImage, (r) => [r.created_at as string, r.id as string])
 }
 
 const getImage = async (database: D1Database, id: string) => {

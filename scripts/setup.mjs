@@ -9,24 +9,16 @@
 //   npm run setup -- --no-install        build Snip.app without installing it
 //   npm run setup -- --main              follow main instead of releases
 
-import { execFileSync, spawnSync } from "node:child_process"
+import { spawnSync } from "node:child_process"
 import crypto from "node:crypto"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { ROOT, createRunner, fail, git, log } from "./cli.mjs"
 import { NODE_HELP, parseEnv, placeholder, supportedNode } from "./doctor.mjs"
 import { appRunning, migrate, quitApp, readChannel, resolveTarget, terminalServices, writeChannel } from "./update.mjs"
 
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..")
-const log = message => console.log(`\x1b[1m›\x1b[0m ${message}`)
-const fail = message => { console.error(`\n\x1b[31m✗\x1b[0m ${message}`); process.exit(1) }
-const git = (...args) => execFileSync("git", args, { cwd: ROOT, encoding: "utf8" }).trim()
-function run(label, cmd, args, options = {}) {
-  log(label)
-  if (spawnSync(cmd, args, { cwd: ROOT, stdio: "inherit", ...options }).status !== 0) fail(`${label} failed. Fix the error above, then run \`npm run setup\` again.`)
-}
-const npmBin = () => process.env.npm_execpath?.endsWith(".js") ? [process.execPath, [process.env.npm_execpath]] : ["npm", []]
-const npm = (label, args) => { const [cmd, prefix] = npmBin(); run(label, cmd, [...prefix, ...args]) }
+const { run, npm } = createRunner("then run `npm run setup` again.")
 
 /**
  * Writes the two config files that are missing, sharing one CAPTURE_TOKEN. Returns the files written.

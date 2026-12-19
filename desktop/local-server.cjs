@@ -4,6 +4,7 @@ const { createRequire } = require('node:module');
 const fs = require('node:fs/promises');
 const { spawn } = require('node:child_process');
 const crypto = require('node:crypto');
+const { selectIdentities: selectStorageIdentities, selectLibraryVars: selectStorageLibraryVars, applyStorageIdentity } = require('./storage-identity.cjs');
 
 // Wrangler and workerd must remain in the service process group. The service
 // sweeps that group when this launcher exits or the user forces it to stop.
@@ -54,53 +55,16 @@ async function pruneBackups(backups) {
 
 // Snapshot storage identities and known non-secret settings, never executable
 // paths, arbitrary variables, or old application code. .dev.vars still wins.
-const identityFields = {
-  d1_databases: ['binding', 'database_name', 'database_id', 'preview_database_id', 'migrations_table'],
-  r2_buckets: ['binding', 'bucket_name', 'preview_bucket_name', 'jurisdiction'],
-  kv_namespaces: ['binding', 'id', 'preview_id'],
-};
 function storageError(message) {
   const error = new Error('Library storage identity is unavailable.');
   error.userMessage = message || 'Snip could not determine which local database and files belong to this library. Restore its original web/wrangler.jsonc or storage identity record before retrying.';
   return error;
 }
-function selectIdentities(config, runtimeConfig) {
-  const result = {};
-  for (const [type, fields] of Object.entries(identityFields)) {
-    const required = runtimeConfig[type] || [];
-    const entries = config[type];
-    if (!Array.isArray(required) || !Array.isArray(entries)) throw storageError();
-    result[type] = required.map(target => {
-      if (!target || typeof target.binding !== 'string') throw storageError();
-      const matches = entries.filter(entry => entry && entry.binding === target.binding);
-      if (matches.length !== 1) throw storageError();
-      const item = matches[0];
-      if (item.remote === true || target.remote === true) throw storageError('This project uses remote Cloudflare storage and cannot be imported as a local library. Choose a library whose data is stored locally.');
-      const selected = {};
-      for (const key of fields) {
-        if (item[key] !== undefined) {
-          if (typeof item[key] !== 'string' || !item[key].trim()) throw storageError();
-          selected[key] = item[key];
-        }
-      }
-      // Wrangler falls back to the binding name for local storage when an ID
-      // or bucket name is omitted; preserve that omission instead of using the
-      // new runtime's default identity.
-      return selected;
-    });
-  }
-  return result;
-}
-function selectLibraryVars(config) {
-  const vars = {};
-  for (const key of ['ALLOWED_GITHUB_LOGINS', 'PUBLIC_URL', 'DEV_LOGIN']) {
-    const value = config.vars?.[key];
-    if (value === undefined) continue;
-    if (typeof value !== 'string') throw storageError();
-    vars[key] = value;
-  }
-  return vars;
-}
+const selectIdentities = (config, runtimeConfig) => selectStorageIdentities(config, runtimeConfig, {
+  onError: storageError,
+  remoteMessage: 'This project uses remote Cloudflare storage and cannot be imported as a local library. Choose a library whose data is stored locally.',
+});
+const selectLibraryVars = (config) => selectStorageLibraryVars(config, { nonString: 'reject', onError: storageError });
 async function exists(file) {
   return fs.access(file).then(() => true, error => { if (error.code === 'ENOENT') return false; throw error; });
 }
@@ -135,15 +99,7 @@ async function storageConfig(root, dataRoot, readConfig, runtimeConfig) {
       await fs.link(temp, snapshot);
     } finally { await fs.rm(temp, { force: true }); }
   }
-  for (const [type, entries] of Object.entries(identities)) {
-    const byBinding = new Map(entries.map(item => [item.binding, item]));
-    runtimeConfig[type] = (runtimeConfig[type] || []).map(item => {
-      const updated = { ...item };
-      for (const field of identityFields[type]) delete updated[field];
-      return { ...updated, ...byBinding.get(item.binding) };
-    });
-  }
-  runtimeConfig.vars = { ...runtimeConfig.vars, ...vars };
+  applyStorageIdentity(runtimeConfig, { identities, vars });
   const databases = identities.d1_databases.map(item => ({ ...item, migrations_dir: path.join(root, 'web/migrations') }));
   const migrationConfig = path.join(profile, 'wrangler-migrations.json');
   const temporary = `${migrationConfig}.${crypto.randomBytes(16).toString('hex')}`;

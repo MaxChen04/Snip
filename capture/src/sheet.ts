@@ -72,22 +72,46 @@ export async function closeRenderer() {
   await Promise.allSettled([page?.context().close(), opening?.close()])
 }
 
-const dataUrl = (image: Buffer) => `data:image/${image[0] === 0xff ? "jpeg" : "png"};base64,${image.toString("base64")}`
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+export const imageDataUrl = (image: Buffer) => `data:image/${image[0] === 0xff ? "jpeg" : "png"};base64,${image.toString("base64")}`
+export const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
+
+export async function decodeImages(page: Page) {
+  await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode())))
+}
+
+/** Render an HTML document into the helper page, wait for images to decode, capture a JPEG, and clear the DOM. */
+export async function renderJpegDocument(
+  browser: Browser,
+  { width, height, html, quality = 80 }: { width: number; height: number; html: string; quality?: number },
+): Promise<Buffer> {
+  const page = await renderer(browser)
+  await page.setViewportSize({ width, height })
+  await page.setContent(html)
+  try {
+    await decodeImages(page)
+    return await page.screenshot({ type: "jpeg", quality })
+  } finally {
+    await page.setContent("").catch(() => {}) // drop the decoded frames until the next render
+  }
+}
 
 /** Re-encode same-size PNG frames as JPEGs: decode them in one document, then show and capture each in turn. */
 async function toJpegs(browser: Browser, pngs: Buffer[], width: number, height: number) {
   if (!pngs.length) return []
   const page = await renderer(browser)
   await page.setViewportSize({ width, height })
-  await page.setContent(`<style>*{margin:0}img{display:block;position:fixed;top:0;left:0;visibility:hidden}</style>${pngs.map((png) => `<img src="${dataUrl(png)}" width="${width}" height="${height}">`).join("")}`)
-  await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode())))
-  const out: Buffer[] = []
-  for (let i = 0; i < pngs.length; i++) {
-    await page.evaluate((shown) => [...document.images].forEach((img, n) => { img.style.visibility = n === shown ? "visible" : "hidden" }), i)
-    out.push(await page.screenshot({ type: "jpeg", quality: 82 }))
+  await page.setContent(`<style>*{margin:0}img{display:block;position:fixed;top:0;left:0;visibility:hidden}</style>${pngs.map((png) => `<img src="${imageDataUrl(png)}" width="${width}" height="${height}">`).join("")}`)
+  try {
+    await decodeImages(page)
+    const out: Buffer[] = []
+    for (let i = 0; i < pngs.length; i++) {
+      await page.evaluate((shown) => [...document.images].forEach((img, n) => { img.style.visibility = n === shown ? "visible" : "hidden" }), i)
+      out.push(await page.screenshot({ type: "jpeg", quality: 82 }))
+    }
+    return out
+  } finally {
+    await page.setContent("").catch(() => {})
   }
-  return out
 }
 
 /** Tile frames into a labelled grid. Labels show order and playback time, plus measured offsets or scroll position when known. */
@@ -102,19 +126,13 @@ async function contactSheet(browser: Browser, frames: { image: Buffer; label: st
   const cells = frames
     .map(
       (f) =>
-        `<figure><img src="${dataUrl(f.image)}" width="${cellW}" height="${cellH}"><figcaption>${esc(f.label)}</figcaption></figure>`,
+        `<figure><img src="${imageDataUrl(f.image)}" width="${cellW}" height="${cellH}"><figcaption>${escapeHtml(f.label)}</figcaption></figure>`,
     )
     .join("")
-  const page = await renderer(browser)
-  await page.setViewportSize({ width, height })
-  await page.setContent(
-    `<style>*{margin:0;box-sizing:border-box}body{display:grid;grid-template-columns:repeat(${columns},${cellW}px);background:#fff}
+  const html = `<style>*{margin:0;box-sizing:border-box}body{display:grid;grid-template-columns:repeat(${columns},${cellW}px);background:#fff}
     figure{border:1px solid #ddd}img{display:block;object-fit:contain;background:#f4f4f4}
-    figcaption{height:${labelH}px;font:12px/${labelH}px ui-monospace,Menlo,monospace;padding:0 6px;color:#111;background:#fafafa;white-space:nowrap;overflow:hidden}</style>${cells}`,
-  )
-  await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode())))
-  const buf = await page.screenshot({ type: "jpeg", quality: 80 })
-  await page.setContent("") // drop the decoded frames until the next animation
+    figcaption{height:${labelH}px;font:12px/${labelH}px ui-monospace,Menlo,monospace;padding:0 6px;color:#111;background:#fafafa;white-space:nowrap;overflow:hidden}</style>${cells}`
+  const buf = await renderJpegDocument(browser, { width, height, html, quality: 80 })
   return { buf, width, height, columns }
 }
 
@@ -192,7 +210,7 @@ export async function cropBands(browser: Browser, jpeg: Buffer, bands: { y: numb
         parts.push(canvas.toDataURL("image/jpeg", 0.8).slice("data:image/jpeg;base64,".length))
       }
       return parts
-    }, { src: dataUrl(jpeg), bands })
+    }, { src: imageDataUrl(jpeg), bands })
     return out.map((b64) => Buffer.from(b64, "base64"))
   } finally {
     await page.setContent("").catch(() => {})

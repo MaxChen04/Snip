@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./styles/light-tokens.css";
 
 @custom-variant dark (&:is(.dark *));
 
@@ -106,15 +107,8 @@
 
 :root {
   --chrome-top: env(titlebar-area-height, 0px);
-  /* Tactile design (.agents/skills/tactile-design): a 12-step warm neutral (Radix sand). */
-  --root-ink-1: #fdfdfc; --root-ink-2: #f9f9f8; --root-ink-3: #f1f0ef; --root-ink-4: #e9e8e6;
-  --root-ink-5: #e2e1de; --root-ink-6: #dad9d6; --root-ink-7: #cfceca; --root-ink-8: #bcbbb5;
-  --root-ink-9: #8d8d86; --root-ink-10: #7a7a74; --root-ink-11: #63635e; --root-ink-12: #21201c;
-  --ink-1: var(--root-ink-1); --ink-2: var(--root-ink-2); --ink-3: var(--root-ink-3); --ink-4: var(--root-ink-4);
-  --ink-5: var(--root-ink-5); --ink-6: var(--root-ink-6); --ink-7: var(--root-ink-7); --ink-8: var(--root-ink-8);
-  --ink-9: var(--root-ink-9); --ink-10: var(--root-ink-10); --ink-11: var(--root-ink-11); --ink-12: var(--root-ink-12);
+  /* Light 12-step neutral ink and green tokens come from ./styles/light-tokens.css. */
   --red-3: #feebec; --red-4: #ffdbdc; --red-6: #fdbdbe; --red-9: #e5484d; --red-10: #dc3e42; --red-11: #ce2c31;
-  --green-3: #e9f6e9; --green-9: #30a46c; --green-11: #218358;
   --surface-top: #ffffff;
   --ground: var(--root-ink-2);
   --overlay: var(--surface-top);

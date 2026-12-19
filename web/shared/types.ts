@@ -300,7 +300,7 @@ export const isVideoKey = (key: string) => key.toLowerCase().endsWith(".webm")
 
 /**
  * A gzipped file has `.gz` before its extension (snapshot.gz.html), so copies and listings treat it as an ordinary object.
- * capture/src/api.ts and desktop/provision/transfer.cjs keep their own copies of this rule; gzip-files.test.ts keeps them equal.
+ * capture/src/api.ts imports gzipKey directly; desktop/provision/transfer.cjs keeps a CJS copy verified by gzip-files.test.ts.
  */
 export const isGzipKey = (key: string) => /\.gz\.(html|json)$/.test(key)
 export const gzipKey = (key: string) => key.replace(/\.(html|json)$/, ".gz.$1")

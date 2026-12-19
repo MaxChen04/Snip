@@ -9,6 +9,7 @@ import path from "node:path"
 import { fileURLToPath } from "node:url"
 import { packager } from "@electron/packager"
 import { installApp } from "./install.mjs"
+import { adHocSign, packagerDefaults } from "./release-contract.mjs"
 import channels from "./channels.cjs"
 
 if (process.platform !== "darwin") {
@@ -43,35 +44,22 @@ const root = path.resolve(here, "..")
 const run = (cmd, args) => execFileSync(cmd, args, { stdio: "inherit" })
 
 const identity = channels.channelConfig(channel)
-const icon = path.join(here, "assets", identity.icon)
 
 // 3. Package.
 const [outDir] = await packager({
+  ...packagerDefaults({ desktopDir: here, identity }),
   dir: here,
-  name: identity.name,
-  electronVersion: JSON.parse(fs.readFileSync(path.join(here, "node_modules/electron/package.json"))).version,
-  download: { checksums: JSON.parse(fs.readFileSync(path.join(here, "node_modules/electron/checksums.json"))) },
-  platform: "darwin",
-  arch: "arm64",
-  // The native Node child must be able to read local-server.cjs directly.
-  asar: false,
   out: outputDir ?? path.join(here, "dist"),
-  overwrite: true,
-  icon,
-  appBundleId: identity.bundleId,
-  appCategoryType: "public.app-category.developer-tools",
-  extendInfo: { LSMinimumSystemVersion: "14.0" },
   // The launcher has no runtime dependencies, so ship only its own files.
   ignore: [/^\/(dist|build|assets|node_modules|tests|scripts)(\/|$)/, /^\/(repo\.json|build\.mjs|install\.mjs|release\.mjs|release-contract\.mjs|package-lock\.json|\.gitignore|README[^/]*|RELEASING\.md)$/i],
   afterCopy: [async ({ buildPath }) => {
     fs.writeFileSync(path.join(buildPath, "repo.json"), JSON.stringify({ root, channel }) + "\n")
   }],
-  prune: false,
 })
 const built = path.join(outDir, `${identity.name}.app`)
 
 // 4. Ad-hoc sign so Apple Silicon will launch it (no Apple developer account needed).
-run("codesign", ["--force", "--deep", "--sign", "-", built])
+adHocSign(built, run)
 
 // 5. Install.
 if (noInstall) {

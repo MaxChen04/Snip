@@ -2,7 +2,7 @@
  * A plain-language reading of a capture error: what happened, what the person can do, and whether Retry can help. The raw
  * error stays in the capture agent's log and in the database; only this reaches the person.
  */
-export type CaptureDiagnosis = { summary: string; fix: string; retry: boolean }
+type CaptureDiagnosis = { summary: string; fix: string; retry: boolean }
 
 /** The progress text of a capture that is queued: nothing is capturing it, whether the agent is busy, asleep or not running. */
 export const WAITING = "Waiting for the capture agent"

@@ -12,7 +12,7 @@ import { capturedScheme, resolveSelection, type CopiedSelection } from "../share
 import { searchPages, searchReferences, searchTerms, withSearch, type SearchMatch } from "./search"
 import { searchUpkeep } from "./search-index"
 import { packStyles, stylePartsKey, type CapturedStyles, type StyleElement, type StyleIndexEntry, type StyleRules, type StylesSummary } from "../shared/style-parts"
-import { bounded, decodeCursor, encodeCursor } from "./mcp-bounds"
+import { bounded, decodeCursor, encodeCursor, type ReferenceCursor } from "./mcp-bounds"
 import { enclosingElement, findInHtml } from "./html-find"
 import {
   detailedTask,
@@ -95,6 +95,27 @@ const ok = (data: Record<string, unknown>, images: Content[] = []) => ({
 const READ = { readOnlyHint: true, openWorldHint: false } as const
 
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true })
+
+function readToolCursor(
+  value: string | undefined,
+  scope: Omit<ReferenceCursor, "offset" | "key">,
+  tool: "reference" | "motion",
+): { cursor: ReferenceCursor | null } | { error: string } {
+  if (!value) return { cursor: null }
+  const cursor = decodeCursor(value)
+  const sameReference = cursor?.referenceId === scope.referenceId
+  const samePart = cursor?.part === scope.part && (cursor?.group ?? null) === (scope.group ?? null)
+  // Motion reports any scope mismatch before checking the revision; reference reports part/group after it.
+  if (tool === "motion" && (!sameReference || !samePart))
+    return { error: "That cursor belongs to a different reference, page or group. Pass the same page_id and group, or call again without cursor." }
+  if (!cursor) return { error: "cursor is not valid. Call again without cursor to start from the beginning." }
+  if (!sameReference) return { error: "That cursor belongs to a different reference. Call again without cursor." }
+  if (cursor.rev !== scope.rev)
+    return { error: "This reference was recaptured or changed since that cursor was issued. Call again without cursor." }
+  if (!samePart)
+    return { error: `That cursor belongs to part "${cursor.part}"${cursor.group ? ` group "${cursor.group}"` : ""}. Pass the same part and ${cursor.part === "assets" ? "asset_role" : "token_group"}.` }
+  return { cursor }
+}
 
 const TOKEN_GROUPS = ["colors", "fonts", "fontSizes", "spacing", "radii", "shadows", "transitions", "keyframes", "cssVariables"] as const
 type TokenGroup = (typeof TOKEN_GROUPS)[number]
@@ -527,19 +548,16 @@ Signed file URLs expire after 24 hours.`,
         })
       }
       if (!ref) return fail(`No reference with id "${id}". Call search_references to find ids.`)
-      const rev = ref.updatedAt
-      const cur = decodeCursor(cursor)
-      if (cursor && !cur) return fail("cursor is not valid. Call again without cursor to start from the beginning.")
-      if (cur && cur.referenceId !== id) return fail("That cursor belongs to a different reference. Call again without cursor.")
-      if (cur && cur.rev !== rev) return fail("This reference was recaptured or changed since that cursor was issued. Call again without cursor.")
       // The cursor's group is the token group, or the asset role for part "assets".
       const group = part === "assets" ? asset_role : token_group
-      if (cur && (cur.part !== part || (cur.group ?? null) !== (group ?? null)))
-        return fail(`That cursor belongs to part "${cur.part}"${cur.group ? ` group "${cur.group}"` : ""}. Pass the same part and ${cur.part === "assets" ? "asset_role" : "token_group"}.`)
+      const cursorScope = { referenceId: id, part, group, rev: ref.updatedAt }
+      const parsed = readToolCursor(cursor, cursorScope, "reference")
+      if ("error" in parsed) return fail(parsed.error)
+      const cur = parsed.cursor
       const keyed = part === "pages" || part === "animations"
       if (cur && keyed && cur.offset > 0 && !cur.key) return fail("That cursor is from an older version of Snip. Call again without cursor.")
       const offset = cur?.offset ?? 0
-      const nextCursor = (n: number | null, key?: (string | number)[]) => (n == null ? null : encodeCursor({ referenceId: id, part, group, offset: n, rev, ...(key ? { key } : {}) }))
+      const nextCursor = (n: number | null, key?: (string | number)[]) => (n == null ? null : encodeCursor({ referenceId: id, part, group, offset: n, rev: cursorScope.rev, ...(key ? { key } : {}) }))
 
       /** A byte-bounded page of rows read with one row to spare, and where the next page starts. */
       const page = <R extends { key: (string | number)[] }, T>(rows: R[], map: (row: R) => T, total: number) => {
@@ -1138,11 +1156,9 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       if (page_id && (!page || page.referenceId !== reference_id)) return fail(`No page "${page_id}" in this reference. Use get_reference(id, part "pages") to list them.`)
       const scope = page ? { pageId: page.id, path: page.path } : { scope: "whole reference" }
       const part = `motion${page ? ":" + page.id : ""}`
-      const cur = decodeCursor(cursor)
-      if (cursor && (!cur || cur.referenceId !== reference_id || cur.part !== part || (cur.group ?? null) !== (group ?? null)))
-        return fail("That cursor belongs to a different reference, page or group. Pass the same page_id and group, or call again without cursor.")
-      if (cur && cur.rev !== ref.updatedAt) return fail("This reference was recaptured or changed since that cursor was issued. Call again without cursor.")
-      const offset = cur?.offset ?? 0
+      const parsed = readToolCursor(cursor, { referenceId: reference_id, part, group, rev: ref.updatedAt }, "motion")
+      if ("error" in parsed) return fail(parsed.error)
+      const offset = parsed.cursor?.offset ?? 0
       const nextCursor = (n: number | null) => (n == null ? null : encodeCursor({ referenceId: reference_id, part, group, offset: n, rev: ref.updatedAt }))
 
       const recordings = async (from: number, n: number) => {

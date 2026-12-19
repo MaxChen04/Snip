@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { packager } from '@electron/packager'
-import { APP_FILES, REPOSITORY, releaseOptions, subprocessEnvironment, repairAndValidateRuntime } from './release-contract.mjs'
+import { APP_FILES, REPOSITORY, RUNTIME_SHARED_FILES, adHocSign, packagerDefaults, releaseOptions, subprocessEnvironment, repairAndValidateRuntime } from './release-contract.mjs'
 import channels from './channels.cjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -62,7 +62,14 @@ try {
   delete config.userConfigPath
   fs.writeFileSync(generatedConfig, JSON.stringify(config))
   fs.rmSync(path.join(stage, 'web/.wrangler'), { recursive: true, force: true })
-  for (const dir of ['web/src', 'web/shared', 'web/worker']) fs.rmSync(path.join(stage, dir), { recursive: true, force: true })
+  for (const dir of ['web/src', 'web/worker']) fs.rmSync(path.join(stage, dir), { recursive: true, force: true })
+  const sharedDir = path.join(stage, 'web/shared')
+  for (const entry of fs.readdirSync(sharedDir)) {
+    if (!RUNTIME_SHARED_FILES.includes(entry)) fs.rmSync(path.join(sharedDir, entry), { recursive: true, force: true })
+  }
+  for (const file of RUNTIME_SHARED_FILES) {
+    if (!fs.existsSync(path.join(sharedDir, file))) throw new Error(`Missing required runtime shared file: web/shared/${file}`)
+  }
   fs.mkdirSync(path.join(stage, 'node/bin'), { recursive: true })
   copy(node, path.join(stage, 'node/bin/node'))
   copy(license, path.join(stage, 'node/LICENSE'))
@@ -76,15 +83,18 @@ try {
   copy(path.join(stage, 'web/dist-cloud-library'), path.join(app, 'cloud-library'))
   fs.rmSync(path.join(stage, 'web/dist-cloud-library'), { recursive: true, force: true })
   fs.writeFileSync(path.join(app, 'release.json'), JSON.stringify({ channel, repository: REPOSITORY, ...(beta ? { manualOnly: true } : {}) }) + '\n')
-  const icon = path.join(here, 'assets', identity.icon)
-  const electronVersion = JSON.parse(fs.readFileSync(path.join(here, 'node_modules/electron/package.json'))).version
-  const [result] = await packager({ dir: app, name: identity.name, appVersion: version, buildVersion: version, platform: 'darwin', arch: 'arm64', electronVersion, asar: false, out, overwrite: true, icon, appBundleId: identity.bundleId, appCategoryType: 'public.app-category.developer-tools', extendInfo: { LSMinimumSystemVersion: '14.0' }, extraResource: stage, prune: false,
-    download: { checksums: JSON.parse(fs.readFileSync(path.join(here, 'node_modules/electron/checksums.json'))) },
+  const [result] = await packager({
+    ...packagerDefaults({ desktopDir: here, identity }),
+    dir: app,
+    appVersion: version,
+    buildVersion: version,
+    out,
+    extraResource: stage,
     // Packager's copy resolves symlinks to staging paths. Rewrite them before signing.
     afterCopyExtraResources: [({ buildPath }) => repairAndValidateRuntime(stage, path.join(buildPath, `${identity.name}.app/Contents/Resources/runtime`))],
   })
   const built = path.join(result, `${identity.name}.app`)
-  run('codesign', ['--force', '--deep', '--sign', '-', built])
+  adHocSign(built, run)
   run('codesign', ['--verify', '--deep', '--strict', built])
   if (nightly) {
     const archive = path.join(out, `${identity.name.replaceAll(' ', '-')}-${version}-darwin-arm64.zip`)

@@ -35,7 +35,7 @@ const flat = (s: string) => s.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p
 const wordCount = (s: string) => s.trim().split(/\s+/).filter(Boolean).length
 
 /** A host without a leading www, its registrable label ("stripe" in docs.stripe.com) and the labels before it. */
-export function hostParts(url: string) {
+function hostParts(url: string) {
   let host = ""
   try {
     host = new URL(url).hostname.toLowerCase()

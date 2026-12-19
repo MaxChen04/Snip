@@ -696,15 +696,23 @@ async function startCloudRun(command, flags = {}, subcommand, purpose) {
   refresh()
   return { started: true }
 }
-function registerCloudIpc() {
-  const guard = handler => async (event, payload = {}) => {
-    if (!trustedCloudLibrarySender(event)) return { error: "untrusted" }
+function guardedHandler(trusted, handler) {
+  return async (event, payload = {}) => {
+    if (!trusted(event)) return { error: "untrusted" }
     try {
       return await handler(payload && typeof payload === "object" ? payload : {})
     } catch (error) {
       return { error: error?.message ?? "Snip couldn’t complete that." }
     }
   }
+}
+function sendToLocalGallery(channel, payload) {
+  // The same window trustedSender accepts: the local main window, on the gallery.
+  const pin = win && !win.isDestroyed() ? pins.get(win) : null
+  if (pin?.role === "local" && pin.origin === services.web.url && isGallery(win.webContents.getURL())) win.webContents.send(channel, payload)
+}
+function registerCloudIpc() {
+  const guard = handler => guardedHandler(trustedCloudLibrarySender, handler)
   ipcMain.handle("snip:cloud-state", guard(() => cloudSnapshotState()))
   ipcMain.handle("snip:cloud-enable", guard(payload => {
     if (mode() === "cloud") return { error: "This Mac is already using a cloud library." }
@@ -791,13 +799,11 @@ registerCloudIpc()
 const modelsCalls = modelsBridge({ service: services.models, endpoint: () => models, available: () => runsModels(mode()) && !!models, web: () => (services.web.stopping ? null : services.web.url), config: () => configProblem(config) })
 // The main window reads the models' state for its download notice and the search line in its account menu; nothing acts on them.
 function registerModelsIpc() {
-  ipcMain.handle("snip:models-state", event => (trustedSender(event) ? modelsCalls.state() : { error: "untrusted" }))
+  ipcMain.handle("snip:models-state", guardedHandler(trustedSender, () => modelsCalls.state()))
 }
 registerModelsIpc()
 function sendModelsProgress(state) {
-  // The same window trustedSender accepts: the local main window, on the gallery.
-  const pin = win && !win.isDestroyed() ? pins.get(win) : null
-  if (pin?.role === "local" && pin.origin === services.web.url && isGallery(win.webContents.getURL())) win.webContents.send("snip:models-progress", state)
+  sendToLocalGallery("snip:models-progress", state)
 }
 services.models.on("message", message => {
   if (message?.type === "snip:models-status" && message.models && typeof message.models === "object") sendModelsProgress({ available: true, running: true, models: message.models, ...(configProblem(config) ? { config: configProblem(config) } : {}) })
@@ -819,21 +825,13 @@ function spawnSignIn(provider, mode) {
   return child
 }
 function sendAccountsProgress(progress) {
-  const pin = win && !win.isDestroyed() ? pins.get(win) : null
-  if (pin?.role === "local" && pin.origin === services.web.url && isGallery(win.webContents.getURL())) win.webContents.send("snip:accounts-progress", progress)
+  sendToLocalGallery("snip:accounts-progress", progress)
   // The sign-in window has closed: Snip comes back to the front where the user started.
   if (["saved", "no-chrome"].includes(progress.status) && win && !win.isDestroyed()) { win.show(); win.focus() }
 }
 const accounts = accountsBridge({ dir: ACCOUNTS_DIR, spawn: spawnSignIn, notify: sendAccountsProgress })
 function registerAccountsIpc() {
-  const guard = handler => async (event, payload = {}) => {
-    if (!trustedSender(event)) return { error: "untrusted" }
-    try {
-      return await handler(payload && typeof payload === "object" ? payload : {})
-    } catch (error) {
-      return { error: error?.message ?? "Snip couldn’t complete that." }
-    }
-  }
+  const guard = handler => guardedHandler(trustedSender, handler)
   // The local gallery lists, adds and removes it: its account menu's Google account pop-up, its Add page and "Sign in again".
   // Local mode only: the capture agent gets the accounts folder only then (serviceEnv), so the windows offer nothing in cloud mode.
   const local = handler => payload => (mode() === "cloud" ? { error: "local-only" } : handler(payload))

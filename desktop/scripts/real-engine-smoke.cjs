@@ -16,66 +16,32 @@ const fs = require('node:fs');
 const assert = require('node:assert/strict');
 const os = require('node:os');
 const path = require('node:path');
-const http = require('node:http');
-const { _electron } = require('playwright');
+const { DESKTOP_DIR: desktop, sleep, until: waitUntil, stageSourceTree, launchElectron } = require('./smoke-helpers.cjs');
 
-const ROOT = path.resolve(__dirname, '../..');
-const desktop = path.join(ROOT, 'desktop');
 const out = path.resolve(process.argv[2] ?? path.join(os.tmpdir(), 'snip-screenshots/desktop'));
-const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function until(check, message, timeout = 60000) {
-  const start = Date.now();
-  while (Date.now() - start < timeout) {
-    if (await check()) return;
-    await sleep(100);
-  }
-  throw new Error(message);
-}
-async function freePort() {
-  const server = http.createServer();
-  await new Promise((resolve, reject) => {
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', resolve);
-  });
-  const port = server.address().port;
-  await new Promise(resolve => server.close(resolve));
-  return port;
-}
+const until = (check, message, timeout = 60000) => waitUntil(check, message, timeout);
 
 async function prepare() {
-  const temp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'snip-real-engine-'));
-  const root = path.join(temp, 'repo');
-  const appDir = path.join(root, 'desktop');
-  await fs.promises.mkdir(appDir, { recursive: true });
-  // A library layout the real preflight accepts, plus the built Worker it inspects.
-  for (const name of ['web/dist', 'web/dist-cloud-library', 'web/migrations', 'web/public', 'capture/src', 'node_modules']) {
-    const from = path.join(ROOT, name);
-    if (name === 'node_modules') await fs.promises.symlink(from, path.join(root, name), 'dir');
-    else if (fs.existsSync(from)) await fs.promises.cp(from, path.join(root, name), { recursive: true });
-  }
-  for (const name of ['package.json', 'web/wrangler.jsonc']) await fs.promises.copyFile(path.join(ROOT, name), path.join(root, name));
-  // The engine modules, unmodified, from this checkout: this is the real engine.
-  await fs.promises.cp(path.join(desktop, 'provision'), path.join(root, 'desktop/provision'), { recursive: true });
-  await fs.promises.copyFile(path.join(desktop, 'tests/fixtures/real-engine-harness.cjs'), path.join(root, 'desktop/provision/harness.cjs'));
-  for (const name of await fs.promises.readdir(desktop)) {
-    if (name.endsWith('.cjs') || ['loading.html', 'cloud-unreachable.html', 'package.json'].includes(name)) {
-      await fs.promises.copyFile(path.join(desktop, name), path.join(appDir, name));
-    }
-  }
-  await fs.promises.symlink(path.join(desktop, 'node_modules'), path.join(appDir, 'node_modules'), 'dir')
-  await fs.promises.writeFile(path.join(appDir, 'repo.json'), JSON.stringify({ root }))
-
-  const port = await freePort();
-  const origin = `http://localhost:${port}`;
-  await fs.promises.writeFile(path.join(root, 'web/.dev.vars'), `DEV_LOGIN=harness\nSESSION_SECRET=harness-session\nCAPTURE_TOKEN=harness-capture\nPUBLIC_URL=${origin}\n`)
-  await fs.promises.writeFile(path.join(root, 'capture/.env'), `SNIP_URL=${origin}\nCAPTURE_TOKEN=harness-capture\nPOLL_SECONDS=1\nBROWSER_IDLE_SECONDS=2\n`)
-  return { temp, root, appDir, port, origin };
+  // A library layout the real preflight accepts, plus the built Worker and unmodified engine modules.
+  const site = await stageSourceTree({
+    prefix: 'snip-real-engine-',
+    desktopFiles: ['loading.html', 'cloud-unreachable.html', 'package.json'],
+    includeProvision: true,
+    login: 'harness',
+    sessionSecret: 'harness-session',
+    captureToken: 'harness-capture',
+    captureEnvExtra: 'POLL_SECONDS=1\nBROWSER_IDLE_SECONDS=2\n',
+  });
+  await fs.promises.copyFile(path.join(desktop, 'tests/fixtures/real-engine-harness.cjs'), path.join(site.appDir, 'provision/harness.cjs'));
+  return site;
 }
 
-async function launch({ appDir, ...overrides }) {
-  const env = { ...process.env, ...overrides }
-  for (const key of ['ELECTRON_RUN_AS_NODE', 'SNIP_URL', 'CAPTURE_TOKEN', 'DEV_LOGIN', 'SNIP_HARNESS_PROFILE']) delete env[key]
-  return _electron.launch({ executablePath: require('electron'), args: [appDir], env, timeout: 30000 })
+function launch({ appDir, ...overrides }) {
+  return launchElectron({
+    args: [appDir],
+    env: overrides,
+    stripEnv: ['ELECTRON_RUN_AS_NODE', 'SNIP_URL', 'CAPTURE_TOKEN', 'DEV_LOGIN', 'SNIP_HARNESS_PROFILE'],
+  });
 }
 
 async function main() {

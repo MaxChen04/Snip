@@ -50,8 +50,6 @@ import {
   PauseIcon as HPause,
   PencilEdit02Icon,
   PlayIcon as HPlay,
-  PanelRightCloseIcon as HPanelRightClose,
-  PanelRightOpenIcon as HPanelRightOpen,
   ServerStack01Icon,
   ShieldKeyIcon,
   SmartPhone01Icon,
@@ -139,8 +137,6 @@ export const PauseIcon = make(HPause, "PauseIcon")
 export const PlayIcon = make(HPlay, "PlayIcon")
 export const PencilIcon = make(PencilEdit02Icon, "PencilIcon")
 export const PenLine = PencilIcon
-export const PanelRightCloseIcon = make(HPanelRightClose, "PanelRightCloseIcon")
-export const PanelRightOpenIcon = make(HPanelRightOpen, "PanelRightOpenIcon")
 export const PlusIcon = make(Add01Icon, "PlusIcon")
 export const RefreshCwIcon = make(ArrowReloadHorizontalIcon, "RefreshCwIcon")
 export const SearchIcon = make(Search01Icon, "SearchIcon")

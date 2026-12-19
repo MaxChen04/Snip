@@ -86,4 +86,4 @@ function lastOn(modelsDir, id) {
 /** The one line the account menu shows while config.json can't be used, or null. */
 const configProblem = config => (config.error ? "Snip couldn’t use config.json, so More accurate theme search stays as it was. Fix the file and restart Snip." : null)
 
-module.exports = { CONFIG_FILE, readConfig, carryModelChoices, modelChoices, configProblem }
+module.exports = { readConfig, carryModelChoices, modelChoices, configProblem }

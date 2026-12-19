@@ -55,7 +55,7 @@ function setup() {
     isGallery: url => url.startsWith("http://localhost:5199/"),
     pins: new Map([[win, { role: "local", origin: "http://localhost:5199" }]]),
   })
-  for (const name of ["registerModelsIpc", "sendModelsProgress"]) vm.runInContext(functionSource(name), context)
+  for (const name of ["guardedHandler", "sendToLocalGallery", "registerModelsIpc", "sendModelsProgress"]) vm.runInContext(functionSource(name), context)
   context.registerModelsIpc()
   return { context, handlers, sent, win }
 }

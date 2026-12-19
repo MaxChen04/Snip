@@ -12,15 +12,7 @@ const { StepError } = require('./engine.cjs');
 const { createTransfer } = require('./transfer.cjs');
 const { randomSecret } = require('./lib.cjs');
 const local = require('./local.cjs');
-
-// The fields that decide which local database, bucket and namespace a library is. `local-server.cjs`
-// overlays exactly these, and the engine must resolve them the same way, or a config edited after first
-// launch sends it to a different, empty database.
-const IDENTITY_FIELDS = {
-  d1_databases: ['binding', 'database_name', 'database_id', 'preview_database_id', 'migrations_table'],
-  r2_buckets: ['binding', 'bucket_name', 'preview_bucket_name', 'jurisdiction'],
-  kv_namespaces: ['binding', 'id', 'preview_id'],
-};
+const { selectIdentities: selectStorageIdentities, selectLibraryVars, applyStorageIdentity } = require('../storage-identity.cjs');
 
 function identityError(message) {
   return new StepError('STORAGE_IDENTITY', 'Snip could not tell which local database and files belong to this library.', {
@@ -30,38 +22,14 @@ function identityError(message) {
 
 /** Same selection as `local-server.cjs`: one entry per binding, by binding name. */
 function selectIdentities(config, runtimeConfig) {
-  const result = {};
-  for (const [type, fields] of Object.entries(IDENTITY_FIELDS)) {
-    const required = runtimeConfig[type] || [];
-    const entries = config[type];
-    if (!Array.isArray(required) || !Array.isArray(entries)) throw identityError();
-    result[type] = required.map((target) => {
-      if (!target || typeof target.binding !== 'string') throw identityError();
-      const matches = entries.filter((entry) => entry && entry.binding === target.binding);
-      if (matches.length !== 1) throw identityError();
-      const item = matches[0];
-      if (item.remote === true || target.remote === true) {
-        throw identityError('This project uses remote Cloudflare storage, so its library cannot be read from this Mac.');
-      }
-      const selected = {};
-      for (const key of fields) {
-        if (item[key] === undefined) continue;
-        if (typeof item[key] !== 'string' || !item[key].trim()) throw identityError();
-        selected[key] = item[key];
-      }
-      return selected;
-    });
-  }
-  return result;
+  return selectStorageIdentities(config, runtimeConfig, {
+    onError: identityError,
+    remoteMessage: 'This project uses remote Cloudflare storage, so its library cannot be read from this Mac.',
+  });
 }
 
 function libraryVars(config) {
-  const vars = {};
-  for (const key of ['ALLOWED_GITHUB_LOGINS', 'PUBLIC_URL', 'DEV_LOGIN']) {
-    const value = config.vars && config.vars[key];
-    if (typeof value === 'string') vars[key] = value;
-  }
-  return vars;
+  return selectLibraryVars(config, { nonString: 'drop' });
 }
 
 /**
@@ -92,16 +60,7 @@ function storageIdentity(dataRoot, readConfig, runtimeConfig = null) {
 function withLibraryIdentity(config, dataRoot, readConfig) {
   const identity = storageIdentity(dataRoot, readConfig, config);
   if (!identity) return config;
-  for (const [type, entries] of Object.entries(identity.identities)) {
-    const byBinding = new Map(entries.map((item) => [item.binding, item]));
-    config[type] = (config[type] || []).map((item) => {
-      const updated = { ...item };
-      for (const field of IDENTITY_FIELDS[type]) delete updated[field];
-      return { ...updated, ...byBinding.get(item.binding) };
-    });
-  }
-  config.vars = { ...(config.vars || {}), ...identity.vars };
-  return config;
+  return applyStorageIdentity(config, identity);
 }
 
 /**
@@ -299,4 +258,4 @@ async function withLocalWorker(options, fn) {
   }
 }
 
-module.exports = { freePort, libraryConfig, libraryVars, localWorker, persistDir, selectIdentities, storageIdentity, withLibraryIdentity, workerConfigPath, withLocalWorker, wranglerFromRoot };
+module.exports = { libraryConfig, libraryVars, localWorker, persistDir, selectIdentities, storageIdentity, withLibraryIdentity, workerConfigPath, withLocalWorker, wranglerFromRoot };
