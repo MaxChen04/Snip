@@ -13,7 +13,7 @@ const MAX_URL = 2048
 /**
  * A URL as Snip records where a capture went: http(s) only, without credentials, query or fragment, so a sign-in token
  * or session id in a redirect is never stored. Null for anything else.
- * Copy of web/shared/redirects.ts (released apps ship capture/src without web/shared).
+ * Copy of web/shared/redirects.ts (not in RUNTIME_SHARED_FILES, so released apps do not ship that file).
  */
 export function recordedUrl(href: string): string | null {
   try {

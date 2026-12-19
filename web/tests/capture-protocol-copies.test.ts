@@ -4,8 +4,8 @@ import { readFile } from "node:fs/promises"
 import { AGENT_OLDER_MESSAGE, CAPTURE_PROTOCOL, CAPTURE_PROTOCOL_HEADER, CLOUD_OLDER_MESSAGE, MISMATCH_MESSAGE } from "../shared/capture-protocol"
 import * as agent from "../../capture/src/api"
 
-// The agent, the doctor and the provisioning engine ship without web/shared, so each keeps its own copy of the protocol number and the
-// agent of its messages. These tests keep every copy equal to web/shared/capture-protocol.ts, which the Worker and the app read.
+// The agent imports web/shared/capture-protocol and the provisioning engine reads web/shared/capture-protocol.json,
+// while scripts/doctor.mjs keeps its own literal. These tests keep every copy equal to web/shared/capture-protocol.ts.
 
 test("the capture agent speaks, and words its refusals in, what the Worker and the app do", () => {
   assert.equal(agent.CAPTURE_PROTOCOL, CAPTURE_PROTOCOL)

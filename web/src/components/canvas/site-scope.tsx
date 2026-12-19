@@ -74,7 +74,8 @@ export function useSite(id: string | null) {
     )
   }, [id])
   const reload = useCallback(() => fetchSite(true), [fetchSite])
-  useEffect(() => void fetchSite(false), [fetchSite])
+  // Always revalidate on entering a site scope so a snapshot cached by the inspector never masks newer server state.
+  useEffect(() => void fetchSite(true), [fetchSite])
   // A change made elsewhere (the inspector's note, an upload, a capture) reloads the site too; the shared cache already
   // cleared on RELOAD_EVENT, so this deduplicates with an open inspector reading the same reference.
   useEffect(() => {
