@@ -284,7 +284,7 @@ test("the generated llms files name every documented tool and repeat the canonic
     "Apache License 2.0 with the Commons Clause",
     "agentic design gallery",
     "design gallery MCP",
-    "Version: 0.2.0",
+    "Version: 0.3.0",
     "Claude Code",
     "Cursor",
     "Codex",
