@@ -196,7 +196,7 @@ jobs:
             fi
           done
 
-  # ---- browser checks (4 weighted shards + split bench-site behind the required `browser` aggregator job) ----
+  # ---- browser checks (5 weighted shards + split bench-site behind the required `browser` aggregator job) ----
   browser-tests:
     needs: changes
     if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.web == 'true') }}
@@ -205,7 +205,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -235,7 +235,8 @@ jobs:
         run: npm run build:site -w web
       - env:
           SNIP_PREBUILT_SITE: ${{ matrix.shard == 1 && '1' || '' }}
-        run: node web/scripts/run-browser-tests.mjs --shard=${{ matrix.shard }}/4 --concurrency=4
+        # Shard 5 isolates far-view.browser.test.ts at concurrency=1 so heavy 2x canvas + rAF tests are not starved.
+        run: node web/scripts/run-browser-tests.mjs --shard=${{ matrix.shard }}/5 --concurrency=${{ matrix.shard == 5 && 1 || 4 }}
 
   site-load:
     needs: changes

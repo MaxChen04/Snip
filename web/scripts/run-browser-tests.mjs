@@ -71,6 +71,8 @@ const FILE_WEIGHTS = {
 const DEFAULT_WEIGHT = 9
 // Only this test uses WebKit, so pin it to shard 1 and install WebKit only there in CI.
 const WEBKIT_FILES = new Set(['web/tests/browser/site-hero-inspector.browser.test.ts'])
+// Heavy 2x canvas + rAF spring suite: isolate on its own shard when sharding so sibling Chromium processes cannot starve it.
+const SOLO_FILES = new Set(['web/tests/browser/far-view.browser.test.ts'])
 
 function parseArgs(argv) {
   const opts = {
@@ -115,26 +117,36 @@ function discoverFiles() {
 
 function assignShards(files, total) {
   const bins = Array.from({ length: total }, () => ({ weight: 0, files: [] }))
-  const pinned = files.filter((file) => WEBKIT_FILES.has(file))
+  const solo = total >= 2 ? files.filter((file) => SOLO_FILES.has(file)) : []
+  const pool = total >= 2 ? bins.slice(0, -1) : bins
+  const soloBin = total >= 2 ? bins[total - 1] : null
+  if (soloBin) {
+    for (const file of solo) {
+      soloBin.files.push(file)
+      soloBin.weight += FILE_WEIGHTS[file] ?? DEFAULT_WEIGHT
+    }
+  }
+  const pinned = files.filter((file) => WEBKIT_FILES.has(file) && !solo.includes(file))
   const rest = files
-    .filter((file) => !WEBKIT_FILES.has(file))
+    .filter((file) => !WEBKIT_FILES.has(file) && !solo.includes(file))
     .sort((a, b) => (FILE_WEIGHTS[b] ?? DEFAULT_WEIGHT) - (FILE_WEIGHTS[a] ?? DEFAULT_WEIGHT) || a.localeCompare(b))
   for (const file of pinned) {
-    bins[0].files.push(file)
-    bins[0].weight += FILE_WEIGHTS[file] ?? DEFAULT_WEIGHT
+    pool[0].files.push(file)
+    pool[0].weight += FILE_WEIGHTS[file] ?? DEFAULT_WEIGHT
   }
   for (const file of rest) {
-    bins.sort((a, b) => a.weight - b.weight)
-    bins[0].files.push(file)
-    bins[0].weight += FILE_WEIGHTS[file] ?? DEFAULT_WEIGHT
+    pool.sort((a, b) => a.weight - b.weight)
+    pool[0].files.push(file)
+    pool[0].weight += FILE_WEIGHTS[file] ?? DEFAULT_WEIGHT
   }
   // Keep shard 1 holding WEBKIT_FILES deterministically after sorting.
-  const webkitBinIndex = bins.findIndex((bin) => bin.files.some((file) => WEBKIT_FILES.has(file)))
+  const webkitBinIndex = pool.findIndex((bin) => bin.files.some((file) => WEBKIT_FILES.has(file)))
   if (webkitBinIndex > 0) {
-    const tmp = bins[0]
-    bins[0] = bins[webkitBinIndex]
-    bins[webkitBinIndex] = tmp
+    const tmp = pool[0]
+    pool[0] = pool[webkitBinIndex]
+    pool[webkitBinIndex] = tmp
   }
+  for (let i = 0; i < pool.length; i++) bins[i] = pool[i]
   for (const bin of bins) bin.files.sort()
   return bins
 }

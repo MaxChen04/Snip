@@ -305,7 +305,7 @@ npm test               # core (web and capture), desktop app tests, and UI brows
 npm run test:browser   # gallery and Cloud library browser suites, built once and run concurrently against shared servers
 ```
 
-CI splits `core` into parallel jobs (`migration-history`, `web-unit`, `capture-unit`, `capture-browser`, `desktop-unit`), splits `browser` into four weighted `browser-tests` shards plus `site-load` (mobile/desktop) and `site-runtime-csp` behind path-gated aggregator checks, and runs native Mac checks and standalone builds in parallel. Docs-only pull requests skip the code and web jobs. `npm run test:desktop` runs the Mac app smoke test locally.
+CI splits `core` into parallel jobs (`migration-history`, `web-unit`, `capture-unit`, `capture-browser`, `desktop-unit`), splits `browser` into five weighted `browser-tests` shards (`far-view` isolated on shard 5) plus `site-load` (mobile/desktop) and `site-runtime-csp` behind path-gated aggregator checks, and runs native Mac checks and standalone builds in parallel. Docs-only pull requests skip the code and web jobs. `npm run test:desktop` runs the Mac app smoke test locally.
 
 ## Stack
 
