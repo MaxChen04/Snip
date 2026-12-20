@@ -4,7 +4,7 @@ import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
 import { execFileSync, spawnSync } from "node:child_process"
 
-function migrationStatements(sql: string): string[] {
+export function migrationStatements(sql: string): string[] {
   const tokens = /--[^\r\n]*|\/\*[\s\S]*?\*\/|'(?:''|[^'])*'|"(?:""|[^"])*"|`(?:``|[^`])*`|\[[^\]]*\]|[a-z_][\w$]*|\S/gi
   const statements: string[] = []
   let start = 0

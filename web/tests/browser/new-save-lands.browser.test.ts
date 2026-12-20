@@ -53,7 +53,7 @@ test("on the Canvas, a page that lands out of view keeps its receipt, and Show p
   await page.getByRole("region", { name: /^All saves/ }).focus()
   for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowDown")
   for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowRight")
-  await sleep(400)
+  await until("the camera panned away from Page 0", async () => !(await onScreen(t, "Page 0")))
   t.finish()
   await card(t).getByText("Saved 1 page from fresh.example").waitFor()
   await sleep(7000)

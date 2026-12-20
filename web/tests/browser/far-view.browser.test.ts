@@ -2,6 +2,7 @@
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import type { Page } from "playwright"
+import { LENS_MIN, LENS_SIZE } from "../../src/components/canvas/fisheye.ts"
 import { sleep, startApp, until, type App } from "./harness.ts"
 import { library, mockLibrary } from "./site-library.ts"
 
@@ -26,12 +27,14 @@ const cursor = (page: Page) => canvasOf(page).getAttribute("data-gallery-cursor"
 
 async function settled(page: Page) {
   let last = ""
+  let still = 0
   await until("the camera is at rest", async () => {
     const now = await worldOf(page).evaluate((el) => (el as HTMLElement).style.transform)
-    const same = now === last
+    still = now === last ? still + 1 : 0
     last = now
-    await sleep(120)
-    return same
+    if (still >= 2) return true
+    await sleep(100)
+    return false
   })
 }
 
@@ -107,7 +110,10 @@ test("the overview: every save is drawn in its disc, the lens is a light preview
   const p = await hoverSite(page, "Judgment Labs")
   await until("the lens previews the save", async () => (await far(page)).scale >= 1.2)
   const preview = await far(page)
-  assert.ok(preview.scale <= 3.05 && preview.px <= 169, `the overview lens is a preview: ${preview.scale}x, ${preview.px} px`)
+  // The overview lens grows to LENS_SIZE.overview wide, capped in either dimension by LENS_SIZE.bound of the shorter side.
+  const maxScale = Math.max(LENS_MIN, LENS_SIZE.overview / (240 * floor))
+  const maxPx = LENS_SIZE.bound * 900
+  assert.ok(preview.scale <= maxScale + 0.05 && preview.px <= maxPx + 1, `the overview lens stays within its bounds: ${preview.scale}x, ${preview.px} px (max ${maxScale.toFixed(2)}x, ${maxPx} px)`)
   assert.equal(preview.lens, preview.hover, "the save that grows is the save a click takes")
   assert.equal(preview.disc, "", "no disc is framed yet")
   for (let i = 0; i < 20; i++) await page.mouse.move(p.x + (i % 5) * 6 - 12, p.y + (i % 4) * 5, { steps: 2 })

@@ -2,6 +2,7 @@ node_modules
 dist/
 dist-site/
 dist-site-ssr/
+dist-browser/
 dist-cloud-library/
 # Built by older checkouts, before the Settings window became Cloud library.
 dist-settings/

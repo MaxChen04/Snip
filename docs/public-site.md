@@ -59,7 +59,7 @@ node web/scripts/generate-llms.mjs --outDir web/dist-site --check
 node web/scripts/bench-site.mjs --assert-static
 ```
 
-The browser job runs `npm run test:browser`, rebuilds the site and runs `node web/scripts/bench-site.mjs --load --runtime --csp --runs=3`. `--csp` visits every route in `sitemap.xml`, including `/alternatives/*`, and fails on any `securitypolicyviolation` or console error. The `core` and `browser` checkouts use `fetch-depth: 0` so `sitemap.xml` and `dateModified` use exact commit dates.
+The `browser` check aggregates five sharded `browser-tests` jobs (running `web/scripts/run-browser-tests.mjs`, with `far-view.browser.test.ts` isolated on shard 5), two `site-load` jobs (`mobile` and `desktop`, `--load --runs=3`), and `site-runtime-csp` (`--runtime --csp`). `--csp` visits every route in `sitemap.xml`, including `/alternatives/*`, and fails on any `securitypolicyviolation` or console error. Jobs that run `build:site` (`web-unit`, `browser-tests` shard 1, `site-load`, and `site-runtime-csp`) use `fetch-depth: 0` so `sitemap.xml` and `dateModified` use exact commit dates.
 
 ## Zone baseline
 

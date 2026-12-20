@@ -295,7 +295,7 @@ test("a capture that stopped or failed with pages says what it kept and stays; a
   ]
   for (const [o, text, failed] of cases) {
     const ended = reference({ status: "ready", mode: "crawl", maxPages: 10, ...o })
-    const t = await app.session({ state: { references: { ref1: ended } } })
+    const t = await app.session({ state: { references: { ref1: ended } }, clock: true })
     t.on("GET", "/api/references", (req) => (req.query.get("status") === "queued" ? { json: { items: [{ ...ended, status: "queued" }], nextCursor: null } } : undefined))
     await t.goto("/")
     await card(t).getByText(text, { exact: !failed }).waitFor()
@@ -304,7 +304,7 @@ test("a capture that stopped or failed with pages says what it kept and stays; a
       await card(t).getByRole("button", { name: "Retry" }).waitFor()
     }
     // Not a finish: the receipt outlasts the six seconds a finished capture's does, until dismissed.
-    await sleep(7000)
+    await t.page.clock.fastForward(7000)
     await card(t).getByText(text, { exact: !failed }).waitFor({ timeout: 100 })
     await card(t).getByRole("button", { name: "Dismiss" }).click()
     assert.equal(await card(t).count(), 0)

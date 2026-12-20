@@ -44,7 +44,9 @@ let browser: Browser
 let server: http.Server
 let origin = ""
 before(async () => {
-  execFileSync("npm", ["run", "build:site"], { cwd: web, stdio: "ignore" })
+  if (process.env.SNIP_PREBUILT_SITE !== "1" || !fs.existsSync(path.join(dist, "index.html"))) {
+    execFileSync("npm", ["run", "build:site"], { cwd: web, stdio: "ignore" })
+  }
   // The public site's routes, the way its host serves them: /site/inspector is site/inspector.html.
   server = http.createServer((req, res) => {
     const pathname = decodeURIComponent(new URL(req.url!, "http://x").pathname)
@@ -59,7 +61,9 @@ before(async () => {
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   origin = "http://127.0.0.1:" + (server.address() as { port: number }).port
-  browser = await chromium.launch()
+  browser = process.env.SNIP_TEST_BROWSER_WS
+    ? await chromium.connect(process.env.SNIP_TEST_BROWSER_WS)
+    : await chromium.launch()
 })
 after(async () => {
   await browser?.close()
@@ -174,6 +178,20 @@ test("the keyboard opens a page with Enter, and a phone opens it with a tap as a
     const { page } = await home(390, 844, true)
     await page.getByText("Tap a page to inspect it").waitFor()
     const tile = customers(page)
+    // Wait until the camera's initial phone layout transition finishes; onUp hit-tests final view coords, not the mid-transition box.
+    await page.waitForFunction((label) => {
+      const el = document.querySelector(`button[aria-label="${label}"]`)
+      if (!el) return false
+      const r = el.getBoundingClientRect()
+      const key = `${r.x.toFixed(1)},${r.y.toFixed(1)},${r.width.toFixed(1)}`
+      const win = window as unknown as { __snipPrev?: { key: string; since: number } }
+      const now = performance.now()
+      if (win.__snipPrev?.key !== key) {
+        win.__snipPrev = { key, since: now }
+        return false
+      }
+      return now - win.__snipPrev.since >= 100
+    }, "Open Linear Customers, linear.app")
     await tile.scrollIntoViewIfNeeded()
     const box = (await tile.boundingBox())!
     await page.touchscreen.tap(box.x + box.width / 2, box.y + box.height / 2)

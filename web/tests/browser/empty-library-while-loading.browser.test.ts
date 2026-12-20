@@ -39,7 +39,8 @@ for (const [what, lib] of [
     } else {
       await page.getByText("Start your library").waitFor()
       await page.getByText("Try one").waitFor()
-      assert.equal(await page.locator("[data-slot=skeleton]").count(), 0, "skeletons stayed after the load finished")
+      // Empty-library ghosts stay in skeleton mode until positions resolve and the plaza is measured (showingTiles).
+      await until("skeletons clear after the load finished", async () => (await page.locator("[data-slot=skeleton]").count()) === 0)
     }
   })
 }

@@ -99,13 +99,28 @@ test("a drag released past the content's edge springs back inside, and a quick o
   // Back at the middle, a quick flick: the view keeps going after the pointer stops.
   await page.getByRole("button", { name: "Recenter" }).click()
   const start = await rest(page)
-  await page.mouse.move(840, 400)
-  await page.mouse.down()
-  for (let i = 1; i <= 6; i++) {
-    await page.mouse.move(840 + i * 20, 400)
-    await sleep(8)
-  }
-  await page.mouse.up()
+  // Dispatch the flick in-page so IPC pauses between steps cannot exceed the 60ms release velocity window under CI load.
+  await page.evaluate(`(async () => {
+    const target = document.elementFromPoint(840, 400)
+    const send = (type, x) =>
+      target.dispatchEvent(new PointerEvent(type, {
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+        button: 0,
+        buttons: type === "pointerup" ? 0 : 1,
+        clientX: x,
+        clientY: 400,
+        bubbles: true,
+        cancelable: true,
+      }))
+    send("pointerdown", 840)
+    for (let i = 1; i <= 6; i++) {
+      send("pointermove", 840 + i * 20)
+      if (i < 6) await new Promise((r) => setTimeout(r, 8))
+    }
+    send("pointerup", 960)
+  })()`)
   const end = await rest(page)
   assert.ok(end.x - start.x > 140, `the view glided on: it moved ${Math.round(end.x - start.x)} px for a 120 px drag`)
   assert.deepEqual(t.consoleErrors, [])
