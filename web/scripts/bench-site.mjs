@@ -1454,6 +1454,8 @@ async function interactions(page) {
   if (tile.missed) actions.push({ name: 'inspector open', missed: 'tile click did not run' })
   else if (opened == null) actions.push({ name: 'inspector open', missed: 'the frame did not open within 15 s' })
   else {
+    // Event Timing drops interactions faster than its 16 ms floor; the open iframe still proves the click landed.
+    tile.verified = true
     actions.push({ name: 'inspector open', after: 'tile click', end: opened })
     await page.keyboard.press('Escape')
     await page.locator("iframe[title='Snip inspector'][data-open='false']").waitFor({ state: 'attached', timeout: 5000 }).catch(() => {})
@@ -1538,17 +1540,20 @@ async function measureOnce({ page, cdp, net, url, settle = 600, interact = false
     interactionCount = durations.length
     inp = percentile(durations, 98)
     const inputs = {}
+    const verified = new Set()
     for (const action of actions) {
       if (action.missed) continue
       if (action.after) {
         const input = inputs[action.after]
-        if (input == null) action.missed = `no input recorded for ${action.after}`
-        else actionMs[action.name] = action.end - input
+        if (input != null) actionMs[action.name] = action.end - input
+        else if (!verified.has(action.after)) action.missed = `no input recorded for ${action.after}`
         continue
       }
       const own = after.events.filter((event) => event.id && event.t >= action.start && event.t <= action.end)
-      if (!own.length) action.missed = 'no interaction recorded'
-      else {
+      if (!own.length) {
+        if (action.verified) verified.add(action.name)
+        else action.missed = 'no interaction recorded'
+      } else {
         actionMs[action.name] = Math.max(...own.map((event) => event.d))
         inputs[action.name] = Math.min(...own.map((event) => event.t))
       }
