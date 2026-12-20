@@ -235,8 +235,8 @@ jobs:
         run: npm run build:site -w web
       - env:
           SNIP_PREBUILT_SITE: ${{ matrix.shard == 1 && '1' || '' }}
-        # Shard 5 isolates far-view.browser.test.ts at concurrency=1 so heavy 2x canvas + rAF tests are not starved.
-        run: node web/scripts/run-browser-tests.mjs --shard=${{ matrix.shard }}/5 --concurrency=${{ matrix.shard == 5 && 1 || 4 }}
+        # Shards 1-4 run concurrency=2 to avoid starving 4-vCPU runners; shard 5 isolates far-view.browser.test.ts at concurrency=1.
+        run: node web/scripts/run-browser-tests.mjs --shard=${{ matrix.shard }}/5 --concurrency=${{ matrix.shard == 5 && 1 || 2 }}
 
   site-load:
     needs: changes
