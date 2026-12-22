@@ -32,11 +32,12 @@ import { SiteIcon } from "@/components/site-icon"
 import { TokensPanel } from "@/components/tokens-panel"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogOverlay, DialogPortal, DialogTitle, wrapTab } from "@/components/ui/dialog"
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { SiteLink, siteOf } from "@/components/canvas/tiles"
+import { DeleteSiteDialog } from "@/components/canvas/site-scope"
 import { AssetsPanel, forgetSavedImage } from "@/components/canvas/assets-panel"
 import { RELOAD_EVENT, reloadCanvas, type CanvasItem } from "@/components/canvas/types"
 import { NoteConflict, useNoteEditor } from "@/components/canvas/note-conflict"
@@ -149,7 +150,11 @@ export function ItemInspector({
   // Opens on the next frame so the enter transition runs; onClose waits for the exit transition. Closing one item
   // opened from another goes back to that one, which opens again.
   const [open, setOpen] = useState(false)
-  useEffect(() => setOpen(true), [item.kind, item.id])
+  const skipClose = useRef(false)
+  useEffect(() => {
+    skipClose.current = false
+    setOpen(true)
+  }, [item.kind, item.id])
   // Keep the same tab when stepping through items or expanding.
   const [tab, setTab] = useState<Tab>("sections")
   const [full, setFull] = useState(false)
@@ -180,7 +185,7 @@ export function ItemInspector({
           fullButton.current?.focus()
         } else setOpen(false)
       }}
-      onOpenChangeComplete={(o) => !o && onClose()}
+      onOpenChangeComplete={(o) => !o && !skipClose.current && onClose()}
     >
       <DialogPortal>
         <DialogOverlay />
@@ -200,6 +205,10 @@ export function ItemInspector({
             key={`${item.kind}:${item.id}`}
             item={item}
             close={() => setOpen(false)}
+            skipCloseOnLeave={() => {
+              skipClose.current = true
+              setOpen(false)
+            }}
             onPrev={onPrev}
             onNext={onNext}
             position={position}
@@ -221,6 +230,7 @@ export function ItemInspector({
 function Body({
   item,
   close,
+  skipCloseOnLeave,
   onPrev,
   onNext,
   position,
@@ -235,6 +245,7 @@ function Body({
 }: {
   item: CanvasItem
   close: () => void
+  skipCloseOnLeave: () => void
   onPrev?: () => void
   onNext?: () => void
   position?: { index: number; total: number }
@@ -377,6 +388,9 @@ function Body({
     )
   }
   const [deleting, setDeleting] = useState(false)
+  const [deletingPage, setDeletingPage] = useState(false)
+  const [deletingPageBusy, setDeletingPageBusy] = useState(false)
+  const [deletingSite, setDeletingSite] = useState(false)
   const deleteImage = async () => {
     if (item.kind !== "image") return
     try {
@@ -388,6 +402,38 @@ function Body({
       close()
     } catch (e) {
       toast.error((e as Error).message)
+    }
+  }
+  const deletePageId = !readOnly && (item.kind === "page" || item.kind === "section" || item.kind === "animation") ? pageId : null
+  const deleteSiteId = !readOnly && refId ? refId : null
+  const siteDomain = detail?.reference.domain ?? (item.kind === "website" ? item.reference.domain : info.domain ?? "this website")
+  const pageLabel = page?.path || (item.kind === "section" ? item.section.path : undefined) || "this page"
+  const inSiteScope = !!refId && new URLSearchParams(window.location.search).get("site") === refId
+  const leaveDeletedSite = () => {
+    skipCloseOnLeave()
+    navigate("/", { replace: true })
+  }
+  const deletePage = async () => {
+    if (!deletePageId) return
+    setDeletingPageBusy(true)
+    try {
+      const result = await api.deletePage(deletePageId)
+      setDeletingPage(false)
+      invalidateReferenceDetail()
+      void refresh().catch(() => {})
+      reloadCanvas()
+      if (result.deletedReference) {
+        notify(`Deleted ${siteDomain}`)
+        if (inSiteScope) leaveDeletedSite()
+        else close()
+      } else {
+        notify(`Deleted ${pageLabel}`)
+        close()
+      }
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setDeletingPageBusy(false)
     }
   }
 
@@ -593,9 +639,20 @@ function Body({
                     <SparklesIcon /> {promptView ? "Remove from prompt" : "Add to prompt"}
                   </DropdownMenuItem>
                 )}
-                {item.kind === "image" && (
+                {!readOnly && (item.kind === "image" || deletePageId || deleteSiteId) && <DropdownMenuSeparator />}
+                {!readOnly && item.kind === "image" && (
                   <DropdownMenuItem variant="destructive" onClick={() => setDeleting(true)}>
                     <Trash2Icon /> Delete image
+                  </DropdownMenuItem>
+                )}
+                {deletePageId && (
+                  <DropdownMenuItem variant="destructive" onClick={() => setDeletingPage(true)}>
+                    <Trash2Icon /> Delete page
+                  </DropdownMenuItem>
+                )}
+                {deleteSiteId && (
+                  <DropdownMenuItem variant="destructive" onClick={() => setDeletingSite(true)}>
+                    <Trash2Icon /> Delete website
                   </DropdownMenuItem>
                 )}
               </DropdownMenuContent>
@@ -713,6 +770,38 @@ function Body({
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      {deletePageId && (
+        <Dialog open={deletingPage} onOpenChange={(next) => !deletingPageBusy && setDeletingPage(next)}>
+          <DialogContent className="sm:max-w-sm">
+            <DialogHeader>
+              <DialogTitle className="text-(--red-11)">Delete {pageLabel}?</DialogTitle>
+              <DialogDescription>
+                {pageCount === 1
+                  ? `This is the only saved page of ${siteDomain}, so deleting it deletes the entire website, including its recordings, design tokens and board tiles. This can't be undone.`
+                  : "Its sections, recordings and board tiles are removed. If it's the only page left, the website is deleted too. This can't be undone."}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogFooter>
+              <DialogClose render={<Button variant="outline" disabled={deletingPageBusy} />}>Cancel</DialogClose>
+              <Button variant="destructive-confirm" disabled={deletingPageBusy} onClick={() => void deletePage()}>
+                {deletingPageBusy ? "Deleting…" : "Delete"}
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+      {deleteSiteId && (
+        <DeleteSiteDialog
+          site={{ id: deleteSiteId, domain: siteDomain, pageCount }}
+          open={deletingSite}
+          onOpenChange={setDeletingSite}
+          onDeleted={() => {
+            invalidateReferenceDetail()
+            if (inSiteScope) leaveDeletedSite()
+            else close()
+          }}
+        />
+      )}
       {reference && <RecaptureDialog domain={reference.domain} pageCount={reference.pageCount} open={recapturing} onOpenChange={setRecapturing} onConfirm={() => void recapture()} />}
     </>
   )

@@ -56,11 +56,13 @@ export function SiteLink({
   )
 }
 
+export type SiteChipTarget = { id: string; domain: string; name: string }
+
 /** Where an item came from, for the hover chip. Uploaded images have none. */
-function source(item: CanvasItem): { domain: string; icon: string | null; path?: string; site: string } | null {
+function source(item: CanvasItem): { domain: string; icon: string | null; path?: string; site: string; name: string } | null {
   const site = siteOf(item)
   if (!site) return null
-  const named = (ref: RefSummary, path?: string) => ({ domain: ref.domain, icon: ref.favicon, path: !path || path === "/" ? undefined : path.replace(/^\//, ""), site })
+  const named = (ref: RefSummary, path?: string) => ({ domain: ref.domain, icon: ref.favicon, path: !path || path === "/" ? undefined : path.replace(/^\//, ""), site, name: ref.domain ? siteNameOf(ref) : "Website" })
   switch (item.kind) {
     case "page":
       return named(item.page.reference, item.page.path)
@@ -248,7 +250,19 @@ export const CanvasTile = memo(function CanvasTile({
  * The chip on the hovered or focused tile: where an item came from, a link to that site in Snip. Shared by every kind of
  * tile. Out of the Tab order, so Tab walks tile to tile; from the keyboard the inspector's site link goes to the same place.
  */
-function SourceChip({ src, scoped, ref, onLeave }: { src: NonNullable<ReturnType<typeof source>>; scoped?: boolean; ref?: Ref<HTMLAnchorElement>; onLeave?: (e: PointerEvent | FocusEvent) => void }) {
+function SourceChip({
+  src,
+  scoped,
+  ref,
+  onLeave,
+  onSiteMenu,
+}: {
+  src: NonNullable<ReturnType<typeof source>>
+  scoped?: boolean
+  ref?: Ref<HTMLAnchorElement>
+  onLeave?: (e: PointerEvent | FocusEvent) => void
+  onSiteMenu?: (site: SiteChipTarget, point: { x: number; y: number }) => void
+}) {
   // Inside the site already: the chip just names the page.
   if (scoped)
     return (
@@ -267,6 +281,20 @@ function SourceChip({ src, scoped, ref, onLeave }: { src: NonNullable<ReturnType
       title={`Show everything from ${src.domain}`}
       onPointerLeave={onLeave}
       onBlur={onLeave}
+      onContextMenu={
+        onSiteMenu
+          ? (event) => {
+              event.preventDefault()
+              event.stopPropagation()
+              const rect = event.currentTarget.getBoundingClientRect()
+              const point =
+                event.clientX === 0 && event.clientY === 0
+                  ? { x: rect.left + rect.width / 2, y: rect.bottom }
+                  : { x: event.clientX, y: event.clientY }
+              onSiteMenu({ id: src.site, domain: src.domain, name: src.name }, point)
+            }
+          : undefined
+      }
       className="tactile press pointer-events-auto flex h-7 max-w-full items-center gap-1.5 rounded-full pr-2 pl-1.5 text-2xs font-medium"
     >
       <SiteIcon domain={src.domain} icon={src.icon} />
@@ -336,6 +364,7 @@ export const HomeTile = memo(function HomeTile({
   moving,
   galleryKey,
   onGallerySelect,
+  onSiteMenu,
 }: {
   item: CanvasItem
   /** Inside this item's site: the hover chip names the page instead of linking to the site. */
@@ -355,6 +384,7 @@ export const HomeTile = memo(function HomeTile({
   moving?: boolean
   galleryKey?: string
   onGallerySelect?: (key: string, toggle: boolean) => void
+  onSiteMenu?: (site: SiteChipTarget, point: { x: number; y: number }) => void
 }) {
   const [live, setLive] = useState(false)
   const face = useRef<HTMLButtonElement>(null)
@@ -432,7 +462,7 @@ export const HomeTile = memo(function HomeTile({
       {tile}
       <div className="pointer-events-none absolute in-data-far:hidden in-data-drawn:hidden" style={{ left: x, top: y, width: w, height: h }}>
         <div className="absolute inset-x-2 bottom-2 flex motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200">
-          <SourceChip src={src} scoped={scoped} ref={chip} onLeave={leave} />
+          <SourceChip src={src} scoped={scoped} ref={chip} onLeave={leave} onSiteMenu={onSiteMenu} />
         </div>
       </div>
     </>
