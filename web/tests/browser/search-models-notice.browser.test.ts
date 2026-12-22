@@ -35,7 +35,7 @@ async function desktop(page: Page) {
   })()`)
 }
 
-const notice = (page: Page) => page.locator("[data-sonner-toast]").filter({ hasText: "Downloading search models" })
+const notice = (page: Page) => page.locator("[data-message]").filter({ hasText: "Downloading search models" })
 const emit = (page: Page, bge: string, bgeReceived: number, rerank: string, rerankReceived: number, clip = "ready", clipReceived = 0) =>
   page.evaluate(`window.__models.emit(window.__models.models(${JSON.stringify(bge)}, ${bgeReceived}, ${JSON.stringify(rerank)}, ${rerankReceived}, ${JSON.stringify(clip)}, ${clipReceived}))`)
 

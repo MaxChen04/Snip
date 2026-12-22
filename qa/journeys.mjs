@@ -204,7 +204,7 @@ if (want("j6")) await S.J("J6 image upload: ok, wrong type, oversized", async ({
   const c1 = (await api("/counts")).body.images; note(`images ${counts0} -> ${c1}`); if (c1 !== counts0 + 1) fail("valid upload not added")
   for (const f of ["notes.txt", "big.png", "fake.png"]) {
     await input.setInputFiles(path.join(QA, "fixtures", f)); await sleep(2500)
-    const toast = await page.locator("[data-sonner-toast]").allInnerTexts(); note(`${f}: toast ${JSON.stringify(toast).slice(0, 160)}`); await shot("j6-" + f.replace(".", "-"))
+    const toast = await page.locator("[data-message]").allInnerTexts(); note(`${f}: toast ${JSON.stringify(toast).slice(0, 160)}`); await shot("j6-" + f.replace(".", "-"))
     const c2 = (await api("/counts")).body.images; if (c2 !== c1) fail(`${f} was stored (count ${c1} -> ${c2})`)
   }
   const raw = await page.evaluate(async () => { const fd = new FormData(); fd.append("file", new File([new Uint8Array(21 * 1024 * 1024 + 100).fill(1)], "huge.png", { type: "image/png" })); const r = await fetch("/api/images", { method: "POST", body: fd }); return [r.status, await r.text()] }); note("raw 21MB POST -> " + raw.join(" ").slice(0, 120))
@@ -249,7 +249,7 @@ if (want("j10")) await S.J("J10 hostile patterns", async ({ note, fail, shot }) 
   await page.reload(); await sleep(2500); note("reload mid-capture: card text " + (await page.locator("body").innerText()).replace(/\n/g, " | ").slice(0, 120)); await shot("j10-reload-mid-capture")
   const w = await S.waitRef(newest.id, 150000); note("capture after reload: " + w.status); if (w.status !== "ready") fail("capture did not finish after reload: " + w.status)
   await input.fill("not a url !!"); await go.click(); await sleep(1200); await shot("j10-invalid-url")
-  note("invalid url: toast/text " + JSON.stringify(await page.locator("[data-sonner-toast]").allInnerTexts()) + " refs " + (await api("/references")).body.items.length)
+  note("invalid url: toast/text " + JSON.stringify(await page.locator("[data-message]").allInnerTexts()) + " refs " + (await api("/references")).body.items.length)
   const inv = await snipUrl("javascript:alert(1)"); note("javascript: url POST -> " + inv.status); if (inv.status < 400) fail("javascript: URL accepted")
   const prv = await snipUrl("http://127.0.0.1:1/"); note("private url POST -> " + prv.status)
   const pg = (await api("/pages")).body.items[0]

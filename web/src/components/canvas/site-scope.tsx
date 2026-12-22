@@ -28,9 +28,11 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
+import { DeleteSiteDialog } from "@/components/canvas/delete-site-dialog"
 import { NoteConflict, useNoteEditor } from "@/components/canvas/note-conflict"
 import { api, NotFoundError, type Reference } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
+import { dismissRun, isRunDismissed, trackCapture, useCaptureView } from "@/lib/capture-session"
 import { useCollections } from "@/lib/collections"
 import { exportReference } from "@/lib/export-reference"
 import { loadReferenceDetail, setReferenceDetail, type ReferenceDetail } from "@/lib/reference-detail"
@@ -173,6 +175,7 @@ export function SiteScopeDetails({ site, onChange }: { site: ReturnType<typeof u
   const recapture = () =>
     void act(async () => {
       await api.recapture(r.id)
+      trackCapture(r.id)
       notify("Re-capture queued")
       await site.reload()
       onChange()
@@ -311,46 +314,6 @@ export function SiteScopeDetails({ site, onChange }: { site: ReturnType<typeof u
   )
 }
 
-/** Confirm, delete, and leave the scope: the site is gone. */
-function DeleteSiteDialog({ r, open, onOpenChange }: { r: Reference; open: boolean; onOpenChange: (open: boolean) => void }) {
-  const { refresh } = useCollections()
-  const [busy, setBusy] = useState(false)
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-sm">
-        <DialogHeader>
-          <DialogTitle>Delete {r.domain}?</DialogTitle>
-          <DialogDescription>Its pages, recordings and design tokens are deleted for good, and it leaves every board. This can't be undone.</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose render={<Button variant="outline" />}>Cancel</DialogClose>
-          <Button
-            variant="destructive-confirm"
-            disabled={busy}
-            onClick={async () => {
-              setBusy(true)
-              try {
-                await api.deleteReference(r.id)
-                onOpenChange(false)
-                void refresh().catch(() => {})
-                notify(`Deleted ${r.domain}`)
-                reloadCanvas()
-                leaveSite()
-              } catch (e) {
-                toast.error((e as Error).message)
-              } finally {
-                setBusy(false)
-              }
-            }}
-          >
-            Delete
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
 /** How far a capture has got: the share of pages finished, so the last page reads 83%, not 100%, while it captures. */
 function captureShare(r: Reference) {
   const p = parseProgress(r)
@@ -358,26 +321,24 @@ function captureShare(r: Reference) {
   return p?.total ? (p.n - 1) / p.total : null
 }
 
-/** Capture runs whose receipt was dismissed this session, by `${id}:${captureRun}`, so leaving and re-entering the site keeps it dismissed. */
-const dismissed = new Set<string>()
-
 /**
  * A capture that hasn't finished, under the search pill: what it is doing, how far it got, and Pause, Resume and Stop.
  * A failed capture says what went wrong with Retry; one stopped before it saved a page offers Retry and Delete.
+ * The capture the message drawer shows is said there, so not here too.
  */
 export function CapturePill({ r, onChange }: { r: Reference; onChange: () => void }) {
   const [deleting, setDeleting] = useState(false)
-  const run = `${r.id}:${r.captureRun}`
-  const [dismissedRun, setDismissedRun] = useState<string | null>(null)
-  // A run that ended keeps its receipt until dismissed, the same as on the capture card; the next run shows again.
-  if ((dismissedRun === run || dismissed.has(run)) && (r.status === "ready" || r.status === "failed")) return null
+  const [, setDismissed] = useState(0)
+  if (useCaptureView()?.reference.id === r.id) return null
+  // A run that ended keeps its receipt until dismissed, the same as in the message drawer; the next run shows again.
+  if (isRunDismissed(r) && (r.status === "ready" || r.status === "failed")) return null
   const dismiss = (
     <button
       type="button"
       aria-label="Dismiss"
       onClick={() => {
-        dismissed.add(run)
-        setDismissedRun(run)
+        dismissRun(r)
+        setDismissed((n) => n + 1)
         // The button goes with the receipt: keyboard focus moves to the search field above it rather than the page.
         document.querySelector<HTMLElement>('[role="combobox"][aria-keyshortcuts="/"]')?.focus()
       }}
@@ -446,7 +407,7 @@ export function CapturePill({ r, onChange }: { r: Reference; onChange: () => voi
       <span role="status" className={cn("min-w-0 truncate tabular-nums", r.quietSince && "whitespace-normal text-ink-11")}>
         {label}
       </span>
-      {/* A quiet capture isn't moving: no bar, as on the capture card. */}
+      {/* A quiet capture isn't moving: no bar, as in the message drawer. */}
       {!r.quietSince && <Progress value={share} paused={r.status === "paused"} label="Pages captured" className="w-14 shrink-0 max-sm:hidden" />}
       <CaptureControls r={r} onChange={onChange} className="gap-1" />
       {/* Room at the right end when there are no buttons to end the pill. */}

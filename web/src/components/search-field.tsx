@@ -5,6 +5,7 @@ import { ArrowRight, FileIcon, GlobeIcon, ImageIcon, MoreHorizontalIcon, PlusIco
 import { currentBoard, SEARCH_LINK, useAddFlow } from "@/components/add-flow"
 import { captureLink, uploadFailureText } from "@/components/canvas/capture-card"
 import { RecaptureDialog, trackRecapture } from "@/components/capture-retry"
+import { trackCapture } from "@/lib/capture-session"
 import { RELOAD_EVENT, reloadCanvas } from "@/components/canvas/types"
 import { notify } from "@/components/notify"
 import { SiteIcon } from "@/components/site-icon"
@@ -207,6 +208,7 @@ export function SearchField({ query, onQuery, scope }: { query: string; onQuery:
     try {
       await api.recapture(r.id)
       trackRecapture(r.id)
+      trackCapture(r.id)
       notify("Re-capture queued")
       reloadCanvas()
       done()

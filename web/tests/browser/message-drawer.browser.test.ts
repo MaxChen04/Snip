@@ -1,0 +1,311 @@
+// The message drawer and the capture preview behind it: bottom left of the window on every page, whatever the gallery does.
+import assert from "node:assert/strict"
+import { after, before, test } from "node:test"
+import type { Locator, Page } from "playwright"
+import { STOPPED_EMPTY } from "../../shared/capture-errors.ts"
+import type { Reference } from "../../shared/types.ts"
+import { boardOf, reference, savedPage, sleep, startApp, until, type App } from "./harness.ts"
+
+let app: App
+before(async () => void (app = await startApp()))
+after(async () => app?.stop())
+
+const at = (sec: number) => `2026-01-01T00:00:${String(sec).padStart(2, "0")}.000Z`
+const running = (o: Partial<Reference> = {}) =>
+  reference({ id: "ref1", domain: "studio.example", url: "https://studio.example/", status: "capturing", mode: "crawl", maxPages: 10, progress: "Capturing 2/10: /work", claimedAt: at(1), ...o })
+const pageOf = (id: string, path: string, ref = "ref1", o = {}) => savedPage({ id, referenceId: ref, path, title: path, desktopThumbKey: `thumbs/${id}.png`, createdAt: at(5), ...o })
+const saves = Array.from({ length: 40 }, (_, i) => ({
+  ...savedPage({ id: `p${i}`, referenceId: "saved", title: `Page ${i}`, path: `/p${i}`, createdAt: new Date(Date.UTC(2025, 0, 1) - i * 60_000).toISOString() }),
+  reference: { id: "saved", title: "Saved", domain: "saved.example", favicon: null },
+}))
+
+type Pages = Record<string, ReturnType<typeof savedPage>[]>
+async function open(refs: Reference[], opts: { pages?: Pages; path?: string; clock?: boolean; touch?: boolean; viewport?: { width: number; height: number } } = {}) {
+  const pages = opts.pages ?? {}
+  const t = await app.session({ state: { references: Object.fromEntries(refs.map((r) => [r.id, r])), boards: { board1: boardOf() } }, clock: opts.clock, hasTouch: opts.touch, viewport: opts.viewport })
+  t.on("GET", "/api/references", (req) => ({ json: { items: Object.values(t.state.references).filter((r) => r.status === req.query.get("status")), nextCursor: null } }))
+  t.on("GET", /^\/api\/references\/[^/]+$/, (req) => {
+    const r = t.state.references[req.path.split("/").at(-1)!]
+    return r && { json: { reference: r, pages: pages[r.id] ?? [], animations: [] } }
+  })
+  const landed = () => Object.entries(pages).flatMap(([id, ps]) => ps.map((p) => ({ ...p, reference: { id, title: null, domain: t.state.references[id]!.domain, favicon: null } })))
+  t.on("GET", "/api/pages", () => ({ json: { items: [...landed(), ...saves], nextCursor: null } }))
+  t.on("GET", "/api/counts", () => ({ json: { websites: 2, pages: saves.length + landed().length, sections: 0, animations: 0, images: 0 } }))
+  await t.goto(opts.path ?? "/")
+  return { ...t, pages }
+}
+const drawer = (page: Page) => page.locator("[data-message-drawer]")
+const status = (page: Page) => page.locator("[data-capture-status]")
+const preview = (page: Page) => page.locator("[data-capture-preview]")
+const messages = (page: Page) => page.locator("[data-message]")
+/** Once its entrance has played. */
+const boxOf = async (l: Locator) => {
+  await l.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished.catch(() => {}))))
+  return (await l.boundingBox())!
+}
+const grid = (page: Page) => page.evaluate(() => { localStorage.setItem("rs.view", "grid"); window.dispatchEvent(new Event("rs:view")) })
+
+test("the preview and its drawer hold the bottom left through a zoom, a pan, a scroll and a switch to Grid, clear of the controls", async () => {
+  const { page, consoleErrors } = await open([running()], { pages: { ref1: [pageOf("one", "/")] } })
+  await preview(page).waitFor()
+  await status(page).getByText("Crawling studio.example").waitFor()
+  const where = async () => ({ drawer: await boxOf(drawer(page)), preview: await boxOf(preview(page)) })
+  const start = await where()
+  assert.ok(start.drawer.x < 40 && start.preview.x < 40, "at the left")
+  assert.ok(start.preview.y > 400, "at the bottom")
+  // The drawer lies over the preview's lower edge.
+  assert.ok(start.preview.y < start.drawer.y && start.preview.y + start.preview.height > start.drawer.y, "they overlap")
+  const front = await page.evaluate(([x, y]) => !!document.elementFromPoint(x!, y!)?.closest("[data-message-drawer]"), [start.drawer.x + 60, start.preview.y + start.preview.height - 3])
+  assert.equal(front, true, "the drawer is in front")
+  const controls = await page.locator("[data-bottom-bar] > :last-child").boundingBox()
+  assert.ok(start.drawer.y + start.drawer.height < controls!.y, "above the bottom controls")
+
+  const canvas = page.locator('[aria-roledescription="canvas"]')
+  await canvas.focus()
+  for (let i = 0; i < 6; i++) await page.keyboard.press("-")
+  for (let i = 0; i < 6; i++) await page.keyboard.press("Shift+ArrowRight")
+  await sleep(500)
+  assert.deepEqual(await where(), start, "zooming out and panning leave them where they were")
+  await status(page).getByText("Crawling studio.example").waitFor()
+
+  await grid(page)
+  const last = page.getByRole("button", { name: "Page 39", exact: true })
+  await last.scrollIntoViewIfNeeded()
+  assert.deepEqual(await where(), start, "so do Grid and a scroll")
+  assert.equal(await page.locator("[data-capture-status]").count(), 1)
+  // At the end of the Grid its last row scrolls clear of the preview.
+  await last.evaluate((el) => { let p = el.parentElement!; while (p.scrollHeight <= p.clientHeight + 4) p = p.parentElement!; p.scrollTop = p.scrollHeight })
+  await sleep(200)
+  const end = (await last.boundingBox())!
+  assert.ok(end.y + end.height <= start.preview.y, "the last save is not under the preview")
+  assert.deepEqual(consoleErrors, [])
+})
+
+test("the preview shows the pages the capture really saved, as they land, and the page being captured", async () => {
+  const t = await open([running({ progress: "Capturing 1/10: /" })], { clock: true })
+  const { page } = t
+  await preview(page).getByText("studio.example", { exact: true }).first().waitFor()
+  assert.equal(await preview(page).locator("img").count(), 0, "nothing is shown before a page is saved")
+  t.pages.ref1 = [pageOf("one", "/")]
+  t.state.references.ref1 = running({ pageCount: 1 })
+  await page.clock.fastForward(5000)
+  await until("the saved page's own picture", async () => ((await preview(page).locator("img").first().getAttribute("src")) ?? "").includes("thumbs/one.png"))
+  await preview(page).getByText("/work").waitFor()
+  // The page is in the gallery too, not only in the preview.
+  await page.locator('[data-gallery-tile="page:one"]').waitFor()
+})
+
+test("a website captured again does not pass its earlier pages off as new", async () => {
+  // claimedAt moves with every page the agent starts, so the run's own page is older than it.
+  const { page } = await open([running({ captureRun: 2, claimedAt: at(30), pageCount: 1, keptPages: 1 })], { pages: { ref1: [pageOf("old", "/", "ref1", { createdAt: at(5), savedRun: 1 }), pageOf("again", "/about", "ref1", { createdAt: at(20), savedRun: 2 })] } })
+  await preview(page).getByText("/about").waitFor()
+  const shown = await preview(page).locator("img").evaluateAll((els) => els.map((el) => el.getAttribute("src")))
+  assert.equal(shown.length, 1, shown.join())
+  assert.match(shown[0]!, /again/)
+})
+
+test("several captures at once are previewed by website", async () => {
+  const other = running({ id: "ref2", domain: "atlas.example", mode: "single", maxPages: 1, progress: "Capturing 1/1: /", claimedAt: at(2) })
+  const { page } = await open([running(), other], { pages: { ref1: [pageOf("one", "/")] } })
+  await preview(page).getByText("2 websites").waitFor()
+  await preview(page).getByText("studio.example").waitFor()
+  await preview(page).getByText("atlas.example").waitFor()
+  await status(page).getByText("+1 more").waitFor()
+})
+
+test("Hide folds only the preview, keeps the keyboard's place and the choice, and never touches the capture", async () => {
+  const t = await open([running()], { pages: { ref1: [pageOf("one", "/")] } })
+  const { page } = t
+  await page.getByRole("button", { name: "Hide preview" }).focus()
+  await page.keyboard.press("Enter")
+  const show = page.getByRole("button", { name: "Show preview" })
+  await show.waitFor()
+  assert.equal(await show.evaluate((el) => el === document.activeElement), true, "focus stays on the button that brings it back")
+  assert.equal(await preview(page).locator("img").count(), 0)
+  await status(page).getByRole("button", { name: "Cancel", exact: true }).click({ trial: true })
+  const b = (await show.boundingBox())!, d = (await drawer(page).boundingBox())!
+  assert.ok(b.y + b.height <= d.y, "the button stands clear of the drawer")
+  await grid(page)
+  await page.getByRole("button", { name: "Page 0", exact: true }).waitFor()
+  await show.waitFor()
+  await page.reload()
+  await status(page).waitFor()
+  await show.click()
+  await preview(page).locator("img").first().waitFor()
+  assert.equal(t.requests.filter((r) => r.method !== "GET" && r.path.startsWith("/api/references")).length, 0, "the capture was left alone")
+})
+
+test("once the capture is done the preview goes by itself; a receipt that is still needed stays", async () => {
+  const done = running({ status: "failed", error: "Timeout 30000ms exceeded", progress: null })
+  const t = await open([running()], { pages: { ref1: [pageOf("one", "/")] }, clock: true })
+  const { page } = t
+  await preview(page).waitFor()
+  t.state.references.ref1 = done
+  await page.clock.fastForward(5000)
+  await status(page).getByRole("button", { name: "Retry" }).waitFor()
+  await page.clock.fastForward(7000)
+  await preview(page).waitFor({ state: "detached" })
+  t.on("POST", "/api/references/ref1/recapture", () => {
+    t.state.references.ref1 = running({ captureRun: 2, claimedAt: at(50) })
+    return { json: { ok: true } }
+  })
+  await status(page).getByRole("button", { name: "Retry" }).click()
+  await status(page).getByText("Crawling studio.example").waitFor()
+  await preview(page).waitFor()
+})
+
+test("messages join the drawer above the running status, each until read or dismissed", async () => {
+  const refs = [running({ claimedAt: at(9) }), ...[2, 3, 4, 5, 6].map((n) => running({ id: `ref${n}`, domain: `site${n}.example`, mode: "single", claimedAt: at(n) }))]
+  const t = await open(refs, { clock: true })
+  const { page } = t
+  await status(page).getByText("+5 more").waitFor()
+  for (const n of [2, 3, 4, 5, 6]) t.state.references[`ref${n}`] = { ...refs[n - 1]!, status: "failed", error: "Timeout 30000ms exceeded", progress: null }
+  await page.clock.fastForward(4200)
+  await until("all five failures are said", async () => (await messages(page).count()) === 5)
+  assert.equal(await page.locator("[data-sonner-toaster]").count(), 0, "there is no second place for messages")
+  for (const n of [2, 3, 4, 5, 6]) await messages(page).filter({ hasText: `site${n}.example` }).getByRole("button", { name: "Open" }).waitFor()
+  await status(page).getByText("Crawling studio.example").waitFor()
+  const [list, below] = [await drawer(page).locator("ol").boundingBox(), await status(page).boundingBox()]
+  assert.ok(list!.y + list!.height <= below!.y, "the status is under them, not covered")
+  // Pointing at them holds them; dismissing one leaves the rest.
+  await messages(page).filter({ hasText: "site3.example" }).getByRole("button", { name: "Dismiss message" }).click()
+  await until("one gone", async () => (await messages(page).count()) === 4)
+  await page.clock.fastForward(20_000)
+  assert.equal(await messages(page).count(), 4, "held while pointed at")
+  await page.mouse.move(900, 300)
+  await page.clock.fastForward(1100)
+  assert.equal(await messages(page).count(), 4, "and they have their time again after")
+  await page.clock.fastForward(9000)
+  await until("the rest go", async () => (await messages(page).count()) === 0)
+  await status(page).getByText("Crawling studio.example").waitFor()
+})
+
+test("a message lifts the preview, so what is being captured and Hide stay in sight", async () => {
+  const refs = [running({ claimedAt: at(9) }), running({ id: "ref2", domain: "atelier.example", mode: "single", claimedAt: at(2) })]
+  const t = await open(refs, { pages: { ref1: [pageOf("one", "/")] }, clock: true })
+  const { page } = t
+  await preview(page).waitFor()
+  t.state.references.ref2 = { ...refs[1]!, status: "failed", error: "Timeout 30000ms exceeded", progress: null }
+  await page.clock.fastForward(4200)
+  await messages(page).getByText("Couldn't capture atelier.example").waitFor()
+  await until("the preview stands on the drawer", async () => {
+    const [p, d] = [(await preview(page).boundingBox())!, (await drawer(page).boundingBox())!]
+    const img = (await preview(page).locator("img").boundingBox())!
+    return p.y + p.height > d.y && img.y + img.height <= d.y + 1
+  })
+  await page.getByRole("button", { name: "Hide preview" }).click({ trial: true })
+})
+
+test("the keyboard reaches the messages, none of their buttons first, and goes back where it was once they are dismissed", async () => {
+  const refs = [running({ claimedAt: at(9) }), running({ id: "ref2", domain: "atelier.example", mode: "single", claimedAt: at(2) })]
+  const t = await open(refs, { clock: true })
+  const { page } = t
+  await status(page).getByText("+1 more").waitFor()
+  t.state.references.ref2 = { ...refs[1]!, status: "failed", error: "Timeout 30000ms exceeded", progress: null }
+  await page.clock.fastForward(4200)
+  await messages(page).waitFor()
+  const canvas = page.locator('[aria-roledescription="canvas"]')
+  await canvas.focus()
+  await page.keyboard.press("Alt+t")
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Messages")
+  await messages(page).getByRole("button", { name: "Dismiss message" }).focus()
+  await page.keyboard.press("Enter")
+  await until("dismissed", async () => (await messages(page).count()) === 0)
+  await until("back on the canvas", () => canvas.evaluate((el) => el === document.activeElement))
+})
+
+test("a capture stopped before it saved a page can be deleted from the drawer", async () => {
+  const t = await open([running({ mode: "single" })], { clock: true })
+  const { page } = t
+  await status(page).getByText("Capturing studio.example").waitFor()
+  t.state.references.ref1 = running({ mode: "single", status: "failed", error: STOPPED_EMPTY, progress: null })
+  t.on("DELETE", "/api/references/ref1", () => ({ json: { ok: true } }))
+  await page.clock.fastForward(5000)
+  await status(page).getByRole("button", { name: "Delete" }).click()
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click()
+  await status(page).waitFor({ state: "detached" })
+  assert.equal(t.requests.filter((r) => r.method === "DELETE").length, 1)
+})
+
+test("the question before a delete stays about the website it was asked for, and deleting from a board stays on the board", async () => {
+  const refs = [running({ mode: "single", claimedAt: at(9), createdAt: at(8) }), running({ id: "ref2", domain: "atelier.example", mode: "single", status: "queued", claimedAt: null, progress: null, createdAt: at(1) })]
+  const t = await open(refs, { path: "/b/board1", clock: true })
+  const { page } = t
+  await status(page).getByText("Capturing studio.example").waitFor()
+  t.state.references.ref1 = running({ mode: "single", status: "failed", error: STOPPED_EMPTY, progress: null })
+  await page.clock.fastForward(4200)
+  await status(page).getByRole("button", { name: "Delete" }).click()
+  const question = page.getByRole("dialog", { name: "Delete studio.example?" })
+  await question.waitFor()
+  t.state.references.ref2 = running({ id: "ref2", domain: "atelier.example", mode: "single", claimedAt: at(12) })
+  await page.clock.fastForward(4200)
+  await status(page).getByText("Capturing atelier.example").waitFor()
+  await question.getByRole("button", { name: "Delete" }).click()
+  await question.waitFor({ state: "detached" })
+  assert.deepEqual(t.requests.filter((r) => r.method === "DELETE").map((r) => r.path), ["/api/references/ref1"])
+  assert.equal(new URL(page.url()).pathname, "/b/board1")
+})
+
+test("a failure names its website, whatever went wrong", async () => {
+  const { page, state } = await open([running()], { clock: true })
+  await status(page).getByText("Crawling studio.example").waitFor()
+  state.references.ref1 = running({ status: "failed", error: "net::ERR_CERT_DATE_INVALID at https://studio.example/", progress: null })
+  await page.clock.fastForward(5000)
+  await status(page).getByText("Couldn't capture studio.example").waitFor()
+  await status(page).getByText(/certificate has expired/).waitFor()
+})
+
+test("a board shows the capture too, and Show page goes to it in the gallery", async () => {
+  const t = await open([running({ mode: "single", maxPages: 1, progress: "Capturing 1/1: /" })], { path: "/b/board1", clock: true })
+  const { page } = t
+  await status(page).getByText("Capturing studio.example").waitFor()
+  await preview(page).waitFor()
+  t.pages.ref1 = [pageOf("one", "/")]
+  t.state.references.ref1 = running({ mode: "single", status: "ready", progress: null, pageCount: 1 })
+  await page.clock.fastForward(5000)
+  await status(page).getByRole("button", { name: "Show page" }).click()
+  await until("back in All saves", () => new URL(page.url()).pathname === "/")
+  await until("the save has the focus", () => page.evaluate(() => document.activeElement?.closest("[data-gallery-tile]")?.getAttribute("data-gallery-tile") === "page:one"))
+  assert.equal(await status(page).count(), 0)
+})
+
+test("inside the website being captured it is said once, and dismissing its receipt settles it", async () => {
+  const t = await open([running()], { path: "/?site=ref1", clock: true })
+  const { page } = t
+  await status(page).getByText("Crawling studio.example").waitFor()
+  assert.equal(await page.getByRole("button", { name: "Cancel", exact: true }).count(), 1)
+  t.state.references.ref1 = running({ status: "failed", error: "Timeout 30000ms exceeded", progress: null })
+  await page.clock.fastForward(5000)
+  await status(page).getByRole("button", { name: "Retry" }).waitFor()
+  assert.equal(await page.getByRole("button", { name: "Retry" }).count(), 1)
+  await status(page).getByRole("button", { name: "Dismiss" }).click()
+  assert.equal(await page.getByRole("button", { name: "Retry" }).count(), 0)
+})
+
+test("search opens over the drawer, and a short window drops the preview but keeps the status", async () => {
+  const { page } = await open([running()], { viewport: { width: 700, height: 560 } })
+  await preview(page).waitFor()
+  await page.keyboard.press("/")
+  await page.getByRole("option").first().waitFor()
+  const covered = await page.getByRole("option").evaluateAll((els) => els.filter((el) => {
+    const r = el.getBoundingClientRect()
+    return !!document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2)?.closest("[data-message-drawer], [data-capture-preview]")
+  }).length)
+  assert.equal(covered, 0)
+  await page.setViewportSize({ width: 844, height: 390 })
+  await preview(page).waitFor({ state: "hidden" })
+  await status(page).getByRole("button", { name: "Cancel", exact: true }).click({ trial: true })
+})
+
+test("on a phone it fits, above the controls, with full-size targets", async () => {
+  for (const width of [320, 390]) {
+    const { page } = await open([running({ domain: "a-very-long-domain.example.com" })], { viewport: { width, height: 760 }, touch: true, pages: { ref1: [pageOf("one", "/")] } })
+    await preview(page).waitFor()
+    const bar = (await page.locator("[data-bottom-bar] > :last-child").boundingBox())!
+    for (const l of [preview(page), drawer(page)]) {
+      const b = await boxOf(l)
+      assert.ok(b.x >= 0 && b.x + b.width <= width && b.y > 0 && b.y + b.height <= bar.y, `${width}: ${JSON.stringify(b)}`)
+    }
+    for (const b of await page.locator("[data-message-drawer] button, [data-capture-preview] button").all()) assert.ok((await b.boundingBox())!.height >= 44, await b.innerText())
+  }
+})

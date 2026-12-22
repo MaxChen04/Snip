@@ -22,7 +22,7 @@ import {
 import { CollectionPicker } from "@/components/collection-picker"
 import { notify } from "@/components/notify"
 import { RecaptureDialog, trackRecapture } from "@/components/capture-retry"
-import { trackCapture } from "./capture-card"
+import { trackCapture } from "@/lib/capture-session"
 import { CssPanel, HtmlPanel, ResizeHandle, useSidebarWidth } from "@/components/page-files"
 import { DeviceSwitch, LiveClips, LiveSwitch, LiveTag, SchemeSwitch, usePageLook, type Device, type LiveReason, type PageLook } from "@/components/page-look"
 import { SelectCheck } from "@/components/prompt-selection"
@@ -406,6 +406,7 @@ function Body({
       } else {
         await api.recapture(reference.id)
         trackRecapture(reference.id)
+        trackCapture(reference.id)
       }
       notify("Re-capture queued")
       reloadCanvas()

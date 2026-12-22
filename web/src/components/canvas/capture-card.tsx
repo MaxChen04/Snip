@@ -1,8 +1,10 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
 import { AlertCircleIcon, CheckIcon, ChevronDownIcon, StopIcon, XIcon } from "@/components/icons"
+import { navigate } from "wouter/use-browser-location"
 import { CaptureControls, captureLabel, isStopped, readyReceipt } from "@/components/capture-controls"
 import { diagnoseCaptureError, RetryCaptureButton } from "@/components/capture-retry"
+import { DeleteSiteDialog } from "@/components/canvas/delete-site-dialog"
 import { SiteIcon } from "@/components/site-icon"
 import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
@@ -11,57 +13,15 @@ import { reloadCanvas } from "@/components/canvas/types"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, DuplicateError, fileUrl, type CaptureMode, type Page, type Reference, type SavedPage } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
+import { allReferences, dismissRun, setCaptureView, trackCapture, untrackCapture, useCaptureSession, useCaptureView } from "@/lib/capture-session"
 import { cn } from "@/lib/utils"
 import { hasWarning, warningText } from "@/lib/page-warnings"
 import { WAITING } from "../../../shared/capture-errors"
 import { enterSite } from "@/lib/scope"
 import { markLanded, revealSave, saveOnScreen } from "@/lib/landed"
+import { useCapturePreview } from "@/lib/prefs"
 import { siteNameOf } from "../../../shared/labels"
 import { addGoogleAccount, cancelSignIn, signsInByDefault, useAccounts } from "@/lib/accounts"
-
-// ---------- Captures the card follows (one shows at a time; a dropped link joins them) ----------
-
-let session: string[] = []
-const listeners = new Set<() => void>()
-const setSession = (next: string[]) => {
-  session = next
-  listeners.forEach((l) => l())
-}
-const track = (id: string) => setSession([...session.filter((x) => x !== id), id])
-/** Show a capture started elsewhere (such as the New reference dialog) on the capture card. */
-export const trackCapture = track
-const untrack = (id: string) => session.includes(id) && setSession(session.filter((x) => x !== id))
-const subscribe = (l: () => void) => {
-  listeners.add(l)
-  return () => void listeners.delete(l)
-}
-
-// Captures already running when the app loads (started in another tab, the desktop app or an agent) join once
-// per page load, behind the ones started here.
-let adopted = false
-/** Follow captures already running (once per load, or `again` when the library changed elsewhere, e.g. an agent queued one). */
-export const adoptRunning = async (again = false) => {
-  if (adopted && !again) return
-  adopted = true
-  // Not paused ones: a crawl paused days ago shouldn't take over the card on every load. Every page of each, so the card
-  // counts the whole queue, not the first few of it.
-  const lists = await Promise.all((["capturing", "queued"] as const).map((status) => allReferences(status).catch(() => [])))
-  const running = lists.flat().sort((a, b) => a.createdAt.localeCompare(b.createdAt))
-  const fresh = [...new Set(running.map((r) => r.id))].filter((id) => !session.includes(id))
-  if (fresh.length) setSession([...fresh, ...session])
-}
-
-async function allReferences(status: Reference["status"]) {
-  const all: Reference[] = []
-  let cursor: string | null = null
-  do {
-    const page: { items: Reference[]; nextCursor: string | null } | null = await api.references({ status }, cursor, 100).catch(() => null)
-    if (!page) break
-    all.push(...page.items)
-    cursor = page.nextCursor
-  } while (cursor)
-  return all
-}
 
 type Detail = { reference: Reference; pages: Page[] }
 
@@ -75,8 +35,8 @@ const shown = (ids: string[], found: Record<string, Detail | undefined>) =>
 type CaptureOpts = { mode: CaptureMode; maxPages?: number; boardId?: string; allowDuplicate?: boolean }
 
 /**
- * Start capturing one link and show its progress on the capture card. A link that is already saved gets an
- * "Already saved" toast (Open / Re-capture) and resolves null; any other failure throws.
+ * Start capturing one link and show its progress in the message drawer. A link that is already saved gets an
+ * "Already saved" message (Open / Re-capture) and resolves null; any other failure throws.
  */
 export async function captureLink(url: URL, opts: CaptureOpts): Promise<SavedPage | null> {
   try {
@@ -89,7 +49,7 @@ export async function captureLink(url: URL, opts: CaptureOpts): Promise<SavedPag
       // A Google page is captured with the Google account once one is added (the Add dialog can untick it).
       ...(signsInByDefault(url) ? { options: { signedIn: true } } : {}),
     })
-    track(saved.reference.id)
+    trackCapture(saved.reference.id)
     reloadCanvas()
     return saved
   } catch (err) {
@@ -120,22 +80,9 @@ const plural = (n: number, one: string) => `${n} ${n === 1 ? one : `${one}s`}`
 const EXAMPLES = ["stripe.com", "linear.app", "vercel.com", "rauno.me"]
 const RUNNING: Reference["status"][] = ["queued", "capturing", "paused"]
 
-// The capture the status card shows, so the pages landing at the canvas origin follow the same one.
-let front: Detail | null = null
-const frontListeners = new Set<() => void>()
-const setFront = (next: Detail | null) => {
-  if (next === front) return
-  front = next
-  frontListeners.forEach((l) => l())
-}
-const subscribeFront = (l: () => void) => {
-  frontListeners.add(l)
-  return () => void frontListeners.delete(l)
-}
-
 /** Empty library: the "Start your library" heading, and example sites until a capture starts. */
 export function FirstRunPrompt({ className }: { className?: string }) {
-  const ids = useSyncExternalStore(subscribe, () => session)
+  const ids = useCaptureSession()
   const tryExample = (site: string) => void captureLink(new URL(`https://${site}`), { mode: "single" }).catch((e) => toast.error((e as Error).message))
   return (
     <div data-no-pan className={cn("flex flex-col items-center gap-3", className)}>
@@ -191,13 +138,13 @@ function GoogleAccountOffer() {
 }
 
 /**
- * The running capture's progress with pause/stop. It sits fixed in the viewport under search, in Canvas and Grid alike, so
- * a capture can always be seen and cancelled wherever the canvas was moved. Self-contained: it polls and fires
- * reloadCanvas() as pages land. It renders nothing while no capture runs.
+ * The running capture's progress with pause/stop, as the message drawer's lower part: on every page of the app, so a capture
+ * can always be seen and cancelled. Self-contained: it polls and fires reloadCanvas() as pages land. It renders nothing
+ * while no capture runs.
  */
-export function CaptureStatus({ className }: { className?: string }) {
+export function CaptureStatus() {
   // Every capture the card follows is polled while any runs; it shows the one capturing, whichever was started last here.
-  const ids = useSyncExternalStore(subscribe, () => session)
+  const ids = useCaptureSession()
   const [details, setDetails] = useState<Record<string, Detail>>({})
   const cur = shown(ids, details)
   const more = ids.length - 1 + ids.reduce((n, id) => n + (details[id]?.reference.pending?.length ?? 0), 0)
@@ -206,7 +153,7 @@ export function CaptureStatus({ className }: { className?: string }) {
   const rest = ids.filter((id) => id !== cur).sort((a, b) => queueOrder(details[a]?.reference) - queueOrder(details[b]?.reference) || (details[a]?.reference.createdAt ?? "").localeCompare(details[b]?.reference.createdAt ?? ""))
   useEffect(() => { if (more <= 0) setQueueOpen(false) }, [more])
   const seen = useRef(new Map<string, Reference>())
-  // The pages each capture's website already had when the card first saw it waiting: the rest are the ones it landed.
+  // The pages each capture's website already had when the card first saw it: the rest are the ones it landed.
   const before = useRef(new Map<string, Set<string>>())
   const view = cur ? details[cur] : undefined
   const r = view?.reference
@@ -216,11 +163,11 @@ export function CaptureStatus({ className }: { className?: string }) {
   const note = ({ reference: ref, pages }: Detail, front: string | undefined) => {
     const last = seen.current.get(ref.id) ?? { pageCount: 0, status: "queued" }
     seen.current.set(ref.id, ref)
-    if (!before.current.has(ref.id)) before.current.set(ref.id, new Set(ref.status === "queued" ? pages.map((p) => p.id) : []))
+    if (!before.current.has(ref.id)) before.current.set(ref.id, new Set(pages.filter((p) => ref.status === "queued" || !isFromRun(p, ref)).map((p) => p.id)))
     markLanded(landedPages(pages, before.current.get(ref.id)!).map((p) => `page:${p.id}`))
     if (ref.pageCount > last.pageCount || (ref.status === "ready" && last.status !== "ready")) reloadCanvas()
     if (ref.id === front || RUNNING.includes(ref.status)) return
-    untrack(ref.id)
+    untrackCapture(ref.id)
     // The card only keeps the receipt of the capture it shows, so one that ended behind another says so here.
     if (ref.status === "ready" && !ref.error && ref.stopped) toast(readyReceipt(ref).text, { action: { label: "Open", onClick: () => enterSite(ref.id) } })
     if (isStopped(ref)) toast(`Stopped ${ref.domain} before any pages were saved`)
@@ -236,7 +183,7 @@ export function CaptureStatus({ className }: { className?: string }) {
   const poll = async () => {
     if (!ids.length) return
     const gone = (id: string) => (e: Error) => {
-      if (/not found/i.test(e.message)) untrack(id)
+      if (/not found/i.test(e.message)) untrackCapture(id)
       throw e
     }
     // Each capture by id, so one past the newest 50 references still finishes and leaves the card.
@@ -255,27 +202,43 @@ export function CaptureStatus({ className }: { className?: string }) {
     setDetails((prev) => ({ ...prev, ...fresh }))
   }
 
-  useEffect(() => void adoptRunning(), [])
   useEffect(() => {
     // Load when a capture joins; usePoll keeps them fresh after that.
     void poll().catch(() => {})
   }, [ids])
   usePoll(poll, running || more > 0, r?.status === "paused" ? undefined : LIVE_POLL)
-  useEffect(() => setFront(view ?? null), [view])
-  useEffect(() => () => setFront(null), [])
+
+  // The preview holds the pages this run saved: the shown capture's, or the latest of each when several run at once.
+  const landedOf = (d: Detail) => landedPages(d.pages, before.current.get(d.reference.id) ?? new Set()).filter((p) => isFromRun(p, d.reference))
+  const previewed = useMemo(() => {
+    const capturing = ids.map((id) => details[id]).filter((d) => d?.reference.status === "capturing" && !d.reference.quietSince) as Detail[]
+    const show = capturing.length > 1 ? [...capturing].sort((a, b) => Number(b.reference.id === cur) - Number(a.reference.id === cur)).slice(0, PREVIEW_TILES) : view ? [view] : []
+    return show.map((d) => ({ reference: d.reference, pages: landedOf(d) }))
+  }, [ids, details, cur, view])
+  // It is temporary: once nothing runs it stays for a moment with what was saved, however long the receipt does.
+  const [previewOver, setPreviewOver] = useState(false)
+  useEffect(() => {
+    setPreviewOver(false)
+    if (running) return
+    const timer = setTimeout(() => setPreviewOver(true), PREVIEW_LINGERS)
+    return () => clearTimeout(timer)
+  }, [running, cur])
+  // Before the paint, so the website's own notice and this status are never both on screen.
+  useLayoutEffect(() => setCaptureView(r ? { reference: r, preview: previewOver ? [] : previewed } : null), [r, previewed, previewOver])
+  useEffect(() => () => setCaptureView(null), [])
 
   // A finished capture whose page is on the screen stays for a moment with its result, then the card goes back to idle.
   // One that landed out of view (the person moved on) keeps its receipt, with Show page, until they show or dismiss it.
   // One that stopped or failed keeps its receipt until dismissed: what it kept is not a finish.
   const finished = r?.status === "ready" && readyReceipt(r).kind === "done"
-  const newest = cur ? landedPages(view?.pages ?? [], before.current.get(cur) ?? new Set()).at(-1) : undefined
+  const newest = view && landedOf(view).at(-1)
   const newestKey = newest ? `page:${newest.id}` : undefined
   useEffect(() => {
     if (!finished || !r) return
     let dismiss: ReturnType<typeof setTimeout> | undefined
     // The gallery reloads when the capture finishes: give the new tile a moment to mount before looking for it.
     const look = setTimeout(() => {
-      if (!newestKey || saveOnScreen(newestKey)) dismiss = setTimeout(() => untrack(r.id), 4500)
+      if (!newestKey || saveOnScreen(newestKey)) dismiss = setTimeout(() => untrackCapture(r.id), 4500)
     }, 1500)
     return () => {
       clearTimeout(look)
@@ -283,10 +246,18 @@ export function CaptureStatus({ className }: { className?: string }) {
     }
   }, [finished, r?.id, newestKey])
 
-  if (!cur) return null
+  // Kept here, so the question stays about the website it was asked for when the drawer goes on to the next capture.
+  const [deleting, setDeleting] = useState<Reference | null>(null)
+  const confirmDelete = deleting && <DeleteSiteDialog r={deleting} open onOpenChange={(open) => { if (!open) setDeleting(null) }} />
+  if (!cur) return confirmDelete
+  const dismiss = () => {
+    if (!r) return
+    dismissRun(r)
+    untrackCapture(r.id)
+  }
 
   return (
-    <div data-no-pan data-capture-status className={cn("surface-raised w-[520px] max-w-[calc(100vw-2rem)] rounded-3xl bg-card p-2 shadow-modal", className)}>
+    <div data-capture-status>
       <Status
         r={r}
         pages={view?.pages ?? []}
@@ -295,19 +266,23 @@ export function CaptureStatus({ className }: { className?: string }) {
         onQueue={() => setQueueOpen((o) => !o)}
         onChange={() => poll().catch(() => {})}
         onShow={newestKey && r ? () => {
+          // Only the gallery can show it: a board, the guide or the passkeys page goes back to All saves first.
+          if (location.pathname !== "/") navigate("/")
           revealSave(newestKey)
-          untrack(r.id)
+          untrackCapture(r.id)
         } : undefined}
         onOpen={(id) => enterSite(id)}
-        onDismiss={r ? () => untrack(r.id) : undefined}
+        onDelete={setDeleting}
+        onDismiss={dismiss}
       />
+      {confirmDelete}
       {queueOpen && more > 0 && (
-        <ul id="capture-queue" aria-label="Capture queue" className="mt-1 flex max-h-64 flex-col gap-0.5 overflow-y-auto border-t-[0.5px] border-border pt-1.5">
+        <ul id="capture-queue" aria-label="Capture queue" className="mt-1 flex max-h-[min(16rem,40svh)] flex-col gap-0.5 overflow-y-auto border-t-[0.5px] border-border pt-1.5">
           {rest.map((id) => {
             const ref = details[id]?.reference
             return (
               <li key={id}>
-                <button type="button" disabled={!ref} onClick={() => ref && enterSite(ref.id)} className="press flex h-9 w-full items-center gap-2 rounded-[14px] px-1.5 text-left text-xs hover:bg-ink-3">
+                <button type="button" disabled={!ref} onClick={() => ref && enterSite(ref.id)} className="press flex h-9 w-full pointer-coarse:h-11 items-center gap-2 rounded-[14px] px-1.5 text-left text-xs hover:bg-ink-3">
                   {ref ? <SiteIcon domain={ref.domain} icon={ref.favicon} /> : <Spinner aria-hidden className="size-3.5" />}
                   <span className="min-w-0 flex-1 truncate text-ink-12">{ref?.domain ?? "Loading…"}</span>
                   {ref && <span className="flex shrink-0 items-center gap-1.5 text-2xs text-ink-10">{ref.status === "capturing" && <Spinner aria-hidden className="size-3" />}{queueStatus(ref)}</span>}
@@ -317,7 +292,7 @@ export function CaptureStatus({ className }: { className?: string }) {
           })}
           {ids.flatMap((id) => details[id]?.reference.pending?.map((url, index) => (
             <li key={`${id}-${index}`}>
-              <button type="button" onClick={() => enterSite(id)} className="press flex h-9 w-full items-center gap-2 rounded-[14px] px-1.5 text-left text-xs hover:bg-ink-3">
+              <button type="button" onClick={() => enterSite(id)} className="press flex h-9 w-full pointer-coarse:h-11 items-center gap-2 rounded-[14px] px-1.5 text-left text-xs hover:bg-ink-3">
                 <span className="min-w-0 flex-1 truncate">{url.replace(/^https?:\/\//, "")}</span>
                 <span className="text-2xs text-ink-10">Queued</span>
               </button>
@@ -329,10 +304,103 @@ export function CaptureStatus({ className }: { className?: string }) {
   )
 }
 
-/** The pages of the shown capture as they land, at the canvas origin where they will join the field. */
-export function CaptureLanding() {
-  const d = useSyncExternalStore(subscribeFront, () => front)
-  return d ? <Landing r={d.reference} pages={d.pages} /> : null
+const PREVIEW_TILES = 3
+const PREVIEW_LINGERS = 6000
+
+/** A page saved by the capture's current run: a website captured again still has its earlier pages. */
+const isFromRun = (p: Page, r: Reference) => (p.savedRun ?? 1) === r.captureRun
+
+type Tile = { key: string; thumb?: string | null; label: string; site?: Reference }
+
+/** One capture: the latest pages it saved and the page being captured. Several: the latest of each, by website. */
+function previewTiles(preview: { reference: Reference; pages: Page[] }[]): Tile[] {
+  const latest = ({ reference: r, pages }: (typeof preview)[number]): Tile[] => {
+    const p = parseProgress(r)
+    const landed = pages.filter((pg) => pg.desktopThumbKey ?? pg.mobileThumbKey).map((pg) => ({ key: pg.id, thumb: pg.desktopThumbKey ?? pg.mobileThumbKey, label: pg.path }))
+    const capturing = r.status === "capturing" && r.control !== "stop" && !r.quietSince
+    const next = capturing ? [{ key: "capturing", label: p?.path ?? "Starting…" }] : []
+    return [...landed.slice(next.length - PREVIEW_TILES), ...next]
+  }
+  if (preview.length < 2) return preview.flatMap(latest)
+  return preview.map((d) => {
+    const tiles = latest(d)
+    return { ...(tiles.findLast((t) => t.thumb) ?? tiles[0] ?? { label: "" }), key: d.reference.id, label: d.reference.domain, site: d.reference }
+  })
+}
+
+/**
+ * The pages a running capture is saving, at the bottom left behind the message drawer, which overlaps its lower edge. It
+ * stands on the drawer as messages come and go, until there is no room above and the drawer covers more of it. Hide
+ * folds it to a Show preview button in the same place; the capture and its status go on.
+ */
+export function CapturePreview() {
+  const view = useCaptureView()
+  const [shown, setShown] = useCapturePreview()
+  const tiles = useMemo(() => previewTiles(view?.preview ?? []), [view])
+  const present = tiles.length > 0
+  useLayoutEffect(() => {
+    // Room under the Grid's last row, so it can be scrolled clear of the preview.
+    document.body.style.setProperty("--preview-height", present && shown ? "14rem" : "0px")
+  }, [present, shown])
+  if (!view || !present) return null
+  const { reference: r } = view.preview[0]!
+  const several = view.preview.length > 1
+  return (
+    <div
+      data-capture-preview={shown ? "shown" : "hidden"}
+      className={cn(
+        "fixed left-6 z-30 flex w-86 max-w-[calc(100vw-3rem)] flex-col motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-200 sm:left-8 [@media(max-height:519px)]:hidden",
+        shown
+          ? "surface-raised bottom-[calc(var(--toast-bottom,24px)+min(var(--drawer-height,68px),100svh-var(--toast-bottom,24px)-18rem)-1.75rem)] rounded-2xl bg-card p-2 pb-7 shadow-modal"
+          : "bottom-[calc(var(--toast-bottom,24px)+var(--drawer-height,52px)+0.5rem)]",
+      )}
+    >
+      <div className={cn("flex items-center gap-2", shown && "pb-2 pl-1")}>
+        {shown && (several ? (
+          <span className="truncate text-xs text-ink-12">{plural(view.preview.length, "website")}</span>
+        ) : (
+          <>
+            <SiteIcon domain={r.domain} icon={r.favicon} />
+            <span className="truncate text-xs text-ink-12">{r.domain}</span>
+          </>
+        ))}
+        <button
+          type="button"
+          aria-expanded={shown}
+          aria-label={shown ? "Hide preview" : "Show preview"}
+          onClick={() => setShown(!shown)}
+          className={cn("press h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11", shown ? "ml-auto text-ink-11 hover:bg-ink-3 hover:text-foreground" : "tactile")}
+        >
+          {shown ? "Hide" : "Show preview"}
+        </button>
+      </div>
+      {shown && (
+        <div aria-hidden className="grid auto-cols-fr grid-flow-col gap-2">
+          {tiles.map((t) => <PreviewTile key={t.key} t={t} single={tiles.length === 1} domain={r.domain} />)}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function PreviewTile({ t, single, domain }: { t: Tile; single: boolean; domain: string }) {
+  // A page still to come takes less room than one there is to look at.
+  const size = cn("rounded-md", !single ? "aspect-[16/10]" : t.thumb ? "aspect-video max-sm:aspect-[5/2]" : "aspect-[7/2]")
+  if (!t.thumb)
+    return (
+      <Skeleton className={cn(size, "min-w-0 px-1.5")}>
+        <span className="max-w-full truncate">{single && t.label.startsWith("/") ? domain + t.label.replace(/^\/$/, "") : t.label}</span>
+      </Skeleton>
+    )
+  return (
+    <div className={cn(size, "relative min-w-0 overflow-hidden bg-ink-3 shadow-card motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-300")}>
+      <img src={fileUrl(t.thumb)} alt="" draggable={false} className="size-full object-cover object-top" />
+      <span className="tactile absolute bottom-1 left-1 flex h-5 max-w-[calc(100%-8px)] items-center gap-1 rounded-full px-1.5 text-2xs">
+        {t.site ? <SiteIcon domain={t.site.domain} icon={t.site.favicon} className="size-3" /> : <CheckIcon className="size-3 shrink-0" />}
+        <span className="truncate">{t.label}</span>
+      </span>
+    </div>
+  )
 }
 
 /** The pages a capture saved that its website did not have before (`had`), oldest first. */
@@ -353,6 +421,7 @@ function Status({
   onChange,
   onShow,
   onOpen,
+  onDelete,
   onDismiss,
 }: {
   r: Reference | undefined
@@ -365,11 +434,12 @@ function Status({
   /** Brings the newest page it landed into view in the gallery. */
   onShow?: () => void
   onOpen: (id: string) => void
-  onDismiss?: () => void
+  onDelete: (r: Reference) => void
+  onDismiss: () => void
 }) {
   const moreNote =
     more > 0 ? (
-      <button type="button" aria-expanded={queueOpen} aria-controls={queueOpen ? "capture-queue" : undefined} onClick={onQueue} title={queueOpen ? "Hide the capture queue" : "Show the whole capture queue"} className="press flex h-7 shrink-0 items-center gap-0.5 rounded-full px-2 text-ink-10 hover:bg-ink-3 hover:text-foreground">
+      <button type="button" aria-expanded={queueOpen} aria-controls={queueOpen ? "capture-queue" : undefined} onClick={onQueue} title={queueOpen ? "Hide the capture queue" : "Show the whole capture queue"} className="press flex h-7 shrink-0 items-center gap-0.5 rounded-full px-2 text-ink-10 pointer-coarse:min-h-11 hover:bg-ink-3 hover:text-foreground">
         +{more} more
         <ChevronDownIcon aria-hidden className={cn("size-3 transition-transform", queueOpen && "rotate-180")} />
       </button>
@@ -390,7 +460,7 @@ function Status({
     if (receipt.kind !== "done") {
       const failed = receipt.kind === "failed"
       return (
-        <div role={failed ? "alert" : "status"} className="flex items-start gap-2 px-1.5 py-1 text-xs">
+        <div role={failed ? "alert" : "status"} className="flex flex-wrap items-start gap-x-2 px-1.5 py-1 text-xs">
           {failed ? (
             <AlertCircleIcon className="mt-[7px] size-3.5 shrink-0 text-(--red-11)" />
           ) : (
@@ -398,16 +468,17 @@ function Status({
               <StopIcon className="size-3" />
             </span>
           )}
-          <span className="min-w-0 py-1.5 text-ink-12" title={failed ? diagnoseCaptureError(r.error)?.fix : undefined}>
-            {receipt.text}
-          </span>
+          <div className="min-w-[60%] flex-1 py-1.5 text-ink-12">
+            <p>{receipt.text}</p>
+            {failed && <p className="text-ink-11">{diagnoseCaptureError(r.error)?.fix}</p>}
+          </div>
           {moreNote}
           <span className="ml-auto flex shrink-0 items-center gap-1">
-            {failed && <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} className="h-7 px-3 text-xs" />}
-            <button type="button" onClick={() => onOpen(r.id)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs">
+            {failed && <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} className="h-7 px-3 text-xs pointer-coarse:min-h-11" />}
+            <button type="button" onClick={() => onOpen(r.id)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11">
               View
             </button>
-            <button type="button" aria-label="Dismiss" onClick={() => untrack(r.id)} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92]">
+            <button type="button" aria-label="Dismiss" onClick={onDismiss} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92] pointer-coarse:size-11">
               <XIcon className="size-3.5" />
             </button>
           </span>
@@ -418,29 +489,27 @@ function Status({
     const flagged = pages.filter(hasWarning)
     const warning = flagged.length > 1 ? `${flagged.length} of ${n} pages have a warning. Open the website to see which.` : flagged[0] ? warningText(flagged[0]) : null
     return (
-      <div role="status" className="flex items-center gap-2 px-1.5 py-1 text-xs">
-        <span className="grid size-5 shrink-0 place-items-center rounded-full bg-(--green-3) text-(--green-11)">
+      <div role="status" className="flex flex-wrap items-start gap-x-2 px-1.5 py-1 text-xs">
+        <span className="mt-1 grid size-5 shrink-0 place-items-center rounded-full bg-(--green-3) text-(--green-11)">
           <CheckIcon className="size-3" />
         </span>
-        <span className={cn("min-w-0 text-ink-12", !warning && "truncate")}>
+        <span className="min-w-[45%] flex-1 py-1 text-ink-12 wrap-anywhere">
           {warning && !r.keptPages ? `Saved ${plural(n, "page")}. ${warning}` : warning ? `${receipt.text}. ${warning}` : receipt.text}
         </span>
         {moreNote}
         <span className="ml-auto flex shrink-0 items-center gap-1">
           {onShow ? (
-            <button type="button" onClick={onShow} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs">
+            <button type="button" onClick={onShow} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11">
               {n === 1 ? "Show page" : "Show newest page"}
             </button>
           ) : (
-            <button type="button" onClick={() => onOpen(r.id)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs">
+            <button type="button" onClick={() => onOpen(r.id)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11">
               Open website
             </button>
           )}
-          {onDismiss && (
-            <button type="button" aria-label="Dismiss" onClick={onDismiss} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92]">
-              <XIcon className="size-3.5" />
-            </button>
-          )}
+          <button type="button" aria-label="Dismiss" onClick={onDismiss} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92] pointer-coarse:size-11">
+            <XIcon className="size-3.5" />
+          </button>
         </span>
       </div>
     )
@@ -450,7 +519,7 @@ function Status({
     const diagnosis = diagnoseCaptureError(r.error)
     const stopped = isStopped(r)
     return (
-      <div role={stopped ? "status" : "alert"} className="flex items-start gap-2 px-1.5 py-1 text-xs">
+      <div role={stopped ? "status" : "alert"} className="flex flex-wrap items-start gap-x-2 px-1.5 py-1 text-xs">
         {stopped ? (
           <span className="mt-1 grid size-5 shrink-0 place-items-center rounded-full bg-ink-3 text-ink-11">
             <StopIcon className="size-3" />
@@ -458,13 +527,24 @@ function Status({
         ) : (
           <AlertCircleIcon className="mt-[7px] size-3.5 shrink-0 text-(--red-11)" />
         )}
-        <span className="min-w-0 py-1.5 text-ink-12" title={stopped ? undefined : diagnosis ? `${diagnosis.summary} ${diagnosis.fix}` : undefined}>
-          {diagnosis?.summary ?? `Couldn't capture ${r.domain}`}
-        </span>
+        <div className="min-w-[60%] flex-1 py-1.5 text-ink-12">
+          <p>{stopped && diagnosis ? diagnosis.summary : `Couldn't capture ${r.domain}`}</p>
+          {!stopped && diagnosis && (
+            <div className="text-ink-11">
+              <p>{diagnosis.summary}</p>
+              <p>{diagnosis.fix}</p>
+            </div>
+          )}
+        </div>
         {moreNote}
         <span className="ml-auto flex shrink-0 items-center gap-1">
-          <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} className="h-7 px-3 text-xs" />
-          <button type="button" aria-label="Dismiss" onClick={() => untrack(r.id)} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92]">
+          <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} className="h-7 px-3 text-xs pointer-coarse:min-h-11" />
+          {stopped && (
+            <button type="button" onClick={() => onDelete(r)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs text-(--red-11) pointer-coarse:min-h-11">
+              Delete
+            </button>
+          )}
+          <button type="button" aria-label="Dismiss" onClick={onDismiss} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92] pointer-coarse:size-11">
             <XIcon className="size-3.5" />
           </button>
         </span>
@@ -475,11 +555,11 @@ function Status({
   // The agent has gone quiet: no spinner and no bar, which would say it is working.
   if (r.quietSince) {
     return (
-      <div className="flex items-start gap-2 px-1.5 py-1">
-        <p role="status" className="min-w-0 flex-1 py-1 text-xs text-ink-11">
+      <div className="flex flex-wrap items-start gap-x-2 px-1.5 py-1">
+        <p role="status" className="min-w-[60%] flex-1 py-1 text-xs text-ink-11">
           {captureLabel(r)} {moreNote}
         </p>
-        <CaptureControls r={r} onChange={onChange} className="gap-1" />
+        <CaptureControls r={r} onChange={onChange} className="ml-auto gap-1" />
       </div>
     )
   }
@@ -494,49 +574,16 @@ function Status({
   const fraction = paused ? r.pageCount / Math.max(1, r.maxPages) : p?.total && r.mode === "crawl" ? (p.n - 1) / p.total : null
   return (
     <div className="flex flex-col gap-2 px-1.5 py-1">
-      <div className="flex min-h-7 items-center gap-2 text-xs max-sm:flex-wrap">
-        <p aria-live="polite" className="flex min-w-0 flex-1 items-center gap-2 max-sm:basis-full">
+      <div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        <p aria-live="polite" className="flex min-w-0 basis-full items-center gap-2">
           <span className="truncate text-ink-12">{title}</span>
           {r.status === "queued" && <span className="truncate text-ink-10">{r.domain}</span>}
           {meta && <span className={cn("min-w-0 truncate text-ink-10 tabular-nums", r.mode === "crawl" && "shrink-0")}>{meta}</span>}
-          {moreNote}
         </p>
+        {moreNote}
         <CaptureControls r={r} onChange={onChange} className="ml-auto gap-1" />
       </div>
       <div className="h-1">{(fraction !== null || r.status === "capturing") && <Progress value={fraction} paused={paused} label="Capturing" />}</div>
-    </div>
-  )
-}
-
-/** The latest pages that landed, the page being captured, and how many are still queued. */
-function Landing({ r, pages }: { r: Reference; pages: Page[] }) {
-  const landed = pages.filter((pg) => pg.desktopThumbKey ?? pg.mobileThumbKey).slice(-2)
-  const p = parseProgress(r)
-  // Nothing is capturing or waiting behind a page while the agent is quiet.
-  const quiet = !!r.quietSince
-  const queued = r.mode === "crawl" && p?.total && !quiet ? p.total - p.n : 0
-  const capturing = r.status === "capturing" && r.control !== "stop" && !quiet
-  if (!landed.length && !capturing && !queued) return null
-  // Three of these and their gaps come to the card's 520 px, so the row stays between the canvas columns.
-  const tile = "h-[105px] w-[168px] shrink-0 rounded-md"
-  return (
-    <div className="flex gap-2" aria-hidden>
-      {landed.map((pg) => (
-        <div key={pg.id} className={cn(tile, "relative overflow-hidden bg-card shadow-card motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-300")}>
-          <img src={fileUrl(pg.desktopThumbKey ?? pg.mobileThumbKey)} alt="" draggable={false} className="size-full object-cover object-top" />
-          <span className="tactile absolute bottom-1.5 left-1.5 flex h-6 max-w-[calc(100%-12px)] items-center gap-1 rounded-full pr-2 pl-1.5 text-2xs">
-            <CheckIcon className="size-3 shrink-0" />
-            <span className="truncate">{pg.path}</span>
-          </span>
-        </div>
-      ))}
-      {/* The page being captured and the pages behind it are both pages still to come, so they look the same. */}
-      {capturing && (
-        <Skeleton className={tile}>
-          <span className="max-w-full truncate">{p?.path ?? "Starting…"}</span>
-        </Skeleton>
-      )}
-      {queued > 0 && <Skeleton className={tile}>{queued} more queued</Skeleton>}
     </div>
   )
 }

@@ -8,7 +8,7 @@ import { useDesktopState } from "@/hooks/use-desktop-state"
 import { SavePagesButton } from "@/components/save-pages"
 import { TokensPanel } from "@/components/tokens-panel"
 import { TopBar } from "@/components/top-bar"
-import { CaptureLanding, CaptureStatus, FirstRunPrompt } from "@/components/canvas/capture-card"
+import { FirstRunPrompt } from "@/components/canvas/capture-card"
 import { DropOverlay } from "@/components/canvas/drop-overlay"
 import { notify } from "@/components/notify"
 import { BottomBar, cornerButton, cornerIsland, IslandDivider } from "@/components/canvas/bottom-bar"
@@ -526,10 +526,10 @@ export function CanvasHome({ login }: { login: string }) {
   )
   const tileOpen = picking ? pick : onOpen
 
-  // The plaza hugs what it holds (the pages a capture is landing, a message, the first-run prompt): its measured height, in 40-px
+  // The plaza hugs what it holds (a message, the first-run prompt): its measured height, in 40-px
   // steps so small text changes don't relayout the field. Holding nothing, it closes and the tiles meet in the middle.
   const [libraryPlazaH, setLibraryPlazaH] = useState<number | null>(null)
-  // Where the pinned status (a running capture, the agent banner) ends, so the Grid starts below it rather than under it.
+  // Where the pinned notices (a website's capture, the agent banner) end, so the Grid starts below it rather than under it.
   const [statusBottom, setStatusBottom] = useState(0)
   const measureStatus = useCallback((el: HTMLDivElement | null) => {
     if (!el) return
@@ -663,7 +663,7 @@ export function CanvasHome({ login }: { login: string }) {
     : undefined
 
   // What a pan must keep on the screen: the tiles (saved and still capturing), and the plaza while it holds something
-  // (landing pages, a welcome, no results, a retry). Nothing while the feed first loads, so a saved view isn't moved
+  // (a welcome, no results, a retry). Nothing while the feed first loads, so a saved view isn't moved
   // before its tiles are there.
   const content = useMemo(() => {
     if ((!items && !error) || !showingTiles) return undefined
@@ -864,7 +864,6 @@ export function CanvasHome({ login }: { login: string }) {
     () => (
       <div ref={measurePlaza} className={cn("absolute top-0 left-0 flex w-max -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-4", free && "z-10")}>
         {!site && firstRun && <FirstRunPrompt />}
-        {!site && <CaptureLanding />}
         {messages}
       </div>
     ),
@@ -1047,9 +1046,8 @@ export function CanvasHome({ login }: { login: string }) {
           ) : undefined
         }
       />
-      {/* Under the top bar (z-40, below its z-50) so search results open over a running capture's status. */}
+      {/* Under the top bar (z-40, below its z-50) so search results open over it. */}
       <div ref={measureStatus} className="pointer-events-none absolute inset-x-0 top-16 z-40 flex flex-col items-center gap-2 px-4 max-sm:top-28">
-        {!site && <CaptureStatus className="pointer-events-auto" />}
         {reference && (reference.status !== "ready" || readyReceipt(reference).kind !== "done") && (
           <div className="pointer-events-auto max-w-full empty:hidden">
             <CapturePill r={reference} onChange={() => void siteData.reload()} />
@@ -1150,17 +1148,13 @@ export function CanvasHome({ login }: { login: string }) {
           </section>
         </div>
       ) : view === "grid" ? (
-        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-20 pb-28 sm:px-6" style={statusBottom ? { paddingTop: Math.max(80, statusBottom + 16) } : undefined}>
+        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-20 pb-[calc(7rem+var(--drawer-height,0px)+var(--preview-height,0px))] sm:px-6" style={statusBottom ? { paddingTop: Math.max(80, statusBottom + 16) } : undefined}>
           {firstRun ? (
             <div className="mt-[12vh] flex flex-col items-center gap-3">
               <FirstRunPrompt />
-              <CaptureLanding />
             </div>
-          ) : items?.length === 0 && !q && !site && !emptyFilter ? (
-            <div className="flex justify-center"><CaptureLanding /></div>
-          ) : (
+          ) : items?.length === 0 && !q && !site && !emptyFilter ? null : (
             <div className="flex flex-col gap-4">
-              {!site && <div className="flex justify-center empty:hidden"><CaptureLanding /></div>}
               {(messages || caption) && <div className="flex flex-col items-center gap-2 text-2xs text-ink-10">{messages ?? caption}</div>}
               {!items ? (
                 <MasonryGrid aspects={GHOST_ITEMS.map((g) => g.aspect)} columns={gridColumns}>
