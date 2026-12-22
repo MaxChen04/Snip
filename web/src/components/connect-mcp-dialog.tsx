@@ -4,7 +4,7 @@ import { Logo } from "@/components/brand"
 import { notify } from "@/components/notify"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogTitle } from "@/components/ui/dialog"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
-import { PLUGIN_MCP_URL, claudeCodeCommand, claudePluginCommands, codexCommand, codexPluginCommands, codexToml, isLocalOrigin, mcpJsonConfig, mcpUrl, opencodeJson } from "@/lib/mcp"
+import { PLUGIN_MCP_URL, antigravityCommand, antigravityPluginCommand, claudeCodeCommand, claudePluginCommands, codexCommand, codexPluginCommands, codexToml, isLocalOrigin, mcpJsonConfig, mcpUrl, opencodeJson } from "@/lib/mcp"
 import { cn, copyToClipboard } from "@/lib/utils"
 
 // Pattern from MCP connect screens on Mobbin (Descript, Cursor, Perplexity): the server URL up
@@ -90,7 +90,7 @@ export function ConnectMcpDialog({ open, onOpenChange }: { open: boolean; onOpen
           <div className="flex min-w-0 flex-1 flex-col gap-1">
             <DialogTitle className="text-base font-medium">Connect Snip to your agent</DialogTitle>
             <DialogDescription className="text-sm text-muted-foreground">
-              Add Snip as a remote MCP server so Claude, Codex, OpenCode, Cursor or any MCP client can search and pull your references.
+              Add Snip as a remote MCP server so Claude, Codex, Antigravity, OpenCode, Cursor or any MCP client can search and pull your references.
             </DialogDescription>
           </div>
           <DialogClose className="-mt-1 -mr-1.5 grid size-7 shrink-0 place-items-center rounded-full text-muted-foreground hover:bg-fill-2 hover:text-foreground" aria-label="Close">
@@ -130,6 +130,7 @@ export function ConnectMcpDialog({ open, onOpenChange }: { open: boolean; onOpen
             {[
               ["claude", "Claude"],
               ["codex", "Codex"],
+              ["antigravity", "Antigravity"],
               ["opencode", "OpenCode"],
               ["cursor", "Cursor"],
               ["other", "Other"],
@@ -159,6 +160,11 @@ export function ConnectMcpDialog({ open, onOpenChange }: { open: boolean; onOpen
                 <span className="text-sm leading-[1.5]">Run these in your terminal. They connect this library ({PLUGIN_MCP_URL}) and teach Claude when to use each Snip tool:</span>
                 <Code text={claudePluginCommands} label="Claude Code plugin commands" />
               </ClientSection>
+            )}
+            {local && !pluginFits && (
+              <p className="text-xs leading-[1.5] text-muted-foreground">
+                The Snip plugin targets stable Snip ({PLUGIN_MCP_URL}). For Snip Dev (port 5273) or other libraries, use the URL steps above.
+              </p>
             )}
             <ClientSection title="Claude.ai and Claude Desktop" note="set up separately">
               <Steps>
@@ -197,6 +203,42 @@ export function ConnectMcpDialog({ open, onOpenChange }: { open: boolean; onOpen
                 <span className="text-sm leading-[1.5]">Instead of step 1, run these. They connect this library ({PLUGIN_MCP_URL}) and teach Codex when to use each Snip tool. Then sign in as in step 3:</span>
                 <Code text={codexPluginCommands} label="Codex plugin commands" />
               </ClientSection>
+            )}
+            {local && !pluginFits && (
+              <p className="text-xs leading-[1.5] text-muted-foreground">
+                The Snip plugin targets stable Snip ({PLUGIN_MCP_URL}). For Snip Dev (port 5273) or other libraries, use the URL steps above.
+              </p>
+            )}
+          </TabsContent>
+
+          <TabsContent value="antigravity" className="flex flex-col gap-5">
+            <Steps>
+              {[
+                <>
+                  <span>Run this in your terminal to add Snip to Antigravity:</span>
+                  <Code text={antigravityCommand(url)} label="Antigravity command" />
+                </>,
+                <>
+                  <span>
+                    Or add it to <code className={kbd}>~/.gemini/config/mcp_config.json</code> (or <code className={kbd}>.agents/mcp_config.json</code> in a workspace):
+                  </span>
+                  <Code text={mcpJsonConfig(url)} label="Antigravity config" />
+                </>,
+                <span>
+                  Open <b className="font-medium">Plugins → Installed → MCP Servers</b> and choose <b className="font-medium">Authenticate</b>, or run <code className={kbd}>/mcp</code> in the Antigravity CLI.
+                </span>,
+              ]}
+            </Steps>
+            {pluginFits && (
+              <ClientSection title="Or install the Antigravity plugin" note="adds a Snip skill">
+                <span className="text-sm leading-[1.5]">Instead of step 1, run this (or pass <code className={kbd}>./plugins/snip</code> from a checkout). It connects this library ({PLUGIN_MCP_URL}) and adds the Snip skill. Then sign in as in step 3:</span>
+                <Code text={antigravityPluginCommand} label="Antigravity plugin command" />
+              </ClientSection>
+            )}
+            {local && !pluginFits && (
+              <p className="text-xs leading-[1.5] text-muted-foreground">
+                The Snip plugin targets stable Snip ({PLUGIN_MCP_URL}). For Snip Dev (port 5273) or other libraries, use the URL steps above.
+              </p>
             )}
           </TabsContent>
 
