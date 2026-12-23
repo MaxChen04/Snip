@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { readFileSync } from "node:fs"
 import sharp from "sharp"
 import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Download as PwDownload, Frame as PwFrame, Page as PwPage, Response as PwResponse } from "playwright"
@@ -120,7 +121,7 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 type Tick = () => void
 const noTick: Tick = () => {}
 /** Observer context passed down only when captureJob receives an observer. */
-type ObsScope = { observer: CaptureObserver; dispatchId: number; ord: number; viewport: "desktop" | "mobile" }
+type ObsScope = { observer: CaptureObserver; dispatchId: number; ord: number; viewport: "desktop" | "mobile"; parentId?: number | null }
 const outcomeOf = (error: unknown, fallback: SpanOutcome = "error"): SpanOutcome => {
   if (error instanceof JobGoneError) return "cancelled"
   if (error instanceof Error && (error.name === "AbortError" || /aborted/i.test(error.message))) return "cancelled"
@@ -298,7 +299,7 @@ async function screenshot(page: PwPage, options?: Parameters<PwPage["screenshot"
 /** Loads the page and returns the HTTP status of the document it landed on (null if there was no response), that response, and
  * the URL the load settled on before any banner was clicked. */
 async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Tick = noTick, loadMs = LOAD_MS, obs?: ObsScope): Promise<{ status: number | null; response: PwResponse | null; settledUrl: string }> {
-  const loadSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load" : "desktop_load", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+  const loadSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load" : "desktop_load", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: obs.parentId ?? null }) : undefined
   let loadOutcome: SpanOutcome = "error"
   try {
     let response: PwResponse | null = null
@@ -312,7 +313,7 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
       downloaded(d.suggestedFilename())
     }
     page.on("download", onDownload)
-    const gotoSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_goto" : "desktop_load_goto", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+    const gotoSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_goto" : "desktop_load_goto", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: loadSpan!.id }) : undefined
     let gotoOutcome: SpanOutcome = "error"
     try {
       response = await page.goto(url, { waitUntil: "domcontentloaded", timeout: loadMs })
@@ -334,7 +335,7 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
     tick()
     // The load event waits for every image, font and frame. One that never finishes (a frame stuck loading, a file never answered)
     // would otherwise fail the page: once the same budget is spent, the page is captured with what has loaded.
-    const eventSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_event" : "desktop_load_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+    const eventSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_event" : "desktop_load_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: loadSpan!.id }) : undefined
     let loaded = false
     let eventOutcome: SpanOutcome = "error"
     try {
@@ -351,7 +352,7 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
     }
     if (loaded) tick()
     else log(`  the page never finished loading in ${loadMs / 1000} s; capturing what has loaded`)
-    const idleSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_networkidle" : "desktop_load_networkidle", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+    const idleSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_networkidle" : "desktop_load_networkidle", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: loadSpan!.id }) : undefined
     let idleOutcome: SpanOutcome = "ok"
     try {
       await page.waitForLoadState("networkidle", { timeout: 8_000 }).catch(() => { idleOutcome = "timeout" }) // a page that never goes idle is normal: no tick for giving up on it
@@ -360,7 +361,7 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
     }
     // Where the load settled, before a banner click can navigate somewhere else.
     const settledUrl = page.url()
-    const dismissSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_dismiss" : "desktop_load_dismiss", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+    const dismissSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_dismiss" : "desktop_load_dismiss", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: loadSpan!.id }) : undefined
     let dismissOutcome: SpanOutcome = "error"
     try {
       await dismissBanners(page, tick)
@@ -368,7 +369,7 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
     } finally {
       if (dismissSpan) dismissSpan.end(dismissOutcome)
     }
-    const fontsSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_fonts" : "desktop_load_fonts", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+    const fontsSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_fonts" : "desktop_load_fonts", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: loadSpan!.id }) : undefined
     let fontsOk = false
     let fontsOutcome: SpanOutcome = "error"
     try {
@@ -378,7 +379,7 @@ async function load(page: PwPage, url: string, network: CaptureNetwork, tick: Ti
       if (fontsSpan) fontsSpan.end(fontsOutcome)
     }
     if (fontsOk) tick() // fonts that never settled are not a step that finished
-    const settleSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_settle" : "desktop_load_settle", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+    const settleSpan = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_load_settle" : "desktop_load_settle", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: loadSpan!.id }) : undefined
     let settleOutcome: SpanOutcome = "error"
     try {
       await sleep(600)
@@ -487,7 +488,7 @@ export async function screencast(cdp: CDPSession, width: number, height: number,
 
 /** Scroll through the page recording a video; also triggers lazy loading and scroll-reveal content. */
 export async function recordScroll(page: PwPage, record: boolean, recordingFormat: Recording["ext"] = "gif", tick: Tick = noTick, obs?: ObsScope) {
-  const span = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_scroll" : "desktop_scroll", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+  const span = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_scroll" : "desktop_scroll", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: obs.parentId ?? null }) : undefined
   let spanOutcome: SpanOutcome = "error"
   const frames: Frame[] = []
   let fallbacks = 0
@@ -534,7 +535,7 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
         await writer!.add(png, ms)
         return
       }
-      const encSpan = obs.observer.startSpan({ phase: "desktop_scroll_encode", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport })
+      const encSpan = obs.observer.startSpan({ phase: "desktop_scroll_encode", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: span!.id })
       let encOutcome: SpanOutcome = "error"
       try {
         await writer!.add(png, ms)
@@ -584,7 +585,7 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
     await sleep(400)
     let recording: Recording | null = null
     if (frames.length > 1) {
-      const finSpan = obs ? obs.observer.startSpan({ phase: "desktop_scroll_encode", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+      const finSpan = obs ? obs.observer.startSpan({ phase: "desktop_scroll_encode", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: span!.id }) : undefined
       let finOutcome: SpanOutcome = "error"
       try {
         recording = await writer!.finish()
@@ -849,7 +850,7 @@ export async function recordLiveSections(
   // Without clips, in-view patches still come from one still per section: no probe, no screencast.
   const patchOnly = !live && !!inView
   if (!cuts.length || (!live && !patchOnly)) return out
-  const span = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_live" : "desktop_live", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+  const span = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_live" : "desktop_live", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: obs.parentId ?? null }) : undefined
   let spanOutcome: SpanOutcome = "error"
   const browser = page.context().browser()!
   const { width: vw, height: vh } = page.viewportSize()!
@@ -1050,7 +1051,7 @@ export async function recordLiveSections(
     }
 
     // ---- Which sections move ----
-    const probeSpan = obs && obs.viewport === "desktop" ? obs.observer.startSpan({ phase: "desktop_live_probe", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+    const probeSpan = obs && obs.viewport === "desktop" ? obs.observer.startSpan({ phase: "desktop_live_probe", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: span!.id }) : undefined
     let probeOutcome: SpanOutcome = "error"
     const moving = cuts.map(() => false)
     try {
@@ -1114,7 +1115,7 @@ export async function recordLiveSections(
     }
 
     // ---- Record each run of touching, moving sections that fits in one viewport ----
-    const recSpan = obs && live ? obs.observer.startSpan({ phase: "desktop_live_record", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+    const recSpan = obs && live ? obs.observer.startSpan({ phase: "desktop_live_record", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: span!.id }) : undefined
     let recOutcome: SpanOutcome = "error"
     let made = 0
     let pageBytes = 0
@@ -1567,10 +1568,10 @@ async function recordHovers(page: PwPage, seen: Set<string>, recordingFormat: Re
 
 /** Fetch linked CSS, absolutize url()s and inline small web fonts. */
 async function buildSnapshot(page: PwPage, context: BrowserContext, sidecar: BrowserContext, tick: Tick = noTick, obs?: ObsScope, stats?: SnapshotStats) {
-  const snapSpan = obs ? obs.observer.startSpan({ phase: "desktop_snapshot", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+  const snapSpan = obs ? obs.observer.startSpan({ phase: "desktop_snapshot", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: obs.parentId ?? null }) : undefined
   let snapOutcome: SpanOutcome = "error"
   try {
-    const serSpan = obs ? obs.observer.startSpan({ phase: "desktop_snapshot_serialize", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+    const serSpan = obs ? obs.observer.startSpan({ phase: "desktop_snapshot_serialize", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: snapSpan!.id }) : undefined
     let serOutcome: SpanOutcome = "error"
     let snap: { html: string; sheets: { href: string; inline: string | null }[]; token: string }
     try {
@@ -1606,7 +1607,7 @@ async function buildSnapshot(page: PwPage, context: BrowserContext, sidecar: Bro
           if (hasWoff2 && !/woff2/i.test(u)) continue
           let data = fontCache.get(u)
           if (!data && fontBytes < FONT_BUDGET) {
-            const fontSpan = obs ? obs.observer.startSpan({ phase: "desktop_snapshot_fonts", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+            const fontSpan = obs ? obs.observer.startSpan({ phase: "desktop_snapshot_fonts", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: snapSpan!.id }) : undefined
             let fontOutcome: SpanOutcome = "error"
             if (stats) stats.fontRequests++
             try {
@@ -1650,7 +1651,7 @@ async function buildSnapshot(page: PwPage, context: BrowserContext, sidecar: Bro
       const s = snap.sheets[i]!
       let css = s.inline
       if (css == null) {
-        const cssSpan = obs ? obs.observer.startSpan({ phase: "desktop_snapshot_css", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport }) : undefined
+        const cssSpan = obs ? obs.observer.startSpan({ phase: "desktop_snapshot_css", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: snapSpan!.id }) : undefined
         let cssOutcome: SpanOutcome = "error"
         if (stats) stats.cssRequests++
         try {
@@ -1765,7 +1766,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
   let checking = false
   let closing: Promise<unknown> | undefined
   const unfence = fenceRenderer(cancelled.signal)
-  const activeUpload = observer ? { dispatchId: null as number | null, ord: null as number | null } : null
+  const uploadCtx = observer ? new AsyncLocalStorage<{ dispatchId: number | null; ord: number | null; parentId: number | null }>() : null
   const keyAttempts = observer ? new Map<string, number>() : null
   // A hung navigation cannot reach a page boundary. Check the lease independently
   // without renewing it or counting a control response as capture progress.
@@ -1795,7 +1796,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
     return context
   }
   try {
-    const setupSpan = observer ? observer.startSpan({ phase: "setup", dispatchId: null, ord: null, viewport: "job" }) : undefined
+    const setupSpan = observer ? observer.startSpan({ phase: "setup", dispatchId: null, ord: null, viewport: "job", parentId: null }) : undefined
     let setupOutcome: SpanOutcome = "error"
     let desktop: BrowserContext
     let mobile: BrowserContext
@@ -1827,13 +1828,15 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
         value: observer
           ? async (key: string, body: Buffer | string, type: string) => {
               const family = classifyUploadKey(key)
-              const dispatchId = family === "icon" ? null : activeUpload!.dispatchId
-              const ord = family === "icon" ? null : activeUpload!.ord
+              const ctx = family === "icon" ? undefined : uploadCtx!.getStore()
+              const dispatchId = ctx?.dispatchId ?? null
+              const ord = ctx?.ord ?? null
+              const parentId = ctx?.parentId ?? null
               const attemptedBytes = Buffer.byteLength(body)
               const attempt = (keyAttempts!.get(key) ?? 0) + 1
               keyAttempts!.set(key, attempt)
               const phase = `upload_${family}` as CapturePhase
-              const span = observer.startSpan({ phase: family === "other" ? "upload" : phase, dispatchId, ord, viewport: family === "icon" ? "job" : "desktop" })
+              const span = observer.startSpan({ phase: family === "other" ? "upload" : phase, dispatchId, ord, viewport: family === "icon" ? "job" : "desktop", parentId })
               let status: "ok" | "error" | "gone" = "error"
               let returnedKey: string | null = null
               let errText: string | undefined
@@ -1868,7 +1871,8 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
       addPage: {
         value: observer
           ? async (id: string, page: PageUpload) => {
-              const span = observer.startSpan({ phase: "add_page", dispatchId: activeUpload!.dispatchId, ord: page.ord, viewport: "desktop" })
+              const ctx = uploadCtx!.getStore()
+              const span = observer.startSpan({ phase: "add_page", dispatchId: ctx?.dispatchId ?? null, ord: page.ord, viewport: "desktop", parentId: ctx?.parentId ?? null })
               let outcome: SpanOutcome = "error"
               progress()
               try {
@@ -1897,7 +1901,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
         return api.complete(id, result, cancelled.signal)
       } },
     })
-    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs, liveCrawlPages, loadMs, account?.provider ?? null, observer, activeUpload)
+    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs, liveCrawlPages, loadMs, account?.provider ?? null, observer, uploadCtx)
     cancelled.signal.throwIfAborted()
   } catch (error) {
     cancelled.signal.throwIfAborted()
@@ -1905,7 +1909,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
   } finally {
     clearInterval(timer)
     polling.abort()
-    const tdSpan = observer ? observer.startSpan({ phase: "teardown", dispatchId: null, ord: null, viewport: "job" }) : undefined
+    const tdSpan = observer ? observer.startSpan({ phase: "teardown", dispatchId: null, ord: null, viewport: "job", parentId: null }) : undefined
     try {
       await Promise.allSettled([closing, ...contexts.map(context => context.close())])
       unfence()
@@ -1916,7 +1920,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
   }
 }
 
-async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number, loadMs: number, account: Provider | null, observer?: CaptureObserver, activeUpload: { dispatchId: number | null; ord: number | null } | null = null) {
+async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number, loadMs: number, account: Provider | null, observer?: CaptureObserver, uploadCtx: AsyncLocalStorage<{ dispatchId: number | null; ord: number | null; parentId: number | null }> | null = null) {
   const root = new URL(job.url)
   const prefix = `refs/${job.id}/${job.attempt}`
   // Protocol 3 predates video. Missing capabilities mean the Worker still renders recordings as GIF images.
@@ -1929,7 +1933,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   const seen = new Set([...visited, ...queue])
   const titles = new Map<string, string | null>() // every page captured in this run, for duplicateOf; empty after a resume
   if (job.mode === "crawl" && !resume) {
-    const smSpan = observer ? observer.startSpan({ phase: "sitemap", dispatchId: null, ord: null, viewport: "job" }) : undefined
+    const smSpan = observer ? observer.startSpan({ phase: "sitemap", dispatchId: null, ord: null, viewport: "job", parentId: null }) : undefined
     let urls: string[] = []
     try {
       urls = (await sitemapUrls(sidecar, root)).flatMap((u) => normalize(u, root) ?? [])
@@ -2027,7 +2031,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     const desktopObs: ObsScope | undefined = observer ? { observer, dispatchId, ord, viewport: "desktop" } : undefined
     const mobileObs: ObsScope | undefined = observer ? { observer, dispatchId, ord, viewport: "mobile" } : undefined
     const snapStats: SnapshotStats | undefined = observer ? createSnapshotStats() : undefined
-    const pageSpan = observer ? observer.startSpan({ phase: "page", dispatchId, ord, viewport: "job" }) : undefined
+    const pageSpan = observer ? observer.startSpan({ phase: "page", dispatchId, ord, viewport: "job", parentId: null }) : undefined
     let pageOutcome: SpanOutcome = "error"
     let pageStatus: "saved" | "kept" | "skipped" | "failed" | "interrupted" = "failed"
     let keptPage = false
@@ -2056,10 +2060,6 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     let coverageInViewPatches = 0
     let coverageMobileInViewPatches = 0
     let coveragePartial = false
-    if (activeUpload) {
-      activeUpload.dispatchId = dispatchId
-      activeUpload.ord = ord
-    }
     // A crawl's total is its queue. A site with no sitemap has none until the first page's links are read, so that page is
     // reported without one rather than as "1 of 1".
     const total = job.mode !== "crawl" ? 1 : !navLinksQueued && !queue.length && job.maxPages > 1 ? null : Math.min(job.maxPages, captured + 1 + queue.length)
@@ -2095,7 +2095,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     let savedMobile: NonNullable<MobileShots>["shot"] | undefined
     const prepare = async () => {
       // ---- Desktop ----
-      const desktopSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop", dispatchId, ord, viewport: "desktop" }) : undefined
+      const desktopSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop", dispatchId, ord, viewport: "desktop", parentId: pageSpan!.id }) : undefined
+      const dObs: ObsScope | undefined = desktopObs && desktopSpan ? { ...desktopObs, parentId: desktopSpan.id } : undefined
       let desktopOutcome: SpanOutcome = "error"
       let dPage: PwPage
       let assetWatch: ReturnType<typeof watchAssets> | null = null
@@ -2117,7 +2118,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         // Files the page itself (not an embed) could not load: with a flat shot they say the page came out blank for lack of them.
         dPage.on("requestfailed", (r) => { if (!r.isNavigationRequest() && r.failure()?.errorText !== "net::ERR_ABORTED" && r.frame() === dPage.mainFrame()) failedLoads++ })
         dPage.on("response", (r) => { if (r.status() >= 400 && !r.request().isNavigationRequest() && r.frame() === dPage.mainFrame()) failedLoads++ })
-        ;({ status, response, settledUrl } = await load(dPage, url, network, tick, loadMs, desktopObs))
+        ;({ status, response, settledUrl } = await load(dPage, url, network, tick, loadMs, dObs))
         // An error document is not a successful capture of the requested site. Child links can be skipped, but the
         // starting page fails the whole job instead of silently saving an error page or completing from sitemap links.
         if (status !== null && status >= 400 && (job.mode === "single" || url === start)) throw new InitialPageHttpError(status)
@@ -2173,7 +2174,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             return
           }
         }
-        const metaSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_meta", dispatchId, ord, viewport: "desktop" }) : undefined
+        const metaSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_meta", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
         try {
           pageMeta = await run<{ canonical: string | null; title: string | null; description: string | null; favicon: string | null; links: { href: string; nav: boolean }[]; siteName?: string | null; orgName?: string | null; headings?: string[] }>(dPage, META_JS)
         } finally {
@@ -2204,7 +2205,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         // lands: a pause checkpoint carries whichever it has by then, and completion waits for it (its fetch gives up after 10 s).
         // A resumed crawl whose checkpoint already holds the key (not a URL) keeps it; one that only has the URL tries once.
         if (features.has("icon") && !iconTask && meta.favicon && !meta.favicon.startsWith("refs/")) {
-          iconTask = storeIcon(sidecar, api, meta.favicon, prefix).then((key) => { if (key && meta) meta = { ...meta, favicon: key } })
+          const saveIcon = () => storeIcon(sidecar, api, meta!.favicon!, prefix).then((key) => { if (key && meta) meta = { ...meta, favicon: key } })
+          iconTask = uploadCtx ? uploadCtx.run({ dispatchId: null, ord: null, parentId: null }, saveIcon) : saveIcon()
         }
 
         if (job.mode === "crawl") {
@@ -2219,20 +2221,21 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
 
         // ---- Mobile, alongside the desktop recordings ----
         mobileTask = (async (): Promise<MobileShots> => {
-          const mSpan = mobileObs ? mobileObs.observer.startSpan({ phase: "mobile", dispatchId, ord, viewport: "mobile" }) : undefined
+          const mSpan = mobileObs ? mobileObs.observer.startSpan({ phase: "mobile", dispatchId, ord, viewport: "mobile", parentId: pageSpan!.id }) : undefined
+          const mObs: ObsScope | undefined = mobileObs && mSpan ? { ...mobileObs, parentId: mSpan.id } : undefined
           let mOutcome: SpanOutcome = "error"
           let mPage: PwPage | undefined
           try {
             mPage = await newPage(mobile)
-            await load(mPage, url, network, tick, loadMs, mobileObs)
+            await load(mPage, url, network, tick, loadMs, mObs)
             // The mobile page loads on its own: one that came out signed out is left out rather than saved beside a signed-in desktop shot.
             if (account && (providerFor(mPage.url()) !== account || !signedIn(await mobile.cookies(), account) || (await landingFor(mPage, url, mPage.url()).catch(() => null)) === "sign-in")) {
               log("  mobile page was signed out, skipped")
               mOutcome = "skipped"
               return null
             }
-            await recordScroll(mPage, false, "gif", tick, mobileObs)
-            const mShotSpan = mobileObs ? mobileObs.observer.startSpan({ phase: "mobile_full_shot", dispatchId, ord, viewport: "mobile" }) : undefined
+            await recordScroll(mPage, false, "gif", tick, mObs)
+            const mShotSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_full_shot", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             let shot: Awaited<ReturnType<typeof fullPageShot>>
             try {
               shot = await fullPageShot(mPage, MOBILE_DPR, tick)
@@ -2241,7 +2244,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             }
             savedMobile = { ...shot }
             // Sections that look different in view are patched into the shot; mobile sections are not stored.
-            const mSecSpan = mobileObs ? mobileObs.observer.startSpan({ phase: "mobile_sections", dispatchId, ord, viewport: "mobile" }) : undefined
+            const mSecSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_sections", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             let cuts: SectionCut[]
             try {
               cuts = features.has("sections") ? await findSections(mPage) : []
@@ -2250,9 +2253,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             }
             tick()
             const inView: InView = { shot: shot.buf, patches: [], dpr: MOBILE_DPR }
-            await recordLiveSections(mPage, cuts, "gif", undefined, inView, tick, mobileObs)
+            await recordLiveSections(mPage, cuts, "gif", undefined, inView, tick, mObs)
             if (inView.patches.length) {
-              const mPatchSpan = mobileObs ? mobileObs.observer.startSpan({ phase: "mobile_patches", dispatchId, ord, viewport: "mobile" }) : undefined
+              const mPatchSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_patches", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
               try {
                 shot.buf = await patchInView(shot.buf, inView.patches, MOBILE_DPR).catch((e) => {
                   log("  mobile in-view patches skipped:", (e as Error).message.split("\n")[0])
@@ -2263,7 +2266,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               }
               tick()
             }
-            const mHeroSpan = mobileObs ? mobileObs.observer.startSpan({ phase: "mobile_hero", dispatchId, ord, viewport: "mobile" }) : undefined
+            const mHeroSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_hero", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             let incomplete = false
             try {
               incomplete = await checkHero(mPage, shot, MOBILE_DPR).catch((e) => {
@@ -2273,7 +2276,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             } finally {
               if (mHeroSpan) mHeroSpan.end("ok", { incomplete })
             }
-            const mThumbSpan = mobileObs ? mobileObs.observer.startSpan({ phase: "mobile_thumb", dispatchId, ord, viewport: "mobile" }) : undefined
+            const mThumbSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_thumb", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             let thumb: Buffer
             try {
               thumb = await viewportThumb(mPage, THUMB.mobile)
@@ -2289,7 +2292,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             return null
           } finally {
             // Free its renderer now, also after a failure, rather than when the desktop page is done.
-            const mCloseSpan = mobileObs ? mobileObs.observer.startSpan({ phase: "mobile_close", dispatchId, ord, viewport: "mobile" }) : undefined
+            const mCloseSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_close", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             try {
               await mPage?.close().catch(() => {})
             } finally {
@@ -2299,7 +2302,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           }
         })()
 
-        const motSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_motion_load", dispatchId, ord, viewport: "desktop" }) : undefined
+        const motSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_motion_load", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
         try {
           await run(dPage, MOTION_JS, { op: "install" }).then(() => tick(), () => {})
           loadMotion = await takeMotion(dPage) // what played while loading: its entrance
@@ -2307,22 +2310,22 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (motSpan) motSpan.end("ok")
         }
         tick()
-        scroll = await recordScroll(dPage, true, recordingFormat, tick, desktopObs)
+        scroll = await recordScroll(dPage, true, recordingFormat, tick, dObs)
         scrollMotion = await takeMotion(dPage)
         tick()
-        const postDismissSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_post_scroll_dismiss", dispatchId, ord, viewport: "desktop" }) : undefined
+        const postDismissSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_post_scroll_dismiss", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
         try {
           await dismissBanners(dPage, tick) // popups that only appear after scrolling
         } finally {
           if (postDismissSpan) postDismissSpan.end("ok")
         }
-        const shotSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_full_shot", dispatchId, ord, viewport: "desktop" }) : undefined
+        const shotSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_full_shot", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
         try {
           desktopShot = await fullPageShot(dPage, 1, tick)
         } finally {
           if (shotSpan) shotSpan.end("ok")
         }
-        const panelSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_panel_check", dispatchId, ord, viewport: "desktop" }) : undefined
+        const panelSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_panel_check", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
         try {
           inPanel = features.has("panel") && await scrollsInPanel(dPage).catch(() => false)
         } finally {
@@ -2341,7 +2344,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       const enrich = async () => {
         let enrichOutcome: SpanOutcome = "error"
         try {
-          const secSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_sections", dispatchId, ord, viewport: "desktop" }) : undefined
+          const secSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_sections", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let sectionCuts: SectionCut[]
           try {
             sectionCuts = features.has("sections") ? (await findSections(dPage)).filter((s) => s.y < desktopShot.height) : []
@@ -2350,7 +2353,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           }
           tick()
           // Searchable text, read while the page is at the top like the section cuts it is matched to. Losing it loses only search.
-          const textSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_text", dispatchId, ord, viewport: "desktop" }) : undefined
+          const textSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_text", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let text: ReturnType<typeof pageText> | undefined
           try {
             text = features.has("text")
@@ -2364,7 +2367,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           }
           Object.assign(got, { sectionCuts, text })
           // Every element that shows an image, icon or video, at the top like the shot its boxes are matched to. Losing it loses only the assets.
-          const domAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_dom_assets", dispatchId, ord, viewport: "desktop" }) : undefined
+          const domAssetSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_dom_assets", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let domAssets: Awaited<ReturnType<typeof readDomAssets>> | null = null
           try {
             domAssets = assetWatch
@@ -2380,10 +2383,10 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
           const liveOn = features.has("live") && (job.mode !== "crawl" || captured < liveCrawlPages)
           const inView: InView = { shot: desktopShot.buf, patches: [] }
-          const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick, desktopObs)
+          const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick, dObs)
           // Sections that look different scrolled into view replace their band in the full-page shot, before it is cut.
           if (inView.patches.length) {
-            const patchSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_patches", dispatchId, ord, viewport: "desktop" }) : undefined
+            const patchSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_patches", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
             let patched: Buffer
             try {
               patched = await patchInView(desktopShot.buf, inView.patches).catch((e) => {
@@ -2398,7 +2401,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           }
           if (!deadline.expired) Object.assign(got, { liveClips, inView })
           const hero = { buf: desktopShot.buf }
-          const heroSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_hero", dispatchId, ord, viewport: "desktop" }) : undefined
+          const heroSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_hero", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let incomplete = false
           try {
             incomplete = await checkHero(dPage, hero, 1).catch((e) => {
@@ -2410,7 +2413,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           }
           if (!deadline.expired) desktopShot.buf = hero.buf
           got.incomplete = incomplete
-          const thumbSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_thumb", dispatchId, ord, viewport: "desktop" }) : undefined
+          const thumbSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_thumb", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let desktopThumb: Buffer
           try {
             desktopThumb = await viewportThumb(dPage, THUMB.desktop)
@@ -2418,7 +2421,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             if (thumbSpan) thumbSpan.end("ok")
           }
           tick()
-          const schemeSpan = desktopObs && features.has("schemes") ? desktopObs.observer.startSpan({ phase: "desktop_other_scheme", dispatchId, ord, viewport: "desktop" }) : undefined
+          const schemeSpan = dObs && features.has("schemes") ? dObs.observer.startSpan({ phase: "desktop_other_scheme", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let other: Awaited<ReturnType<typeof captureOtherScheme>> = null
           try {
             other = features.has("schemes") ? await captureOtherScheme(dPage, job.options?.colorScheme === "dark" ? "dark" : "light", tick) : null
@@ -2426,7 +2429,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             if (schemeSpan) schemeSpan.end("ok", { found: !!other })
           }
           Object.assign(got, { desktopThumb, other })
-          const stylesSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_styles", dispatchId, ord, viewport: "desktop" }) : undefined
+          const stylesSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_styles", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let styles: { tokens: DesignTokens } & CapturedStyles
           try {
             styles = await run<{ tokens: DesignTokens } & CapturedStyles>(dPage, STYLES_JS, { maxElements: 3000 })
@@ -2435,9 +2438,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           }
           tick()
           got.styles = styles
-          const html = await buildSnapshot(dPage, desktop, sidecar, tick, desktopObs, snapStats)
+          const html = await buildSnapshot(dPage, desktop, sidecar, tick, dObs, snapStats)
           got.html = html
-          const hoverSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_hovers", dispatchId, ord, viewport: "desktop" }) : undefined
+          const hoverSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_hovers", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let hovers: Awaited<ReturnType<typeof recordHovers>>
           try {
             hovers = await recordHovers(dPage, seenHovers, recordingFormat, tick)
@@ -2455,7 +2458,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           ], tech && !Array.isArray(tech) ? tech : null)
           // Bodies are read from the browser while the page is open; a few seconds at most for the last ones.
           if (assetWatch) {
-            const settleSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_asset_settle", dispatchId, ord, viewport: "desktop" }) : undefined
+            const settleSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_asset_settle", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
             try {
               await assetWatch.settle(3000)
             } finally {
@@ -2463,7 +2466,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             }
           }
           assetWatch?.stop()
-          const closeSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop_close", dispatchId, ord, viewport: "desktop" }) : undefined
+          const closeSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_close", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           try {
             await dPage.close()
           } finally {
@@ -2482,14 +2485,14 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       }
       type Details = Awaited<ReturnType<typeof enrich>>
       const upload = async (details: Details | null, partial: Partial<Details> = {}) => {
-        const upSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload", dispatchId, ord, viewport: "desktop" }) : undefined
+        const upSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload", dispatchId, ord, viewport: "desktop", parentId: pageSpan!.id }) : undefined
         let upOutcome: SpanOutcome = "error"
-        try {
+        const runUpload = async () => {
           const { mobileShots, sectionCuts = [], text, domAssets, liveClips = [], inView, incomplete, other, styles, html, hovers = [], empty } = details ?? partial
           const mobileShot = mobileShots?.shot ?? (account ? null : savedMobile)
           let mobileThumb = mobileShots?.thumb ?? null
           if (!mobileThumb && mobileShot) {
-            const ppSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_thumbs", dispatchId, ord, viewport: "mobile" }) : undefined
+            const ppSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_thumbs", dispatchId, ord, viewport: "mobile", parentId: upSpan!.id }) : undefined
             try {
               mobileThumb = await shotThumb(mobileShot.buf, THUMB.mobile.width, MOBILE.height / MOBILE.width)
             } finally {
@@ -2498,7 +2501,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           }
           let desktopThumb = (details ?? partial).desktopThumb
           if (!desktopThumb) {
-            const ppSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_thumbs", dispatchId, ord, viewport: "desktop" }) : undefined
+            const ppSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_thumbs", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
             try {
               desktopThumb = await shotThumb(desktopShot.buf, THUMB.desktop.width, DESKTOP.height / DESKTOP.width)
             } finally {
@@ -2510,10 +2513,12 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           const animations: PageUpload["animations"] = []
           const stills = async (key: string, frames: Frame[], timing: "synthetic" | "measured", observed: Record<string, string> | null, motion: MotionEntry[]) => {
             const stPhase: CapturePhase = timing === "synthetic" ? "postprocess_scroll_stills" : "postprocess_hover_stills"
-            const stSpan = desktopObs ? desktopObs.observer.startSpan({ phase: stPhase, dispatchId, ord, viewport: "desktop" }) : undefined
+            const stSpan = desktopObs ? desktopObs.observer.startSpan({ phase: stPhase, dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
             let stOutcome: SpanOutcome = "error"
             try {
-              const s = await buildStills(browser, api, key, frames, timing, observed)
+              const s = uploadCtx && stSpan
+                ? await uploadCtx.run({ dispatchId, ord, parentId: stSpan.id }, () => buildStills(browser, api, key, frames, timing, observed))
+                : await buildStills(browser, api, key, frames, timing, observed)
               stOutcome = "ok"
               return { ...s, meta: s.meta && { ...s.meta, motion } }
             } catch (e) {
@@ -2558,7 +2563,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           const uploadSections = async (): Promise<PageSection[] | undefined> => {
             if (!features.has("sections")) return undefined
             try {
-              const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_sections", dispatchId, ord, viewport: "desktop" }) : undefined
+              const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_sections", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
               let crops: Buffer[]
               try {
                 crops = await cropBands(browser, desktopShot.buf, sectionCuts)
@@ -2578,16 +2583,19 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
                 }
                 return clipKeys.get(clip)!
               }
-              const upSecSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_sections", dispatchId, ord, viewport: "desktop" }) : undefined
+              const upSecSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_sections", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
+              const uploadSectionPool = () => pool(sectionCuts, 4, async (s, i) => {
+                const clip = liveClips[i]
+                const key = clip ? await clipKey(clip, i) : null
+                const live = clip && key ? { key, y: clip.y, height: clip.height, durationMs: clip.durationMs } : null
+                const thumbKey = features.has("sectionThumbs") ? await optional(`thumbnail of "${s.label}"`, () => uploadSectionThumb(api, `${p}/section-${i}-thumb.jpg`, crops[i]!), desktopObs) : null
+                const { fp: _fp, ...section } = s as SectionCut
+                return { ...section, key: await retryOnce(() => api.upload(`${p}/section-${i}.jpg`, crops[i]!, "image/jpeg")), ...(thumbKey ? { thumbKey } : {}), ...(live ? { live } : {}) }
+              })
               try {
-                return await pool(sectionCuts, 4, async (s, i) => {
-                  const clip = liveClips[i]
-                  const key = clip ? await clipKey(clip, i) : null
-                  const live = clip && key ? { key, y: clip.y, height: clip.height, durationMs: clip.durationMs } : null
-                  const thumbKey = features.has("sectionThumbs") ? await optional(`thumbnail of "${s.label}"`, () => uploadSectionThumb(api, `${p}/section-${i}-thumb.jpg`, crops[i]!), desktopObs) : null
-                  const { fp: _fp, ...section } = s as SectionCut
-                  return { ...section, key: await retryOnce(() => api.upload(`${p}/section-${i}.jpg`, crops[i]!, "image/jpeg")), ...(thumbKey ? { thumbKey } : {}), ...(live ? { live } : {}) }
-                })
+                return uploadCtx && upSecSpan
+                  ? await uploadCtx.run({ dispatchId, ord, parentId: upSecSpan.id }, uploadSectionPool)
+                  : await uploadSectionPool()
               } finally {
                 if (upSecSpan) upSecSpan.end("ok", { sections: sectionCuts.length })
               }
@@ -2605,7 +2613,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             try {
               // Sections that start below this scheme's (possibly shorter) page have no crop.
               const inside = sectionCuts.filter((s) => s.y < other.shot.height)
-              const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_other_scheme", dispatchId, ord, viewport: "desktop" }) : undefined
+              const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_other_scheme", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
               let cropped: Buffer[]
               try {
                 cropped = await cropBands(browser, other.shot.buf, inside)
@@ -2613,19 +2621,22 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
                 if (cropSpan) cropSpan.end("ok", { sections: inside.length })
               }
               const crop = new Map(inside.map((s, n) => [s, cropped[n]!]))
-              const upAltSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_other_scheme", dispatchId, ord, viewport: "desktop" }) : undefined
+              const upAltSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_other_scheme", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
+              const uploadAlt = async () => ({
+                scheme: other.scheme,
+                desktopKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}.jpg`, other.shot.buf, "image/jpeg")),
+                desktopThumbKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}-thumb.jpg`, other.thumb, "image/jpeg")),
+                desktopWidth: other.shot.width,
+                desktopHeight: other.shot.height,
+                sectionKeys: await pool(sectionCuts, 4, async (s, i) => {
+                  const img = crop.get(s)
+                  return img ? retryOnce(() => api.upload(`${p}/section-${i}-${other.scheme}.jpg`, img, "image/jpeg")) : null
+                }),
+              })
               try {
-                return {
-                  scheme: other.scheme,
-                  desktopKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}.jpg`, other.shot.buf, "image/jpeg")),
-                  desktopThumbKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}-thumb.jpg`, other.thumb, "image/jpeg")),
-                  desktopWidth: other.shot.width,
-                  desktopHeight: other.shot.height,
-                  sectionKeys: await pool(sectionCuts, 4, async (s, i) => {
-                    const img = crop.get(s)
-                    return img ? retryOnce(() => api.upload(`${p}/section-${i}-${other.scheme}.jpg`, img, "image/jpeg")) : null
-                  }),
-                }
+                return uploadCtx && upAltSpan
+                  ? await uploadCtx.run({ dispatchId, ord, parentId: upAltSpan.id }, uploadAlt)
+                  : await uploadAlt()
               } finally {
                 if (upAltSpan) upAltSpan.end("ok")
               }
@@ -2652,16 +2663,18 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             if (!assetWatch || !domAssets) return {}
             try {
               // Each asset built and each file stored is a step, so a page with many assets isn't taken for a stalled one.
-              const ppAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_assets", dispatchId, ord, viewport: "desktop" }) : undefined
+              const ppAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_assets", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
               let built: Awaited<ReturnType<typeof buildPageAssets>>
               try {
                 built = await buildPageAssets(assetWatch, domAssets, desktopShot, tick)
               } finally {
                 if (ppAssetSpan) ppAssetSpan.end("ok")
               }
-              const upAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_assets", dispatchId, ord, viewport: "desktop" }) : undefined
+              const upAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_assets", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
               try {
-                const { assets, status } = await uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal)
+                const { assets, status } = uploadCtx && upAssetSpan
+                  ? await uploadCtx.run({ dispatchId, ord, parentId: upAssetSpan.id }, () => uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal))
+                  : await uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal)
                 return { assets, assetsStatus: status }
               } finally {
                 if (upAssetSpan) upAssetSpan.end("ok")
@@ -2748,6 +2761,13 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           pageOutcome = details ? "ok" : "partial"
           upOutcome = details ? "ok" : "partial"
           log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView?.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${pageAssets.assets ? `, ${pageAssets.assets.length} assets${pageAssets.assetsStatus === "limit" ? " (asset storage full)" : ""}` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
+        }
+        try {
+          if (uploadCtx && upSpan) {
+            await uploadCtx.run({ dispatchId, ord, parentId: upSpan.id }, runUpload)
+          } else {
+            await runUpload()
+          }
         } catch (error) {
           upOutcome = keptPage ? "partial" : outcomeOf(error)
           throw error
@@ -2825,7 +2845,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     } finally {
       deadline.clear()
       // Closing a page ends every call still waiting on it, an unresponsive one included. Nothing here waits on that for long: the next page must not.
-      const tdSpan = observer ? observer.startSpan({ phase: "teardown", dispatchId, ord, viewport: "job" }) : undefined
+      const tdSpan = observer ? observer.startSpan({ phase: "teardown", dispatchId, ord, viewport: "job", parentId: pageSpan!.id }) : undefined
       try {
         await within(TEARDOWN_MS, Promise.allSettled([closePages(), closeRenderer()]))
         // A desktop failure closes the mobile page above, which ends its task.
@@ -2875,17 +2895,13 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           partial: coveragePartial,
         })
       }
-      if (activeUpload) {
-        activeUpload.dispatchId = null
-        activeUpload.ord = null
-      }
       if (pageSpan) pageSpan.end(pageOutcome)
     }
   }
 
   network?.assertAllowed()
   if (!captured) throw stopped ? new Error(STOPPED_EMPTY) : startError ?? new Error("No pages could be captured")
-  const drainSpan = observer ? observer.startSpan({ phase: "final_drain", dispatchId: null, ord: null, viewport: "job" }) : undefined
+  const drainSpan = observer ? observer.startSpan({ phase: "final_drain", dispatchId: null, ord: null, viewport: "job", parentId: null }) : undefined
   let drainOutcome: SpanOutcome = "error"
   try {
     await iconTask
@@ -2896,7 +2912,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   } finally {
     if (drainSpan) drainSpan.end(drainOutcome)
   }
-  const completeSpan = observer ? observer.startSpan({ phase: "complete", dispatchId: null, ord: null, viewport: "job" }) : undefined
+  const completeSpan = observer ? observer.startSpan({ phase: "complete", dispatchId: null, ord: null, viewport: "job", parentId: null }) : undefined
   let completeOutcome: SpanOutcome = "error"
   try {
     await api.complete(job.id, {
