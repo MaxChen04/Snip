@@ -102,7 +102,7 @@ export function createBenchObserver(now: () => number = () => performance.now())
   const observer: CaptureObserver = {
     startSpan(input: SpanInput): SpanHandle {
       const id = nextId++
-      const parentId = openStack.length ? openStack[openStack.length - 1]! : null
+      const parentId = input.parentId !== undefined ? input.parentId : openStack.length ? openStack[openStack.length - 1]! : null
       const span: RecordedSpan = {
         id,
         parentId,

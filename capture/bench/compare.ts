@@ -113,34 +113,68 @@ export function comparePaired(baseline: readonly BenchRunLike[], candidate: read
   if (c.failedRuns > b.failedRuns) regressions.push(`failed runs increased (${c.failedRuns} > ${b.failedRuns})`)
   if (c.unclosedSpans > 0) regressions.push(`unclosed spans detected (${c.unclosedSpans})`)
 
-  const baseCov = new Map<string, NonNullable<BenchRunLike["phases"]>["coverage"][number]>()
-  const candCov = new Map<string, NonNullable<BenchRunLike["phases"]>["coverage"][number]>()
-  for (const r of baseline) for (const p of r.phases?.coverage ?? []) if (!baseCov.has(p.path)) baseCov.set(p.path, p)
-  for (const r of candidate) for (const p of r.phases?.coverage ?? []) if (!candCov.has(p.path)) candCov.set(p.path, p)
+  type PageCov = NonNullable<BenchRunLike["phases"]>["coverage"][number]
+  const baseCov = new Map<string, PageCov[]>()
+  const candCov = new Map<string, PageCov[]>()
+  for (const r of baseline) {
+    for (const p of r.phases?.coverage ?? []) {
+      const list = baseCov.get(p.path)
+      if (list) list.push(p)
+      else baseCov.set(p.path, [p])
+    }
+  }
+  for (const r of candidate) {
+    for (const p of r.phases?.coverage ?? []) {
+      const list = candCov.get(p.path)
+      if (list) list.push(p)
+      else candCov.set(p.path, [p])
+    }
+  }
+
+  const minOf = (list: PageCov[], pick: (p: PageCov) => number) => (list.length ? Math.min(...list.map(pick)) : 0)
+  const maxOf = (list: PageCov[], pick: (p: PageCov) => number) => (list.length ? Math.max(...list.map(pick)) : 0)
+  const worstStatus = (list: PageCov[]) => {
+    if (!list.length) return null
+    return list.find((p) => p.status !== "saved")?.status ?? "saved"
+  }
 
   const siteDiffs: SiteDiff[] = []
   const allPaths = new Set([...baseCov.keys(), ...candCov.keys()])
   for (const path of [...allPaths].sort()) {
-    const bp = baseCov.get(path)
-    const cp = candCov.get(path)
-    const bWarn = new Set(bp?.warnings ?? [])
-    const newWarnings = (cp?.warnings ?? []).filter((w) => !bWarn.has(w))
+    const bList = baseCov.get(path) ?? []
+    const cList = candCov.get(path) ?? []
+    const bWarn = new Set(bList.flatMap((p) => p.warnings))
+    const newWarnings = [...new Set(cList.flatMap((p) => p.warnings).filter((w) => !bWarn.has(w)))].sort()
+    const baseStatus = worstStatus(bList)
+    const candidateStatus = worstStatus(cList)
+    const baseAllSaved = bList.length > 0 && bList.every((p) => p.status === "saved")
+    const baseAnySaved = bList.some((p) => p.status === "saved")
+    const candAllSaved = cList.length > 0 && cList.every((p) => p.status === "saved")
+    const candAnySaved = cList.some((p) => p.status === "saved")
+    const baseAllAlt = bList.length > 0 && bList.every((p) => p.hasAltScheme)
+    const baseAnyAlt = bList.some((p) => p.hasAltScheme)
+    const candAllAlt = cList.length > 0 && cList.every((p) => p.hasAltScheme)
+    const candAnyAlt = cList.some((p) => p.hasAltScheme)
+    const altSchemeLost = (baseAllAlt && !candAllAlt) || (baseAnyAlt && !candAnyAlt)
+    const droppedOnRepeat = bList.length === baseline.length && baseline.length > 0 && cList.length < candidate.length
     const diff: SiteDiff = {
       path,
-      statusChanged: (bp?.status ?? null) !== (cp?.status ?? null),
-      baselineStatus: bp?.status ?? null,
-      candidateStatus: cp?.status ?? null,
+      statusChanged: baseStatus !== candidateStatus || droppedOnRepeat,
+      baselineStatus: baseStatus,
+      candidateStatus: droppedOnRepeat ? "missing" : candidateStatus,
       newWarnings,
-      sectionDelta: (cp?.sections ?? 0) - (bp?.sections ?? 0),
-      liveClipDelta: (cp?.liveClips ?? 0) - (bp?.liveClips ?? 0),
-      stillDelta: (cp?.stills ?? 0) - (bp?.stills ?? 0),
-      hoverDelta: (cp?.hoverCount ?? 0) - (bp?.hoverCount ?? 0),
-      altSchemeLost: !!bp?.hasAltScheme && !cp?.hasAltScheme,
-      fontInlinedDelta: (cp?.fontInlined ?? 0) - (bp?.fontInlined ?? 0),
-      fontFailedDelta: (cp?.fontFailed ?? 0) - (bp?.fontFailed ?? 0),
+      sectionDelta: minOf(cList, (p) => p.sections) - minOf(bList, (p) => p.sections),
+      liveClipDelta: minOf(cList, (p) => p.liveClips) - minOf(bList, (p) => p.liveClips),
+      stillDelta: minOf(cList, (p) => p.stills) - minOf(bList, (p) => p.stills),
+      hoverDelta: minOf(cList, (p) => p.hoverCount) - minOf(bList, (p) => p.hoverCount),
+      altSchemeLost,
+      fontInlinedDelta: minOf(cList, (p) => p.fontInlined) - minOf(bList, (p) => p.fontInlined),
+      fontFailedDelta: maxOf(cList, (p) => p.fontFailed) - maxOf(bList, (p) => p.fontFailed),
     }
     siteDiffs.push(diff)
-    if (bp?.status === "saved" && cp?.status !== "saved") regressions.push(`${path}: lost saved status (${cp?.status ?? "missing"})`)
+    if ((baseAllSaved && !candAllSaved) || (baseAnySaved && !candAnySaved) || (baseAllSaved && droppedOnRepeat)) {
+      regressions.push(`${path}: lost saved status (${diff.candidateStatus ?? "missing"})`)
+    }
     if (newWarnings.length) regressions.push(`${path}: new warnings ${newWarnings.join(",")}`)
     if (diff.liveClipDelta < 0) regressions.push(`${path}: live clips dropped (${diff.liveClipDelta})`)
     if (diff.hoverDelta < 0) regressions.push(`${path}: hover recordings dropped (${diff.hoverDelta})`)

@@ -677,49 +677,64 @@ export class Sampler {
     }
   }
 
-  /** Capture final live samples before children exit, then clear timers and temp dirs. */
+  /** Freeze workload timing and CPU/RSS counters, then drain footprint sampling and remove temp dirs. */
   async stop() {
     clearInterval(this.timer)
     clearInterval(this.fpTimer)
-    await Promise.allSettled([this.busy, this.fpBusy])
-    await this.sample()
-    if (this.footprintEnabled && this.platform === "darwin") {
-      await this.sampleFootprint()
-    }
-    if (this.fpDir) {
-      rmSync(this.fpDir, { recursive: true, force: true })
-      this.fpDir = null
-    }
     const wall = Math.max(0.001, (performance.now() - this.t0) / 1000)
+    await Promise.allSettled([this.busy])
+    await this.sample()
     const byKind = this.cpuByKind()
     const cpuTotal = Object.values(byKind).reduce((a, b) => a + b, 0)
     const sorted = [...this.rss].sort((a, b) => a - b)
+    const rssAvg = this.rss.reduce((a, b) => a + b, 0) / Math.max(1, this.rss.length)
+    const rssP95 = sorted[Math.floor(sorted.length * 0.95)] ?? 0
+    const rssPeak = sorted.at(-1) ?? 0
+    const sampleCount = this.rss.length
+    const maxGapMs = Math.round(this.maxGapMs)
+    const gapCount = this.gapCount
+    const lateBirths = this.lateBirths
+    const exitedProcesses = this.exitedProcesses
+    const pidReuses = this.pidReuses
+    const missingShortLivedSuspects = this.missingShortLivedSuspects
+    const excludedSamplerPids = this.excludedSamplerPids
+    try {
+      await Promise.allSettled([this.fpBusy])
+      if (this.footprintEnabled && this.platform === "darwin") {
+        await this.sampleFootprint()
+      }
+    } finally {
+      if (this.fpDir) {
+        rmSync(this.fpDir, { recursive: true, force: true })
+        this.fpDir = null
+      }
+    }
     const footprint = this.summarizeFootprint()
     return {
       wall,
       cpuTotal,
       byKind,
       avgCpu: (cpuTotal / wall) * 100,
-      rssAvg: this.rss.reduce((a, b) => a + b, 0) / Math.max(1, this.rss.length),
-      rssP95: sorted[Math.floor(sorted.length * 0.95)] ?? 0,
-      rssPeak: sorted.at(-1) ?? 0,
+      rssAvg,
+      rssP95,
+      rssPeak,
       summary: {
         wallS: +wall.toFixed(2),
         cpuTotalS: +cpuTotal.toFixed(2),
         byKindCpuS: Object.fromEntries(Object.entries(byKind).map(([k, v]) => [k, +v.toFixed(2)])),
         avgCpuPctOneCore: Math.round((cpuTotal / wall) * 100),
-        rssAvgMiB: Math.round(this.rss.reduce((a, b) => a + b, 0) / Math.max(1, this.rss.length)),
-        rssP95MiB: Math.round(sorted[Math.floor(sorted.length * 0.95)] ?? 0),
-        rssPeakMiB: Math.round(sorted.at(-1) ?? 0),
-        sampleCount: this.rss.length,
+        rssAvgMiB: Math.round(rssAvg),
+        rssP95MiB: Math.round(rssP95),
+        rssPeakMiB: Math.round(rssPeak),
+        sampleCount,
         intervalMs: this.intervalMs,
-        maxGapMs: Math.round(this.maxGapMs),
-        gapCount: this.gapCount,
-        lateBirths: this.lateBirths,
-        exitedProcesses: this.exitedProcesses,
-        pidReuses: this.pidReuses,
-        missingShortLivedSuspects: this.missingShortLivedSuspects,
-        excludedSamplerPids: this.excludedSamplerPids,
+        maxGapMs,
+        gapCount,
+        lateBirths,
+        exitedProcesses,
+        pidReuses,
+        missingShortLivedSuspects,
+        excludedSamplerPids,
         externalRoots: this.externalRoots,
         footprint,
       } satisfies SamplerSummary,
