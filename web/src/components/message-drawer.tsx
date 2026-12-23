@@ -75,7 +75,7 @@ export function MessageDrawer() {
         }}
         onBlur={() => void (focused.current = false)}
         className={cn(
-          "fixed bottom-(--toast-bottom,24px) right-4 flex max-h-[calc(100svh-var(--toast-bottom,24px)-1rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto sm:right-6",
+          "fixed bottom-(--toast-bottom,24px) right-4 flex max-h-[calc(100svh-var(--toast-bottom,24px)-1rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto sm:right-[calc(1.5rem+var(--details-room,0px))]",
           !idle && "surface-raised rounded-3xl bg-card p-2 text-foreground shadow-modal motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-200",
           toasts.length ? "z-[60]" : "z-40",
         )}

@@ -210,7 +210,7 @@ test("a message lifts the preview, so what is being captured and Hide stay in si
     const [p, d] = [(await preview(page).boundingBox())!, (await drawer(page).boundingBox())!]
     const img = (await preview(page).locator("img").boundingBox())!
     const seen = d.y - img.y
-    return p.y + p.height > d.y && seen > img.height * 0.7
+    return p.y + p.height > d.y && seen > img.height * 0.8
   })
   await page.getByRole("button", { name: "Hide preview" }).click({ trial: true })
 })
@@ -299,6 +299,39 @@ test("after a second run Show page goes to the page that run saved, not to an ol
   await page.clock.fastForward(4200)
   await status(page).getByRole("button", { name: /^Show/ }).click()
   await until("the page this run saved has the focus", () => page.evaluate(() => document.activeElement?.closest("[data-gallery-tile]")?.getAttribute("data-gallery-tile") === "page:again"))
+})
+
+test("a message over the inspector stands beside its details, not on the note", async () => {
+  const refs = [running({ claimedAt: at(9) }), running({ id: "ref2", domain: "atelier.example", mode: "single", claimedAt: at(2) }), reference({ id: "saved", domain: "saved.example" })]
+  const t = await open(refs, { path: "/?open=page:p0", clock: true })
+  const { page } = t
+  const aside = page.locator('[data-slot="dialog-content"] aside')
+  await aside.getByRole("textbox").last().waitFor()
+  t.state.references.ref2 = { ...refs[1]!, status: "failed", error: "Timeout 30000ms exceeded", progress: null }
+  await page.clock.fastForward(4200)
+  await messages(page).waitFor()
+  const beside = () => page.evaluate(() => {
+    const [d, a] = ["[data-message-drawer]", '[data-slot="dialog-content"] aside'].map((s) => document.querySelector(s)!.getBoundingClientRect())
+    return d!.right <= a!.left && d!.left >= 0
+  })
+  await until("beside the details", beside)
+  await page.getByRole("button", { name: "Full screen", exact: true }).click()
+  await until("and in full screen", beside)
+  await page.keyboard.press("Escape")
+  await page.keyboard.press("Escape")
+  await aside.waitFor({ state: "detached" })
+  await until("back at the right after", () => page.evaluate(() => innerWidth - document.querySelector("[data-message-drawer]")!.getBoundingClientRect().right < 40))
+})
+
+test("the gallery between the frames takes a click, and the website's chip opens it", async () => {
+  const { page } = await open([running()], { pages: { ref1: [pageOf("one", "/"), pageOf("two", "/pricing")] } })
+  await preview(page).locator("img").nth(1).waitFor()
+  await until("a gap goes through to the page", () => page.evaluate(() => {
+    const [a, b] = [...document.querySelectorAll("[data-capture-preview] img")].map((i) => i.getBoundingClientRect())
+    return b!.left > a!.right && !document.elementFromPoint((a!.right + b!.left) / 2, a!.top + 20)?.closest("[data-capture-preview]")
+  }))
+  await preview(page).getByRole("button", { name: "studio.example" }).click()
+  await until("in the website", () => new URL(page.url()).searchParams.get("site") === "ref1")
 })
 
 test("a failure names its website, whatever went wrong", async () => {

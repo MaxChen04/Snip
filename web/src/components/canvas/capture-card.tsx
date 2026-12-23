@@ -366,17 +366,17 @@ export function CapturePreview() {
     >
       <div className="flex items-center gap-2">
         {shown && !tiles[0]!.site && (
-          <span title={r.domain} className="tactile pointer-events-auto flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-xs">
+          <button type="button" title={`Open ${r.domain}`} onClick={() => enterSite(r.id)} className="tactile press pointer-events-auto flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-xs pointer-coarse:h-11 pointer-coarse:px-3 pointer-coarse:text-[15px]">
             <SiteIcon domain={r.domain} icon={r.favicon} className="size-3.5" />
             <span className="truncate">{r.domain}</span>
-          </span>
+          </button>
         )}
         <button
           type="button"
           aria-expanded={shown}
           aria-label={shown ? "Hide preview" : "Show preview"}
           onClick={() => setShown(!shown)}
-          className="tactile press pointer-events-auto ml-auto h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11"
+          className="tactile press pointer-events-auto ml-auto h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:h-11 pointer-coarse:text-[15px]"
         >
           {shown ? "Hide" : "Show preview"}
         </button>
@@ -393,6 +393,7 @@ export function CapturePreview() {
 function PreviewFrame({ t, single }: { t: Tile; single: boolean }) {
   return (
     <div
+      title={t.site ? `${t.site.domain} ${t.path}` : t.path}
       className={cn(
         "pointer-events-auto relative min-w-0 overflow-hidden rounded-md bg-card shadow-menu",
         // A page still to come takes less room than one there is to look at.
@@ -407,13 +408,13 @@ function PreviewFrame({ t, single }: { t: Tile; single: boolean }) {
         </Skeleton>
       )}
       {t.site ? (
-        <span title={t.site.domain} className="tactile absolute top-0.5 left-0.5 flex h-5 max-w-[calc(100%-4px)] items-center gap-1 rounded-full pr-1.5 pl-1 text-2xs">
+        <span className="tactile pointer-events-none absolute top-0.5 left-0.5 flex h-5 max-w-[calc(100%-4px)] items-center gap-1 rounded-full pr-1.5 pl-1 text-2xs">
           <SiteIcon domain={t.site.domain} icon={t.site.favicon} className="size-3" />
           <span className="truncate">{t.site.domain}</span>
         </span>
       ) : t.thumb ? (
         // Above the edge the drawer covers.
-        <span className="tactile absolute bottom-4 left-1 flex h-5 max-w-[calc(100%-8px)] items-center gap-1 rounded-full px-1.5 text-2xs">
+        <span className="tactile pointer-events-none absolute bottom-4 left-1 flex h-5 max-w-[calc(100%-8px)] items-center gap-1 rounded-full px-1.5 text-2xs">
           <CheckIcon className="size-3 shrink-0" />
           <span className="truncate">{t.path}</span>
         </span>
