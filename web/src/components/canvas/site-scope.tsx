@@ -28,9 +28,11 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import { Progress } from "@/components/ui/progress"
 import { Spinner } from "@/components/ui/spinner"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
+import { DeleteSiteDialog } from "@/components/canvas/delete-site-dialog"
 import { NoteConflict, useNoteEditor } from "@/components/canvas/note-conflict"
 import { api, NotFoundError, type Reference } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
+import { dismissRun, isRunDismissed, trackCapture, useCaptureView } from "@/lib/capture-session"
 import { useCollections } from "@/lib/collections"
 import { exportReference } from "@/lib/export-reference"
 import { loadReferenceDetail, setReferenceDetail, type ReferenceDetail } from "@/lib/reference-detail"
@@ -173,6 +175,7 @@ export function SiteScopeDetails({ site, onChange }: { site: ReturnType<typeof u
   const recapture = () =>
     void act(async () => {
       await api.recapture(r.id)
+      trackCapture(r.id)
       notify("Re-capture queued")
       await site.reload()
       onChange()
@@ -311,131 +314,6 @@ export function SiteScopeDetails({ site, onChange }: { site: ReturnType<typeof u
   )
 }
 
-export type SiteDeleteTarget = {
-  key: string
-  name: string
-  domain: string
-  referenceIds: string[]
-  pageCount: number
-}
-
-const siteLabelOf = (site: { domain: string; name?: string }) => site.domain || site.name || "this website"
-
-/** Confirm and delete one or more websites (removing their pages, recordings, design tokens, and board memberships). */
-export function DeleteSitesDialog({
-  sites,
-  open,
-  onOpenChange,
-  onDeleted,
-}: {
-  sites: readonly SiteDeleteTarget[]
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onDeleted?: (deletedKeys: string[]) => void
-}) {
-  const { refresh } = useCollections()
-  const [busy, setBusy] = useState(false)
-  const single = sites.length === 1 ? sites[0]! : null
-  const totalPages = sites.reduce((sum, s) => sum + s.pageCount, 0)
-  const listed = sites.slice(0, 5).map(siteLabelOf)
-  const extra = sites.length - listed.length
-  const names = extra > 0 ? `${listed.join(", ")} and ${extra} more` : listed.join(", ")
-
-  const title = single ? `Delete ${siteLabelOf(single)}?` : `Delete ${plural(sites.length, "website")}?`
-  const description = single
-    ? "Its pages, recordings and design tokens are deleted for good, and it leaves every board. This can't be undone."
-    : `${totalPages > 0 ? `${plural(totalPages, "page")} total across ` : ""}${names}. Their pages, recordings and design tokens are deleted for good, and they leave every board. This can't be undone.`
-
-  return (
-    <Dialog open={open} onOpenChange={(next) => !busy && onOpenChange(next)}>
-      <DialogContent className="sm:max-w-sm">
-        <DialogHeader>
-          <DialogTitle className="text-(--red-11)">{title}</DialogTitle>
-          <DialogDescription>{description}</DialogDescription>
-        </DialogHeader>
-        <DialogFooter>
-          <DialogClose render={<Button variant="outline" disabled={busy} />}>Cancel</DialogClose>
-          <Button
-            variant="destructive-confirm"
-            disabled={busy || sites.length === 0}
-            onClick={async () => {
-              setBusy(true)
-              try {
-                const deletedKeys: string[] = []
-                const failed: { label: string; error: string }[] = []
-                let deletedAny = false
-                const results = await Promise.all(
-                  sites.map(async (site) => {
-                    const ids = [...new Set(site.referenceIds)]
-                    const outcomes = await Promise.allSettled(ids.map((id) => api.deleteReference(id)))
-                    const rejected = outcomes.find((o): o is PromiseRejectedResult => o.status === "rejected")
-                    const anyOk = outcomes.some((o) => o.status === "fulfilled")
-                    return { site, anyOk, error: rejected ? (rejected.reason as Error).message : null }
-                  }),
-                )
-                for (const { site, anyOk, error } of results) {
-                  if (anyOk) deletedAny = true
-                  if (error) failed.push({ label: siteLabelOf(site), error })
-                  else deletedKeys.push(site.key)
-                }
-                if (deletedAny) {
-                  void refresh().catch(() => {})
-                  reloadCanvas()
-                }
-                if (failed.length === 0) {
-                  onOpenChange(false)
-                  notify(single ? `Deleted ${siteLabelOf(single)}` : `Deleted ${plural(deletedKeys.length, "website")}`)
-                  onDeleted?.(deletedKeys)
-                } else if (deletedKeys.length > 0) {
-                  onOpenChange(false)
-                  toast.error(`Deleted ${deletedKeys.length} of ${sites.length} websites. Couldn't delete ${failed.map((f) => f.label).join(", ")}: ${failed[0]!.error}`)
-                  onDeleted?.(deletedKeys)
-                } else {
-                  toast.error(failed[0]!.error)
-                }
-              } finally {
-                setBusy(false)
-              }
-            }}
-          >
-            {busy ? "Deleting…" : "Delete"}
-          </Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
-  )
-}
-
-/** Confirm and delete one website. */
-export function DeleteSiteDialog({
-  site,
-  open,
-  onOpenChange,
-  onDeleted,
-}: {
-  site: { id: string; domain: string; name?: string; referenceIds?: string[]; pageCount?: number }
-  open: boolean
-  onOpenChange: (open: boolean) => void
-  onDeleted?: () => void
-}) {
-  return (
-    <DeleteSitesDialog
-      sites={[
-        {
-          key: site.id,
-          name: site.name ?? (site.domain || "Website"),
-          domain: site.domain,
-          referenceIds: site.referenceIds?.length ? site.referenceIds : [site.id],
-          pageCount: site.pageCount ?? 0,
-        },
-      ]}
-      open={open}
-      onOpenChange={onOpenChange}
-      onDeleted={onDeleted ? () => onDeleted() : undefined}
-    />
-  )
-}
-
 /** How far a capture has got: the share of pages finished, so the last page reads 83%, not 100%, while it captures. */
 function captureShare(r: Reference) {
   const p = parseProgress(r)
@@ -443,26 +321,24 @@ function captureShare(r: Reference) {
   return p?.total ? (p.n - 1) / p.total : null
 }
 
-/** Capture runs whose receipt was dismissed this session, by `${id}:${captureRun}`, so leaving and re-entering the site keeps it dismissed. */
-const dismissed = new Set<string>()
-
 /**
  * A capture that hasn't finished, under the search pill: what it is doing, how far it got, and Pause, Resume and Stop.
  * A failed capture says what went wrong with Retry; one stopped before it saved a page offers Retry and Delete.
+ * The capture the message drawer shows is said there, so not here too.
  */
 export function CapturePill({ r, onChange }: { r: Reference; onChange: () => void }) {
   const [deleting, setDeleting] = useState(false)
-  const run = `${r.id}:${r.captureRun}`
-  const [dismissedRun, setDismissedRun] = useState<string | null>(null)
-  // A run that ended keeps its receipt until dismissed, the same as on the capture card; the next run shows again.
-  if ((dismissedRun === run || dismissed.has(run)) && (r.status === "ready" || r.status === "failed")) return null
+  const [, setDismissed] = useState(0)
+  if (useCaptureView()?.reference.id === r.id) return null
+  // A run that ended keeps its receipt until dismissed, the same as in the message drawer; the next run shows again.
+  if (isRunDismissed(r) && (r.status === "ready" || r.status === "failed")) return null
   const dismiss = (
     <button
       type="button"
       aria-label="Dismiss"
       onClick={() => {
-        dismissed.add(run)
-        setDismissedRun(run)
+        dismissRun(r)
+        setDismissed((n) => n + 1)
         // The button goes with the receipt: keyboard focus moves to the search field above it rather than the page.
         document.querySelector<HTMLElement>('[role="combobox"][aria-keyshortcuts="/"]')?.focus()
       }}
@@ -531,7 +407,7 @@ export function CapturePill({ r, onChange }: { r: Reference; onChange: () => voi
       <span role="status" className={cn("min-w-0 truncate tabular-nums", r.quietSince && "whitespace-normal text-ink-11")}>
         {label}
       </span>
-      {/* A quiet capture isn't moving: no bar, as on the capture card. */}
+      {/* A quiet capture isn't moving: no bar, as in the message drawer. */}
       {!r.quietSince && <Progress value={share} paused={r.status === "paused"} label="Pages captured" className="w-14 shrink-0 max-sm:hidden" />}
       <CaptureControls r={r} onChange={onChange} className="gap-1" />
       {/* Room at the right end when there are no buttons to end the pill. */}

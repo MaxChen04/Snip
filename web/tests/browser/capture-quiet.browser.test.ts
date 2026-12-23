@@ -93,11 +93,11 @@ test("a website tile on a board says Not responding for a quiet capture", async 
   assert.match(await t.page.getByRole("button", { name: "Quiet Site" }).innerText(), /Not responding/)
 })
 
-test("a quiet crawl shows no tile for pages waiting behind it, which a running one does", async () => {
+test("a quiet crawl's preview shows no tile for a page it is not capturing, which a running one's does", async () => {
   const running = await home(reference({ status: "capturing", mode: "crawl", maxPages: 10, progress: "Capturing 4/10: /pricing" }))
-  await running.page.getByText("6 more queued").waitFor()
+  await running.page.locator("[data-capture-preview] [data-slot=skeleton]").filter({ hasText: "/pricing" }).waitFor()
 
   const silent = await home(quiet({ mode: "crawl", maxPages: 10, progress: "Capturing 4/10: /pricing" }))
   await silent.page.locator("[data-capture-status]").getByText(QUIET).waitFor()
-  assert.equal(await silent.page.getByText(/more queued/).count(), 0)
+  assert.equal(await silent.page.locator("[data-slot=skeleton]").count(), 0)
 })

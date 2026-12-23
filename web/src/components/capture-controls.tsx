@@ -1,4 +1,5 @@
 import { useRef, useState } from "react"
+import { toast } from "sonner"
 import { PauseIcon, PlayIcon, XIcon } from "@/components/icons"
 import { Spinner } from "@/components/ui/spinner"
 import { notify } from "@/components/notify"
@@ -59,11 +60,11 @@ export function CaptureControls({ r, onChange, className }: { r: Reference; onCh
     setBusy(action)
     try {
       const next = await api.captureControl(r, action)
-      // A run that ended leaves its receipt where these controls were, on the capture card or in the website view,
+      // A run that ended leaves its receipt where these controls were, in the message drawer or in the website view,
       // so only a run that goes on says what happened. A capture with no page in flight pauses at once.
       if (next?.status !== "ready" && next?.status !== "failed") notify(next?.status === "paused" ? "Paused" : ACTIONS[action].done)
     } catch (err) {
-      notify(`Couldn't ${action}: ${(err as Error).message}`)
+      toast.error(`Couldn't ${action}: ${(err as Error).message}`)
     } finally {
       await Promise.resolve().then(onChange).catch(() => {})
       pending.current = false

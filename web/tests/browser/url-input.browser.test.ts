@@ -136,7 +136,7 @@ test("a refusal from the Worker shows in the dialog, not only in a toast, and cl
   await save.click()
   await dialog.getByText("That site is not allowed here").waitFor()
   assert.equal(await dialog.isVisible(), true, "the dialog stays open")
-  assert.equal(await t.page.locator("[data-sonner-toast]").count(), 0, "no toast says it a second time")
+  assert.equal(await t.page.locator("[data-message]").count(), 0, "no toast says it a second time")
   await field.fill("blocked.example.co")
   await dialog.getByText("That site is not allowed here").waitFor({ state: "detached" })
 })
