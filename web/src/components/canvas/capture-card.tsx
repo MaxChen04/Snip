@@ -315,28 +315,30 @@ const PREVIEW_LINGERS = 6000
 /** A page saved by the capture's current run: a website captured again still has its earlier pages. */
 const isFromRun = (p: Page, r: Reference) => (p.savedRun ?? 1) === r.captureRun
 
-type Tile = { key: string; thumb?: string | null; label: string; site?: Reference }
+/** `path` is the page's; `site` is set when each frame is a different website and has to name it. */
+type Tile = { key: string; thumb?: string | null; path: string; site?: Reference }
 
 /** One capture: the latest pages it saved and the page being captured. Several: the latest of each, by website. */
 function previewTiles(preview: { reference: Reference; pages: Page[] }[]): Tile[] {
   const latest = ({ reference: r, pages }: (typeof preview)[number]): Tile[] => {
     const p = parseProgress(r)
-    const landed = pages.filter((pg) => pg.desktopThumbKey ?? pg.mobileThumbKey).map((pg) => ({ key: pg.id, thumb: pg.desktopThumbKey ?? pg.mobileThumbKey, label: pg.path }))
+    const landed = pages.filter((pg) => pg.desktopThumbKey ?? pg.mobileThumbKey).map((pg) => ({ key: pg.id, thumb: pg.desktopThumbKey ?? pg.mobileThumbKey, path: pg.path }))
     const capturing = r.status === "capturing" && r.control !== "stop" && !r.quietSince
-    const next = capturing ? [{ key: "capturing", label: p?.path ?? "Starting…" }] : []
+    const next = capturing ? [{ key: "capturing", path: p?.path ?? "Starting…" }] : []
     return [...landed.slice(next.length - PREVIEW_TILES), ...next]
   }
   if (preview.length < 2) return preview.flatMap(latest)
   return preview.map((d) => {
     const tiles = latest(d)
-    return { ...(tiles.findLast((t) => t.thumb) ?? tiles[0] ?? { label: "" }), key: d.reference.id, label: d.reference.domain, site: d.reference }
+    return { ...(tiles.findLast((t) => t.thumb) ?? tiles[0] ?? { path: "" }), key: d.reference.id, site: d.reference }
   })
 }
 
 /**
- * The pages a running capture is saving, at the bottom left behind the message drawer, which overlaps its lower edge. It
- * stands on the drawer as messages come and go, until there is no room above and the drawer covers more of it. Hide
- * folds it to a Show preview button in the same place; the capture and its status go on.
+ * The pages a running capture is saving, as loose frames at the bottom right behind the message drawer, which overlaps their
+ * lower edge. They stand on the drawer as messages come and go, until there is no room above and the drawer covers more of
+ * them. One website is named once, above its frames, as the gallery names a group; with several, each frame names its own.
+ * Hide folds them to a Show preview button in the same place; the capture and its status go on.
  */
 export function CapturePreview() {
   const view = useCaptureView()
@@ -349,61 +351,73 @@ export function CapturePreview() {
   }, [present, shown])
   if (!view || !present) return null
   const { reference: r } = view.preview[0]!
-  const several = view.preview.length > 1
   return (
     <div
       data-capture-preview={shown ? "shown" : "hidden"}
       className={cn(
-        "fixed left-6 z-30 flex w-86 max-w-[calc(100vw-3rem)] flex-col motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-200 sm:left-8 [@media(max-height:519px)]:hidden",
+        // What shows between the frames is the gallery, and takes the pointer.
+        "pointer-events-none fixed right-6 z-30 flex max-w-[calc(100vw-3rem)] flex-col gap-2 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-200 sm:right-8 [@media(max-height:519px)]:hidden",
+        // Three frames reach past the drawer, so each is wide enough for its name or path.
+        tiles.length > 2 ? "w-112" : "w-86",
         shown
-          ? "surface-raised bottom-[calc(var(--toast-bottom,24px)+min(var(--drawer-height,68px),100svh-var(--toast-bottom,24px)-18rem)-1.75rem)] rounded-2xl bg-card p-2 pb-7 shadow-modal"
+          ? "bottom-[calc(var(--toast-bottom,24px)+min(var(--drawer-height,68px),100svh-var(--toast-bottom,24px)-18rem)-0.75rem)]"
           : "bottom-[calc(var(--toast-bottom,24px)+var(--drawer-height,52px)+0.5rem)]",
       )}
     >
-      <div className={cn("flex items-center gap-2", shown && "pb-2 pl-1")}>
-        {shown && (several ? (
-          <span className="truncate text-xs text-ink-12">{plural(view.preview.length, "website")}</span>
-        ) : (
-          <>
-            <SiteIcon domain={r.domain} icon={r.favicon} />
-            <span className="truncate text-xs text-ink-12">{r.domain}</span>
-          </>
-        ))}
+      <div className="flex items-center gap-2">
+        {shown && !tiles[0]!.site && (
+          <span title={r.domain} className="tactile pointer-events-auto flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-xs">
+            <SiteIcon domain={r.domain} icon={r.favicon} className="size-3.5" />
+            <span className="truncate">{r.domain}</span>
+          </span>
+        )}
         <button
           type="button"
           aria-expanded={shown}
           aria-label={shown ? "Hide preview" : "Show preview"}
           onClick={() => setShown(!shown)}
-          className={cn("press h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11", shown ? "ml-auto text-ink-11 hover:bg-ink-3 hover:text-foreground" : "tactile")}
+          className="tactile press pointer-events-auto ml-auto h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11"
         >
           {shown ? "Hide" : "Show preview"}
         </button>
       </div>
       {shown && (
         <div aria-hidden className="grid auto-cols-fr grid-flow-col gap-2">
-          {tiles.map((t) => <PreviewTile key={t.key} t={t} single={tiles.length === 1} domain={r.domain} />)}
+          {tiles.map((t) => <PreviewFrame key={t.key} t={t} single={tiles.length === 1} />)}
         </div>
       )}
     </div>
   )
 }
 
-function PreviewTile({ t, single, domain }: { t: Tile; single: boolean; domain: string }) {
-  // A page still to come takes less room than one there is to look at.
-  const size = cn("rounded-md", !single ? "aspect-[16/10]" : t.thumb ? "aspect-video max-sm:aspect-[5/2]" : "aspect-[7/2]")
-  if (!t.thumb)
-    return (
-      <Skeleton className={cn(size, "min-w-0 px-1.5")}>
-        <span className="max-w-full truncate">{single && t.label.startsWith("/") ? domain + t.label.replace(/^\/$/, "") : t.label}</span>
-      </Skeleton>
-    )
+function PreviewFrame({ t, single }: { t: Tile; single: boolean }) {
   return (
-    <div className={cn(size, "relative min-w-0 overflow-hidden bg-ink-3 shadow-card motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-300")}>
-      <img src={fileUrl(t.thumb)} alt="" draggable={false} className="size-full object-cover object-top" />
-      <span className="tactile absolute bottom-1 left-1 flex h-5 max-w-[calc(100%-8px)] items-center gap-1 rounded-full px-1.5 text-2xs">
-        {t.site ? <SiteIcon domain={t.site.domain} icon={t.site.favicon} className="size-3" /> : <CheckIcon className="size-3 shrink-0" />}
-        <span className="truncate">{t.label}</span>
-      </span>
+    <div
+      className={cn(
+        "pointer-events-auto relative min-w-0 overflow-hidden rounded-md bg-card shadow-menu",
+        // A page still to come takes less room than one there is to look at.
+        !single ? "aspect-[16/10]" : t.thumb ? "aspect-video max-sm:aspect-[5/2]" : "aspect-[7/2]",
+      )}
+    >
+      {t.thumb ? (
+        <img src={fileUrl(t.thumb)} alt="" draggable={false} className="size-full object-cover object-top motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-300" />
+      ) : (
+        <Skeleton className={cn("size-full rounded-none px-1.5 pb-3", t.site && "pt-5")}>
+          <span className="max-w-full truncate">{t.path}</span>
+        </Skeleton>
+      )}
+      {t.site ? (
+        <span title={t.site.domain} className="tactile absolute top-0.5 left-0.5 flex h-5 max-w-[calc(100%-4px)] items-center gap-1 rounded-full pr-1.5 pl-1 text-2xs">
+          <SiteIcon domain={t.site.domain} icon={t.site.favicon} className="size-3" />
+          <span className="truncate">{t.site.domain}</span>
+        </span>
+      ) : t.thumb ? (
+        // Above the edge the drawer covers.
+        <span className="tactile absolute bottom-4 left-1 flex h-5 max-w-[calc(100%-8px)] items-center gap-1 rounded-full px-1.5 text-2xs">
+          <CheckIcon className="size-3 shrink-0" />
+          <span className="truncate">{t.path}</span>
+        </span>
+      ) : null}
     </div>
   )
 }

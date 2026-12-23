@@ -123,7 +123,7 @@ export const install: DocPage = {
             ["To save more of the site, select ", { b: "Save linked pages" }, " instead. Snip follows the page’s links and saves up to 25 pages. ", { b: "More options" }, " lets you save 10, 50 or 100."],
           ],
         },
-        { t: "result", text: "The bottom left of the window shows the progress. Each page shows in your library when it is done." },
+        { t: "result", text: "The bottom right of the window shows the progress. Each page shows in your library when it is done." },
       ],
     },
     {

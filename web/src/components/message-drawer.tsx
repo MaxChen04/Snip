@@ -11,7 +11,7 @@ const DURATION = 4000
 const ERROR_DURATION = 8000
 
 /**
- * What Snip is doing and what it has to say, in one drawer at the bottom left of the window, above the bottom controls and in
+ * What Snip is doing and what it has to say, in one drawer at the bottom right of the window, above the bottom controls and in
  * front of the capture preview. Mounted once, outside the pages, so it stays put through a pan, a zoom, a scroll, and a switch
  * between Canvas, Grid, a website and a board. Messages come from sonner's store (toast and notify), newest on top; the running
  * capture's status sits under them. With neither, there is no drawer.
@@ -75,7 +75,7 @@ export function MessageDrawer() {
         }}
         onBlur={() => void (focused.current = false)}
         className={cn(
-          "fixed bottom-(--toast-bottom,24px) left-4 flex max-h-[calc(100svh-var(--toast-bottom,24px)-1rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto sm:left-6",
+          "fixed bottom-(--toast-bottom,24px) right-4 flex max-h-[calc(100svh-var(--toast-bottom,24px)-1rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto sm:right-6",
           !idle && "surface-raised rounded-3xl bg-card p-2 text-foreground shadow-modal motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-200",
           toasts.length ? "z-[60]" : "z-40",
         )}

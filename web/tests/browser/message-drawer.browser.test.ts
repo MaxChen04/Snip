@@ -1,4 +1,4 @@
-// The message drawer and the capture preview behind it: bottom left of the window on every page, whatever the gallery does.
+// The message drawer and the capture preview behind it: bottom right of the window on every page, whatever the gallery does.
 import assert from "node:assert/strict"
 import { after, before, test } from "node:test"
 import type { Locator, Page } from "playwright"
@@ -45,13 +45,15 @@ const boxOf = async (l: Locator) => {
 }
 const grid = (page: Page) => page.evaluate(() => { localStorage.setItem("rs.view", "grid"); window.dispatchEvent(new Event("rs:view")) })
 
-test("the preview and its drawer hold the bottom left through a zoom, a pan, a scroll and a switch to Grid, clear of the controls", async () => {
+test("the preview and its drawer hold the bottom right through a zoom, a pan, a scroll and a switch to Grid, clear of the controls", async () => {
   const { page, consoleErrors } = await open([running()], { pages: { ref1: [pageOf("one", "/")] } })
   await preview(page).waitFor()
   await status(page).getByText("Crawling studio.example").waitFor()
   const where = async () => ({ drawer: await boxOf(drawer(page)), preview: await boxOf(preview(page)) })
   const start = await where()
-  assert.ok(start.drawer.x < 40 && start.preview.x < 40, "at the left")
+  const right = (b: { x: number; width: number }) => page.viewportSize()!.width - b.x - b.width
+  assert.ok(right(start.drawer) < 40 && right(start.preview) < 40, "at the right")
+  assert.ok(start.preview.x > page.viewportSize()!.width / 2, "and not past the middle")
   assert.ok(start.preview.y > 400, "at the bottom")
   // The drawer lies over the preview's lower edge.
   assert.ok(start.preview.y < start.drawer.y && start.preview.y + start.preview.height > start.drawer.y, "they overlap")
@@ -104,12 +106,27 @@ test("a website captured again does not pass its earlier pages off as new", asyn
   assert.match(shown[0]!, /again/)
 })
 
+test("one website is named once above its frames, which stand on nothing of their own", async () => {
+  const { page } = await open([running()], { pages: { ref1: [pageOf("one", "/"), pageOf("two", "/pricing")] } })
+  await preview(page).locator("img").nth(1).waitFor()
+  await boxOf(preview(page))
+  assert.equal(await preview(page).getByText("studio.example", { exact: true }).count(), 1)
+  for (const path of ["/", "/pricing", "/work"]) assert.equal(await preview(page).getByText(path, { exact: true }).count(), 1, path)
+  const bare = await preview(page).evaluate((el) => [el, el.lastElementChild!].map((x) => { const s = getComputedStyle(x); return [s.backgroundColor, s.boxShadow, s.borderTopWidth, s.paddingTop, s.pointerEvents] }))
+  for (const b of bare) assert.deepEqual(b, ["rgba(0, 0, 0, 0)", "none", "0px", "0px", "none"], "no shared card, and the gallery between the frames can be used")
+  // The drawer lies over the frames' lower edge, but not over the paths.
+  await until("the drawer overlaps the frames, and their paths are clear of it", () => page.evaluate(() => {
+    const [d, frame, path] = ["[data-message-drawer]", "[data-capture-preview] img", "[data-capture-preview] img + span"].map((s) => document.querySelector(s)!.getBoundingClientRect())
+    return frame!.top < d!.top && frame!.bottom > d!.top && path!.bottom <= d!.top
+  }))
+})
+
 test("several captures at once are previewed by website", async () => {
   const other = running({ id: "ref2", domain: "atlas.example", mode: "single", maxPages: 1, progress: "Capturing 1/1: /", claimedAt: at(2) })
   const { page } = await open([running(), other], { pages: { ref1: [pageOf("one", "/")] } })
-  await preview(page).getByText("2 websites").waitFor()
   await preview(page).getByText("studio.example").waitFor()
   await preview(page).getByText("atlas.example").waitFor()
+  assert.equal(await preview(page).evaluate((el) => el.lastElementChild!.childElementCount), 2, "a frame each")
   await status(page).getByText("+1 more").waitFor()
 })
 
@@ -123,8 +140,7 @@ test("Hide folds only the preview, keeps the keyboard's place and the choice, an
   assert.equal(await show.evaluate((el) => el === document.activeElement), true, "focus stays on the button that brings it back")
   assert.equal(await preview(page).locator("img").count(), 0)
   await status(page).getByRole("button", { name: "Cancel", exact: true }).click({ trial: true })
-  const b = (await show.boundingBox())!, d = (await drawer(page).boundingBox())!
-  assert.ok(b.y + b.height <= d.y, "the button stands clear of the drawer")
+  await until("the button stands clear of the drawer", () => page.evaluate(() => document.querySelector("[data-capture-preview] button")!.getBoundingClientRect().bottom <= document.querySelector("[data-message-drawer]")!.getBoundingClientRect().top))
   await grid(page)
   await page.getByRole("button", { name: "Page 0", exact: true }).waitFor()
   await show.waitFor()
@@ -165,6 +181,8 @@ test("messages join the drawer above the running status, each until read or dism
   assert.equal(await page.locator("[data-sonner-toaster]").count(), 0, "there is no second place for messages")
   for (const n of [2, 3, 4, 5, 6]) await messages(page).filter({ hasText: `site${n}.example` }).getByRole("button", { name: "Open" }).waitFor()
   await status(page).getByText("Crawling studio.example").waitFor()
+  // Two reads, so not while the drawer still slides in.
+  await boxOf(drawer(page))
   const [list, below] = [await drawer(page).locator("ol").boundingBox(), await status(page).boundingBox()]
   assert.ok(list!.y + list!.height <= below!.y, "the status is under them, not covered")
   // Pointing at them holds them; dismissing one leaves the rest.
@@ -191,7 +209,8 @@ test("a message lifts the preview, so what is being captured and Hide stay in si
   await until("the preview stands on the drawer", async () => {
     const [p, d] = [(await preview(page).boundingBox())!, (await drawer(page).boundingBox())!]
     const img = (await preview(page).locator("img").boundingBox())!
-    return p.y + p.height > d.y && img.y + img.height <= d.y + 1
+    const seen = d.y - img.y
+    return p.y + p.height > d.y && seen > img.height * 0.7
   })
   await page.getByRole("button", { name: "Hide preview" }).click({ trial: true })
 })
