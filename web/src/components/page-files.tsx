@@ -1,3 +1,4 @@
+import { toast } from "sonner"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { CopyIcon, DownloadIcon, ExternalLinkIcon } from "@/components/icons"
 import { notify } from "@/components/notify"
@@ -132,7 +133,7 @@ function useFileText(key: string) {
 const copyText = (text: string, what: string) => {
   navigator.clipboard?.writeText(text).then(
     () => notify(`Copied ${what}`),
-    () => notify("Copy failed"),
+    () => toast.error("Copy failed"),
   )
 }
 

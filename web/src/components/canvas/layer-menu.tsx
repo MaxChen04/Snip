@@ -1,5 +1,5 @@
 /**
- * The board's right-click layer menu, driven by props: the board owns the items, the history and the toast text.
+ * The board's right-click layer menu, driven by props: the board owns the items, the history and what it says.
  * The CSS is scoped under .lmn (kit-shield first, so Tailwind's preflight doesn't leak in) and also styles
  * LayerFrame and LayerLock, which rely on the board always mounting the menu.
  */
@@ -118,7 +118,7 @@ const ACCENT = "#2d9cff"
 const TINT = "rgba(45,156,255,0.28)" // the accent at .28
 const VARS = {
   "--lmn-panel": "#232325", "--lmn-well": "#1a1a1b", "--lmn-tab": "#2f2f32", "--lmn-row": "#2f2f32", "--lmn-ink": "#ececef", "--lmn-text": "#d9d9dd",
-  "--lmn-mute": "#9b9ba1", "--lmn-icon": "#a8a8ae", "--lmn-accent": ACCENT, "--lmn-toast": "#111111", "--lmn-speed": "2.2s",
+  "--lmn-mute": "#9b9ba1", "--lmn-icon": "#a8a8ae", "--lmn-accent": ACCENT, "--lmn-speed": "2.2s",
   "--lmn-font": '"Inter Variable", Inter, system-ui, -apple-system, sans-serif',
 } as CSSProperties
 
@@ -129,10 +129,8 @@ export function LayerMenu({
   session,
   focus,
   target,
-  toast,
   onAction,
   onAdjust,
-  onUndo,
   onClose,
 }: {
   open: boolean
@@ -143,13 +141,10 @@ export function LayerMenu({
   /** Open on this row (and its ruler): the keyboard shortcut that opened the menu. */
   focus?: LayerActionId
   target: LayerTarget
-  /** The black toast; a new id shows it again. undo: false leaves out the Undo button. */
-  toast: { text: string; id: number; undo?: boolean } | null
   /** An on/off or one-shot row was picked (also a ruler row on a locked target, for the board to refuse). */
   onAction: (id: LayerActionId) => void
   /** A ruler: opened ("start"), moved, kept ("end") or put back ("cancel", value = where it started). */
   onAdjust: (id: AdjustId, value: number, phase: "start" | "change" | "end" | "cancel") => void
-  onUndo: () => void
   onClose: () => void
 }) {
   const uid = "lmn" + useId().replace(/[^a-zA-Z0-9]/g, "")
@@ -167,7 +162,6 @@ export function LayerMenu({
   const valRef = useRef(0)
   const snap = useRef<number | null>(null)
   const [tapeDrag, setTapeDrag] = useState(false)
-  const [shown, setShown] = useState(false)
   const items = LAYER_TABS[tab]!.items
   const props = useRef({ onAdjust, onClose, target })
   props.current = { onAdjust, onClose, target }
@@ -241,7 +235,6 @@ export function LayerMenu({
   useLayoutEffect(() => {
     if (!open) return
     closeAdj()
-    setShown(false)
     const row = focus && ROWS.find((r) => r.id === focus)
     if (row) {
       setTab(row.tab)
@@ -267,14 +260,6 @@ export function LayerMenu({
     const a = document.activeElement
     if (el?.isConnected && (!a || a === document.body || menuRef.current?.contains(a))) el.focus({ preventScroll: true })
   }, [open])
-
-  // ---------------- the toast: shows for 3.2s per message
-  useEffect(() => {
-    if (!toast) return
-    setShown(true)
-    const t = setTimeout(() => setShown(false), 3200)
-    return () => clearTimeout(t)
-  }, [toast])
 
   // ---------------- layout: highlight, scroll, preview card, scroll indicator (measured after each render)
   const listH = Math.min(items.length * ROW + (adj ? ADJ_H : 0), 8.2 * ROW)
@@ -319,7 +304,7 @@ export function LayerMenu({
   // ---------------- keys, a press outside, the canvas moving under it
   useEffect(() => {
     if (!open) return
-    const inside = (t: EventTarget | null) => t instanceof Element && !!t.closest(".lmn-menu, .lmn-peek, .lmn-toast")
+    const inside = (t: EventTarget | null) => t instanceof Element && !!t.closest(".lmn-menu, .lmn-peek, [data-message-drawer]")
     const key = (e: KeyboardEvent) => {
       const a = adjRef.current
       const accel = layerShortcut(e)
@@ -522,20 +507,6 @@ export function LayerMenu({
         </div>
       </div>
 
-      <div className={`lmn-toast${toast && shown ? "" : " shut"}`} style={narrow ? { left: 16, bottom: 88 } : undefined} role="status">
-        <span>{toast?.text}</span>
-        {toast?.undo !== false && (
-          <button
-            type="button"
-            onClick={() => {
-              setShown(false)
-              onUndo()
-            }}
-          >
-            Undo
-          </button>
-        )}
-      </div>
     </div>,
     document.body,
   )
@@ -644,11 +615,6 @@ const CSS = `/* kit-shield: undo Tailwind preflight inside the component (Kit) *
 .lmn-fade { animation: lmn-fade .22s ease; }
 @keyframes lmn-fade { from { opacity: 0; transform: translateY(3px); } }
 
-/* the toast */
-.lmn-toast { position: fixed; left: 24px; bottom: 24px; display: flex; align-items: center; gap: 14px; background: var(--lmn-toast); color: #fff; border-radius: 12px; padding: 10px 12px 10px 14px; font-size: 13px; font-weight: 500; transition: opacity .2s, transform .25s; z-index: 6; }
-.lmn-toast.shut { opacity: 0; transform: translateY(8px); pointer-events: none; }
-.lmn-toast button { background: #2a2a2d; color: #fff; font-size: 12.5px; font-weight: 600; border-radius: 8px; padding: 6px 10px; }
-
 /* preview loops */
 .lmn-pv .a { transform-box: fill-box; transform-origin: center; }
 .lmn-pv svg * { animation-duration: var(--lmn-speed); animation-timing-function: ease-in-out; animation-iteration-count: infinite; }
@@ -688,5 +654,5 @@ const CSS = `/* kit-shield: undo Tailwind preflight inside the component (Kit) *
 .lmn-pv .k-gap { animation-name: lmn-gap; }
 @keyframes lmn-exp { 0%,10% { transform: translate(0,0); opacity: 0; } 25% { opacity: 1; } 60%,75% { transform: translate(0,-10px); opacity: 1; } 100% { transform: translate(0,-14px); opacity: 0; } }
 .lmn-pv .k-exp { animation-name: lmn-exp; }
-@media (prefers-reduced-motion: reduce) { .lmn-pv svg * { animation: none !important; } .lmn-menu, .lmn-peek, .lmn-hl, .lmn-pill, .lmn-listwrap, .lmn-adj, .lmn-ruler .tape, .lmn-toast { transition-duration: 0s !important; } }
+@media (prefers-reduced-motion: reduce) { .lmn-pv svg * { animation: none !important; } .lmn-menu, .lmn-peek, .lmn-hl, .lmn-pill, .lmn-listwrap, .lmn-adj, .lmn-ruler .tape { transition-duration: 0s !important; } }
 `

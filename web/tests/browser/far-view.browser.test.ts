@@ -90,7 +90,9 @@ async function emptyPoint(page: Page) {
   for (const y of [140, 300, 460, 620, 760]) for (const x of [24, 1416]) {
     await page.mouse.move(x, y, { steps: 2 })
     await sleep(40)
-    if (!(await far(page)).hover && (await cursor(page)) === "arrow") return { x, y }
+    // Not on what stands over the canvas, such as the message drawer: the library has a capture running.
+    const onCanvas = await page.evaluate(([x, y]) => !!document.elementFromPoint(x!, y!)?.closest('[aria-roledescription="canvas"]'), [x, y])
+    if (onCanvas && !(await far(page)).hover && (await cursor(page)) === "arrow") return { x, y }
   }
   throw new Error("no empty canvas at the edges")
 }

@@ -160,12 +160,11 @@ test("a running capture's status and Cancel stay on screen after the canvas pans
 
   await page.evaluate(() => { localStorage.setItem("rs.view", "grid"); window.dispatchEvent(new Event("rs:view")) })
   await page.getByRole("button", { name: "Page 39", exact: true }).waitFor()
-  // At the top of the Grid, the status sits above what it is pinned over: the pages landing and the first saves.
+  // At the top of the Grid, the status and its preview are at the bottom, clear of the newest saves.
   await sleep(200)
-  const status = (await card(t).boundingBox())!
-  for (const below of [page.locator("[data-slot=skeleton]").first(), page.getByRole("button", { name: "Page 0", exact: true })]) {
-    const b = (await below.boundingBox())!
-    assert.ok(b.y >= status.y + status.height, "the Grid starts below the pinned status, not under it")
+  const first = (await page.getByRole("button", { name: "Page 0", exact: true }).boundingBox())!
+  for (const pinned of [card(t), page.locator("[data-capture-preview]")]) {
+    assert.ok((await pinned.boundingBox())!.y >= first.y + first.height, "the newest save is above the drawer, not under it")
   }
   await page.getByRole("button", { name: "Page 39", exact: true }).scrollIntoViewIfNeeded()
   await sleep(200)
@@ -481,13 +480,13 @@ test("a crawl with a known total shows N of M pages and a real fraction, and one
   assert.equal(await unknown.page.getByText(/more queued/).count(), 0)
 })
 
-test("a crawl's page being captured and the pages queued behind it are one pending tile, and nothing on them spins", async () => {
+test("the preview holds one place for the page being captured, the count is the status's, and nothing on the tile spins", async () => {
   const t = await withRunning(reference({ status: "capturing", mode: "crawl", maxPages: 10, progress: "Capturing 4/10: /pricing" }))
-  const pending = t.page.locator("[data-slot=skeleton]").filter({ hasText: /^(\/pricing|6 more queued)$/ })
-  await t.page.getByText("6 more queued").waitFor()
-  assert.equal(await pending.count(), 2)
+  const pending = t.page.locator("[data-slot=skeleton]").filter({ hasText: /pricing$/ })
+  await pending.waitFor()
+  await card(t).getByText("4 of 10 pages").waitFor()
+  assert.equal(await t.page.locator("[data-slot=skeleton]").count(), 1, "one page is being captured")
   const looks = await pending.evaluateAll((els) => els.map((el) => { const s = getComputedStyle(el); return [el.className, s.animationName, s.borderStyle].join("|") }))
-  assert.equal(looks[0], looks[1], "the two pending tiles look different")
   assert.match(looks[0]!, /skeleton-breathe/)
   assert.equal(await pending.locator("[data-slot=spinner], svg").count(), 0)
 
@@ -517,7 +516,7 @@ test("in the site, the capture pill shows how far it has got only when the crawl
 })
 
 test("cancelling says what was kept once: the receipt stays and no toast repeats it, in the website view and on home, stopped or failed", async () => {
-  const toasts = (t: Awaited<ReturnType<typeof withRunning>>) => t.page.locator("[data-sonner-toast]")
+  const toasts = (t: Awaited<ReturnType<typeof withRunning>>) => t.page.locator("[data-message]")
   const cases = [
     { where: "/?site=ref1", ended: { status: "ready", cancelled: true, stopped: true }, receipt: "Stopped · 2 pages kept" },
     { where: "/", ended: { status: "ready", cancelled: true, stopped: true }, receipt: "Stopped · 2 pages kept" },
