@@ -88,13 +88,13 @@ test("screencast is given up after 3 misses in a row, and invalid or wrong-sized
 })
 
 test("an expensive scroll takes fewer frames but still visits the bottom and returns to the top", async (t) => {
-  const { browser } = await launchTestBrowser()
+  const { browser, policy } = await launchTestBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     await page.setContent("<style>body{margin:0;height:4600px;background:linear-gradient(red,blue)}</style>")
     let elapsed = 0
     t.mock.method(performance, "now", () => elapsed)
-    const { frames, recording } = await recordScroll(page, true, "webm", () => { elapsed += 2000 })
+    const { frames, recording } = await recordScroll(page, true, "webm", () => { elapsed += 2000 }, undefined, { resizeRepair: policy.guardRequired })
     assert.ok(recording)
     assert.ok(frames.length > 5 && frames.length < 30, `got ${frames.length} frames instead of 101`)
     assert.equal(frames.at(-1)?.scrollY, 4000)
@@ -139,11 +139,11 @@ test("stills converted together keep each frame's own image, in order", { timeou
 })
 
 test("scroll recording streams frames into a half-size video and keeps full-size stills where sampled", { timeout: 60_000 }, async () => {
-  const { browser } = await launchTestBrowser()
+  const { browser, policy } = await launchTestBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await page.setContent(`<style>body{margin:0}div{height:${BAND}px}</style>${COLORS.map(([r, g, b]) => `<div style="background:rgb(${r},${g},${b})"></div>`).join("")}`)
-    const { frames, recording } = await recordScroll(page, true, "webm")
+    const { frames, recording } = await recordScroll(page, true, "webm", undefined, undefined, { resizeRepair: policy.guardRequired })
     const travel = COLORS.length * BAND - 900
     assert.equal(frames.length, Math.ceil(travel / 40) + 1)
     assert.deepEqual(frames.flatMap((f, i) => (f.still ? [i] : [])), sampleIndexes(frames.length))

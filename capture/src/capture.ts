@@ -507,6 +507,7 @@ export async function recordScroll(
   recordingFormat: Recording["ext"] = "gif",
   tick: Tick = noTick,
   diagnostics?: FrameGeometryDiagnostics,
+  opts: { resizeRepair?: boolean } = {},
 ) {
   const frames: Frame[] = []
   const { width: vw, height: vh } = page.viewportSize()!
@@ -543,6 +544,7 @@ export async function recordScroll(
     await writer!.add(png, ms)
   }
   try {
+    if (cdp && opts.resizeRepair) await syncContentsSize(page, vw, vh, { cdp, diagnostics })
     cast = cdp ? await screencast(cdp, expectedFrame.width, expectedFrame.height, 250, format, diagnostics) : null
     const started = performance.now()
     for (let y = 0, count = 1; ; y += step, count++) {
@@ -883,6 +885,44 @@ const waitRafs = (page: PwPage) =>
   page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))).catch(() => {})
 
 /**
+ * Align the compositor's content size in DIP with the requested CSS viewport via Browser.setContentsSize
+ * when the window is in normal state (skips non-normal windows, waits 2 rAFs, bounded timeout).
+ */
+async function syncContentsSize(
+  page: PwPage,
+  width: number,
+  height: number,
+  opts: { cdp?: CDPSession; diagnostics?: FrameGeometryDiagnostics } = {},
+): Promise<boolean> {
+  if (opts.diagnostics) opts.diagnostics.contentSizeAttempts++
+  const ownsCdp = !opts.cdp
+  let cdp: CDPSession | null = opts.cdp ?? null
+  try {
+    cdp ??= await page.context().newCDPSession(page)
+    const win = await withCdpTimeout(
+      RESIZE_CDP_TIMEOUT_MS,
+      cdp.send("Browser.getWindowForTarget", {}),
+      "Browser.getWindowForTarget",
+    ) as { windowId?: number; bounds?: { windowState?: string } }
+    if (typeof win.windowId !== "number") throw new Error("Missing windowId")
+    const state = win.bounds?.windowState
+    if (state !== undefined && state !== "normal") return false
+    await withCdpTimeout(
+      RESIZE_CDP_TIMEOUT_MS,
+      (cdp as unknown as { send: (method: string, params: object) => Promise<unknown> }).send("Browser.setContentsSize", { windowId: win.windowId, width, height }),
+      "Browser.setContentsSize",
+    )
+    await waitRafs(page)
+    return true
+  } catch {
+    if (opts.diagnostics) opts.diagnostics.contentSizeFallbacks++
+    return false
+  } finally {
+    if (ownsCdp) await cdp?.detach().catch(() => {})
+  }
+}
+
+/**
  * Record the parts of the page that move on their own (canvas gradients, marquees, carousels) as short real-time clips.
  * Each section is probed after one-shot animations finish, comparing its own pixels so motion elsewhere or a caret doesn't
  * count; one that repaints without changing is watched once more, since a loop can hold still or start late. Touching
@@ -1183,24 +1223,15 @@ export async function recordLiveSections(
   })
   const cssViewport = () => page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
   const applyContentsSize = async (height: number): Promise<boolean> => {
-    diag.contentSizeAttempts++
+    let cdp: CDPSession
     try {
-      const cdp = await getSizingCdp()
-      const win = await withCdpTimeout(RESIZE_CDP_TIMEOUT_MS, cdp.send("Browser.getWindowForTarget", {}), "Browser.getWindowForTarget") as { windowId?: number; bounds?: { windowState?: string } }
-      if (typeof win.windowId !== "number") throw new Error("Missing windowId")
-      const state = win.bounds?.windowState
-      if (state !== undefined && state !== "normal") return false
-      await withCdpTimeout(
-        RESIZE_CDP_TIMEOUT_MS,
-        (cdp as unknown as { send: (method: string, params: object) => Promise<unknown> }).send("Browser.setContentsSize", { windowId: win.windowId, width: vw, height }),
-        "Browser.setContentsSize",
-      )
-      await waitRafs(page)
-      return true
+      cdp = await getSizingCdp()
     } catch {
+      diag.contentSizeAttempts++
       diag.contentSizeFallbacks++
       return false
     }
+    return syncContentsSize(page, vw, height, { cdp, diagnostics: diag })
   }
   const applyVisibleSizeOnce = async (height: number): Promise<boolean> => {
     if (visibleSizeTriedFor.has(height)) return false
@@ -1398,6 +1429,7 @@ export async function recordLiveSections(
   }
   try {
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur?.()).catch(() => {}) // no caret
+    if (resizeRepair) await applyContentsSize(vh)
     if (inView) {
       pinned = await bars("all").catch(() => [])
       await bars("none").catch(() => {})
@@ -2537,10 +2569,14 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       })()
       void mobileTask.catch(() => {})
 
+      if (guardState?.resizeRepair) {
+        const vp = dPage.viewportSize()
+        if (vp) await syncContentsSize(dPage, vp.width, vp.height, { diagnostics: guardState.diagnostics })
+      }
       await run(dPage, MOTION_JS, { op: "install" }).then(() => tick(), () => {})
       const loadMotion = await takeMotion(dPage) // what played while loading: its entrance
       tick()
-      const scroll = await recordScroll(dPage, true, recordingFormat, tick, guardState?.diagnostics)
+      const scroll = await recordScroll(dPage, true, recordingFormat, tick, guardState?.diagnostics, { resizeRepair: guardState?.resizeRepair ?? false })
       guardState?.assertHealthy()
       const scrollMotion = await takeMotion(dPage)
       tick()

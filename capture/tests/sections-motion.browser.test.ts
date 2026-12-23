@@ -256,7 +256,7 @@ test("motion installed before load logs entrance staggers, and names the page's 
 test("live clips are recorded only for sections that move, cropped to the section, with fixed bars put back", async () => {
   const { recordLiveSections } = await import("../src/capture")
   const { closeRenderer } = await import("../src/sheet")
-  const browser = await launch()
+  const { browser, policy } = await launchTestBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     await page.setContent(`<style>
@@ -268,7 +268,7 @@ test("live clips are recorded only for sections that move, cropped to the sectio
     const sharp = (await import("sharp")).default
     const blank = await sharp({ create: { width: 800, height: 1500, channels: 3, background: "white" } }).jpeg().toBuffer()
     const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
-    const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView)
+    const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, { resizeRepair: policy.guardRequired })
     // The clip's first frame is the last patch of its band, so the screenshot shows the frame the clip starts on.
     const last = inView.patches.at(-1)!
     assert.deepEqual([last.y, last.height, last.jpeg === clips[1]!.still], [500, 500, true], "the clip's first frame is patched into the shot, over any in-view patch")
@@ -293,7 +293,7 @@ test("live clips are recorded only for sections that move, cropped to the sectio
     </style><div class="bg"></div><header>nav</header><div class="hero">hero</div><div class="rest">still</div>`)
     const shared = await recordLiveSections(page, [
       { kind: "header", label: "h", y: 0, height: 100 }, { kind: "hero", label: "hero", y: 100, height: 400 }, { kind: "section", label: "rest", y: 500, height: 900 },
-    ], "webm")
+    ], "webm", new Map(), undefined, undefined, { resizeRepair: policy.guardRequired })
     assert.ok(shared[0] && shared[0] === shared[1], "header and hero share one clip")
     assert.deepEqual([shared[0]!.y, shared[0]!.height], [0, 500])
     assert.equal(shared[2], null)
@@ -306,7 +306,7 @@ test("live clips are recorded only for sections that move, cropped to the sectio
 test("a section whose motion only starts a beat after it scrolls in is recorded, as long as the page keeps repainting", async () => {
   const { recordLiveSections } = await import("../src/capture")
   const { closeRenderer } = await import("../src/sheet")
-  const browser = await launch()
+  const { browser, policy } = await launchTestBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     // Like a product video that holds on its last frame before looping, or a demo that loads on view: nothing moves for
@@ -323,7 +323,7 @@ test("a section whose motion only starts a beat after it scrolls in is recorded,
       new IntersectionObserver((es, io) => { if (es[0].isIntersecting) { io.disconnect(); setTimeout(() => document.getElementById("box").classList.add("go"), 1000) } }).observe(document.getElementById("demo"))
     </script>`)
     const cuts = [0, 800, 1600].map((y, i) => ({ kind: "section" as const, label: `Part ${i}`, y, height: 800 }))
-    const clips = await recordLiveSections(page, cuts, "webm")
+    const clips = await recordLiveSections(page, cuts, "webm", new Map(), undefined, undefined, { resizeRepair: policy.guardRequired })
     assert.equal(clips[0], null)
     assert.ok(clips[1], "the demo is recorded although it was still for the first probe window")
     assert.equal(clips[2], null)
@@ -336,7 +336,7 @@ test("a section whose motion only starts a beat after it scrolls in is recorded,
 test("one-shot reveals and a focused caret don't make clips, and a section seen on an earlier page reuses its clip", async () => {
   const { recordLiveSections, liveSignature } = await import("../src/capture")
   const { closeRenderer } = await import("../src/sheet")
-  const browser = await launch()
+  const { browser, policy } = await launchTestBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     await page.setContent(`<style>body { margin: 0 } section { height: 500px } .reveal { opacity: 0; transition: opacity 1.2s } .reveal.in { opacity: 1 }</style>
@@ -348,11 +348,11 @@ test("one-shot reveals and a focused caret don't make clips, and a section seen 
         document.getElementById("field").focus()
       </script>`)
     const cuts = [0, 500, 1000].map((y, i) => ({ kind: "section" as const, label: `Block ${i}`, y, height: 500 }))
-    assert.deepEqual(await recordLiveSections(page, cuts, "webm"), [null, null, null])
+    assert.deepEqual(await recordLiveSections(page, cuts, "webm", new Map(), undefined, undefined, { resizeRepair: policy.guardRequired }), [null, null, null])
 
     const earlier = { key: "refs/r/a/p0/section-2-live.webm", height: 500, durationMs: 3000 }
     const seenCut = { ...cuts[2]!, fp: "abc" }
-    const reused = await recordLiveSections(page, [cuts[0]!, cuts[1]!, seenCut], "webm", new Map([[liveSignature(seenCut)!, earlier]]))
+    const reused = await recordLiveSections(page, [cuts[0]!, cuts[1]!, seenCut], "webm", new Map([[liveSignature(seenCut)!, earlier]]), undefined, undefined, { resizeRepair: policy.guardRequired })
     assert.deepEqual([reused[0], reused[1]], [null, null])
     assert.equal(reused[2]!.recording, null, "nothing recorded again")
     assert.deepEqual(reused[2]!.reuse, earlier)
@@ -419,7 +419,7 @@ test("sections that look different scrolled into view are patched into the full-
   const { recordLiveSections, patchInView, fullPageShotForTest } = await import("../src/capture")
   const { closeRenderer } = await import("../src/sheet")
   const sharp = (await import("sharp")).default
-  const browser = await launch()
+  const { browser, policy } = await launchTestBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     // Reveals that undo themselves out of view: a shot taken from the top shows them hidden.
@@ -435,7 +435,7 @@ test("sections that look different scrolled into view are patched into the full-
 
     const cuts = [{ kind: "section" as const, label: "Top", y: 0, height: 600 }, { kind: "section" as const, label: "Tall", y: 600, height: 1500 }, { kind: "section" as const, label: "End", y: 2100, height: 600 }]
     const inView = { shot: shot.buf, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
-    await recordLiveSections(page, cuts, "webm", new Map(), inView)
+    await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, { resizeRepair: policy.guardRequired })
     assert.ok(inView.patches.length >= 2, `the tall section is patched in several frames, got ${inView.patches.length}`)
     assert.ok(inView.patches.every((p) => p.y >= 600 && p.y < 2100), "only the section that differs")
     const patched = await patchInView(shot.buf, inView.patches)
@@ -453,7 +453,7 @@ test("only bars pinned to the viewport edges are hidden: fixed backgrounds and p
   const { recordLiveSections } = await import("../src/capture")
   const sharp = (await import("sharp")).default
   const { closeRenderer } = await import("../src/sheet")
-  const browser = await launch()
+  const { browser, policy } = await launchTestBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     // The only motion on the page is a full-screen fixed background, and a header bar that blinks.
@@ -469,7 +469,7 @@ test("only bars pinned to the viewport edges are hidden: fixed backgrounds and p
     // A blank shot, so every section differs and keeps its in-view frame: that frame shows what was hidden.
     const blank = await sharp({ create: { width: 800, height: 1800, channels: 3, background: "white" } }).jpeg().toBuffer()
     const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
-    const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView)
+    const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, { resizeRepair: policy.guardRequired })
     assert.ok(clips[1] && clips[2], "the fixed background is kept, so lower sections still move")
     const frame = inView.patches.find((p) => p.y === 600)!
     const px = [...(await sharp(frame.jpeg).extract({ left: 100, top: 20, width: 1, height: 1 }).raw().toBuffer())]
@@ -584,7 +584,7 @@ test("without clips, in-view patches come from one still per section, on desktop
   const { recordLiveSections, patchInView, fullPageShotAtForTest, OBSERVED_FOR_TEST, HOLD_RESIZE_FOR_TEST } = await import("../src/capture")
   const sharp = (await import("sharp")).default
   const px = async (img: Buffer, x: number, y: number) => [...(await sharp(img).extract({ left: x, top: y, width: 1, height: 1 }).raw().toBuffer())]
-  const browser = await launch()
+  const { browser, policy } = await launchTestBrowser()
   try {
     for (const { name, options, dpr } of [
       { name: "desktop", options: { viewport: { width: 800, height: 600 } }, dpr: 1 },
@@ -603,7 +603,7 @@ test("without clips, in-view patches come from one still per section, on desktop
       const cuts = [{ y: 0, height: 900 }, { y: 900, height: 700 }, { y: 1600, height: 900 }].map((c, i) => ({ kind: "section" as const, label: `Part ${i}`, ...c }))
       const inView = { shot: shot.buf, patches: [] as { y: number; height: number; jpeg: Buffer }[], dpr }
       // "gif": the Worker takes no clips, so nothing is recorded, but the patches are still collected.
-      assert.deepEqual(await recordLiveSections(page, cuts, "gif", new Map(), inView), [null, null, null])
+      assert.deepEqual(await recordLiveSections(page, cuts, "gif", new Map(), inView, undefined, { resizeRepair: name === "desktop" && policy.guardRequired }), [null, null, null])
       assert.ok(inView.patches.length >= 1 && inView.patches.every((p) => p.y >= 900 && p.y < 1600), `${name}: only the revealing section, got ${inView.patches.map((p) => p.y)}`)
       const patched = await patchInView(shot.buf, inView.patches, dpr)
       assert.deepEqual(imageSizeOf(await sharp(patched).metadata()), [shot.width, shot.height], `${name}: same size`)
@@ -721,7 +721,7 @@ test("a crawl page past the clip limit and the mobile shot still get in-view pat
 test("a moving section taller than the viewport is recorded whole, unless growing the viewport moves the layout", { timeout: 120_000 }, async () => {
   const { recordLiveSections } = await import("../src/capture")
   const { closeRenderer } = await import("../src/sheet")
-  const browser = await launch()
+  const { browser, policy } = await launchTestBrowser()
   try {
     for (const [name, css, height, want] of [["fixed height", "height: 800px", 800, 800], ["viewport-sized", "height: 130vh", 780, 600]] as const) {
       const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
@@ -729,7 +729,7 @@ test("a moving section taller than the viewport is recorded whole, unless growin
         body { margin: 0 } section { ${css} } .rest { height: 1200px }
         #spin { width: 80px; height: 80px; background: tomato; animation: move 1s linear infinite } @keyframes move { to { transform: translateX(600px) } }
       </style><section><div id="spin"></div></section><div class="rest"></div>`)
-      const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "hero", y: 0, height }], "webm")
+      const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "hero", y: 0, height }], "webm", new Map(), undefined, undefined, { resizeRepair: policy.guardRequired })
       assert.deepEqual([clips[0]?.height, clips[0]?.recording?.height], [want, want], name)
       assert.deepEqual(page.viewportSize(), { width: 800, height: 600 }, `${name}: the viewport is put back`)
       await page.close()
@@ -744,7 +744,7 @@ test("a tall section is recorded whole only if growing the viewport leaves the p
   const { recordLiveSections } = await import("../src/capture")
   const { closeRenderer } = await import("../src/sheet")
   const sharp = (await import("sharp")).default
-  const browser = await launch()
+  const { browser, policy } = await launchTestBrowser()
   // The viewport is 600 tall and grows to 800 for the 800px section "b", cut at y=600 of a 1800px page. Every case
   // keeps the page 1800px tall at both heights, so only where the sections sit tells whether the layout moved.
   const sec = (cls: string, height: string) => `<section class="${cls}" style="height: ${height}"></section>`
@@ -779,7 +779,7 @@ test("a tall section is recorded whole only if growing the viewport leaves the p
 
       const blank = await sharp({ create: { width: 800, height: 1800, channels: 3, background: "white" } }).jpeg().toBuffer()
       const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
-      const clips = await recordLiveSections(page, [{ kind: "section" as const, label: "b", y: 600, height: 800 }], "webm", new Map(), inView)
+      const clips = await recordLiveSections(page, [{ kind: "section" as const, label: "b", y: 600, height: 800 }], "webm", new Map(), inView, undefined, { resizeRepair: policy.guardRequired })
       assert.deepEqual([clips[0]?.height, clips[0]?.recording?.height], [want, want], name)
       assert.deepEqual(page.viewportSize(), { width: 800, height: 600 }, `${name}: the viewport is put back`)
       // The clip's first frame is pasted into the screenshot at the section's place: it must show the section, not the one above it.
@@ -866,6 +866,11 @@ test("desktop tall animated section with landmarks records whole twice across gr
         assert.ok(samples.bot[0]! > 180 && samples.bot[2]! < 100, `bot red landmark: ${samples.bot}`)
       }
       assert.equal(diag.invalidFrames, 0, `dpr=${dpr} unexpected invalid frames: ${JSON.stringify(diag)}`)
+      assert.equal(diag.visibleSizeAttempts, 0, `dpr=${dpr} unexpected visibleSizeAttempts: ${JSON.stringify(diag)}`)
+      assert.equal(diag.contentSizeFallbacks, 0, `dpr=${dpr} unexpected contentSizeFallbacks: ${JSON.stringify(diag)}`)
+      assert.equal(diag.restoreFailures, 0, `dpr=${dpr} unexpected restoreFailures: ${JSON.stringify(diag)}`)
+      assert.equal(diag.windowFallbacks, 0, `dpr=${dpr} unexpected windowFallbacks: ${JSON.stringify(diag)}`)
+      if (policy.guardRequired) assert.ok(diag.contentSizeAttempts >= 6, `dpr=${dpr} expected initial + grow/restore contentSizeAttempts: ${JSON.stringify(diag)}`)
       await context.close()
     }
   } finally {
