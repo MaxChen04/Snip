@@ -534,11 +534,13 @@ test("on a phone +N more in a result's row takes a whole finger and none of its 
     ["failed again", { status: "ready", error: "Timeout 30000ms exceeded", pageCount: 2, keptPages: 2, captureRun: 2 }],
     ["stopped", { status: "ready", stopped: true, cancelled: true, pageCount: 2 }],
     ["saved", { status: "ready", pageCount: 2 }],
+    ["saved with a warning", { status: "ready", pageCount: 1 }],
   ]
   for (const width of [320, 390]) for (const [name, end] of ends) {
     const first = running({ claimedAt: at(9), createdAt: at(9) })
     const waits = running({ id: "ref2", domain: "atelier.example", status: "queued", claimedAt: null, progress: null, createdAt: at(1) })
-    const t = await open([waits, first], { viewport: { width, height: 760 }, touch: true, clock: true })
+    const pages = name === "saved with a warning" ? { ref1: [pageOf("one", "/", "ref1", { warnings: ["blank"] })] } : undefined
+    const t = await open([waits, first], { viewport: { width, height: 760 }, touch: true, clock: true, pages })
     const { page } = t
     await status(page).getByText("Crawling studio.example").waitFor()
     t.state.references.ref1 = { ...first, progress: null, ...end }
@@ -555,11 +557,16 @@ test("on a phone +N more in a result's row takes a whole finger and none of its 
           if (document.elementFromPoint(x + i, y)?.closest("button") === b) w++
           if (document.elementFromPoint(x, y + i)?.closest("button") === b) h++
         }
-        return { name: b.getAttribute("aria-label") ?? b.textContent, w, h }
+        let lost = 0
+        for (let i = r.left + 2; i < r.right - 2; i += 2) for (let j = r.top + 2; j < r.bottom - 2; j += 2) {
+          const over = document.elementFromPoint(i, j)?.closest("button")
+          if (over && over !== b) lost++
+        }
+        return { name: b.getAttribute("aria-label") ?? b.textContent, w, h, lost }
       }),
     }))
     assert.equal(seen.scrolls, false, `${width} ${name}`)
-    for (const x of seen.targets) assert.ok(x.w >= 44 && x.h >= 44, `${width} ${name}: ${JSON.stringify(x)}`)
+    for (const x of seen.targets) assert.ok(x.w >= 44 && x.h >= 44 && !x.lost, `${width} ${name}: ${JSON.stringify(x)}`)
     await page.close()
   }
 })

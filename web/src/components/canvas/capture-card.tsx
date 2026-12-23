@@ -458,7 +458,9 @@ function Status({
   onDismiss: () => void
 }) {
   // In the words rather than among the actions, so it is never beside Cancel and wraps with the count. A finger's area
-  // reaches past the words, further down over a detail line: the drawer's top edge is near in those rows.
+  // reaches past the words: further down over a detail line, as the drawer's top edge is near in those rows, and up over a
+  // warning's words, as the actions may be right under it.
+  const warned = r?.status === "ready" && !r.error && !r.stopped && pages.some(hasWarning)
   const moreNote = more > 0 && (
     <button
       type="button"
@@ -468,7 +470,10 @@ function Status({
       aria-controls={queueOpen ? "capture-queue" : undefined}
       onClick={onQueue}
       title={queueOpen ? "Hide the capture queue" : "Show the whole capture queue"}
-      className="press relative -mx-1.5 shrink-0 rounded-full px-1.5 text-ink-11 after:absolute after:inset-x-0 after:-inset-y-1 hover:bg-ink-3 hover:text-foreground aria-expanded:bg-ink-3 aria-expanded:text-foreground pointer-coarse:after:-top-3.5 pointer-coarse:after:-bottom-2.5 pointer-coarse:group-has-[>[data-detail]]/row:after:-bottom-3.5"
+      className={cn(
+        "press relative -mx-1.5 shrink-0 rounded-full px-1.5 text-ink-11 after:absolute after:inset-x-0 after:-inset-y-1 hover:bg-ink-3 hover:text-foreground aria-expanded:bg-ink-3 aria-expanded:text-foreground",
+        warned ? "pointer-coarse:after:-top-5 pointer-coarse:after:-bottom-1" : "pointer-coarse:after:-top-3.5 pointer-coarse:after:-bottom-2.5 pointer-coarse:group-has-[>[data-detail]]/row:after:-bottom-3.5",
+      )}
     >
       +{more} more
     </button>
