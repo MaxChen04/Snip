@@ -519,8 +519,11 @@ test("a stopped capture on a narrow phone puts its three actions last, whole and
   await status(page).waitFor()
   t.state.references.ref1 = running({ mode: "single", status: "failed", error: STOPPED_EMPTY, progress: null })
   await page.clock.fastForward(5000)
-  const why = (await status(page).getByText("You stopped this capture before any pages were saved.").boundingBox())!
+  const reason = status(page).getByText("You stopped this capture before any pages were saved.")
+  await reason.waitFor()
+  // Once the drawer has settled.
   const card = await boxOf(drawer(page))
+  const why = (await reason.boundingBox())!
   for (const name of ["Re-capture", "Delete", "Dismiss"]) {
     const b = (await status(page).getByRole("button", { name }).boundingBox())!
     assert.ok(b.height >= 44 && b.width >= 44 && b.y >= why.y + why.height && b.x >= card.x && b.x + b.width <= card.x + card.width, `${name} ${JSON.stringify(b)}`)
@@ -534,15 +537,17 @@ test("on a phone +N more in a result's row takes a whole finger and none of its 
     ["failed again", { status: "ready", error: "Timeout 30000ms exceeded", pageCount: 2, keptPages: 2, captureRun: 2 }],
     ["stopped", { status: "ready", stopped: true, cancelled: true, pageCount: 2 }],
     ["saved", { status: "ready", pageCount: 2 }],
+    ["saved one page", { status: "ready", pageCount: 1 }],
     ["saved with a warning", { status: "ready", pageCount: 1 }],
   ]
-  for (const width of [320, 390]) for (const [name, end] of ends) {
-    const first = running({ claimedAt: at(9), createdAt: at(9) })
+  // A short name shares its line with +1 more, a longer one sends it to the next.
+  for (const width of [320, 390]) for (const domain of ["a.co", "stripe.com", "github.com", "studio.example", "a-very-long-domain.example.com"]) for (const [name, end] of ends) {
+    const first = running({ domain, claimedAt: at(9), createdAt: at(9) })
     const waits = running({ id: "ref2", domain: "atelier.example", status: "queued", claimedAt: null, progress: null, createdAt: at(1) })
-    const pages = name === "saved with a warning" ? { ref1: [pageOf("one", "/", "ref1", { warnings: ["blank"] })] } : undefined
+    const pages = name.startsWith("saved") ? { ref1: [pageOf("one", "/", "ref1", { warnings: name === "saved with a warning" ? ["blank"] : [] })] } : undefined
     const t = await open([waits, first], { viewport: { width, height: 760 }, touch: true, clock: true, pages })
     const { page } = t
-    await status(page).getByText("Crawling studio.example").waitFor()
+    await status(page).getByText(`Crawling ${domain}`).waitFor()
     t.state.references.ref1 = { ...first, progress: null, ...end }
     await page.clock.fastForward(4200)
     await status(page).getByRole("button", { name: "Dismiss" }).waitFor()
@@ -565,8 +570,8 @@ test("on a phone +N more in a result's row takes a whole finger and none of its 
         return { name: b.getAttribute("aria-label") ?? b.textContent, w, h, lost }
       }),
     }))
-    assert.equal(seen.scrolls, false, `${width} ${name}`)
-    for (const x of seen.targets) assert.ok(x.w >= 44 && x.h >= 44 && !x.lost, `${width} ${name}: ${JSON.stringify(x)}`)
+    assert.equal(seen.scrolls, false, `${width} ${domain} ${name}`)
+    for (const x of seen.targets) assert.ok(x.w >= 44 && x.h >= 44 && !x.lost, `${width} ${domain} ${name}: ${JSON.stringify(x)}`)
     await page.close()
   }
 })

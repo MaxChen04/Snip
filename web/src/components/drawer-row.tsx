@@ -11,7 +11,8 @@ export function DrawerRow({ glyph, detail, actions, children, ...props }: { glyp
   return (
     <div {...props} className="group/row flex flex-wrap items-center gap-x-1.5">
       <span className="grid size-5 shrink-0 place-items-center [&_svg]:size-3.5">{glyph}</span>
-      <div className="min-w-32 flex-1 py-1 text-ink-12 wrap-anywhere">{children}</div>
+      {/* The least that leaves two short actions beside it on a 320 px phone, so they are not right under "+N more". */}
+      <div className="min-w-28 flex-1 py-1 text-ink-12 wrap-anywhere">{children}</div>
       {/* Read before the actions, seen under them, so it has the drawer's whole width. On a phone three actions take a line of their own, last. */}
       {detail && <div data-detail className="order-1 max-[480px]:group-has-[>[data-actions]>:nth-child(3)]/row:order-none basis-full pr-1.5 pb-1 pl-6.5 text-ink-11 wrap-anywhere">{detail}</div>}
       {actions && <span data-actions className="ml-auto flex shrink-0 items-center">{actions}</span>}
