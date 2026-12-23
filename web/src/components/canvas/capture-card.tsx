@@ -11,7 +11,7 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { reloadCanvas } from "@/components/canvas/types"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
-import { api, DuplicateError, fileUrl, type CaptureMode, type Page, type Reference, type SavedPage } from "@/lib/api"
+import { api, DuplicateError, fileUrl, SIGNED_OUT, type CaptureMode, type Page, type Reference, type SavedPage } from "@/lib/api"
 import { parseProgress } from "@/lib/capture-progress"
 import { allReferences, dismissRun, setCaptureView, trackCapture, untrackCapture, useCaptureSession, useCaptureView } from "@/lib/capture-session"
 import { cn } from "@/lib/utils"
@@ -248,6 +248,11 @@ export function CaptureStatus() {
 
   // Kept here, so the question stays about the website it was asked for when the drawer goes on to the next capture.
   const [deleting, setDeleting] = useState<Reference | null>(null)
+  useEffect(() => {
+    const close = () => setDeleting(null)
+    window.addEventListener(SIGNED_OUT, close)
+    return () => window.removeEventListener(SIGNED_OUT, close)
+  }, [])
   const confirmDelete = deleting && <DeleteSiteDialog r={deleting} open onOpenChange={(open) => { if (!open) setDeleting(null) }} />
   if (!cur) return confirmDelete
   const dismiss = () => {

@@ -41,7 +41,10 @@ export function MessageDrawer() {
   useLayoutEffect(() => {
     if (!focused.current || document.activeElement !== document.body) return
     focused.current = false
-    ;(list.current ?? from.current)?.focus({ preventScroll: true })
+    // Focusing the messages from nowhere would forget the place to go back to.
+    const back = from.current
+    ;(list.current ?? back)?.focus({ preventScroll: true })
+    from.current = back
   }, [toasts, captures, view])
 
   // Option+T moves the keyboard to the messages, newest first.
@@ -64,8 +67,10 @@ export function MessageDrawer() {
         ref={drawer}
         aria-label="Activity"
         data-message-drawer
+        // React sends a dialog's focus events here too when the drawer opened it; that focus is the dialog's to manage.
         onFocus={(e) => {
-          focused.current = true
+          focused.current = e.currentTarget.contains(e.target)
+          if (!focused.current) return
           if (!e.currentTarget.contains(e.relatedTarget)) from.current = e.relatedTarget as HTMLElement | null
         }}
         onBlur={() => void (focused.current = false)}
@@ -123,10 +128,12 @@ function Message({ t, list }: { t: ToastT; list: React.RefObject<HTMLOListElemen
     const el = list.current
     document.addEventListener("visibilitychange", again)
     el?.addEventListener("pointerleave", again)
+    el?.addEventListener("focusout", again)
     return () => {
       clearTimeout(timer)
       document.removeEventListener("visibilitychange", again)
       el?.removeEventListener("pointerleave", again)
+      el?.removeEventListener("focusout", again)
     }
   }, [t, list])
 

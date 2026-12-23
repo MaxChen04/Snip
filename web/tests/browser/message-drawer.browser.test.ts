@@ -197,19 +197,25 @@ test("a message lifts the preview, so what is being captured and Hide stay in si
 })
 
 test("the keyboard reaches the messages, none of their buttons first, and goes back where it was once they are dismissed", async () => {
-  const refs = [running({ claimedAt: at(9) }), running({ id: "ref2", domain: "atelier.example", mode: "single", claimedAt: at(2) })]
+  const refs = [running({ claimedAt: at(9) }), ...[2, 3].map((n) => running({ id: `ref${n}`, domain: `site${n}.example`, mode: "single", claimedAt: at(n) }))]
   const t = await open(refs, { clock: true })
   const { page } = t
-  await status(page).getByText("+1 more").waitFor()
-  t.state.references.ref2 = { ...refs[1]!, status: "failed", error: "Timeout 30000ms exceeded", progress: null }
+  await status(page).getByText("+2 more").waitFor()
+  for (const n of [2, 3]) t.state.references[`ref${n}`] = { ...refs[n - 1]!, status: "failed", error: "Timeout 30000ms exceeded", progress: null }
   await page.clock.fastForward(4200)
-  await messages(page).waitFor()
+  await until("two messages", async () => (await messages(page).count()) === 2)
   const canvas = page.locator('[aria-roledescription="canvas"]')
   await canvas.focus()
   await page.keyboard.press("Alt+t")
   assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Messages")
-  await messages(page).getByRole("button", { name: "Dismiss message" }).focus()
-  await page.keyboard.press("Enter")
+  const dismissFirst = async () => {
+    for (let i = 0; i < 5 && (await page.evaluate(() => document.activeElement?.getAttribute("aria-label"))) !== "Dismiss message"; i++) await page.keyboard.press("Tab")
+    await page.keyboard.press("Enter")
+  }
+  await dismissFirst()
+  await until("one left", async () => (await messages(page).count()) === 1)
+  assert.equal(await page.evaluate(() => document.activeElement?.getAttribute("aria-label")), "Messages", "the one left has the keyboard")
+  await dismissFirst()
   await until("dismissed", async () => (await messages(page).count()) === 0)
   await until("back on the canvas", () => canvas.evaluate((el) => el === document.activeElement))
 })
@@ -244,6 +250,36 @@ test("the question before a delete stays about the website it was asked for, and
   await question.waitFor({ state: "detached" })
   assert.deepEqual(t.requests.filter((r) => r.method === "DELETE").map((r) => r.path), ["/api/references/ref1"])
   assert.equal(new URL(page.url()).pathname, "/b/board1")
+})
+
+test("a message that came while the tab was hidden has its full time once the person is back", async () => {
+  const refs = [running({ claimedAt: at(9) }), running({ id: "ref2", domain: "atelier.example", mode: "single", claimedAt: at(2) })]
+  const t = await open(refs, { clock: true })
+  const { page } = t
+  await status(page).getByText("+1 more").waitFor()
+  t.state.references.ref2 = { ...refs[1]!, status: "failed", error: "Timeout 30000ms exceeded", progress: null }
+  await page.clock.fastForward(4200)
+  await messages(page).waitFor()
+  const tab = (hidden: boolean) => page.evaluate((h) => { Object.defineProperty(document, "hidden", { value: h, configurable: true }); document.dispatchEvent(new Event("visibilitychange")) }, hidden)
+  await tab(true)
+  await page.clock.fastForward(7000)
+  await tab(false)
+  await page.clock.fastForward(5000)
+  assert.equal(await messages(page).count(), 1, "still there 5 s after coming back")
+  await page.clock.fastForward(4000)
+  await until("then it goes", async () => (await messages(page).count()) === 0)
+})
+
+test("after a second run Show page goes to the page that run saved, not to an older one listed after it", async () => {
+  const again = { captureRun: 2, keptPages: 1, pageCount: 2, mode: "single" as const }
+  const t = await open([running({ ...again, pageCount: 1 })], { pages: { ref1: [pageOf("old", "/z", "ref1", { savedRun: 1, ord: 5 })] }, clock: true })
+  const { page } = t
+  await status(page).getByText("Capturing studio.example").waitFor()
+  t.pages.ref1 = [pageOf("again", "/about", "ref1", { savedRun: 2, ord: 0 }), pageOf("old", "/z", "ref1", { savedRun: 1, ord: 5 })]
+  t.state.references.ref1 = running({ ...again, status: "ready", progress: null })
+  await page.clock.fastForward(4200)
+  await status(page).getByRole("button", { name: /^Show/ }).click()
+  await until("the page this run saved has the focus", () => page.evaluate(() => document.activeElement?.closest("[data-gallery-tile]")?.getAttribute("data-gallery-tile") === "page:again"))
 })
 
 test("a failure names its website, whatever went wrong", async () => {
