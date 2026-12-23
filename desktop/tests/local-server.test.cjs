@@ -106,11 +106,17 @@ test('the page-collection upgrade preserves an existing library with custom stor
   }
 });
 
-async function launch(root, dataRoot = root, releaseManaged = false) {
+async function launch(root, dataRoot = root, releaseManaged = false, envOverrides = {}) {
+  const env = { ...process.env, WRANGLER_SEND_METRICS: 'false' };
+  delete env.X_LOCAL_OBSERVABILITY;
+  for (const [key, value] of Object.entries(envOverrides)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+  }
   const child = fork(launcher, [root, '0', dataRoot, ...(releaseManaged ? ['release'] : [])], {
     cwd: path.join(root, 'web'),
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
-    env: { ...process.env, WRANGLER_SEND_METRICS: 'false' },
+    env,
   });
   let output = '';
   child.stdout.on('data', (data) => { output += data; });
@@ -412,4 +418,119 @@ test('remote bindings cannot be silently imported as local storage', { timeout: 
       await assert.rejects(fs.access(path.join(dataRoot, 'web/.wrangler/state')));
     }
   } finally { await fs.rm(temp, { recursive: true, force: true }); }
+});
+
+test('importing local-server.cjs does not mutate X_LOCAL_OBSERVABILITY', async () => {
+  const { execFileSync } = require('node:child_process');
+  const env = { ...process.env };
+  delete env.X_LOCAL_OBSERVABILITY;
+  const result = execFileSync(process.execPath, ['-e', `require(${JSON.stringify(launcher)}); process.stdout.write(String('X_LOCAL_OBSERVABILITY' in process.env));`], { env, encoding: 'utf8' });
+  assert.equal(result, 'false');
+});
+
+test('local-server disables local observability by default, preserves seeded traces, allows explicit opt-in, and rejects invalid values', { timeout: 120000 }, async () => {
+  const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'snip-local-obs-'));
+  const root = path.join(temp, 'runtime');
+  const web = path.join(root, 'web');
+  await fs.mkdir(path.join(web, 'dist/snip'), { recursive: true });
+  await fs.mkdir(path.join(web, 'migrations'), { recursive: true });
+  await fs.mkdir(path.join(root, 'node_modules'));
+  await fs.symlink(path.resolve(__dirname, '../../node_modules/wrangler'), path.join(root, 'node_modules/wrangler'), 'dir');
+  const database = { binding: 'DB', database_name: 'snip', database_id: 'obs-db', migrations_dir: 'migrations' };
+  const bucket = { binding: 'FILES', bucket_name: 'obs-files' };
+  await fs.writeFile(path.join(web, 'wrangler.jsonc'), JSON.stringify({ name: 'snip-obs', compatibility_date: '2025-01-01', d1_databases: [database], r2_buckets: [bucket] }));
+  await fs.writeFile(path.join(web, 'dist/snip/wrangler.json'), JSON.stringify({ name: 'snip-obs', main: 'index.js', compatibility_date: '2025-01-01', no_bundle: true, d1_databases: [database], r2_buckets: [bucket] }));
+  await fs.writeFile(path.join(web, 'migrations/0001_init.sql'), "CREATE TABLE items (id TEXT PRIMARY KEY, value TEXT);\nINSERT INTO items VALUES ('a', 'preexisting');\n");
+  await fs.writeFile(path.join(web, 'dist/snip/index.js'), `export default { async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.pathname === '/write') {
+      await env.DB.prepare("INSERT OR REPLACE INTO items VALUES ('b', 'written')").run();
+      await env.FILES.put('media.bin', '0123456789abcdef', { httpMetadata: { contentType: 'application/octet-stream' } });
+      return new Response('ok');
+    }
+    if (url.pathname === '/file') {
+      const range = request.headers.get('range');
+      if (range === 'bytes=2-5') {
+        const obj = await env.FILES.get('media.bin', { range: { offset: 2, length: 4 } });
+        return new Response(obj.body, { status: 206, headers: { 'content-range': 'bytes 2-5/16' } });
+      }
+      const obj = await env.FILES.get('media.bin');
+      return new Response(obj.body);
+    }
+    const rows = (await env.DB.prepare('SELECT id, value FROM items ORDER BY id').all()).results;
+    return Response.json({ count: rows.length, rows });
+  } }`);
+
+  const serveRequests = async (url) => {
+    assert.equal(await (await fetch(`${url}/write`)).text(), 'ok');
+    for (let i = 0; i < 12; i++) {
+      const body = await (await fetch(`${url}/read?i=${i}`)).json();
+      assert.equal(body.count, 2);
+      assert.deepEqual(body.rows, [{ id: 'a', value: 'preexisting' }, { id: 'b', value: 'written' }]);
+    }
+    const partial = await fetch(`${url}/file`, { headers: { range: 'bytes=2-5' } });
+    assert.equal(partial.status, 206);
+    assert.equal(await partial.text(), '2345');
+  };
+
+  let running;
+  try {
+    // Fresh default: migration + 12+ requests + write + restart create no observability store.
+    const freshData = path.join(temp, 'fresh');
+    await fs.mkdir(path.join(freshData, 'web'), { recursive: true });
+    running = await launch(root, freshData, true);
+    await serveRequests(running.url);
+    await stop(running.child); running = undefined;
+    const freshObs = path.join(freshData, 'web/.wrangler/state/v3/observability');
+    await assert.rejects(fs.access(freshObs), { code: 'ENOENT' });
+
+    running = await launch(root, freshData, true);
+    const partialAfterRestart = await fetch(`${running.url}/file`, { headers: { range: 'bytes=2-5' } });
+    assert.equal(partialAfterRestart.status, 206);
+    assert.equal(await partialAfterRestart.text(), '2345');
+    assert.equal((await (await fetch(`${running.url}/read`)).json()).count, 2);
+    await stop(running.child); running = undefined;
+    await assert.rejects(fs.access(freshObs), { code: 'ENOENT' });
+
+    // Seeded default: pre-existing observability directory is not deleted and not written to.
+    const seededData = path.join(temp, 'seeded');
+    const seededObs = path.join(seededData, 'web/.wrangler/state/v3/observability');
+    await fs.mkdir(seededObs, { recursive: true });
+    await fs.writeFile(path.join(seededData, 'web/wrangler.jsonc'), JSON.stringify({ name: 'snip-obs', compatibility_date: '2025-01-01', d1_databases: [database], r2_buckets: [bucket] }));
+    await fs.writeFile(path.join(seededObs, 'trace-canary.sqlite'), 'do-not-touch-or-delete');
+    const beforeSeeded = await runtimeSnapshot(seededObs);
+    running = await launch(root, seededData, true);
+    await serveRequests(running.url);
+    await stop(running.child); running = undefined;
+    assert.deepEqual(await runtimeSnapshot(seededObs), beforeSeeded);
+
+    // Explicit opt-in: X_LOCAL_OBSERVABILITY=true creates trace files.
+    const optInData = path.join(temp, 'opt-in');
+    const optInObs = path.join(optInData, 'web/.wrangler/state/v3/observability');
+    await fs.mkdir(path.join(optInData, 'web'), { recursive: true });
+    running = await launch(root, optInData, true, { X_LOCAL_OBSERVABILITY: 'true' });
+    await serveRequests(running.url);
+    await stop(running.child); running = undefined;
+    const optInEntries = await fs.readdir(optInObs);
+    assert.ok(optInEntries.length > 0, 'opt-in X_LOCAL_OBSERVABILITY=true creates observability trace files');
+
+    // Invalid values are left untouched so Wrangler's own boolean parser rejects them
+    // inside LocalRuntimeController (it pauses the proxy worker instead of rejecting startWorker,
+    // and logLevel: 'warn' suppresses the LocalRuntimeController error line).
+    for (const invalid of ['invalid', '0', '']) {
+      const badData = path.join(temp, `invalid-${invalid || 'empty'}`);
+      await fs.mkdir(path.join(badData, 'web'), { recursive: true });
+      running = await launch(root, badData, true, { X_LOCAL_OBSERVABILITY: invalid });
+      let response = null;
+      try {
+        response = await fetch(`${running.url}/read`, { signal: AbortSignal.timeout(1500) });
+      } catch { /* expected: proxy worker stays paused */ }
+      await stop(running.child); running = undefined;
+      assert.equal(response, null, `invalid X_LOCAL_OBSERVABILITY=${JSON.stringify(invalid)} must not serve requests`);
+      await assert.rejects(fs.access(path.join(badData, 'web/.wrangler/state/v3/observability')), { code: 'ENOENT' });
+    }
+  } finally {
+    if (running && running.child.exitCode === null) running.child.kill('SIGKILL');
+    await fs.rm(temp, { recursive: true, force: true });
+  }
 });

@@ -90,7 +90,9 @@ async function emptyPoint(page: Page) {
   for (const y of [140, 300, 460, 620, 760]) for (const x of [24, 1416]) {
     await page.mouse.move(x, y, { steps: 2 })
     await sleep(40)
-    if (!(await far(page)).hover && (await cursor(page)) === "arrow") return { x, y }
+    // Not on what stands over the canvas, such as the message drawer: the library has a capture running.
+    const onCanvas = await page.evaluate(([x, y]) => !!document.elementFromPoint(x!, y!)?.closest('[aria-roledescription="canvas"]'), [x, y])
+    if (onCanvas && !(await far(page)).hover && (await cursor(page)) === "arrow") return { x, y }
   }
   throw new Error("no empty canvas at the edges")
 }
@@ -444,10 +446,26 @@ test("the toggle eases both ways mid-hover, is kept across a reload; reduced mot
   const out = page.getByRole("button", { name: "Zoom out" })
   for (let i = 0; i < 24 && (await out.isEnabled()); i++) await out.click()
   const label = canvasOf(page).getByRole("button", { name: /^Zoom to Stripe/ })
+  const before = await zoomOf(page)
+  await page.evaluate(`(() => {
+    const world = document.querySelector('[aria-roledescription="canvas"] > div')
+    window.__zooms = [new DOMMatrix(world.style.transform).a]
+    window.__trackZoom = true
+    const tick = () => {
+      const z = new DOMMatrix(world.style.transform).a
+      if (z !== window.__zooms[window.__zooms.length - 1]) window.__zooms.push(z)
+      if (window.__trackZoom) requestAnimationFrame(tick)
+    }
+    requestAnimationFrame(tick)
+  })()`)
   await label.click()
+  // Pointer single-click defers briefly so a double-click on the tag can open delete instead.
+  await until("the level changes", async () => (await zoomOf(page)) !== before)
   const at = await zoomOf(page)
   await sleep(500)
-  assert.equal(await zoomOf(page), at, "reduced motion: the level changes at once")
+  const zooms = await page.evaluate<number[]>(`(() => { window.__trackZoom = false; return window.__zooms })()`)
+  assert.deepEqual(zooms, [before, at], `reduced motion: the level changes at once (${zooms.join(" -> ")})`)
+  assert.equal(await zoomOf(page), at, "reduced motion: the level stays settled")
   assert.ok((await far(page)).disc)
   assert.deepEqual(t.consoleErrors, [])
 })

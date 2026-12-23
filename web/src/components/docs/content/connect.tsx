@@ -27,7 +27,7 @@ function ConnectDialogFigure() {
         <span className={label}>Shortcut</span>
         <span className="[font-family:var(--play-display)] text-2xl font-bold leading-[1.15] tracking-[-0.6px] [color:var(--dev-pencil)]">Snip shows these steps for you</span>
         <p className="text-base leading-[1.65] [color:var(--dev-pencil)]">
-          Click <b className="font-semibold">Connect MCP</b> in the top bar of Snip. The dialog shows the steps for Claude, Codex, OpenCode, Cursor and other clients, with your address in each command.
+          Click <b className="font-semibold">Connect MCP</b> in the top bar of Snip. The dialog shows the steps for Claude, Codex, Antigravity, OpenCode, Cursor and other clients, with your address in each command.
         </p>
         <p className="text-sm leading-[1.55] [color:var(--play-ink-soft)]">The dialog on the left is from Snip on a Mac. Each Copy button copies one command.</p>
       </div>
@@ -50,6 +50,16 @@ const clients: { name: string; tag: string; lines: ClientLine[]; then: string }[
     then: "The CLI, the IDE extension and the Codex app share ~/.codex/config.toml, so you do this once.",
   },
   {
+    name: "Google Antigravity",
+    tag: "App, CLI and IDE",
+    lines: [
+      { cmd: "agy mcp add --type http snip http://localhost:5173/mcp" },
+      { comment: "# Or ~/.gemini/config/mcp_config.json" },
+      { out: '{ "mcpServers": { "snip": { "url": "http://localhost:5173/mcp" } } }' },
+    ],
+    then: "Open Plugins › Installed › MCP Servers and select Authenticate, or run /mcp in the Antigravity CLI.",
+  },
+  {
     name: "OpenCode",
     tag: "CLI",
     lines: [
@@ -67,15 +77,23 @@ const clients: { name: string; tag: string; lines: ClientLine[]; then: string }[
   },
   {
     name: "Snip plugin",
-    tag: "Claude Code or Codex",
-    lines: [{ cmd: "claude plugin marketplace add MaxChen04/Snip" }, { cmd: "claude plugin install snip@snip" }],
-    then: "The plugin connects the same server and adds a snip skill. For Codex, run codex plugin marketplace add MaxChen04/Snip, codex plugin add snip@snip and codex mcp login snip.",
+    tag: "Claude Code, Codex or Antigravity",
+    lines: [
+      { cmd: "claude plugin marketplace add MaxChen04/Snip" },
+      { cmd: "claude plugin install snip@snip" },
+      { comment: "# Codex" },
+      { cmd: "codex plugin marketplace add MaxChen04/Snip" },
+      { cmd: "codex plugin add snip@snip" },
+      { comment: "# Google Antigravity" },
+      { cmd: "agy plugin install https://github.com/MaxChen04/Snip" },
+    ],
+    then: "The plugin connects http://localhost:5173/mcp and adds the snip skill (ships Agent Plugins 1.0.0, Claude Code, Codex and Antigravity manifests). For Codex, finish with codex mcp login snip.",
   },
   {
-    name: "Claude.ai and Claude Desktop",
-    tag: "Needs cloud mode",
-    lines: [{ comment: "# Your cloud address" }, { out: "https://snip.<your-subdomain>.workers.dev/mcp" }],
-    then: "Open Settings › Connectors › Add custom connector. Name it Snip, paste your cloud address, then click Connect and sign in.",
+    name: "Cloud mode custom connector",
+    tag: "Claude.ai, ChatGPT & Antigravity",
+    lines: [{ comment: "# Your deployed Worker URL" }, { out: "https://snip.<your-subdomain>.workers.dev/mcp" }],
+    then: "Cloud agents cannot reach localhost. In Claude.ai and Claude Desktop, open Settings › Connectors › Add custom connector and paste your URL. In ChatGPT, add a custom MCP server with the same URL. In Antigravity, use Plugins › Installed › MCP Servers › + Custom (or agy mcp add --type http snip <url>). Snip supports open RFC 7591 dynamic client registration, so Claude.ai (https://claude.ai/api/mcp/auth_callback) and Antigravity (https://antigravity.google/oauth-callback, https://antigravity.google.com/oauth/callback) register automatically.",
   },
 ]
 
@@ -140,7 +158,7 @@ function AskRowsFigure() {
 export const connect: DocPage = {
   slug: "connect",
   title: "Design gallery MCP",
-  lede: "Connect Claude Code, Cursor, Codex, OpenCode or Claude.ai to your local Snip design gallery over MCP.",
+  lede: "Connect Claude Code, Codex, Google Antigravity, Cursor, OpenCode or Claude.ai to your local Snip design gallery over MCP.",
   art: docs("connect-plugging-in.webp"),
   facts: [
     { label: "MCP server at /mcp", color: "blue" },

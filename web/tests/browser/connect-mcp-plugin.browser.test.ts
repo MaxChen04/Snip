@@ -16,7 +16,7 @@ test("a local library on another port gets the URL steps but no plugin pointing 
   const url = await dialog.getByRole("textbox", { name: "MCP server URL" }).inputValue()
   assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/mcp$/)
   assert.notEqual(url, "http://localhost:5173/mcp")
-  for (const tab of ["Claude", "Codex"]) {
+  for (const tab of ["Claude", "Codex", "Antigravity"]) {
     await dialog.getByRole("tab", { name: tab, exact: true }).click()
     const panel = dialog.getByRole("tabpanel", { name: tab, exact: true })
     assert.ok((await panel.innerText()).includes(url), tab + " steps use this library's URL")

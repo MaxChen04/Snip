@@ -127,7 +127,8 @@ export function DropOverlay({
 
   const capture = async (url: URL) => {
     try {
-      if (await captureLink(url, { mode: "single", boardId: props.current.boardId })) notify(`Capturing ${url.hostname}`)
+      // The message drawer says it is capturing.
+      await captureLink(url, { mode: "single", boardId: props.current.boardId })
     } catch (err) {
       toast.error((err as Error).message)
     }

@@ -73,6 +73,10 @@ export function useGridSize(): [GridSize, (g: GridSize) => void] {
   return useStoredPref<GridSize>("rs.grid", EVENT, "m")
 }
 
+/** Whether the running capture's preview is open over the gallery; Hide folds it and the choice is kept. */
+export const useCapturePreview = () =>
+  useStoredPref<boolean, "on" | "off">("rs.capture-preview", "rs:capture-preview", "on", { decode: (raw) => raw !== "off", encode: (on) => (on ? "on" : "off") })
+
 export type HomeView = "canvas" | "grid"
 const VIEW_EVENT = "rs:view"
 

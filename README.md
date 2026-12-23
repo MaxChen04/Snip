@@ -191,11 +191,13 @@ claude plugin install snip@snip
 codex plugin marketplace add MaxChen04/Snip
 codex plugin add snip@snip
 codex mcp login snip
+# Google Antigravity
+agy plugin install https://github.com/MaxChen04/Snip
 ```
 
-The plugin lives in [plugins/snip](plugins/snip) (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.mcp.json` and `skills/snip/SKILL.md`). In cloud mode, add the server by URL as above instead: the plugin always points at the local address.
+The plugin lives in [plugins/snip](plugins/snip) and ships coexisting manifests: portable Agent Plugins 1.0.0 (`plugin.json`, `mcp.json`, `assets/icon.png`), Claude Code (`.claude-plugin/plugin.json`, `.mcp.json`), Codex compatibility (`.codex-plugin/plugin.json`), and native Google Antigravity (`.antigravity-plugin/plugin.json`, `mcp_config.json`), sharing one `skills/snip/SKILL.md`, `README.md` and `LICENSE`. In cloud mode or Snip Dev (port 5273), add the server by URL instead: the plugin always points at `http://localhost:5173/mcp`.
 
-For Claude.ai or Claude Desktop, use **Settings → Connectors → Add custom connector** and enter your deployed MCP URL, not localhost. For URL-based setup in cloud mode, use your deployed URL in place of localhost; the client signs in with your passkey when it connects.
+For cloud agents, turn on cloud mode and add your deployed `https://snip.<your-subdomain>.workers.dev/mcp` URL as a custom connector or remote MCP server (never localhost). In **Claude.ai or Claude Desktop**, open **Settings → Connectors → Add custom connector**; in **ChatGPT or Codex**, add a custom MCP server or run `codex mcp add snip --url <url>`; in **Google Antigravity**, add it under **Plugins → Installed → MCP Servers → + Custom** or with `agy mcp add --type http snip <url>`. Snip supports open RFC 7591 dynamic client registration, so Claude.ai (`https://claude.ai/api/mcp/auth_callback`) and Antigravity (`https://antigravity.google/oauth-callback`, `https://antigravity.google.com/oauth/callback`) register automatically. The client signs in with your passkey when it connects.
 
 <img src="docs/media/connect-mcp.png" alt="Connect MCP dialog" width="420">
 

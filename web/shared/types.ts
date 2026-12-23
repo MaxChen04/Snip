@@ -460,6 +460,40 @@ export interface SiteRun {
   run?: number
 }
 
+export const CLAIM_RECORDING_FORMATS = ["gif", "webm"] as const
+export type ClaimRecordingFormat = (typeof CLAIM_RECORDING_FORMATS)[number]
+
+export const CLAIM_FEATURES = [
+  "sections",
+  "live",
+  "schemes",
+  "icon",
+  "gzip",
+  "sectionThumbs",
+  "text",
+  "style-parts",
+  "assets",
+  "incomplete",
+  "partial",
+  "panel",
+] as const
+export type ClaimFeature = (typeof CLAIM_FEATURES)[number]
+
+export interface ClaimCapabilities {
+  recordingFormats: ClaimRecordingFormat[]
+  features: ClaimFeature[]
+  assetBudget: number
+}
+
+/** Shared claim capability defaults used by /agent/jobs/claim and capture benchmarks. */
+export function defaultClaimCapabilities(overrides: Partial<ClaimCapabilities> = {}): ClaimCapabilities {
+  return {
+    recordingFormats: overrides.recordingFormats ? [...overrides.recordingFormats] : [...CLAIM_RECORDING_FORMATS],
+    features: overrides.features ? [...overrides.features] : [...CLAIM_FEATURES],
+    assetBudget: overrides.assetBudget ?? DEFAULT_ASSET_LIMIT_BYTES,
+  }
+}
+
 export interface Job {
   id: string
   url: string
@@ -473,13 +507,13 @@ export interface Job {
   resume: CrawlState | null
   options: CaptureOptions | null
   /** Formats the serving Worker can display. Older Workers omit this and require GIF. Not persisted. */
-  recordingFormats?: ("gif" | "webm")[]
+  recordingFormats?: ClaimRecordingFormat[]
   /**
    * What the serving Worker stores beyond the basics: page sections, live clips of them, "icon" (it keeps a site icon saved with the capture), "gzip" (it reads text files
    * uploaded under a gzipKey), "sectionThumbs" (it keeps a section's thumbKey), "text" (page text for search), and "style-parts" (split styles files and summaries), "assets" (it keeps a page's images, icons and
    * videos, see PageAssetUpload), "incomplete" and "panel" (it shows those page warnings), "partial" (it accepts PageUpload.partial and its warning, and never lets one replace a saved page). Older Workers omit this. Not persisted.
    */
-  features?: ("sections" | "live" | "schemes" | "icon" | "gzip" | "sectionThumbs" | "text" | "style-parts" | "assets" | "incomplete" | "partial" | "panel")[]
+  features?: ClaimFeature[]
   /** With "assets": bytes the library may still store for assets. At or below 0, the agent stores none and marks its pages "limit". Not persisted. */
   assetBudget?: number
 }

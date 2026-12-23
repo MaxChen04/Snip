@@ -1,12 +1,15 @@
 import { useState, useSyncExternalStore } from "react"
+import { toast } from "sonner"
+import { textAction } from "@/components/drawer-row"
 import { RefreshCwIcon } from "@/components/icons"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
-import { notify } from "@/components/notify"
+import { announce, notify } from "@/components/notify"
 import { reloadCanvas } from "@/components/canvas/types"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, NotFoundError } from "@/lib/api"
+import { trackCapture } from "@/lib/capture-session"
 import { cn } from "@/lib/utils"
 import { diagnoseCaptureError, NO_GOOGLE_ACCOUNT, SIGN_IN_AGAIN, STOPPED_EMPTY } from "../../shared/capture-errors"
 import { addGoogleAccount, useAccounts } from "@/lib/accounts"
@@ -54,9 +57,9 @@ export function useRecaptureProgress(signedIn: boolean) {
 /**
  * Requeue a failed capture. The capture agent repairs known problems (such as a
  * missing browser) when it picks the job back up, so Retry is all the user needs.
- * For a capture the user stopped it reads Re-capture: there was nothing to retry.
+ * For a capture the user stopped it reads Re-capture: there was nothing to retry. `plain` is the message drawer's: words only.
  */
-export function RetryCaptureButton({ id, error, onRetried, className }: { id: string; error: string | null; onRetried: () => void; className?: string }) {
+export function RetryCaptureButton({ id, error, onRetried, className, plain }: { id: string; error: string | null; onRetried: () => void; className?: string; plain?: boolean }) {
   const [busy, setBusy] = useState(false)
   const accounts = useAccounts()
   const diagnosis = diagnoseCaptureError(error)
@@ -64,6 +67,7 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
   // Retrying can't help where the page itself is the problem: a PDF, a site that refuses Snip, an expired certificate. The
   // diagnosis says what to do instead. A non-Google page marked signed in (saved before Google accounts) is added again.
   if (diagnosis && !diagnosis.retry) return null
+  const look = plain ? textAction : cn("tactile press inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2.5 text-2xs font-medium text-foreground disabled:opacity-60", className)
   // Signed out of Google, or no account yet: in the Mac app the button signs in first, then retries by itself. An account
   // added since the failure needs no second sign-in: plain Retry.
   const signIn = accounts.available && (error === SIGN_IN_AGAIN || (error === NO_GOOGLE_ACCOUNT && !accounts.google))
@@ -79,18 +83,19 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
           setBusy(true)
           try {
             const { saved, problem } = await addGoogleAccount()
-            if (problem) notify(problem)
+            if (problem) toast.error(problem)
             if (!saved) return
             await api.recapture(id)
+            trackCapture(id)
             notify("Signed in. Capturing again")
             onRetried()
           } catch (err) {
-            notify(`Couldn't retry: ${(err as Error).message}`)
+            toast.error(`Couldn't retry: ${(err as Error).message}`)
           } finally {
             setBusy(false)
           }
         }}
-        className={cn("tactile press inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2.5 text-2xs font-medium text-foreground disabled:opacity-60", className)}
+        className={look}
       >
         {busy || accounts.signingIn ? <Spinner aria-hidden className="size-3" /> : null}
         {busy || accounts.signingIn ? "Signing in…" : error === SIGN_IN_AGAIN ? "Sign in again" : "Add Google account"}
@@ -107,17 +112,18 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
         setBusy(true)
         try {
           await api.recapture(id)
-          notify(stopped ? "Re-capture queued" : "Retry queued")
+          trackCapture(id)
+          announce(stopped ? "Re-capture queued" : "Retry queued")
           onRetried()
         } catch (err) {
-          notify(`Couldn't retry: ${(err as Error).message}`)
+          toast.error(`Couldn't retry: ${(err as Error).message}`)
         } finally {
           setBusy(false)
         }
       }}
-      className={cn("tactile press inline-flex h-6 shrink-0 items-center gap-1 rounded-full px-2.5 text-2xs font-medium text-foreground disabled:opacity-60", className)}
+      className={look}
     >
-      {busy ? <Spinner aria-hidden className="size-3" /> : <RefreshCwIcon className="size-3" />}
+      {busy ? <Spinner aria-hidden className="size-3" /> : !plain && <RefreshCwIcon className="size-3" />}
       {stopped ? "Re-capture" : "Retry"}
     </button>
   )

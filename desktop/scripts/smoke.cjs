@@ -40,7 +40,10 @@ async function main() {
     const stripEnv = ["ELECTRON_RUN_AS_NODE", "SNIP_URL", "CAPTURE_TOKEN", "DEV_LOGIN"]
     const env = { ...process.env, ...envOverrides }
     for (const key of stripEnv) delete env[key]
+    const expectObservability = process.env.X_LOCAL_OBSERVABILITY?.toLowerCase() === "true"
+    const obsDir = path.join(root, "web/.wrangler/state/v3/observability")
     await run(process.execPath, [path.join(ROOT, "node_modules/wrangler/bin/wrangler.js"), "d1", "migrations", "apply", "snip", "--local", "--config", path.join(root, "web/wrangler.jsonc"), "--persist-to", path.join(root, "web/.wrangler/state")], { cwd: root, env })
+    await assert.rejects(fs.access(obsDir), { code: "ENOENT" })
     fixture = http.createServer((req, res) => {
       const send = () => { if (res.destroyed || res.writableEnded) return; res.setHeader("content-type", "text/html"); res.end('<!doctype html><html><head><title>Snip owned fixture</title><style>body{margin:0;font-family:Arial}h1{padding:40px}section{height:1600px;background:linear-gradient(#eee,#aac)}button{margin:20px;padding:15px;transition:transform .2s}button:hover{transform:scale(1.1)}</style></head><body><h1>Owned capture fixture</h1><button>Example</button><section>Scroll content</section></body></html>') }
       if (req.method === "GET" && req.url === "/slow" && !releaseSlow) {
@@ -83,6 +86,8 @@ async function main() {
     assert.ok(detail.pages.length)
     const image = await page.evaluate(key => fetch(`/files/${key}`).then(async r => ({ status: r.status, bytes: (await r.arrayBuffer()).byteLength })), detail.pages[0].desktopKey)
     assert.equal(image.status, 200); assert.ok(image.bytes > 100)
+    const range = await page.evaluate(key => fetch(`/files/${key}`, { headers: { range: "bytes=0-15" } }).then(async r => ({ status: r.status, bytes: (await r.arrayBuffer()).byteLength })), detail.pages[0].desktopKey)
+    assert.equal(range.status, 206); assert.equal(range.bytes, 16)
     check("real Chromium capture stores retrievable screenshots in local R2")
     await foreground()
     await page.goto(`${origin}/?site=${added.id}`)
@@ -170,6 +175,8 @@ async function main() {
       backend.send({ type: "snip:stop" })
       await new Promise(resolve => backend.once("exit", resolve))
     } finally { if (backend.exitCode === null) backend.kill("SIGKILL") }
+    if (expectObservability) assert.ok((await fs.readdir(obsDir)).length > 0, "opt-in smoke creates observability traces")
+    else await assert.rejects(fs.access(obsDir), { code: "ENOENT" })
     check("quit drains a capture longer than five seconds before stopping its API; no tracked children survive")
     await fs.writeFile(path.join(temp, "evidence.json"), JSON.stringify(evidence, null, 2))
     console.log(`Evidence: ${temp}/evidence.json`)

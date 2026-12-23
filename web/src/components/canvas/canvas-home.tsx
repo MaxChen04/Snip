@@ -2,13 +2,13 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useLocation, useSearch } from "wouter"
 import { navigate as go, useHistoryState } from "wouter/use-browser-location"
 import { AgentBanner } from "@/components/agent-banner"
-import { SparklesIcon } from "@/components/icons"
+import { ArrowUpRightIcon, SparklesIcon, Trash2Icon, XIcon } from "@/components/icons"
 import { EMPTY_SELECTION, pruneSelection, SelectionBar, selectionSize, toggleIn, togglePage, withPageView, type Selection } from "@/components/prompt-selection"
 import { useDesktopState } from "@/hooks/use-desktop-state"
 import { SavePagesButton } from "@/components/save-pages"
 import { TokensPanel } from "@/components/tokens-panel"
 import { TopBar } from "@/components/top-bar"
-import { CaptureLanding, CaptureStatus, FirstRunPrompt } from "@/components/canvas/capture-card"
+import { FirstRunPrompt } from "@/components/canvas/capture-card"
 import { DropOverlay } from "@/components/canvas/drop-overlay"
 import { notify } from "@/components/notify"
 import { BottomBar, cornerButton, cornerIsland, IslandDivider } from "@/components/canvas/bottom-bar"
@@ -17,19 +17,21 @@ import { GAP, layoutHome, placedByHand, onColumnGrid, PLAZA, settleKept, stageTi
 import { boundsOf, useGalleryEditing } from "@/components/canvas/gallery-editing"
 import { tilePosition, useGalleryPositions } from "@/components/canvas/gallery-positions"
 import { useGalleryReflow } from "@/components/canvas/gallery-reflow"
-import { frameGallery, GallerySiteLabels, gallerySitePins, placeSiteLabels, SITE_LABEL_ZOOM } from "@/components/canvas/gallery-site-labels"
+import { frameGallery, GallerySiteLabels, gallerySitePins, placeSiteLabels, SITE_LABEL_ZOOM, type SiteLabel } from "@/components/canvas/gallery-site-labels"
 import { isFar, tileToward, type Disc } from "@/components/canvas/far-view"
 import { DISC_HIT, useFarView } from "@/components/canvas/far-layer"
 import { InfiniteCanvas, type CanvasView, type InfiniteCanvasHandle, type WorldRect } from "@/components/canvas/infinite-canvas"
 import type { GalleryTool } from "@/components/canvas/gallery-gestures"
 import { ItemInspector, type PagePrompt } from "@/components/canvas/item-inspector"
+import { DeleteSitesDialog, type SiteDeleteTarget } from "@/components/canvas/delete-site-dialog"
 import { CapturePill, isBusy, SiteScopeDetails, useSite, type SiteDetail } from "@/components/canvas/site-scope"
 import { readyReceipt } from "@/components/capture-controls"
-import { CanvasTile, HomeTile, homeImage } from "@/components/canvas/tiles"
+import { CanvasTile, HomeTile, homeImage, type SiteChipTarget } from "@/components/canvas/tiles"
 import { keepPageScreens, pageScreensVersion, subscribePageScreens } from "@/components/canvas/page-screens"
 import { itemAspect, RELOAD_EVENT, reloadCanvas, type CanvasFilter, type CanvasItem, type SiteFilter } from "@/components/canvas/types"
 import { ViewSwitch } from "@/components/canvas/view-switch"
 import { Zoom } from "@/components/canvas/zoom-controls"
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { api, type Filters, type LibraryTypeCounts, type Page, type PageWithRef, type Paged, type RefSummary, type SectionItem } from "@/lib/api"
@@ -38,10 +40,10 @@ import { useCollections } from "@/lib/collections"
 import { masonry, useGridColumns, useGridSize, useHomeView, useLensPref, useReducedMotion } from "@/lib/prefs"
 import { galleryQuery } from "@/lib/search-intent"
 import { revealed, seenLanded, useWantedSave } from "@/lib/landed"
-import { backLabel, entry, FILTER_NAMES, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
+import { backLabel, enterSite, entry, FILTER_NAMES, landedByHistory, leaveSite, patchEntry, providePosition, type Entry } from "@/lib/scope"
 import { SPRING } from "@/lib/spring"
 import { cn } from "@/lib/utils"
-import { Cursor02Icon, HandIcon, ZoomInAreaIcon } from "@hugeicons/core-free-icons"
+import { Cursor02Icon, HandIcon, SearchAddIcon, ZoomInAreaIcon } from "@hugeicons/core-free-icons"
 import { HugeiconsIcon } from "@hugeicons/react"
 import { siteNameOf } from "../../../shared/labels"
 
@@ -232,6 +234,7 @@ const Field = memo(function Field({
   selected,
   moving,
   onGallerySelect,
+  onSiteMenu,
 }: {
   place: string
   layout: HomeLayout
@@ -247,9 +250,10 @@ const Field = memo(function Field({
   selected: ReadonlySet<string>
   moving: readonly Placement[]
   onGallerySelect: (key: string, toggle: boolean) => void
+  onSiteMenu?: (site: SiteChipTarget, point: { x: number; y: number }) => void
 }) {
   // `mounted` is the set of keys the last commit put on the canvas.
-  const cache = useMemo(() => ({ elements: new Map<string, ReactElement>(), mounted: new Set<string>() }), [layout, items, onOpen, scoped, pick, pending, selected, moving, onGallerySelect])
+  const cache = useMemo(() => ({ elements: new Map<string, ReactElement>(), mounted: new Set<string>() }), [layout, items, onOpen, scoped, pick, pending, selected, moving, onGallerySelect, onSiteMenu])
   const [, nextFrame] = useState(0)
   const stage = useRef<HTMLDivElement>(null)
   const mounted = useRef<ReadonlySet<string> | null>(null)
@@ -287,6 +291,7 @@ const Field = memo(function Field({
           selected={selected.has(t.key)}
           moving={movingKeys.has(t.key)}
           onGallerySelect={onGallerySelect}
+          onSiteMenu={onSiteMenu}
         />
       ) : (
         <PendingTile key={t.key} p={pending![t.index - items.length]!} style={at(t)} />
@@ -526,10 +531,10 @@ export function CanvasHome({ login }: { login: string }) {
   )
   const tileOpen = picking ? pick : onOpen
 
-  // The plaza hugs what it holds (the pages a capture is landing, a message, the first-run prompt): its measured height, in 40-px
+  // The plaza hugs what it holds (a message, the first-run prompt): its measured height, in 40-px
   // steps so small text changes don't relayout the field. Holding nothing, it closes and the tiles meet in the middle.
   const [libraryPlazaH, setLibraryPlazaH] = useState<number | null>(null)
-  // Where the pinned status (a running capture, the agent banner) ends, so the Grid starts below it rather than under it.
+  // Where the pinned notices (a website's capture, the agent banner) end, so the Grid starts below it rather than under it.
   const [statusBottom, setStatusBottom] = useState(0)
   const measureStatus = useCallback((el: HTMLDivElement | null) => {
     if (!el) return
@@ -596,7 +601,53 @@ export function CanvasHome({ login }: { login: string }) {
   const far = farEnabled && farOut
   // The framed disc, or null in the overview.
   const [disc, setDisc] = useState<string | null>(null)
-  useEffect(() => setDisc(null), [place, view])
+  const [selectedSites, setSelectedSites] = useState<ReadonlyMap<string, SiteDeleteTarget>>(() => new Map())
+  const [siteMenu, setSiteMenu] = useState<{ target: SiteDeleteTarget; tile?: string; point: { x: number; y: number } } | null>(null)
+  const [siteMenuOpen, setSiteMenuOpen] = useState(false)
+  const [deletingSites, setDeletingSites] = useState<readonly SiteDeleteTarget[]>([])
+  const [deleteSitesOpen, setDeleteSitesOpen] = useState(false)
+  useEffect(() => {
+    setDisc(null)
+    setSelectedSites(new Map())
+    setSiteMenuOpen(false)
+  }, [place, view])
+  const clearSelectedSites = useCallback(() => setSelectedSites(new Map()), [])
+  const openDeleteSites = useCallback((targets: readonly SiteDeleteTarget[]) => {
+    if (!targets.length) return
+    setDeletingSites(targets)
+    setDeleteSitesOpen(true)
+  }, [])
+  const toggleSiteSelect = useCallback((label: SiteLabel) => {
+    setSelectedSites((prev) => {
+      const next = new Map(prev)
+      if (next.has(label.key)) next.delete(label.key)
+      else next.set(label.key, { key: label.key, name: label.name, domain: label.domain, referenceIds: label.referenceIds, pageCount: label.pageCount })
+      return next
+    })
+  }, [])
+  const openTagMenu = useCallback((label: SiteLabel, point: { x: number; y: number }) => {
+    setSiteMenu({
+      target: { key: label.key, name: label.name, domain: label.domain, referenceIds: label.referenceIds, pageCount: label.pageCount },
+      tile: label.tile,
+      point,
+    })
+    setSiteMenuOpen(true)
+  }, [])
+  const openChipSiteMenu = useCallback((target: SiteChipTarget, point: { x: number; y: number }) => {
+    setSiteMenu({
+      target: { key: target.domain || target.id, name: target.name, domain: target.domain, referenceIds: [target.id], pageCount: 0 },
+      point,
+    })
+    setSiteMenuOpen(true)
+  }, [])
+  const deleteSiteTag = useCallback((label: SiteLabel) => {
+    openDeleteSites([{ key: label.key, name: label.name, domain: label.domain, referenceIds: label.referenceIds, pageCount: label.pageCount }])
+  }, [openDeleteSites])
+  const siteMenuAnchor = useMemo(
+    () => (siteMenu ? { getBoundingClientRect: () => new DOMRect(siteMenu.point.x, siteMenu.point.y, 0, 0) } : undefined),
+    [siteMenu],
+  )
+  const selectedSiteKeys = useMemo(() => new Set(selectedSites.keys()), [selectedSites])
   // Tiles move only at reading size, lens on or off.
   const editable = free && !picking && storage.loaded && !storage.failed && unseeded.length === 0 && !far
   const canvas = useRef<InfiniteCanvasHandle>(null)
@@ -663,7 +714,7 @@ export function CanvasHome({ login }: { login: string }) {
     : undefined
 
   // What a pan must keep on the screen: the tiles (saved and still capturing), and the plaza while it holds something
-  // (landing pages, a welcome, no results, a retry). Nothing while the feed first loads, so a saved view isn't moved
+  // (a welcome, no results, a retry). Nothing while the feed first loads, so a saved view isn't moved
   // before its tiles are there.
   const content = useMemo(() => {
     if ((!items && !error) || !showingTiles) return undefined
@@ -710,10 +761,16 @@ export function CanvasHome({ login }: { login: string }) {
       if (t?.closest?.("input, textarea, select, [contenteditable]")) return
       if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-popup-open]')) return
       if (e.key === "Escape" && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
-        if (edit.selected.size) edit.select(null, false)
+        if (selectedSites.size) setSelectedSites(new Map())
+        else if (edit.selected.size) edit.select(null, false)
         else if (picking) doneSelecting()
         else if (disc) leaveDisc(false)
         else if (site) leaveSite()
+        return
+      }
+      if ((e.key === "Delete" || e.key === "Backspace") && !e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey && selectedSites.size && !picking && !open) {
+        e.preventDefault()
+        openDeleteSites([...selectedSites.values()])
         return
       }
       // In the far view the saves are drawn, not laid out: the arrow keys move the focus to the nearest save that way.
@@ -765,7 +822,7 @@ export function CanvasHome({ login }: { login: string }) {
     }
     window.addEventListener("keydown", onKey, true)
     return () => window.removeEventListener("keydown", onKey, true)
-  }, [site, picking, doneSelecting, view, feedFilter, free, edit, open, storage, lensPref, setLensPref, reducedMotion, disc, leaveDisc, far, fieldEl, farEnabled])
+  }, [site, picking, doneSelecting, view, feedFilter, free, edit, open, storage, lensPref, setLensPref, reducedMotion, disc, leaveDisc, far, fieldEl, farEnabled, selectedSites, openDeleteSites])
 
   const list = items ?? []
   // Each feed stops at CAP items. Say so, or a big library looks like it lost its older saves.
@@ -864,7 +921,6 @@ export function CanvasHome({ login }: { login: string }) {
     () => (
       <div ref={measurePlaza} className={cn("absolute top-0 left-0 flex w-max -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-4", free && "z-10")}>
         {!site && firstRun && <FirstRunPrompt />}
-        {!site && <CaptureLanding />}
         {messages}
       </div>
     ),
@@ -910,16 +966,28 @@ export function CanvasHome({ login }: { login: string }) {
       <>
         {plaza}
         <div ref={fieldRef} className="peer group/field">
-          {items && showingTiles && <Field place={place} layout={layout} items={items} rect={rect} onOpen={fieldOpen} scoped={!!site} pick={pickState} pending={pending} selected={selected} moving={moving} onGallerySelect={keyboardSelect} />}
+          {items && showingTiles && <Field place={place} layout={layout} items={items} rect={rect} onOpen={fieldOpen} scoped={!!site} pick={pickState} pending={pending} selected={selected} moving={moving} onGallerySelect={keyboardSelect} onSiteMenu={site ? undefined : openChipSiteMenu} />}
           {moving.map((t) => (
             <div key={t.key} aria-hidden style={at(t)} className="pointer-events-none absolute hidden [translate:var(--landing-at)] rounded-md bg-ink-8/30 group-data-collision/field:block" />
           ))}
         </div>
-        {siteLabels.length > 0 && <GallerySiteLabels labels={siteLabels} zoom={labelView.zoom} height={labelView.height} visible={rect} onFrame={frameSite} />}
+        {siteLabels.length > 0 && (
+          <GallerySiteLabels
+            labels={siteLabels}
+            zoom={labelView.zoom}
+            height={labelView.height}
+            visible={rect}
+            selectedKeys={selectedSiteKeys}
+            onFrame={frameSite}
+            onToggleSelect={site ? undefined : toggleSiteSelect}
+            onContextMenu={site ? undefined : openTagMenu}
+            onDoubleClick={site ? undefined : deleteSiteTag}
+          />
+        )}
         {ghosts}
       </>
     ),
-    [place, items, layout, fieldOpen, site, pickState, pending, ghosts, plaza, fieldRef, selected, moving, keyboardSelect, showingTiles, siteLabels, labelView, frameSite],
+    [place, items, layout, fieldOpen, site, pickState, pending, ghosts, plaza, fieldRef, selected, moving, keyboardSelect, showingTiles, siteLabels, labelView, frameSite, selectedSiteKeys, toggleSiteSelect, openTagMenu, deleteSiteTag, openChipSiteMenu],
   )
   const canvasPlace = view === "canvas" && feedFilter !== null && !(site && !detail && siteData.error)
   const ready = canvasPlace && (!site || !!detail) && (!!items || !!error) && showingTiles
@@ -937,6 +1005,7 @@ export function CanvasHome({ login }: { login: string }) {
     lensCursor: far ? farView.cursor : undefined,
     onSelect: (id: string | null, toggle: boolean) => {
       if (id?.startsWith(DISC_HIT)) return
+      if (!toggle && selectedSites.size) setSelectedSites(new Map())
       if (id === null && !toggle && disc) leaveDisc()
       edit.gallery.onSelect(id, toggle)
     },
@@ -1047,9 +1116,8 @@ export function CanvasHome({ login }: { login: string }) {
           ) : undefined
         }
       />
-      {/* Under the top bar (z-40, below its z-50) so search results open over a running capture's status. */}
+      {/* Under the top bar (z-40, below its z-50) so search results open over it. */}
       <div ref={measureStatus} className="pointer-events-none absolute inset-x-0 top-16 z-40 flex flex-col items-center gap-2 px-4 max-sm:top-28">
-        {!site && <CaptureStatus className="pointer-events-auto" />}
         {reference && (reference.status !== "ready" || readyReceipt(reference).kind !== "done") && (
           <div className="pointer-events-auto max-w-full empty:hidden">
             <CapturePill r={reference} onChange={() => void siteData.reload()} />
@@ -1079,6 +1147,36 @@ export function CanvasHome({ login }: { login: string }) {
         view={chrome && view === "canvas" && feedFilter && <Zoom canvas={canvas} sink={zoomSink} min={farView.floor} />}
         above={
           <>
+            {!site && selectedSites.size > 0 && !picking && (
+              <div
+                role="toolbar"
+                aria-label={`${selectedSites.size} ${selectedSites.size === 1 ? "website" : "websites"} selected`}
+                data-no-pan
+                className="pointer-events-auto flex h-10 max-w-full items-center gap-0.5 self-center rounded-full bg-primary py-1 pr-1 pl-3.5 shadow-menu"
+              >
+                <span className="pr-2 text-xs whitespace-nowrap text-primary-foreground/75 tabular-nums">
+                  {selectedSites.size} {selectedSites.size === 1 ? "website" : "websites"} selected
+                </span>
+                <span aria-hidden className="mx-1 h-4 w-px bg-primary-foreground/20" />
+                <button
+                  type="button"
+                  onClick={() => openDeleteSites([...selectedSites.values()])}
+                  aria-keyshortcuts="Delete"
+                  className="press flex h-8 items-center gap-1.5 rounded-full bg-primary-foreground px-3 text-xs text-(--red-11) hover:bg-primary-foreground/90 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-primary-foreground/60 [&_svg]:size-3.5"
+                >
+                  <Trash2Icon />
+                  Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={clearSelectedSites}
+                  aria-keyshortcuts="Escape"
+                  className="press flex h-8 items-center gap-1.5 rounded-full px-3 text-xs text-primary-foreground hover:bg-primary-foreground/12 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-primary-foreground/60"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
             {picking && detail && (
               <div data-selection-bar className="pointer-events-auto flex max-w-full items-center justify-center gap-2 self-center">
                 {selectedPages.length > 0 && <SavePagesButton pages={selectedPages} onChange={setPageCollections} className="h-10 bg-control px-3.5 shadow-card ring-0 hover:bg-control-hover" />}
@@ -1120,7 +1218,7 @@ export function CanvasHome({ login }: { login: string }) {
           )}
         </div>
       ) : site && filter === "tokens" ? (
-        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-24 pb-32 sm:px-6">
+        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-24 pb-[calc(var(--toast-bottom,5.25rem)+2.75rem+var(--drawer-height,0px)+var(--preview-height,0px))] sm:px-6">
           <section aria-label={`Design tokens of ${domain ?? "this site"}`} className="mx-auto flex max-w-5xl flex-col gap-6 rounded-3xl bg-card p-5 shadow-card sm:p-6">
             {tokens ? (
               <>
@@ -1150,17 +1248,13 @@ export function CanvasHome({ login }: { login: string }) {
           </section>
         </div>
       ) : view === "grid" ? (
-        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-20 pb-28 sm:px-6" style={statusBottom ? { paddingTop: Math.max(80, statusBottom + 16) } : undefined}>
+        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-20 pb-[calc(var(--toast-bottom,5.25rem)+1.75rem+var(--drawer-height,0px)+var(--preview-height,0px))] sm:px-6" style={statusBottom ? { paddingTop: Math.max(80, statusBottom + 16) } : undefined}>
           {firstRun ? (
             <div className="mt-[12vh] flex flex-col items-center gap-3">
               <FirstRunPrompt />
-              <CaptureLanding />
             </div>
-          ) : items?.length === 0 && !q && !site && !emptyFilter ? (
-            <div className="flex justify-center"><CaptureLanding /></div>
-          ) : (
+          ) : items?.length === 0 && !q && !site && !emptyFilter ? null : (
             <div className="flex flex-col gap-4">
-              {!site && <div className="flex justify-center empty:hidden"><CaptureLanding /></div>}
               {(messages || caption) && <div className="flex flex-col items-center gap-2 text-2xs text-ink-10">{messages ?? caption}</div>}
               {!items ? (
                 <MasonryGrid aspects={GHOST_ITEMS.map((g) => g.aspect)} columns={gridColumns}>
@@ -1209,6 +1303,58 @@ export function CanvasHome({ login }: { login: string }) {
       <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 z-10 h-20 bg-linear-to-b from-background to-transparent" />
       <div aria-hidden className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-24 bg-linear-to-t from-background to-transparent" />
       <DropOverlay />
+      {!site && (
+        <>
+          <DropdownMenu open={siteMenuOpen} onOpenChange={setSiteMenuOpen}>
+            <DropdownMenuContent anchor={siteMenuAnchor} align="start" sideOffset={4} className="w-56">
+              {siteMenu && selectedSites.size > 1 && selectedSites.has(siteMenu.target.key) ? (
+                <>
+                  <DropdownMenuItem variant="destructive" onClick={() => openDeleteSites([...selectedSites.values()])}>
+                    <Trash2Icon />
+                    Delete {selectedSites.size} websites…
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem onClick={clearSelectedSites}>
+                    <XIcon />
+                    Clear selection
+                  </DropdownMenuItem>
+                </>
+              ) : siteMenu ? (
+                <>
+                  {siteMenu.tile && (
+                    <DropdownMenuItem onClick={() => frameSite(siteMenu.tile!, true)}>
+                      <HugeiconsIcon icon={SearchAddIcon} className="size-4" />
+                      Zoom to cluster
+                    </DropdownMenuItem>
+                  )}
+                  <DropdownMenuItem onClick={() => enterSite(siteMenu.target.referenceIds[0]!)}>
+                    <ArrowUpRightIcon />
+                    Open {siteMenu.target.name}
+                  </DropdownMenuItem>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuItem variant="destructive" onClick={() => openDeleteSites([siteMenu.target])}>
+                    <Trash2Icon />
+                    Delete {siteMenu.target.domain || siteMenu.target.name}…
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <DeleteSitesDialog
+            sites={deletingSites}
+            open={deleteSitesOpen}
+            onOpenChange={setDeleteSitesOpen}
+            onDeleted={(deletedKeys) => {
+              const removed = new Set(deletedKeys)
+              setSelectedSites((prev) => {
+                const next = new Map(prev)
+                for (const k of removed) next.delete(k)
+                return next
+              })
+            }}
+          />
+        </>
+      )}
       {openItem && (
         <ItemInspector
           item={openItem}

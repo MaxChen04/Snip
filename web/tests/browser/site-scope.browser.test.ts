@@ -207,13 +207,15 @@ test("site details and clear scope are separate stops, and Escape dismisses deta
   assert.deepEqual(consoleErrors, [])
 })
 
-test("a capture in progress shows under search with Pause and Cancel, and pending pages hold their place", async () => {
+test("a capture in progress shows in the drawer with Pause and Cancel, once, inside its website too", async () => {
   const t = await open("/?site=hone")
   const { page } = t
-  await page.getByText("Capturing 4/6: /customers").waitFor()
-  assert.equal(await page.getByRole("progressbar", { name: "Pages captured" }).getAttribute("aria-valuenow"), "50")
+  const status = page.locator("[data-capture-status]")
+  await status.getByText("4 of 6 pages").waitFor()
+  assert.equal(await status.getByRole("progressbar", { name: "Capturing" }).getAttribute("aria-valuenow"), "50")
+  assert.equal(await page.getByRole("progressbar").count(), 1, "not said again under search")
   await page.getByRole("button", { name: "Pause" }).click()
-  await page.getByText("Paused after 3 of 6 pages").waitFor()
+  await status.getByText("Paused at 3 of 6").waitFor()
   await page.getByRole("button", { name: "Resume" }).waitFor()
   await page.getByRole("button", { name: "Cancel", exact: true }).click()
   await until("stopped", async () => (await page.getByRole("button", { name: "Cancel", exact: true }).count()) === 0)
@@ -379,13 +381,13 @@ test("a site that fails to load says so with Try again, and an old Tokens link t
   await until("back in All saves", () => !search(page.url()).site)
 })
 
-test("the capture pill's progress is a status region, so each new page is announced as it is captured", async () => {
+test("the drawer's progress is a live region, so each new page is announced as it is captured", async () => {
   const t = await open("/?site=hone")
   const { page } = t
-  const status = page.getByRole("status").filter({ hasText: /^Capturing \d+\/6: / })
-  assert.equal(await status.innerText(), "Capturing 4/6: /customers")
+  const status = page.locator('[data-capture-status] [aria-live="polite"]')
+  assert.match((await status.textContent())!, /4 of 6 pages/)
   crawlStep(t.lib, "next")
-  await until("the next page is announced", async () => (await status.innerText()) === "Capturing 5/6: /about", 10_000)
+  await until("the next page is announced", async () => /5 of 6 pages/.test((await status.textContent())!), 10_000)
 })
 
 test("a Re-capture and a note save started on one site and finishing on another leave the second site alone", async () => {

@@ -136,12 +136,13 @@ export function mockLibrary(lib: Library) {
     if (req.method !== "GET") return
     const { pages, references } = view(lib)
     const site = req.query.get("reference")
+    const status = req.query.get("status")
     const q = req.query.get("q")
     const newest = <T extends { createdAt: string }>(xs: T[]) => [...xs].sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     const inSite = <T extends { referenceId: string }>(xs: T[]) => (site ? xs.filter((x) => x.referenceId === site) : xs)
     const siteMatch = (id: string) => (site ? false : like(q, references.find((r) => r.id === id)?.title, references.find((r) => r.id === id)?.domain))
     const feed = {
-      references: newest(references.filter((r) => (!site || r.id === site) && like(q, r.title, r.domain))),
+      references: newest(references.filter((r) => (!status || r.status === status) && (!site || r.id === site) && like(q, r.title, r.domain))),
       pages: newest(inSite(pages).filter((p) => siteMatch(p.referenceId) || like(q, p.title, p.path))).map((p) => ({ ...p, reference: ofRef(references, p.referenceId) })),
       sections: newest(sectionsOf(inSite(pages), references).filter((s) => siteMatch(s.referenceId) || like(q, s.path))),
       animations: newest(inSite(lib.animations).filter((a) => siteMatch(a.referenceId) || like(q, a.label))).map((a) => ({ ...a, reference: ofRef(references, a.referenceId) })),

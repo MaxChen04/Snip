@@ -1,17 +1,18 @@
 import { useRef, useState } from "react"
-import { PauseIcon, PlayIcon, XIcon } from "@/components/icons"
+import { toast } from "sonner"
+import { iconAction } from "@/components/drawer-row"
+import { PauseIcon, PlayIcon, StopIcon } from "@/components/icons"
 import { Spinner } from "@/components/ui/spinner"
-import { notify } from "@/components/notify"
 import { api, type Reference } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import { diagnoseCaptureError, STOPPED_EMPTY } from "../../shared/capture-errors"
 
 type Action = "pause" | "resume" | "cancel"
 
-const ACTIONS: Record<Action, { label: string; title: string; done: string; icon: typeof PauseIcon }> = {
-  pause: { label: "Pause", title: "Pause after the page being captured. Resume picks up where it left off.", done: "Pausing after this page", icon: PauseIcon },
-  resume: { label: "Resume", title: "Continue capturing from where it paused", done: "Resuming capture", icon: PlayIcon },
-  cancel: { label: "Cancel", title: "", done: "Capture cancelled", icon: XIcon },
+const ACTIONS: Record<Action, { label: string; title: string; icon: typeof PauseIcon }> = {
+  pause: { label: "Pause", title: "Pause after the page being captured. Resume picks up where it left off.", icon: PauseIcon },
+  resume: { label: "Resume", title: "Continue capturing from where it paused", icon: PlayIcon },
+  cancel: { label: "Cancel", title: "", icon: StopIcon },
 }
 
 const pages = (n: number) => `${n} ${n === 1 ? "page" : "pages"}`
@@ -47,7 +48,7 @@ export function captureLabel(r: Reference, short = false) {
   return null
 }
 
-/** Pause/Resume for crawls, and immediate cancellation for any capture. */
+/** Pause/Resume for crawls, and immediate cancellation for any capture. The words beside them say what happened. */
 export function CaptureControls({ r, onChange, className }: { r: Reference; onChange: () => void | Promise<void>; className?: string }) {
   const [busy, setBusy] = useState<Action | null>(null)
   const pending = useRef(false)
@@ -58,12 +59,9 @@ export function CaptureControls({ r, onChange, className }: { r: Reference; onCh
     pending.current = true
     setBusy(action)
     try {
-      const next = await api.captureControl(r, action)
-      // A run that ended leaves its receipt where these controls were, on the capture card or in the website view,
-      // so only a run that goes on says what happened. A capture with no page in flight pauses at once.
-      if (next?.status !== "ready" && next?.status !== "failed") notify(next?.status === "paused" ? "Paused" : ACTIONS[action].done)
+      await api.captureControl(r, action)
     } catch (err) {
-      notify(`Couldn't ${action}: ${(err as Error).message}`)
+      toast.error(`Couldn't ${action}: ${(err as Error).message}`)
     } finally {
       await Promise.resolve().then(onChange).catch(() => {})
       pending.current = false
@@ -71,15 +69,17 @@ export function CaptureControls({ r, onChange, className }: { r: Reference; onCh
     }
   }
   return (
-    <span className={cn("inline-flex items-center", "gap-2", className)}>
+    <span className={cn("inline-flex items-center", className)}>
       {actions.map((action) => {
         const { label, icon: Icon } = ACTIONS[action]
         const title = action === "cancel" ? cancelTitle(r) : ACTIONS[action].title
         return (
           <button
-            key={action}
+            // Pause and Resume are one button, so the keyboard keeps its place.
+            key={action === "cancel" ? "cancel" : "pause"}
             type="button"
-            disabled={!!busy}
+            // Not `disabled`, which would drop the keyboard's place; `pending` turns a second press away.
+            aria-disabled={!!busy}
             aria-busy={busy === action}
             title={title}
             aria-label={label}
@@ -88,14 +88,9 @@ export function CaptureControls({ r, onChange, className }: { r: Reference; onCh
               e.stopPropagation()
               void run(action)
             }}
-            className={cn(
-              "tactile press inline-flex shrink-0 items-center justify-center rounded-full font-medium text-foreground disabled:opacity-60",
-              // Full size matches the capture pill beside it in the site scope.
-              "h-7 gap-1.5 px-3 text-xs [@media(pointer:coarse)]:min-h-11",
-            )}
+            className={cn(iconAction, busy && "opacity-60")}
           >
-            {busy === action ? <Spinner aria-hidden className="size-3.5" /> : <Icon className="size-3.5" />}
-            {label}
+            {busy === action ? <Spinner aria-hidden className="size-3.5" /> : <Icon className="size-3.5 [&_path]:fill-current" />}
           </button>
         )
       })}
@@ -107,19 +102,20 @@ export function CaptureControls({ r, onChange, className }: { r: Reference; onCh
  * What a capture that ended with pages says: finished, stopped before it finished, or failed after a recapture that kept the
  * earlier pages. A recapture names the pages it saved again apart from those kept from before.
  */
-export function readyReceipt(r: Reference, n = r.pageCount): { kind: "done" | "stopped" | "failed"; text: string } {
+export function readyReceipt(r: Reference, n = r.pageCount): { kind: "done" | "stopped" | "failed"; text: string; title?: string; detail?: string } {
   const fresh = n - r.keptPages
   const kept = r.keptPages ? `${pages(r.keptPages)} kept from before` : null
   // A page added to the saved site, or a crawl from one of its pages, is named by that page rather than as the site again.
+  const failed = (title: string, detail: string) => ({ kind: "failed" as const, text: `${title}: ${detail}`, title, detail })
   const from = r.runUrl ? r.runUrl.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "") : null
   if (from && r.error) {
     const why = diagnoseCaptureError(r.error).summary
-    return { kind: "failed", text: `Couldn't save ${from}: ${why.replace(/\.$/, "")}. ${fresh ? `${pages(fresh)} saved, ` : ""}${r.domain} keeps its ${pages(n - fresh)} from before.` }
+    return failed(`Couldn't save ${from}`, `${why.replace(/\.$/, "")}. ${fresh ? `${pages(fresh)} saved, ` : ""}${r.domain} keeps its ${pages(n - fresh)} from before.`)
   }
   if (from && !r.stopped) return { kind: "done", text: `Saved ${pages(fresh)} from ${from}${kept ? ` · ${kept}` : ""}` }
   if (r.error) {
     const why = diagnoseCaptureError(r.error).summary
-    return { kind: "failed", text: `Couldn't capture ${r.domain} again: ${why.replace(/\.$/, "")}. ${fresh ? `${pages(fresh)} saved again, ${kept ?? "none kept from before"}` : `Kept its ${pages(n)} from before`}.` }
+    return failed(`Couldn't capture ${r.domain} again`, `${why.replace(/\.$/, "")}. ${fresh ? `${pages(fresh)} saved again, ${kept ?? "none kept from before"}` : `Kept its ${pages(n)} from before`}.`)
   }
   if (r.stopped) {
     if (!kept) return { kind: "stopped", text: `Stopped · ${pages(n)} kept` }
