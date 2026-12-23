@@ -1,5 +1,5 @@
 import { Hono, type Context, type Next } from "hono"
-import { ASSET_LIMITS, ASSETS_STATUSES, PAGE_LANDINGS, PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
+import { ASSET_LIMITS, ASSETS_STATUSES, PAGE_LANDINGS, PAGE_WARNINGS, defaultClaimCapabilities, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
 import { acceptsGzip, DEFAULT_OBJECT_CONTENT_TYPE, getFile, objectKeyFromPath, objectResponseHeaders } from "./files"
 import {
   type AppEnv,
@@ -485,9 +485,7 @@ agent.post("/jobs/claim", async (c) => {
   const storage = await assetStorage(c.env.DB)
   return c.json({
     ...job,
-    recordingFormats: ["gif", "webm"],
-    features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets", "incomplete", "partial", "panel"],
-    assetBudget: storage.limitBytes - storage.usedBytes,
+    ...defaultClaimCapabilities({ assetBudget: storage.limitBytes - storage.usedBytes }),
   })
 })
 
