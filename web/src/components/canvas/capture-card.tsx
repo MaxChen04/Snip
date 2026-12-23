@@ -467,7 +467,7 @@ function Status({
       aria-controls={queueOpen ? "capture-queue" : undefined}
       onClick={onQueue}
       title={queueOpen ? "Hide the capture queue" : "Show the whole capture queue"}
-      className="press relative -mx-1.5 shrink-0 rounded-full px-1.5 text-ink-11 after:absolute after:inset-x-0 after:-inset-y-1 hover:bg-ink-3 hover:text-foreground aria-expanded:bg-ink-3 aria-expanded:text-foreground pointer-coarse:after:-inset-x-1 pointer-coarse:after:-top-5"
+      className="press relative -mx-1.5 shrink-0 rounded-full px-1.5 text-ink-11 after:absolute after:inset-x-0 after:-inset-y-1 hover:bg-ink-3 hover:text-foreground aria-expanded:bg-ink-3 aria-expanded:text-foreground pointer-coarse:after:-top-3.5 pointer-coarse:after:-bottom-2.5"
     >
       +{more} more
     </button>
@@ -589,9 +589,12 @@ function Status({
   const capturing = r.status === "capturing" && !r.control
   // Only a capture under way has a verb. One that waits, or is pausing or stopping, says so in the Worker's or its own words.
   const title = capturing ? `${r.mode === "crawl" ? "Crawling" : "Capturing"} ${r.domain}` : r.domain
+  const label = captureLabel(r, paused) ?? (r.status === "queued" ? (r.progress ?? WAITING) : null)
+  const path = !label && p && r.mode !== "crawl" && p.path !== "/" ? p.path : null
   const meta =
-    captureLabel(r, paused) ??
-    (r.status === "queued" ? (r.progress ?? WAITING) : !p ? null : r.mode !== "crawl" ? (p.path === "/" ? null : p.path) : p.total ? <>{p.n} of {p.total}<span className="sr-only"> pages</span></> : `Page ${p.n}`)
+    label ??
+    path ??
+    (!p || r.mode !== "crawl" ? null : p.total ? <>{p.n} of {p.total}<span className="sr-only"> pages</span></> : `Page ${p.n}`)
   // Share of pages finished, so the last page reads 92%, not 100%, while it is still being captured; null for a single
   // page or a crawl that has not found its total.
   const fraction = p?.total && r.mode === "crawl" ? (p.n - 1) / p.total : null
@@ -604,8 +607,9 @@ function Status({
       <p aria-live="polite" className={words}>
         <span className="min-w-0 max-w-full truncate" title={r.domain}>{title}</span>
         {(meta || moreNote) && (
-          <span className="flex min-w-0 max-w-full items-center gap-x-2">
-            {meta && <span className="min-w-0 truncate text-ink-11 tabular-nums">{meta}</span>}
+          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
+            {/* Atomic, so a new page is read as the whole count, not its changed digit. */}
+            {meta && <span aria-atomic="true" className={cn("min-w-0 max-w-full text-ink-11 tabular-nums", path && "truncate")}>{meta}</span>}
             {moreNote}
           </span>
         )}

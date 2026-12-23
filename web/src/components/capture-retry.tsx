@@ -5,7 +5,7 @@ import { RefreshCwIcon } from "@/components/icons"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { Spinner } from "@/components/ui/spinner"
-import { notify } from "@/components/notify"
+import { announce, notify } from "@/components/notify"
 import { reloadCanvas } from "@/components/canvas/types"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, NotFoundError } from "@/lib/api"
@@ -113,6 +113,7 @@ export function RetryCaptureButton({ id, error, onRetried, className, plain }: {
         try {
           await api.recapture(id)
           trackCapture(id)
+          announce(stopped ? "Re-capture queued" : "Retry queued")
           onRetried()
         } catch (err) {
           toast.error(`Couldn't retry: ${(err as Error).message}`)

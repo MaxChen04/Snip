@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react"
 import { toast, useSonner, type Action, type ToastT } from "sonner"
 import { AlertCircleIcon, CheckIcon, InfoIcon, TriangleAlertIcon } from "@/components/icons"
+import { Announcer } from "@/components/notify"
 import { DismissButton, DrawerRow, textAction } from "@/components/drawer-row"
 import { CapturePreview, CaptureStatus } from "@/components/canvas/capture-card"
 import { Spinner } from "@/components/ui/spinner"
@@ -63,6 +64,7 @@ export function MessageDrawer() {
   return (
     <>
       <CapturePreview />
+      <Announcer />
       {/* Under the top bar's search results and dialogs, until it has a message: that shows over them, as it may be about them. */}
       <section
         ref={drawer}
