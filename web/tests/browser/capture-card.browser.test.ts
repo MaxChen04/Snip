@@ -160,12 +160,11 @@ test("a running capture's status and Cancel stay on screen after the canvas pans
 
   await page.evaluate(() => { localStorage.setItem("rs.view", "grid"); window.dispatchEvent(new Event("rs:view")) })
   await page.getByRole("button", { name: "Page 39", exact: true }).waitFor()
-  // At the top of the Grid, the status sits above what it is pinned over: the pages landing and the first saves.
+  // At the top of the Grid, the status and its preview are at the bottom, clear of the newest saves.
   await sleep(200)
-  const status = (await card(t).boundingBox())!
-  for (const below of [page.locator("[data-slot=skeleton]").first(), page.getByRole("button", { name: "Page 0", exact: true })]) {
-    const b = (await below.boundingBox())!
-    assert.ok(b.y >= status.y + status.height, "the Grid starts below the pinned status, not under it")
+  const first = (await page.getByRole("button", { name: "Page 0", exact: true }).boundingBox())!
+  for (const pinned of [card(t), page.locator("[data-capture-preview]")]) {
+    assert.ok((await pinned.boundingBox())!.y >= first.y + first.height, "the newest save is above the drawer, not under it")
   }
   await page.getByRole("button", { name: "Page 39", exact: true }).scrollIntoViewIfNeeded()
   await sleep(200)
@@ -194,7 +193,7 @@ test("Cancel stays inside narrow capture cards in light and dark themes", async 
     assert.ok(button.x >= container.x && button.x + button.width <= container.x + container.width + 1)
     assert.ok(button.x + button.width <= 320 && button.y + button.height <= 720)
     assert.ok(button.height >= 44, "touch controls have a 44px target")
-    assert.ok(label.y + label.height <= button.y, "the capture label has its own row above the controls")
+    assert.ok(label.x + label.width <= button.x && label.y < button.y + button.height && label.y + label.height > button.y, "the capture label is beside the controls, not under them")
     assert.deepEqual(t.consoleErrors, [])
   }
 })
@@ -236,28 +235,26 @@ test("a queued capture reads the Worker's progress text on the card and the refe
 
 const bar = (t: Awaited<ReturnType<typeof withRunning>>) => card(t).getByRole("progressbar", { name: "Capturing" })
 
-test("a single page shows an indeterminate bar, never a percentage, and holds still for reduced motion", async () => {
+test("a single page is under way without a percentage, and nothing turns for reduced motion", async () => {
   const t = await withRunning(reference({ status: "capturing", mode: "single", progress: "Capturing 1/1: /" }))
   await card(t).getByText("Capturing example.com").waitFor()
   await bar(t).waitFor()
   assert.equal(await bar(t).getAttribute("aria-valuenow"), null, "a single page claims no share done")
-  const animation = () => bar(t).locator("[data-slot=progress-sweep]").evaluate((el) => getComputedStyle(el).animationName)
-  assert.equal(await animation(), "indeterminate")
-  // No filled share of the track anywhere in the card.
+  const animation = () => bar(t).locator("[data-slot=spinner]").evaluate((el) => getComputedStyle(el).animationName)
+  assert.equal(await animation(), "spinner-turn")
+  // No filled share of a track anywhere in the card.
   assert.equal(await card(t).locator("[style*='width']").count(), 0)
 
   await t.page.emulateMedia({ reducedMotion: "reduce" })
-  assert.equal(await animation(), "none")
+  assert.equal(await animation(), "spinner-breathe")
 })
 
-test("a crawl keeps its real fraction, and a queued capture shows no bar at all", async () => {
+test("a crawl keeps its real fraction and shows it once, as its count; a queued capture shows no progress at all", async () => {
   const crawl = await withRunning(reference({ status: "capturing", mode: "crawl", maxPages: 10, progress: "Capturing 5/10: /pricing" }))
   await card(crawl).getByText("Crawling example.com").waitFor()
   assert.equal(await bar(crawl).getAttribute("aria-valuenow"), "40")
-  assert.equal(await bar(crawl).locator("[data-slot=progress-sweep]").count(), 0)
-  const fill = card(crawl).locator("[style*='width']")
-  assert.equal(await fill.count(), 1)
-  assert.match((await fill.getAttribute("style"))!, /width: 40%/)
+  await card(crawl).getByText("5 of 10 pages").waitFor()
+  assert.equal(await card(crawl).locator("[data-slot=progress], [style*='width']").count(), 0, "no bar repeats the count")
 
   const queued = await withRunning(reference({ status: "queued", mode: "single", progress: WAITING }))
   await card(queued).getByText(WAITING).waitFor()
@@ -440,16 +437,17 @@ test("search calls a waiting site Queued, and only a capturing one says Capturin
 test("pausing a queued crawl says Paused; pausing one that is capturing says it pauses after the page", async () => {
   const queued = reference({ status: "queued", mode: "crawl", maxPages: 10, progress: WAITING })
   const q = await withRunning(queued)
-  q.on("POST", "/api/references/ref1/pause", () => ({ json: { ...queued, status: "paused", progress: "Paused" } }))
+  q.on("POST", "/api/references/ref1/pause", () => ({ json: (q.state.references.ref1 = { ...queued, status: "paused", progress: "Paused" }) }))
   await card(q).getByRole("button", { name: "Pause" }).click()
-  await q.page.getByText("Paused", { exact: true }).first().waitFor()
+  await card(q).getByText("Paused", { exact: true }).waitFor()
   assert.equal(await q.page.getByText("Pausing after this page").count(), 0)
 
   const running = reference({ status: "capturing", mode: "crawl", maxPages: 10, progress: "Capturing 2/10: /pricing" })
   const c = await withRunning(running)
-  c.on("POST", "/api/references/ref1/pause", () => ({ json: { ...running, control: "pause" } }))
+  c.on("POST", "/api/references/ref1/pause", () => ({ json: (c.state.references.ref1 = { ...running, control: "pause" }) }))
   await card(c).getByRole("button", { name: "Pause" }).click()
-  await c.page.getByText("Pausing after this page").waitFor()
+  await card(c).getByText("Pausing after this page").waitFor()
+  for (const t of [q, c]) assert.equal(await t.page.locator("[data-message]").count(), 0, "the row says it; no message repeats it")
 })
 
 // ---------------------------------------------------------------- the agent's progress text, with or without a total
@@ -465,29 +463,28 @@ test("the progress text reads with a total (7/25) and without one (page 1), and 
   assert.equal(at("Capturing 7/25: /enterprise", "queued"), null)
 })
 
-test("a crawl with a known total shows N of M pages and a real fraction, and one without shows Page N and an indeterminate bar", async () => {
+test("a crawl with a known total shows N of M pages and a real fraction, and one without shows Page N and claims no share", async () => {
   const known = await withRunning(reference({ status: "capturing", mode: "crawl", maxPages: 25, progress: "Capturing 5/10: /pricing" }))
   await card(known).getByText("5 of 10 pages").waitFor()
-  assert.match((await card(known).locator("[style*='width']").getAttribute("style"))!, /width: 40%/)
   assert.equal(await bar(known).getAttribute("aria-valuenow"), "40")
 
   const unknown = await withRunning(reference({ status: "capturing", mode: "crawl", maxPages: 25, progress: "Capturing page 1: /" }))
   await card(unknown).getByText("Page 1", { exact: true }).waitFor()
   assert.equal(await card(unknown).getByText(/ of \d+ pages/).count(), 0, "a total that is not known is not shown")
-  await bar(unknown).locator("[data-slot=progress-sweep]").waitFor()
+  await bar(unknown).locator("[data-slot=spinner]").waitFor()
   assert.equal(await bar(unknown).getAttribute("aria-valuenow"), null)
   assert.equal(await card(unknown).locator("[style*='width']").count(), 0)
   // Nothing is claimed to be queued behind it either.
   assert.equal(await unknown.page.getByText(/more queued/).count(), 0)
 })
 
-test("a crawl's page being captured and the pages queued behind it are one pending tile, and nothing on them spins", async () => {
+test("the preview holds one place for the page being captured, the count is the status's, and nothing on the tile spins", async () => {
   const t = await withRunning(reference({ status: "capturing", mode: "crawl", maxPages: 10, progress: "Capturing 4/10: /pricing" }))
-  const pending = t.page.locator("[data-slot=skeleton]").filter({ hasText: /^(\/pricing|6 more queued)$/ })
-  await t.page.getByText("6 more queued").waitFor()
-  assert.equal(await pending.count(), 2)
+  const pending = t.page.locator("[data-slot=skeleton]").filter({ hasText: /pricing$/ })
+  await pending.waitFor()
+  await card(t).getByText("4 of 10 pages").waitFor()
+  assert.equal(await t.page.locator("[data-slot=skeleton]").count(), 1, "one page is being captured")
   const looks = await pending.evaluateAll((els) => els.map((el) => { const s = getComputedStyle(el); return [el.className, s.animationName, s.borderStyle].join("|") }))
-  assert.equal(looks[0], looks[1], "the two pending tiles look different")
   assert.match(looks[0]!, /skeleton-breathe/)
   assert.equal(await pending.locator("[data-slot=spinner], svg").count(), 0)
 
@@ -517,7 +514,7 @@ test("in the site, the capture pill shows how far it has got only when the crawl
 })
 
 test("cancelling says what was kept once: the receipt stays and no toast repeats it, in the website view and on home, stopped or failed", async () => {
-  const toasts = (t: Awaited<ReturnType<typeof withRunning>>) => t.page.locator("[data-sonner-toast]")
+  const toasts = (t: Awaited<ReturnType<typeof withRunning>>) => t.page.locator("[data-message]")
   const cases = [
     { where: "/?site=ref1", ended: { status: "ready", cancelled: true, stopped: true }, receipt: "Stopped · 2 pages kept" },
     { where: "/", ended: { status: "ready", cancelled: true, stopped: true }, receipt: "Stopped · 2 pages kept" },

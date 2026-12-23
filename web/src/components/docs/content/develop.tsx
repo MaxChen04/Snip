@@ -132,7 +132,7 @@ export const develop: DocPage = {
             ["web/", ["The gallery (Vite, React 19, Tailwind v4, shadcn/ui) and the Worker API (Hono on Cloudflare Workers, with D1, R2 and KV). The Worker also serves MCP at ", { code: "/mcp" }, "."]],
             ["capture/", "The capture agent: Node.js and Playwright. It records VP9 WebM video with WebCodecs."],
             ["desktop/", "Snip.app, the Electron menu-bar app for Apple silicon Macs."],
-            ["plugins/snip/", "The agent plugin: the MCP config and the snip skill."],
+            ["plugins/snip/", "The cross-agent plugin: Agent Plugins 1.0.0, Claude Code, Codex and Antigravity manifests, icon, license and the snip skill."],
             ["web/site/", "The public site on usesnip.dev. It is static files only."],
           ],
         },

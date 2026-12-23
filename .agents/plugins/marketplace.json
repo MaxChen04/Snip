@@ -1,5 +1,8 @@
 {
   "name": "snip",
+  "interface": {
+    "displayName": "Snip"
+  },
   "plugins": [
     {
       "name": "snip",
@@ -10,7 +13,8 @@
       "policy": {
         "installation": "AVAILABLE",
         "authentication": "ON_INSTALL"
-      }
+      },
+      "category": "Design"
     }
   ]
 }

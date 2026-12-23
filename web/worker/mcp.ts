@@ -92,7 +92,7 @@ const ok = (data: Record<string, unknown>, images: Content[] = []) => ({
 })
 
 /** Reads the user's own library and nothing beyond it. */
-const READ = { readOnlyHint: true, openWorldHint: false } as const
+const READ = { readOnlyHint: true, destructiveHint: false, openWorldHint: false } as const
 
 const fail = (message: string) => ({ content: [{ type: "text" as const, text: message }], isError: true })
 
@@ -1468,7 +1468,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       title: "Set a reference's notes",
       description: "Replace the owner's note on a saved website (why it was saved, what to borrow from it). An empty string clears it.",
       inputSchema: z.object({ reference_id: z.string().describe("From search_references"), notes: z.string().max(db.MAX_NOTES) }),
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     async ({ reference_id, notes }) => ((await db.setNotes(env.DB, reference_id, notes)) ? ok({ ok: true, notes: notes.trim() || null }) : fail(`No reference ${reference_id}. Use search_references to find ids.`)),
   )
@@ -1479,7 +1479,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       title: "Create a collection",
       description: "Create a new collection (a board in the Snip app). Returns its id for set_page_collection_membership (individual pages) or set_collection_membership (whole websites), and appUrl to link the user to the board. Call list_collections first to reuse one with the same name.",
       inputSchema: z.object({ name: z.string().describe("e.g. \"Pricing inspiration\""), description: z.string().optional() }),
-      annotations: { readOnlyHint: false, destructiveHint: false },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
     },
     async ({ name, description }) => {
       const invalid = db.nameError(name)
@@ -1495,7 +1495,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
       title: "Add or remove a website from a collection",
       description: "Add a whole website (reference) to a collection, a board in the Snip app (member=true), or remove it (member=false). The website shows on the board as one tile. To put individual pages on the board as their own tiles, use set_page_collection_membership.",
       inputSchema: z.object({ reference_id: z.string().describe("From search_references"), collection_id: z.string().describe("From list_collections or create_collection"), member: z.boolean() }),
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     async ({ reference_id, collection_id, member }) => {
       const result = await db.setReferenceCollection(env.DB, reference_id, collection_id, member)
@@ -1516,7 +1516,7 @@ With page_id, that page alone; without it, merged across the reference's pages. 
         collection_id: z.string().describe("From list_collections or create_collection"),
         member: z.boolean(),
       }),
-      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     async ({ page_ids, collection_id, member }) => {
       let changed: number | null

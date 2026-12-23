@@ -76,7 +76,7 @@ test("touch screens keep the system cursor", async () => {
 test("the app keeps the system cursor", async () => {
   const t = await app.session()
   await t.goto("/")
-  await t.page.locator("#root > *").first().waitFor()
+  await t.page.locator('[aria-roledescription="canvas"]').waitFor()
   const cursors = await t.page.evaluate(() => [...document.querySelectorAll("body, body *")].map((el) => getComputedStyle(el).cursor).join(" "))
   assert.doesNotMatch(cursors, /\/site\/cursor/)
   await t.page.close()

@@ -1,7 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from "react"
 import { useLocation } from "wouter"
 import { AddReferenceDialog } from "@/components/add-reference-dialog"
-import { trackCapture } from "@/components/canvas/capture-card"
+import { trackCapture } from "@/lib/capture-session"
 import { ConnectMcpDialog } from "@/components/connect-mcp-dialog"
 import { extractUrls } from "@/lib/site-url"
 
@@ -84,7 +84,7 @@ export function AddFlowProvider({ children }: { children: ReactNode }) {
         defaultUrl={adding?.url}
         onOpenChange={(o) => !o && setAdding(null)}
         onSaved={adding?.onSaved}
-        // Captures started here show on the canvas capture card too.
+        // Captures started here show in the message drawer too.
         onCreated={(r) => trackCapture(r.id)}
       />
       <ConnectMcpDialog open={connecting} onOpenChange={setConnecting} />
