@@ -253,7 +253,7 @@ export function CaptureStatus() {
     window.addEventListener(SIGNED_OUT, close)
     return () => window.removeEventListener(SIGNED_OUT, close)
   }, [])
-  const confirmDelete = deleting && <DeleteSiteDialog r={deleting} open onOpenChange={(open) => { if (!open) setDeleting(null) }} />
+  const confirmDelete = deleting && <DeleteSiteDialog site={{ id: deleting.id, domain: deleting.domain }} open onOpenChange={(open) => { if (!open) setDeleting(null) }} />
   if (!cur) return confirmDelete
   const dismiss = () => {
     if (!r) return

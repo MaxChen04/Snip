@@ -3101,3 +3101,134 @@ test('the help explains --no-handoff as the other-browser form', () => {
   assert.match(help, /another browser or/);
   assert.match(help, /`setup` always uses the handoff/);
 });
+
+test('importing library.cjs does not mutate X_LOCAL_OBSERVABILITY', () => {
+  const { execFileSync } = require('node:child_process');
+  const libraryPath = path.join(__dirname, '../provision/library.cjs');
+  const env = { ...process.env };
+  delete env.X_LOCAL_OBSERVABILITY;
+  const output = execFileSync(process.execPath, ['-e', `require(${JSON.stringify(libraryPath)}); process.stdout.write(String('X_LOCAL_OBSERVABILITY' in process.env));`], { env, encoding: 'utf8' });
+  assert.equal(output, 'false');
+});
+
+test('localWorker disables local observability by default across live, snapshot, and staged Workers, preserves seeded traces, allows opt-in, and rejects invalid values', { timeout: 120000 }, async () => {
+  const { withLocalWorker } = require('../provision/library.cjs');
+  const { stateCounts } = require('../provision/snapshot.cjs');
+  const root = tempDir('snip-prov-obs-root-');
+  const dataRoot = tempDir('snip-prov-obs-data-');
+  const stagedPersist = path.join(tempDir('snip-prov-obs-staged-'), 'state');
+  const backupPersist = path.join(tempDir('snip-prov-obs-backup-'), 'state');
+  fs.mkdirSync(path.join(root, 'web/dist/snip'), { recursive: true });
+  fs.mkdirSync(path.join(root, 'node_modules'), { recursive: true });
+  fs.mkdirSync(path.join(dataRoot, 'web'), { recursive: true });
+  fs.symlinkSync(path.resolve(__dirname, '../../node_modules/wrangler'), path.join(root, 'node_modules/wrangler'), 'dir');
+  fs.writeFileSync(path.join(dataRoot, 'web/wrangler.jsonc'), JSON.stringify({
+    name: 'snip-prov-obs', compatibility_date: '2025-01-01',
+    d1_databases: [{ binding: 'DB', database_name: 'snip', database_id: 'prov-obs-db' }],
+    r2_buckets: [{ binding: 'FILES', bucket_name: 'prov-obs-files' }],
+  }));
+  fs.writeFileSync(path.join(root, 'web/dist/snip/wrangler.json'), JSON.stringify({
+    name: 'snip-prov-obs', main: 'index.js', compatibility_date: '2025-01-01', no_bundle: true,
+    d1_databases: [{ binding: 'DB', database_name: 'snip', database_id: 'prov-obs-db' }],
+    r2_buckets: [{ binding: 'FILES', bucket_name: 'prov-obs-files' }],
+  }));
+  fs.writeFileSync(path.join(root, 'web/dist/snip/index.js'), `export default { async fetch(request, env) {
+    const url = new URL(request.url);
+    if (request.headers.get('authorization') !== 'Bearer ' + env.TRANSFER_TOKEN) return new Response('unauthorized', { status: 401 });
+    if (url.pathname === '/transfer/status') return Response.json({ ok: true, reads: ['gzip'], counts: { refs: 1, pages: 2 } });
+    if (url.pathname === '/transfer/manifest') {
+      const listed = await env.FILES.list({ include: ['httpMetadata'] });
+      return Response.json({ tables: { refs: 1, pages: 2 }, keys: listed.objects.map(o => ({ key: o.key, size: o.size, contentType: o.httpMetadata?.contentType || 'application/octet-stream' })) });
+    }
+    if (url.pathname.startsWith('/transfer/file/') && request.method === 'PUT') {
+      const key = decodeURIComponent(url.pathname.slice('/transfer/file/'.length));
+      await env.FILES.put(key, await request.arrayBuffer(), { httpMetadata: { contentType: request.headers.get('content-type') || 'application/octet-stream' } });
+      return Response.json({ ok: true });
+    }
+    if (url.pathname.startsWith('/transfer/file/') && request.method === 'GET') {
+      const obj = await env.FILES.get(decodeURIComponent(url.pathname.slice('/transfer/file/'.length)));
+      return obj ? new Response(obj.body) : new Response('missing', { status: 404 });
+    }
+    return new Response('not found', { status: 404 });
+  } }`);
+
+  const liveKey = SYNTHETIC.fileKey(1, 'sample.bin');
+  const stagedKey = SYNTHETIC.fileKey(2, 'staged.bin');
+  const hadEnv = 'X_LOCAL_OBSERVABILITY' in process.env;
+  const previousEnv = process.env.X_LOCAL_OBSERVABILITY;
+  try {
+    // Fresh default: live, staged, and snapshot/backup Workers create no observability directory.
+    delete process.env.X_LOCAL_OBSERVABILITY;
+    await withLocalWorker({ root, dataRoot, token: 'tok-live' }, async (handle) => {
+      assert.equal(process.env.X_LOCAL_OBSERVABILITY, 'false');
+      await handle.transfer.put(liveKey, new Blob(['hello-transfer']).stream(), { size: 14, overwrite: true, contentType: 'text/plain' });
+      const manifest = await handle.transfer.manifest();
+      assert.deepEqual(manifest.keys, [{ key: liveKey, size: 14, contentType: 'text/plain' }]);
+      const obj = await handle.transfer.get(liveKey);
+      assert.equal(await obj.text(), 'hello-transfer');
+    });
+    assert.equal(fs.existsSync(path.join(dataRoot, 'web/.wrangler/state/v3/observability')), false);
+
+    delete process.env.X_LOCAL_OBSERVABILITY;
+    await withLocalWorker({ root, dataRoot, persist: stagedPersist, token: 'tok-staged' }, async (handle) => {
+      assert.equal(process.env.X_LOCAL_OBSERVABILITY, 'false');
+      await handle.transfer.put(stagedKey, new Blob(['staged-bytes']).stream(), { size: 12, overwrite: true, contentType: 'text/plain' });
+      assert.equal((await handle.transfer.manifest()).keys.length, 1);
+    });
+    assert.equal(fs.existsSync(path.join(stagedPersist, 'v3/observability')), false);
+
+    delete process.env.X_LOCAL_OBSERVABILITY;
+    const backupCounts = await stateCounts({ library: require('../provision/library.cjs'), root, dataRoot, persist: backupPersist, token: 'tok-backup' });
+    assert.deepEqual(backupCounts, { refs: 1, pages: 2, files: 0, bytes: 0 });
+    assert.equal(fs.existsSync(path.join(backupPersist, 'v3/observability')), false);
+
+    // Seeded default: pre-existing observability directory is preserved without writes or deletion.
+    const seededPersist = path.join(tempDir('snip-prov-obs-seeded-'), 'state');
+    const seededObs = path.join(seededPersist, 'v3/observability');
+    fs.mkdirSync(seededObs, { recursive: true });
+    const canaryFile = path.join(seededObs, 'trace-canary.sqlite');
+    fs.writeFileSync(canaryFile, 'keep-me');
+    delete process.env.X_LOCAL_OBSERVABILITY;
+    await withLocalWorker({ root, dataRoot, persist: seededPersist, token: 'tok-seeded' }, async (handle) => {
+      await handle.transfer.status();
+      await handle.transfer.manifest();
+    });
+    assert.deepEqual(fs.readdirSync(seededObs), ['trace-canary.sqlite']);
+    assert.equal(fs.readFileSync(canaryFile, 'utf8'), 'keep-me');
+
+    // Explicit opt-in creates observability traces.
+    const optInPersist = path.join(tempDir('snip-prov-obs-optin-'), 'state');
+    process.env.X_LOCAL_OBSERVABILITY = 'true';
+    await withLocalWorker({ root, dataRoot, persist: optInPersist, token: 'tok-optin' }, async (handle) => {
+      await handle.transfer.status();
+      await handle.transfer.manifest();
+    });
+    assert.ok(fs.readdirSync(path.join(optInPersist, 'v3/observability')).length > 0);
+
+    // Invalid values are never overwritten before Wrangler parses them.
+    for (const invalid of ['invalid', '0', '']) {
+      process.env.X_LOCAL_OBSERVABILITY = invalid;
+      let observed = null;
+      await assert.rejects(() => withLocalWorker({
+        root, dataRoot, persist: optInPersist, token: 'tok-bad', retries: 1,
+        wrangler: {
+          unstable_readConfig: () => ({
+            name: 'stub', compatibility_date: '2025-01-01',
+            d1_databases: [{ binding: 'DB', database_name: 'snip', database_id: 'prov-obs-db' }],
+            r2_buckets: [{ binding: 'FILES', bucket_name: 'prov-obs-files' }],
+            kv_namespaces: [],
+          }),
+          unstable_startWorker: async () => {
+            observed = process.env.X_LOCAL_OBSERVABILITY;
+            throw new Error(`Expected X_LOCAL_OBSERVABILITY to be "true" or "false", but got ${JSON.stringify(observed)}`);
+          },
+        },
+      }, async () => {}), (error) => error.code === 'LOCAL_WORKER_FAILED' && /Expected X_LOCAL_OBSERVABILITY to be "true" or "false"/.test(error.data.cause || ''));
+      assert.equal(observed, invalid);
+      assert.equal(process.env.X_LOCAL_OBSERVABILITY, invalid);
+    }
+  } finally {
+    if (hadEnv) process.env.X_LOCAL_OBSERVABILITY = previousEnv;
+    else delete process.env.X_LOCAL_OBSERVABILITY;
+  }
+});
