@@ -222,7 +222,10 @@ export function classifyDocumentResponse(
   if (!prepared.ok) {
     return { action: "fail", reason: "invalid-headers", message: prepared.message }
   }
-  const phrase = typeof event.responseStatusText === "string" && !/[\r\n\0]/.test(event.responseStatusText)
+  // HTTP/2 and HTTP/3 send an empty reason phrase; omit empty, whitespace-only, or non-printable phrases so CDP supplies the default.
+  const phrase = typeof event.responseStatusText === "string"
+    && event.responseStatusText.trim().length > 0
+    && /^[\t\x20-\x7e]+$/.test(event.responseStatusText)
     ? event.responseStatusText
     : undefined
   return {

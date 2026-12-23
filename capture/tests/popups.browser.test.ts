@@ -3,6 +3,7 @@ import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, readFileSync, rmSync } from "node:fs"
 import http from "node:http"
+import http2 from "node:http2"
 import https from "node:https"
 import { connect } from "node:net"
 import { tmpdir } from "node:os"
@@ -326,6 +327,14 @@ test("prepareFulfillHeaders and classifyDocumentResponse enforce strict header a
   assert.equal(classifyDocumentResponse({ request: { url: "https://example.com/" } as never, responseStatusCode: 302, responseHeaders: [] }).action, "fulfill")
   assert.equal(classifyDocumentResponse({ request: { url: "https://example.com/" } as never, responseStatusCode: 204, responseHeaders: [] }).action, "continue-request")
   assert.equal(classifyDocumentResponse({ request: { url: "https://example.com/" } as never, responseStatusCode: 200, responseHeaders: [{ name: "Content-Disposition", value: "attachment" }] }).action, "fulfill")
+  for (const statusText of ["", "   ", "\t ", "OK\r\n", "OK\0", "OK\x01", "OK\x7f", "OK\u00e9"]) {
+    const decision = classifyDocumentResponse({ request: { url: "https://example.com/" } as never, responseStatusCode: 200, responseStatusText: statusText, responseHeaders: [] })
+    assert.equal(decision.action, "fulfill", `statusText=${JSON.stringify(statusText)}`)
+    if (decision.action === "fulfill") assert.equal("responsePhrase" in decision, false, `must omit responsePhrase for ${JSON.stringify(statusText)}`)
+  }
+  const okDecision = classifyDocumentResponse({ request: { url: "https://example.com/" } as never, responseStatusCode: 200, responseStatusText: "OK", responseHeaders: [] })
+  assert.equal(okDecision.action, "fulfill")
+  if (okDecision.action === "fulfill") assert.equal(okDecision.responsePhrase, "OK")
 })
 
 test("a page that opens a popup while a cross-site iframe loads is captured promptly, and no popup is opened", { timeout: 120_000 }, async () => {
@@ -753,6 +762,82 @@ test("HTTPS security-metadata differential check preserves secure context, cooki
     s1.closeAllConnections()
     s2.closeAllConnections()
     await Promise.all([new Promise<void>((r) => s1.close(() => r())), new Promise<void>((r) => s2.close(() => r()))])
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test("HTTP/2 TLS documents with empty responseStatusText commit cleanly under popup guard and block popups", { timeout: 60_000 }, async () => {
+  const dir = mkdtempSync(join(tmpdir(), "snip-h2-"))
+  execFileSync("openssl", ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-keyout", join(dir, "key.pem"), "-out", join(dir, "cert.pem"), "-days", "1", "-subj", "/CN=h2.example"], { stdio: "ignore" })
+  const creds = { key: readFileSync(join(dir, "key.pem")), cert: readFileSync(join(dir, "cert.pem")), allowHTTP1: false }
+  const sessions = new Set<http2.ServerHttp2Session>()
+  const versions: string[] = []
+  let popupHits = 0
+  let origin = ""
+  const server = http2.createSecureServer(creds, (req, res) => {
+    versions.push(req.httpVersion)
+    const path = new URL(req.url ?? "/", origin || "https://h2.example").pathname
+    if (path === "/popup") {
+      popupHits++
+      res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+      res.end("<!doctype html><title>Popup</title><p>popup</p>")
+      return
+    }
+    res.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" })
+    res.end(`<!doctype html><title>H2 Domain</title><script>window.__open = String(window.open("${origin}/popup"));</script><p>ok</p>`)
+  })
+  server.on("session", (s) => {
+    sessions.add(s)
+    s.on("close", () => sessions.delete(s))
+  })
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+  origin = `https://h2.example:${(server.address() as { port: number }).port}`
+  const network = await createCaptureNetwork({
+    resolve: async () => [{ address: "8.8.8.8", family: 4 }],
+    connect: (_a, port) => connect({ host: "127.0.0.1", port }),
+  })
+  try {
+    for (const arm of testBrowserArms()) {
+      versions.length = 0
+      popupHits = 0
+      const browser = await chromium.launch({
+        headless: true,
+        ...(arm.policy.launchOptions.channel ? { channel: arm.policy.launchOptions.channel } : {}),
+        ...(arm.policy.launchOptions.executablePath ? { executablePath: arm.policy.launchOptions.executablePath } : {}),
+        args: [...CAPTURE_ARGS, "--ignore-certificate-errors"],
+        ignoreDefaultArgs: FULL_CAPTURE_IGNORED_ARGS,
+      })
+      try {
+        const ctx = await browser.newContext({ proxy: network.proxy, ignoreHTTPSErrors: true, serviceWorkers: "block" })
+        const extraPages: number[] = []
+        const statusTexts: (string | undefined)[] = []
+        ctx.on("page", () => extraPages.push(1))
+        const guard = createPopupGuard(ctx, {
+          onResponseEvent: (ev) => {
+            statusTexts.push(ev.responseStatusText)
+            return false
+          },
+        })
+        const { page } = await guard.createOwnedPage()
+        extraPages.length = 0
+        await page.goto(`${origin}/`, { waitUntil: "load" })
+        const result = await page.evaluate(() => ({ title: document.title, open: (window as unknown as { __open: string }).__open }))
+        assert.deepEqual(result, { title: "H2 Domain", open: "null" }, arm.label)
+        assert.ok(versions.includes("2.0"), `${arm.label}: expected HTTP/2.0 request, got ${JSON.stringify(versions)}`)
+        assert.ok(statusTexts.includes(""), `${arm.label}: expected empty responseStatusText from HTTP/2, got ${JSON.stringify(statusTexts)}`)
+        assert.equal(extraPages.length, 0, `${arm.label}: no extra pages`)
+        assert.equal(popupHits, 0, `${arm.label}: no popup hits`)
+        assert.equal(guard.fatalError, null, `${arm.label}: no fatal guard error`)
+        await guard.close()
+        await ctx.close()
+      } finally {
+        await browser.close()
+      }
+    }
+  } finally {
+    await network.close()
+    for (const s of sessions) s.destroy()
+    await new Promise<void>((r) => server.close(() => r()))
     rmSync(dir, { recursive: true, force: true })
   }
 })
