@@ -384,6 +384,19 @@ api.delete("/references/:id", async (c) => {
   return c.json({ ok: true })
 })
 
+api.delete("/pages/:id", async (c) => {
+  const result = await db.deletePage(c.env.DB, c.req.param("id"))
+  if (result.status === "not_found") return c.json({ error: "not found" }, 404)
+  if (result.status === "busy") return c.json({ error: "This capture is still in progress. Stop it or wait for it to finish, then delete." }, 409)
+  c.executionCtx.waitUntil(db.cleanupRetiredFiles(c.env.DB, c.env.FILES))
+  return c.json({
+    ok: true,
+    referenceId: result.referenceId,
+    deletedReference: result.deletedReference,
+    ...(result.deletedReference ? {} : { remainingPages: result.remainingPages }),
+  })
+})
+
 api.put("/references/:id/collections/:cid", async (c) => {
   const result = await db.setReferenceCollection(c.env.DB, c.req.param("id"), c.req.param("cid"), true)
   return result === "ok" ? c.json({ ok: true }) : c.json({ error: result === "no collection" ? "collection not found" : "not found" }, 404)

@@ -309,7 +309,7 @@ export function SiteScopeDetails({ site, onChange }: { site: ReturnType<typeof u
       </Popover>
 
       <RecaptureDialog domain={r.domain} pageCount={pages.length} open={recapturing} onOpenChange={setRecapturing} onConfirm={recapture} />
-      <DeleteSiteDialog r={r} open={deleting} onOpenChange={setDeleting} />
+      <DeleteSiteDialog site={{ id: r.id, domain: r.domain }} open={deleting} onOpenChange={setDeleting} onDeleted={leaveSite} />
     </>
   )
 }
@@ -382,7 +382,7 @@ export function CapturePill({ r, onChange }: { r: Reference; onChange: () => voi
           Delete
         </button>
         {dismiss}
-        <DeleteSiteDialog r={r} open={deleting} onOpenChange={setDeleting} />
+        <DeleteSiteDialog site={{ id: r.id, domain: r.domain }} open={deleting} onOpenChange={setDeleting} onDeleted={leaveSite} />
       </div>
     )
   if (r.status === "failed") {

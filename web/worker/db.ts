@@ -876,18 +876,110 @@ export const forgetPositions = (db: D1Database, of: { websites?: string; pages?:
  * and merged ids (ref_aliases) go with its row (ON DELETE CASCADE); its board tiles and canvas positions have no foreign key
  * and go here.
  */
+const deleteReferenceStatements = (db: D1Database, id: string, guard?: { sql: string; args: unknown[] }) => {
+  const extra = guard ? ` AND ${guard.sql}` : ""
+  const extraArgs = guard?.args ?? []
+  const where = `(kind = 'website' AND id IN (?1)) OR (kind = 'page' AND id IN (SELECT id FROM pages WHERE reference_id = ?1)) OR (kind = 'section' AND ${SECTION_PAGE} IN (SELECT id FROM pages WHERE reference_id = ?1))
+    OR (kind = 'animation' AND id IN (SELECT id FROM animations WHERE reference_id = ?1))`
+  return [
+    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT 'refs/' || id || '/' FROM refs WHERE id = ?1${extra}`).bind(id, ...extraArgs),
+    // A merged capture's pages keep their files under its own prefix.
+    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT 'refs/' || id || '/' FROM ref_aliases WHERE reference_id = ?1${extra}`).bind(id, ...extraArgs),
+    // Board positions of the website and of its pages (keyed by reference id) on every board.
+    db.prepare(`DELETE FROM board_items WHERE item_id = ?1 AND kind IN ('reference', 'page')${extra}`).bind(id, ...extraArgs),
+    ...POSITION_TABLES.map((table) => db.prepare(`DELETE FROM ${table} WHERE (${where})${extra}`).bind(id, ...extraArgs)),
+    db.prepare(`DELETE FROM refs WHERE id = ?1${extra}`).bind(id, ...extraArgs),
+  ]
+}
+
 export async function deleteReference(db: D1Database, id: string) {
   // Keep a retryable tombstone even if storage deletion fails after the database delete.
-  const prefix = `refs/${id}/`
-  await db.batch([
-    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT ? FROM refs WHERE id = ?`).bind(prefix, id),
-    // A merged capture's pages keep their files under its own prefix.
-    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix) SELECT 'refs/' || id || '/' FROM ref_aliases WHERE reference_id = ?`).bind(id),
-    // Board positions of the website and of its pages (keyed by reference id) on every board.
-    db.prepare(`DELETE FROM board_items WHERE item_id = ? AND kind IN ('reference', 'page')`).bind(id),
-    ...forgetPositions(db, { websites: "?1", pages: "SELECT id FROM pages WHERE reference_id = ?1", animations: "SELECT id FROM animations WHERE reference_id = ?1" }, id),
-    db.prepare(`DELETE FROM refs WHERE id = ?`).bind(id),
+  await db.batch(deleteReferenceStatements(db, id))
+}
+
+export type DeletePageResult =
+  | { status: "not_found" }
+  | { status: "busy" }
+  | { status: "deleted"; referenceId: string; deletedReference: true; remainingPages: 0 }
+  | { status: "deleted"; referenceId: string; deletedReference: false; remainingPages: number }
+
+/**
+ * Deletes one captured page (or its parent website when it is the last remaining page).
+ * Refuses while the website has a capture queued, capturing, paused, or pending so cleanup
+ * cannot race with in-flight uploads or crawl state.
+ */
+export async function deletePage(db: D1Database, id: string, allowRetry = true): Promise<DeletePageResult> {
+  const page = await db
+    .prepare(
+      `SELECT p.id, p.reference_id, p.path, p.desktop_thumb_key, p.mobile_thumb_key,
+         (SELECT count(*) FROM pages other WHERE other.reference_id = p.reference_id AND other.id != p.id) AS other_pages,
+         r.status AS ref_status, r.pending_json AS ref_pending_json
+       FROM pages p JOIN refs r ON r.id = p.reference_id
+       WHERE p.id = ?`,
+    )
+    .bind(id)
+    .first<Row>()
+  if (!page) return { status: "not_found" }
+  if (!["ready", "failed"].includes(page.ref_status as string) || page.ref_pending_json != null) return { status: "busy" }
+
+  const referenceId = page.reference_id as string
+  const pagePath = page.path as string
+  const desktopThumbKey = (page.desktop_thumb_key as string | null) ?? null
+  const mobileThumbKey = (page.mobile_thumb_key as string | null) ?? null
+
+  if ((page.other_pages as number) === 0) {
+    const canDeleteLast = `EXISTS (SELECT 1 FROM pages WHERE id = ?2 AND reference_id = ?1)
+      AND EXISTS (SELECT 1 FROM refs WHERE id = ?1 AND ${IDLE})
+      AND NOT EXISTS (SELECT 1 FROM pages WHERE reference_id = ?1 AND id != ?2)`
+    const results = await db.batch(deleteReferenceStatements(db, referenceId, { sql: canDeleteLast, args: [id] }))
+    if (results.at(-1)!.meta.changes > 0) {
+      return { status: "deleted", referenceId, deletedReference: true, remainingPages: 0 }
+    }
+    return allowRetry ? deletePage(db, id, false) : { status: "busy" }
+  }
+
+  const canDeleteOne = `EXISTS (SELECT 1 FROM pages WHERE id = ?2 AND reference_id = ?1)
+    AND EXISTS (SELECT 1 FROM refs WHERE id = ?1 AND ${IDLE})
+    AND EXISTS (SELECT 1 FROM pages WHERE reference_id = ?1 AND id != ?2)`
+  const soleAtPath = `${canDeleteOne} AND NOT EXISTS (SELECT 1 FROM pages other WHERE other.reference_id = ?1 AND other.path = ?3 AND other.id != ?2)`
+  const deletedPageAttempt = ownAttemptPrefix(`coalesce(p.desktop_key, p.snapshot_key, p.mobile_key, p.desktop_thumb_key, p.mobile_thumb_key, p.styles_key)`)
+  const ts = now()
+
+  const results = await db.batch([
+    db.prepare(`INSERT OR IGNORE INTO capture_cleanup (prefix)
+      SELECT DISTINCT prefix FROM (
+        SELECT ${deletedPageAttempt} AS prefix FROM pages p WHERE p.id = ?2 AND p.reference_id = ?1
+        UNION ALL SELECT ${ownAttemptPrefix("a.gif_key")} AS prefix FROM animations a WHERE a.page_id = ?2
+        UNION ALL SELECT ${ownAttemptPrefix("a.sheet_key")} AS prefix FROM animations a WHERE a.page_id = ?2
+        UNION ALL SELECT ${ownAttemptPrefix("pa.file_key")} AS prefix FROM page_assets pa WHERE pa.page_id = ?2
+        UNION ALL SELECT ${ownAttemptPrefix("pa.thumb_key")} AS prefix FROM page_assets pa WHERE pa.page_id = ?2
+      ) WHERE prefix IS NOT NULL AND ${canDeleteOne}`).bind(referenceId, id),
+    db.prepare(`DELETE FROM page_collections WHERE reference_id = ?1 AND page_path = ?3 AND ${soleAtPath}`).bind(referenceId, id, pagePath),
+    db.prepare(`DELETE FROM board_items WHERE item_id = ?1 AND kind = 'page' AND page_path = ?3 AND ${soleAtPath}`).bind(referenceId, id, pagePath),
+    ...POSITION_TABLES.map((table) =>
+      db.prepare(`DELETE FROM ${table} WHERE ((kind = 'page' AND id = ?2) OR (kind = 'section' AND ${SECTION_PAGE} = ?2) OR (kind = 'animation' AND id IN (SELECT id FROM animations WHERE page_id = ?2))) AND ${canDeleteOne}`).bind(referenceId, id),
+    ),
+    db.prepare(`DELETE FROM pages WHERE id = ?2 AND reference_id = ?1 AND ${canDeleteOne}`).bind(referenceId, id),
+    db.prepare(`UPDATE refs SET
+        page_count = (SELECT count(*) FROM pages WHERE reference_id = ?1),
+        animation_count = (SELECT count(*) FROM animations WHERE reference_id = ?1),
+        cover_key = CASE
+          WHEN (cover_key IS NULL OR cover_key IN (?3, ?4))
+            AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.reference_id = refs.id AND (p.desktop_thumb_key = refs.cover_key OR p.mobile_thumb_key = refs.cover_key))
+          THEN (SELECT coalesce(p.desktop_thumb_key, p.mobile_thumb_key) FROM pages p WHERE p.reference_id = refs.id AND coalesce(p.desktop_thumb_key, p.mobile_thumb_key) IS NOT NULL ORDER BY p.ord, p.created_at DESC LIMIT 1)
+          ELSE cover_key
+        END,
+        updated_at = ?5
+      WHERE id = ?1 AND NOT EXISTS (SELECT 1 FROM pages WHERE id = ?2) AND ${IDLE}
+      RETURNING page_count`).bind(referenceId, id, desktopThumbKey, mobileThumbKey, ts),
   ])
+  const delPage = results[3 + POSITION_TABLES.length]!
+  if (!delPage.meta.changes) {
+    return allowRetry ? deletePage(db, id, false) : { status: "busy" }
+  }
+  const updated = results.at(-1)!.results[0] as { page_count: number } | undefined
+  const remainingPages = updated?.page_count ?? (await db.prepare(`SELECT count(*) AS n FROM pages WHERE reference_id = ?`).bind(referenceId).first<{ n: number }>())?.n ?? 0
+  return { status: "deleted", referenceId, deletedReference: false, remainingPages }
 }
 
 async function deletePrefix(files: R2Bucket, prefix: string, keep: (key: string) => boolean) {

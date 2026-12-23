@@ -146,6 +146,7 @@ export type SessionMethod = "owner" | "passkey" | "github" | "local"
 export type Me = { login: string; ownerId: string; method: SessionMethod }
 
 export type PasskeyDevice = { id: string; label: string | null; createdAt: string; lastUsedAt: string | null }
+export type DeletePageResult = { ok: true; referenceId: string; deletedReference: boolean; remainingPages?: number }
 
 export const api = {
   me: () => request<Me>("/api/me"),
@@ -253,6 +254,7 @@ export const api = {
   /** The library's limit for asset storage; 0 keeps none. Lowering it never deletes what is stored. */
   setAssetLimit: (limitBytes: number) => request<AssetStorage>("/api/assets/storage", { method: "PUT", body: JSON.stringify({ limitBytes }) }),
   deleteReference: (id: string) => request<{ ok: true }>(`/api/references/${id}`, { method: "DELETE" }),
+  deletePage: (id: string) => request<DeletePageResult>(`/api/pages/${id}`, { method: "DELETE" }),
   setMembership: (id: string, cid: string, member: boolean) =>
     request<{ ok: true }>(`/api/references/${id}/collections/${cid}`, { method: member ? "PUT" : "DELETE" }),
   /** Save pages to a collection (or take them out). They keep their files and stay in their website. */
