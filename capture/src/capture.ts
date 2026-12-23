@@ -12,7 +12,7 @@ import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } f
 import { redirectChain } from "./redirects"
 import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
-import { encodeRecording, recordingWriter, type Recording } from "./video"
+import { encodeRecording, recordingWriter, resolveScrollQuantizer, type Recording } from "./video"
 import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget } from "./assets"
 import { providerFor, readAccount, signedIn, type Provider, type StorageState } from "./accounts"
 
@@ -433,7 +433,7 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
     const { data } = await cdp!.send("Page.captureScreenshot", params as { format: "png" })
     return Buffer.from(data, "base64")
   }
-  const writer = record ? await recordingWriter(page.context().browser()!, { format: recordingFormat }) : null
+  const writer = record ? await recordingWriter(page.context().browser()!, { format: recordingFormat, quantizer: resolveScrollQuantizer() }) : null
   tick()
   // Video takes JPEG frames, cheaper than PNG to pass and encode; below quality 97 VP9 spends bits on JPEG noise.
   // A GIF's palette is built best from PNG.

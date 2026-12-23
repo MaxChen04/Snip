@@ -3,7 +3,9 @@ import assert from "node:assert/strict"
 import { chromium } from "playwright"
 import sharp from "sharp"
 import { closeRenderer, renderer } from "../src/sheet"
+import { recordScroll } from "../src/capture"
 import { encodeRecording, recordingWriter } from "../src/video"
+import { demuxWebm } from "../src/webm"
 
 const COLORS = [[230, 30, 30], [30, 160, 60], [40, 70, 220]] as const
 const frame = ([r, g, b]: readonly number[], width: number, height: number) =>
@@ -75,6 +77,147 @@ test("recordingWriter scales frames and skips frames of another size", async () 
     await writer.add(await frame(COLORS[2], 200, 100), 100)
     const rec = await writer.finish()
     assert.deepEqual([rec.ext, rec.width, rec.height], ["webm", 100, 50])
+  } finally {
+    await closeRenderer()
+    await browser.close()
+  }
+})
+
+function readVint(buf: Buffer, at: number, keepMarker = false) {
+  const first = buf[at]!
+  let w = 1
+  while (w <= 8 && !(first & (0x80 >> (w - 1)))) w++
+  let v = keepMarker ? first : first & (0xff >> w)
+  for (let i = 1; i < w; i++) v = v * 256 + buf[at + i]!
+  return { value: v, length: w }
+}
+
+function readWebmCuesAndColour(buf: Buffer) {
+  const ID = { Segment: 0x18538067, Tracks: 0x1654ae6b, TrackEntry: 0xae, Video: 0xe0, Colour: 0x55b0, Cluster: 0x1f43b675, Timestamp: 0xe7, Cues: 0x1c53bb6b, CuePoint: 0xbb, CueTime: 0xb3, CueTrackPositions: 0xb7, CueClusterPosition: 0xf1 }
+  let segmentDataOffset = 0
+  let hasColour = false
+  const cueTimes: number[] = []
+  const cuePositions: number[] = []
+  const clusterPositions = new Map<number, number>()
+  const uintAt = (at: number, size: number) => { let v = 0; for (let i = 0; i < size; i++) v = v * 256 + buf[at + i]!; return v }
+  const walk = (start: number, end: number) => {
+    let at = start
+    while (at < end) {
+      const id = readVint(buf, at, true)
+      const size = readVint(buf, at + id.length)
+      const body = at + id.length + size.length
+      const stop = Math.min(end, body + size.value)
+      if (id.value === ID.Segment) { segmentDataOffset = body; walk(body, stop) }
+      else if (id.value === ID.Cluster) {
+        let p = body
+        while (p < stop) {
+          const cid = readVint(buf, p, true)
+          const cs = readVint(buf, p + cid.length)
+          if (cid.value === ID.Timestamp) { clusterPositions.set(uintAt(p + cid.length + cs.length, cs.value), at - segmentDataOffset); break }
+          p += cid.length + cs.length + cs.value
+        }
+      } else if (id.value === ID.Colour) hasColour = true
+      else if (id.value === ID.Tracks || id.value === ID.TrackEntry || id.value === ID.Video || id.value === ID.Cues || id.value === ID.CuePoint || id.value === ID.CueTrackPositions) walk(body, stop)
+      else if (id.value === ID.CueTime) cueTimes.push(uintAt(body, size.value))
+      else if (id.value === ID.CueClusterPosition) cuePositions.push(uintAt(body, size.value))
+      at = stop
+    }
+  }
+  walk(0, buf.length)
+  return { hasColour, cueTimes, cuesValid: cueTimes.length > 0 && cueTimes.length === cuePositions.length && cueTimes.every((t, i) => clusterPositions.get(t) === cuePositions[i]) }
+}
+
+/** High-frequency synthetic pattern so quantizer differences clearly show in encoded bytes. */
+async function noisyFrame(shift: number, width: number, height: number) {
+  const raw = Buffer.alloc(width * height * 3)
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const i = (y * width + x) * 3
+      const sy = y + shift
+      raw[i] = (x * 13 + sy * 17 + ((x ^ sy) & 31) * 5) & 255
+      raw[i + 1] = (x * 7 + sy * 29 + ((x * sy) & 15) * 9) & 255
+      raw[i + 2] = (x * 19 + sy * 11 + (((x + sy) & 15) * 11)) & 255
+    }
+  }
+  return sharp(raw, { raw: { width, height, channels: 3 } }).png().toBuffer()
+}
+
+test("SNIP_SCROLL_QUANTIZER overrides scroll encoding including explicit 0 without affecting default or explicit writers", { timeout: 60_000 }, async () => {
+  const prevScroll = process.env.SNIP_SCROLL_QUANTIZER
+  const prevVideo = process.env.SNIP_VIDEO_QUANTIZER
+  const browser = await chromium.launch()
+  try {
+    const page = await browser.newPage({ viewport: { width: 320, height: 240 } })
+    await page.setContent(`<style>body{margin:0;height:400px;background:repeating-linear-gradient(45deg,#111 0 4px,#eee 4px 8px)}</style>`)
+
+    // Explicit "0" must be preserved (never treated as falsy/unset) even when SNIP_VIDEO_QUANTIZER is coarser.
+    process.env.SNIP_VIDEO_QUANTIZER = "63"
+    process.env.SNIP_SCROLL_QUANTIZER = "0"
+    const scrollQ0 = (await recordScroll(page, true, "webm")).recording!
+    assert.equal(scrollQ0.ext, "webm")
+
+    process.env.SNIP_SCROLL_QUANTIZER = "63"
+    const scrollQ63 = (await recordScroll(page, true, "webm")).recording!
+    assert.ok(scrollQ0.bytes.length > scrollQ63.bytes.length, `expected Q=0 (${scrollQ0.bytes.length} B) > Q=63 (${scrollQ63.bytes.length} B)`)
+
+    // Default writer (used by hovers) ignores SNIP_SCROLL_QUANTIZER and still honours SNIP_VIDEO_QUANTIZER.
+    const frames = [{ png: await noisyFrame(0, 160, 120), delay: 100 }, { png: await noisyFrame(12, 160, 120), delay: 100 }]
+    process.env.SNIP_SCROLL_QUANTIZER = "63"
+    process.env.SNIP_VIDEO_QUANTIZER = "0"
+    const hoverUsesVideo = await encodeRecording(browser, frames, { format: "webm" })
+    process.env.SNIP_SCROLL_QUANTIZER = "0"
+    process.env.SNIP_VIDEO_QUANTIZER = "63"
+    const hoverUsesVideoCoarse = await encodeRecording(browser, frames, { format: "webm" })
+    assert.ok(hoverUsesVideo.bytes.length > hoverUsesVideoCoarse.bytes.length, `default writer should follow SNIP_VIDEO_QUANTIZER (${hoverUsesVideo.bytes.length} vs ${hoverUsesVideoCoarse.bytes.length})`)
+
+    // Explicit quantizer (used by live clips: 40/52) ignores both env vars, including explicit 0.
+    process.env.SNIP_SCROLL_QUANTIZER = "63"
+    process.env.SNIP_VIDEO_QUANTIZER = "63"
+    const explicitQ0 = await encodeRecording(browser, frames, { format: "webm", quantizer: 0 })
+    const explicitQ40 = await encodeRecording(browser, frames, { format: "webm", quantizer: 40 })
+    assert.ok(explicitQ0.bytes.length > explicitQ40.bytes.length, `explicit quantizer should override env vars (${explicitQ0.bytes.length} vs ${explicitQ40.bytes.length})`)
+  } finally {
+    if (prevScroll === undefined) delete process.env.SNIP_SCROLL_QUANTIZER
+    else process.env.SNIP_SCROLL_QUANTIZER = prevScroll
+    if (prevVideo === undefined) delete process.env.SNIP_VIDEO_QUANTIZER
+    else process.env.SNIP_VIDEO_QUANTIZER = prevVideo
+    await closeRenderer()
+    await browser.close()
+  }
+})
+
+test("multi-keyframe long WebM preserves increasing timestamps, 5 s keyframe intervals, cues, colour, duration and seek", { timeout: 60_000 }, async () => {
+  const browser = await chromium.launch()
+  try {
+    // 25 frames x 500 ms = 12.5 s (keyframes requested at 0, 5000, 10000 ms).
+    const frameCount = 25
+    const delayMs = 500
+    const expectedDurationMs = frameCount * delayMs
+    const frames = await Promise.all(Array.from({ length: frameCount }, async (_, i) => ({
+      png: await frame(COLORS[i % COLORS.length]!, 160, 120),
+      delay: delayMs,
+    })))
+    const rec = await encodeRecording(browser, frames, { format: "webm", quantizer: 38 })
+    const dm = demuxWebm(rec.bytes)
+    assert.equal(dm.codec, "V_VP9")
+    assert.deepEqual([dm.width, dm.height], [160, 120])
+    assert.equal(dm.frames.length, frameCount)
+    assert.equal(dm.durationMs, expectedDurationMs)
+    assert.ok(dm.frames.every((f, i) => i === 0 || f.ms > dm.frames[i - 1]!.ms), "timestamps must strictly increase")
+    const keyTimes = dm.frames.filter((f) => f.key).map((f) => f.ms)
+    assert.deepEqual(keyTimes, [0, 5000, 10000])
+    const structure = readWebmCuesAndColour(rec.bytes)
+    assert.equal(structure.hasColour, true, "Colour metadata must be present")
+    assert.equal(structure.cuesValid, true, "Cues must point to exact keyframe cluster offsets")
+    assert.deepEqual(structure.cueTimes, keyTimes)
+
+    const played = await play(rec.bytes, [0.1, 4.9, 5.1, 9.9, 10.1, 12.3])
+    assert.ok(Math.abs(played.duration * 1000 - expectedDurationMs) < 50, `duration ${played.duration}s vs ${expectedDurationMs}ms`)
+    const expectedIndices = [0, 9, 10, 19, 20, 24]
+    played.colors.forEach((c, i) => {
+      const want = COLORS[expectedIndices[i]! % COLORS.length]!
+      assert.ok(near(c, want), `seek sample ${i} saw ${c}, expected ${want}`)
+    })
   } finally {
     await closeRenderer()
     await browser.close()
