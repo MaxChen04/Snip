@@ -526,3 +526,40 @@ test("a stopped capture on a narrow phone puts its three actions last, whole and
     assert.ok(b.height >= 44 && b.width >= 44 && b.y >= why.y + why.height && b.x >= card.x && b.x + b.width <= card.x + card.width, `${name} ${JSON.stringify(b)}`)
   }
 })
+
+test("on a phone +N more in a result's row takes a whole finger and none of its neighbours'", async () => {
+  const ends: [string, Partial<Reference>][] = [
+    ["stopped with nothing saved", { status: "failed", error: STOPPED_EMPTY }],
+    ["failed", { status: "failed", error: "Timeout 30000ms exceeded" }],
+    ["failed again", { status: "ready", error: "Timeout 30000ms exceeded", pageCount: 2, keptPages: 2, captureRun: 2 }],
+    ["stopped", { status: "ready", stopped: true, cancelled: true, pageCount: 2 }],
+    ["saved", { status: "ready", pageCount: 2 }],
+  ]
+  for (const width of [320, 390]) for (const [name, end] of ends) {
+    const first = running({ claimedAt: at(9), createdAt: at(9) })
+    const waits = running({ id: "ref2", domain: "atelier.example", status: "queued", claimedAt: null, progress: null, createdAt: at(1) })
+    const t = await open([waits, first], { viewport: { width, height: 760 }, touch: true, clock: true })
+    const { page } = t
+    await status(page).getByText("Crawling studio.example").waitFor()
+    t.state.references.ref1 = { ...first, progress: null, ...end }
+    await page.clock.fastForward(4200)
+    await status(page).getByRole("button", { name: "Dismiss" }).waitFor()
+    await status(page).getByRole("button", { name: "+1 more" }).waitFor()
+    await boxOf(drawer(page))
+    const seen = await drawer(page).evaluate((el) => ({
+      scrolls: el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth,
+      targets: [...el.querySelectorAll("[data-capture-status] button")].map((b) => {
+        const r = b.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
+        let w = 0, h = 0
+        for (let i = -120; i <= 120; i++) {
+          if (document.elementFromPoint(x + i, y)?.closest("button") === b) w++
+          if (document.elementFromPoint(x, y + i)?.closest("button") === b) h++
+        }
+        return { name: b.getAttribute("aria-label") ?? b.textContent, w, h }
+      }),
+    }))
+    assert.equal(seen.scrolls, false, `${width} ${name}`)
+    for (const x of seen.targets) assert.ok(x.w >= 44 && x.h >= 44, `${width} ${name}: ${JSON.stringify(x)}`)
+    await page.close()
+  }
+})
