@@ -366,7 +366,7 @@ export function CapturePreview() {
     >
       <div className="flex items-center gap-2">
         {shown && !tiles[0]!.site && (
-          <button type="button" title={`Open ${r.domain}`} onClick={() => enterSite(r.id)} className="tactile press pointer-events-auto flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-xs pointer-coarse:h-11 pointer-coarse:px-3 pointer-coarse:text-[15px]">
+          <button type="button" title={`Open ${r.domain}`} onClick={() => new URLSearchParams(location.search).get("site") !== r.id && enterSite(r.id)} className="tactile press pointer-events-auto flex h-7 min-w-0 items-center gap-1.5 rounded-full px-2 text-xs pointer-coarse:h-11 pointer-coarse:px-3 pointer-coarse:text-[15px]">
             <SiteIcon domain={r.domain} icon={r.favicon} className="size-3.5" />
             <span className="truncate">{r.domain}</span>
           </button>

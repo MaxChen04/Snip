@@ -1118,7 +1118,7 @@ export function CanvasHome({ login }: { login: string }) {
           )}
         </div>
       ) : site && filter === "tokens" ? (
-        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-24 pb-[calc(8rem+var(--drawer-height,0px)+var(--preview-height,0px))] sm:px-6">
+        <div className="absolute inset-0 overflow-y-auto overscroll-none px-4 pt-24 pb-[calc(var(--toast-bottom,5.25rem)+2.75rem+var(--drawer-height,0px)+var(--preview-height,0px))] sm:px-6">
           <section aria-label={`Design tokens of ${domain ?? "this site"}`} className="mx-auto flex max-w-5xl flex-col gap-6 rounded-3xl bg-card p-5 shadow-card sm:p-6">
             {tokens ? (
               <>

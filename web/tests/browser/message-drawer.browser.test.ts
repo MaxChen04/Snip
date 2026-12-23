@@ -332,6 +332,9 @@ test("the gallery between the frames takes a click, and the website's chip opens
   }))
   await preview(page).getByRole("button", { name: "studio.example" }).click()
   await until("in the website", () => new URL(page.url()).searchParams.get("site") === "ref1")
+  await preview(page).getByRole("button", { name: "studio.example" }).click()
+  await page.goBack()
+  await until("one Back leaves it", () => !new URL(page.url()).searchParams.get("site"))
 })
 
 test("a failure names its website, whatever went wrong", async () => {
