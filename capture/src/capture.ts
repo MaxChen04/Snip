@@ -13,7 +13,7 @@ import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } f
 import { redirectChain } from "./redirects"
 import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
-import { encodeRecording, recordingWriter, type Recording } from "./video"
+import { encodeRecording, recordingWriter, resolveScrollQuantizer, type Recording } from "./video"
 import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget } from "./assets"
 import { providerFor, readAccount, signedIn, type Provider, type StorageState } from "./accounts"
 import { classifyUploadKey, type CaptureObserver, type CapturePhase, type ScreencastStats, type SnapshotStats, type SpanOutcome } from "./observer"
@@ -516,7 +516,7 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
       const { data } = await cdp!.send("Page.captureScreenshot", params as { format: "png" })
       return Buffer.from(data, "base64")
     }
-    const writer = record ? await recordingWriter(page.context().browser()!, { format: recordingFormat }) : null
+    const writer = record ? await recordingWriter(page.context().browser()!, { format: recordingFormat, quantizer: resolveScrollQuantizer() }) : null
     if (writer) {
       actualFormat = writer.format
       if (recordingFormat === "webm" && writer.format !== "webm") noWebmSupport = true

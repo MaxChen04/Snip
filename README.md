@@ -251,7 +251,8 @@ Normal successful tool results carry the same JSON as text and as `structuredCon
 | `SCROLL_FPS` | `30` | Scroll recording frames per second (5–50) |
 | `SCROLL_STEP` | `40` | Pixels scrolled per scroll recording frame (min 8) |
 | `SCROLL_MAX_FRAMES` | `360` | Frame cap per scroll recording; long pages take bigger steps |
-| `SNIP_VIDEO_QUANTIZER` | `34` | Video quality, 0 (best, biggest) to 63 (smallest) |
+| `SNIP_VIDEO_QUANTIZER` | `34` | Video quality, 0 (best, biggest) to 63 (smallest); hover and default WebM recordings |
+| `SNIP_SCROLL_QUANTIZER` | `38` | Scroll WebM quality, integer 0–63 (overrides `SNIP_VIDEO_QUANTIZER` for scroll recordings only) |
 | `SHEET_FRAMES` | `9` | Frames sampled per animation for its contact sheet (2–16) |
 | `SHEET_WIDTH` | `1536` | Max contact sheet width in px |
 | `BROWSER_IDLE_SECONDS` | `120` | Seconds Chromium stays open after the last capture |
