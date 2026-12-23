@@ -1,12 +1,17 @@
 import { EventEmitter } from "node:events"
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { chromium, type CDPSession } from "playwright"
+import type { CDPSession } from "playwright"
 import sharp from "sharp"
 import type { SnipApi } from "../src/api"
 import { recordScroll, screencast } from "../src/capture"
+import { createGeometryDiagnostics } from "../src/frame-geometry"
 import type { Frame } from "../src/gif"
 import { buildStills, closeRenderer, pickStills, renderer, sampleIndexes } from "../src/sheet"
+import { launchTestBrowser } from "./browser-launcher"
+
+const solidPng = (width: number, height: number, r: number, g = 0, b = 0) =>
+  sharp({ create: { width, height, channels: 3, background: { r, g, b } } }).png().toBuffer()
 
 const BAND = 400
 const COLORS = [[230, 30, 30], [30, 160, 60], [40, 70, 220], [240, 200, 20], [150, 40, 200], [20, 190, 200], [250, 120, 20], [90, 90, 90], [200, 60, 140], [60, 120, 40]] as const
@@ -30,16 +35,17 @@ test("screencast keeps the newest frame at a scroll offset, and stops between st
   const session = Object.assign(new EventEmitter(), { send: async (method: string) => { sent.push(method); return {} } })
   const calls = () => sent.filter((m) => m !== "Page.screencastFrameAck")
   const cast = await screencast(session as unknown as CDPSession, 720, 450, 50)
-  const paint = (y: number, n: number) => session.emit("Page.screencastFrame", { data: Buffer.from([n]).toString("base64"), metadata: { scrollOffsetY: y }, sessionId: n })
+  const samples = await Promise.all(Array.from({ length: 24 }, (_, i) => solidPng(720, 450, (i * 10) % 256, 40, 80)))
+  const paint = (y: number, n: number) => session.emit("Page.screencastFrame", { data: samples[n % samples.length]!.toString("base64"), metadata: { scrollOffsetY: y }, sessionId: n })
   await cast.scrolled()
   paint(0, 1)
   paint(0, 2)
-  assert.deepEqual([...(await cast.frameAt(0))!], [2])
+  assert.deepEqual(await cast.frameAt(0), samples[2])
   await cast.scrolled()
   const next = cast.frameAt(40)
   paint(0, 3) // painted before the scroll landed
   paint(40, 4)
-  assert.deepEqual([...(await next)!], [4])
+  assert.deepEqual(await next, samples[4])
   assert.equal(await cast.frameAt(80), null, "no frame at that offset in time")
   assert.deepEqual(calls(), ["Page.startScreencast"], "a still page keeps one screencast running")
   // An animation paints 12 frames per step: after 5 kept frames the screencast stops between steps.
@@ -53,29 +59,36 @@ test("screencast keeps the newest frame at a scroll offset, and stops between st
   assert.equal(sent.filter((m) => m === "Page.screencastFrameAck").length, 28, "every frame is acked")
 })
 
-test("screencast is given up after 3 misses in a row, so a browser that sends no frames doesn't wait out every frame", async () => {
+test("screencast is given up after 3 misses in a row, and invalid or wrong-sized frames count as misses", async () => {
   const sent: string[] = []
   const session = Object.assign(new EventEmitter(), { send: async (method: string) => { sent.push(method); return {} } })
   const calls = () => sent.filter((m) => m !== "Page.screencastFrameAck")
-  const cast = await screencast(session as unknown as CDPSession, 720, 450, 100)
-  const step = async (y: number, painted = false) => {
+  const valid = (await solidPng(720, 450, 20, 100, 200)).toString("base64")
+  const short = (await solidPng(720, 406, 20, 100, 200)).toString("base64")
+  const diag = createGeometryDiagnostics()
+  const cast = await screencast(session as unknown as CDPSession, 720, 450, 100, "png", diag)
+  const step = async (y: number, data: string | null = null) => {
     await cast.scrolled()
-    if (painted) session.emit("Page.screencastFrame", { data: "AA==", metadata: { scrollOffsetY: y }, sessionId: 1 })
+    if (data !== null) session.emit("Page.screencastFrame", { data, metadata: { scrollOffsetY: y }, sessionId: 1 })
     return (await cast.frameAt(y)) != null
   }
-  assert.deepEqual([await step(0), await step(40), await step(80, true), await step(120), await step(160)], [false, false, true, false, false])
-  assert.deepEqual(calls(), ["Page.startScreencast"], "a frame resets the count")
-  assert.equal(await step(200), false)
+  assert.deepEqual([await step(0), await step(40, "AA=="), await step(80, valid), await step(120, short), await step(160)], [false, false, true, false, false])
+  assert.equal(diag.scrollInvalidMisses, 2)
+  assert.equal(diag.invalidFrames, 2)
+  assert.deepEqual(calls(), ["Page.startScreencast"], "a valid frame resets the count")
+  assert.equal(await step(200, short), false)
+  assert.equal(diag.scrollInvalidMisses, 3)
   assert.deepEqual(calls(), ["Page.startScreencast", "Page.stopScreencast"], "the third miss in a row stops it")
   const start = performance.now()
-  assert.equal(await step(240, true), false, "after that, frames go straight to the fallback")
+  assert.equal(await step(240, valid), false, "after that, frames go straight to the fallback")
   assert.ok(performance.now() - start < 50, "without waiting")
   await cast.stop()
   assert.deepEqual(calls(), ["Page.startScreencast", "Page.stopScreencast"], "and it never restarts")
+  assert.equal(sent.filter((m) => m === "Page.screencastFrameAck").length, 5, "even invalid and late frames are acked")
 })
 
 test("an expensive scroll takes fewer frames but still visits the bottom and returns to the top", async (t) => {
-  const browser = await chromium.launch({ headless: true })
+  const { browser } = await launchTestBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     await page.setContent("<style>body{margin:0;height:4600px;background:linear-gradient(red,blue)}</style>")
@@ -96,7 +109,7 @@ test("an expensive scroll takes fewer frames but still visits the bottom and ret
 })
 
 test("stills converted together keep each frame's own image, in order", { timeout: 60_000 }, async () => {
-  const browser = await chromium.launch({ headless: true })
+  const { browser } = await launchTestBrowser()
   try {
     const solid = ([r, g, b]: readonly number[]) => sharp({ create: { width: 120, height: 80, channels: 3, background: { r: r!, g: g!, b: b! } } }).png().toBuffer()
     const frames: Frame[] = await Promise.all(Array.from({ length: 20 }, async (_, i) => ({ png: await solid(COLORS[i % COLORS.length]!), delay: 33, offsetMs: i * 33, phase: "enter" as const })))
@@ -126,7 +139,7 @@ test("stills converted together keep each frame's own image, in order", { timeou
 })
 
 test("scroll recording streams frames into a half-size video and keeps full-size stills where sampled", { timeout: 60_000 }, async () => {
-  const browser = await chromium.launch({ headless: true })
+  const { browser } = await launchTestBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await page.setContent(`<style>body{margin:0}div{height:${BAND}px}</style>${COLORS.map(([r, g, b]) => `<div style="background:rgb(${r},${g},${b})"></div>`).join("")}`)

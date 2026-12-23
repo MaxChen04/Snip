@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs"
 import { SnipApi } from "./api"
-import { CAPTURE_ARGS, installBrowser, launchWithRepair } from "./browser"
+import { installBrowser, launchWithRepair, resolveCaptureBrowser } from "./browser"
 import { CaptureRuntime } from "./runtime"
 
 // Load capture settings before importing modules that read them at initialization.
@@ -13,6 +13,7 @@ if (!base || !token) {
   console.error("Set SNIP_URL and CAPTURE_TOKEN in capture/.env (see .env.example).")
   process.exit(1)
 }
+const browserPolicy = resolveCaptureBrowser({ env: process.env, purpose: "agent" })
 const seconds = (value: string | undefined, fallback: number) => {
   const n = Number(value ?? fallback)
   return Number.isFinite(n) && n > 0 ? n * 1000 : fallback * 1000
@@ -28,19 +29,21 @@ const runtime = new CaptureRuntime({
   // Install it once and relaunch instead of failing every capture.
   launch: async (job) => {
     const { chromium } = await import("playwright")
-    const headless = process.env.HEADLESS !== "false"
     return launchWithRepair({
       // Playwright's own SIGINT/SIGTERM handlers would close the browser at once, cutting off the page the runtime is finishing
       // (and exit on SIGINT before the crawl is handed back). Our handlers below stop the runtime; a second signal exits and kills the browser.
-      launch: () => chromium.launch({ headless, args: CAPTURE_ARGS, executablePath: process.env.CHROMIUM_PATH || undefined, handleSIGINT: false, handleSIGTERM: false }),
-      install: () => installBrowser(headless, (line) => console.log(`[browser install] ${line}`)),
-      canInstall: !process.env.CHROMIUM_PATH && process.env.SNIP_BROWSER_AUTO_INSTALL !== "0",
+      launch: () => chromium.launch(browserPolicy.launchOptions),
+      install: () => {
+        if (!browserPolicy.installTarget) throw new Error("Cannot install a custom capture browser executable")
+        return installBrowser(browserPolicy.installTarget, (line) => console.log(`[browser install] ${line}`))
+      },
+      canInstall: browserPolicy.canInstall,
       onInstall: () => (job ? api.progress(job.id, "Installing the capture browser (one-time, about a minute)") : Promise.resolve()),
     })
   },
   capture: async (browser, job, signal, progress) => {
     try {
-      await (await import("./capture")).captureJob(browser, api, job, signal, progress)
+      await (await import("./capture")).captureJob(browser, api, job, signal, progress, { browserPolicy })
     } finally {
       void keyFrames().then((k) => k.nudge()) // its recordings get key frames as soon as the agent is idle
     }
@@ -73,6 +76,6 @@ process.on("message", (message: unknown) => {
   if (message.type === "snip:retry") runtime.retry()
 })
 
-console.log(`Snip capture agent → ${base} (polling every ${pollMs / 1000}s)`)
+console.log(`Snip capture agent → ${base} (polling every ${pollMs / 1000}s, browser=${browserPolicy.kind}, reason=${browserPolicy.reason}, guard=${browserPolicy.guardRequired ? "sandbox" : "shell"})`)
 await runtime.run()
 if (process.connected) process.disconnect?.()

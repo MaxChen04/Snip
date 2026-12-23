@@ -3,8 +3,12 @@ import assert from "node:assert/strict"
 import http from "node:http"
 import { connect } from "node:net"
 import { chromium } from "playwright"
+import { CHROMIUM_ARGS } from "../src/browser"
 import { captureJob } from "../src/capture"
 import { createCaptureNetwork, PrivateAddressError } from "../src/network-guard"
+import { launchTestBrowser, resolveTestBrowser } from "./browser-launcher"
+
+const launch = async () => (await launchTestBrowser()).browser
 
 async function fixture() {
   let hits = 0
@@ -18,7 +22,7 @@ async function fixture() {
 
 test("browser redirects, frames, styles and API downloads cannot reach private addresses; only a refused page fails", {timeout:45000}, async () => {
   const target = await fixture()
-  const browser = await chromium.launch({headless:true})
+  const browser = await launch()
   try {
     for (const kind of ["redirect", "frame", "stylesheet", "api", "https"] as const) {
       const network = await createCaptureNetwork()
@@ -50,7 +54,7 @@ test("browser redirects, frames, styles and API downloads cannot reach private a
 
 test("a private stylesheet is left out and the page is captured without it", {timeout:45000}, async () => {
   const target = await fixture()
-  const browser = await chromium.launch({headless:true})
+  const browser = await launch()
   let uploads = 0
   try {
     const routedBrowser = {
@@ -74,7 +78,7 @@ test("a private stylesheet is left out and the page is captured without it", {ti
 
 test("a start page that redirects to a private address fails the capture and saves nothing", {timeout:45000}, async () => {
   const target = await fixture()
-  const browser = await chromium.launch({headless:true})
+  const browser = await launch()
   let uploads = 0, pages = 0
   try {
     const routedBrowser = {
@@ -107,7 +111,7 @@ test("HTTP and CONNECT dial the validated IP without a second DNS lookup", {time
       return connect({host:"127.0.0.1",port})
     }
   })
-  const browser = await chromium.launch({headless:true})
+  const browser = await launch()
   const context = await browser.newContext({proxy:network.proxy})
   await context.route("**/favicon.ico", route=>route.abort())
   try {
@@ -132,7 +136,9 @@ test("a frame, a popup or a socket at a sinkholed name is left out; the page nav
     resolve: async host => [{address: host === "ads.example" ? "0.0.0.0" : "8.8.8.8", family:4}],
     connect: (_address, port) => connect({host:"127.0.0.1", port}),
   })
-  const browser = await chromium.launch({headless:true})
+  // Intentionally unguarded launch (no --block-new-web-contents and Playwright's default popup behavior) so this sinkhole proxy test can observe the popup.
+  const { ignoreDefaultArgs: _ignored, ...unguardedOptions } = resolveTestBrowser().launchOptions
+  const browser = await chromium.launch({ ...unguardedOptions, args: CHROMIUM_ARGS })
   const context = await browser.newContext({proxy:network.proxy, serviceWorkers:"block"})
   try {
     const ad = `http://ads.example:${target.port}/gtm.js`
@@ -152,7 +158,8 @@ test("a frame, a popup or a socket at a sinkholed name is left out; the page nav
     assert.deepEqual(network.skipped(), ["ads.example"])
     assert.equal(target.hits(), 0)
     // The page itself now goes there: that is the page Snip would save, so the capture fails.
-    const navigated = page.waitForEvent("framenavigated", {predicate: frame => frame === page.mainFrame() && frame.url() === ad, timeout:5000})
+    // Full Chromium shows chrome-error://chromewebdata/ for an empty 403 proxy response; the shell commits `ad`.
+    const navigated = page.waitForEvent("framenavigated", {predicate: frame => frame === page.mainFrame() && (frame.url() === ad || frame.url() === "chrome-error://chromewebdata/"), timeout:5000})
     await page.evaluate(url => { setTimeout(() => { location.href = url }) }, ad)
     await navigated
     assert.throws(() => network.assertAllowed(), (error: PrivateAddressError) => error.blocked && error.message === "Your network blocks ads.example")
@@ -179,7 +186,7 @@ test('WebSocket upgrades retain public connectivity and refuse private targets',
   await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve))
   const port=(server.address() as {port:number}).port
   const network=await createCaptureNetwork({resolve:async()=>[{address:'8.8.8.8',family:4}],connect:()=>connect({host:'127.0.0.1',port})})
-  const browser=await chromium.launch({headless:true})
+  const browser=await launch()
   const context=await browser.newContext({proxy:network.proxy})
   try {
     const page=await context.newPage()
@@ -208,7 +215,7 @@ test('WebSocket upgrades retain public connectivity and refuse private targets',
 
 test("a private icon or unused font loses that file, not the capture", {timeout:90000}, async () => {
   const target = await fixture()
-  const browser = await chromium.launch({headless:true})
+  const browser = await launch()
   let completed: {favicon:string|null}|null = null
   let pages = 0
   try {

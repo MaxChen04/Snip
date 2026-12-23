@@ -227,3 +227,15 @@ test("only the modes the engine writes are modes", () => {
   // Nothing ever wrote "disabling"; a record that claims it is read like any unknown mode.
   assert.equal(normalizeCloudState({ mode: "disabling" }).mode, "local")
 })
+
+test("release-pinned SNIP_CAPTURE_BROWSER=shell wins over inherited and env-file selectors", t => {
+  const temp = fs.mkdtempSync(path.join(os.tmpdir(), "snip-browser-pin-"))
+  t.after(() => fs.rmSync(temp, { recursive: true, force: true }))
+  const envFile = path.join(temp, ".env")
+  fs.writeFileSync(envFile, "SNIP_URL=http://localhost:5173\nCAPTURE_TOKEN=tok\nSNIP_CAPTURE_BROWSER=chromium\n")
+  // Mirrors desktop/main.cjs releaseBuild env assignment after serviceEnv.
+  const base = { PATH: process.env.PATH, SNIP_CAPTURE_BROWSER: "chromium" }
+  const env = { ...serviceEnv({ key: "capture", base, port: 5173, mode: "local", captureEnvFile: envFile }), PLAYWRIGHT_BROWSERS_PATH: temp, SNIP_BROWSER_AUTO_INSTALL: "0", SNIP_CAPTURE_BROWSER: "shell" }
+  const script = "process.loadEnvFile(process.env.SNIP_CAPTURE_ENV_FILE); console.log(JSON.stringify({ browser: process.env.SNIP_CAPTURE_BROWSER }))"
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath, ["-e", script], { env, encoding: "utf8" })), { browser: "shell" })
+})

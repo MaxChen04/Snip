@@ -242,7 +242,8 @@ Normal successful tool results carry the same JSON as text and as `structuredCon
 | --- | --- | --- |
 | `SNIP_URL` | `http://localhost:5173` | Your local app. In cloud mode the app points it at your Worker automatically |
 | `CAPTURE_TOKEN` | | Must match `web/.dev.vars` (or the cloud Worker's secret) |
-| `CHROMIUM_PATH` | Playwright's Chromium | Use your installed Chrome instead |
+| `CHROMIUM_PATH` | Playwright's headless shell | Use your installed Chrome instead (highest precedence; wins over `HEADLESS` and `SNIP_CAPTURE_BROWSER`; enforces the document popup sandbox) |
+| `SNIP_CAPTURE_BROWSER` | `shell` | Experimental source-only selector (`shell` or `chromium`). `chromium` requires Apple Silicon, macOS 14+, ≥24 GiB RAM, and one active lane (observed +530–619 MiB physical footprint on motion/live pages; install via `npx playwright install chromium`). Packaged releases stay `shell`-only. |
 | `POLL_SECONDS` | `5` | Queue poll interval |
 | `HEADLESS` | `true` | `false` to watch the browser |
 | `DISMISS_POPUPS` | `true` | `false` keeps cookie banners and popups in captures |
@@ -256,6 +257,8 @@ Normal successful tool results carry the same JSON as text and as `structuredCon
 | `ALLOW_PRIVATE_URLS` | `false` | `true` lets the agent capture localhost and private-network sites (your own dev servers). Off so an agent connected over MCP can't make your machine capture internal pages |
 
 `npm run once -w capture` drains the queue and exits.
+
+When a capture runs with `SNIP_CAPTURE_BROWSER=chromium`, `CHROMIUM_PATH`, or `HEADLESS=false`, site documents are sandboxed with a browser-enforced `Content-Security-Policy` via bounded CDP `Fetch.fulfillRequest` streaming (16 MiB per document, 32 MiB aggregate per job) that blocks auxiliary popup windows before creation. Because `Fetch.fulfillRequest` does not preserve loopback address-space metadata, cross-port `127.0.0.1`/`localhost` iframes and fetches on local dev servers captured with `ALLOW_PRIVATE_URLS=true` fail with `ERR_BLOCKED_BY_LOCAL_NETWORK_ACCESS_CHECKS`; use `SNIP_CAPTURE_BROWSER=shell` for those local sites. To roll back, unset `CHROMIUM_PATH` and `HEADLESS=false`, set `SNIP_CAPTURE_BROWSER=shell` (or unset it), and restart the capture agent.
 
 ## Running from source
 

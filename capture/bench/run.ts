@@ -2,8 +2,9 @@
 // live site with --url, using an in-memory API. Samples CPU and memory of this process plus every
 // Chromium process it starts.
 //
-//   npm run bench -w capture                                # fixture crawl, 4 pages
-//   npm run bench -w capture -- --url https://example.com --pages 3
+//   npm run bench -w capture                                # fixture crawl, 4 pages (legacy profile)
+//   npm run bench -w capture -- --profile full --mode crawl --pages 4 --out /tmp/full.json
+//   npm run bench -w capture -- --url https://example.com --pages 3 --mode single
 //   npm run bench -w capture -- --assert cpu=65,rss=900     # exit 1 over budget (avg CPU %, p95 RSS MB)
 //   npm run bench -w capture -- --out /tmp/run.json         # save metrics + output summary
 //   npm run bench -w capture -- --save /tmp/files           # save every uploaded file
@@ -15,20 +16,49 @@ import { execFile } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
 import http from "node:http"
 import { dirname, join } from "node:path"
-import { chromium } from "playwright"
+import { chromium, type Browser } from "playwright"
 import type { Job, PageUpload } from "../../web/shared/types"
 import type { SnipApi } from "../src/api"
-import { CAPTURE_ARGS } from "../src/browser"
+import { resolveCaptureBrowser } from "../src/browser"
+import { createGeometryDiagnostics } from "../src/frame-geometry"
 
-const flag = (name: string) => {
-  const i = process.argv.indexOf(`--${name}`)
-  return i > 0 ? process.argv[i + 1] : undefined
+// Exact 12 features advertised by web/worker/app.ts for full-profile fixture runs.
+const FULL_FEATURES: string[] = ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets", "incomplete", "partial", "panel"]
+const FULL_ASSET_BUDGET_BYTES = 5 * 1024 ** 3
+const KNOWN_FLAGS = new Set(["url", "pages", "save", "args", "assert", "out", "profile", "mode"])
+
+function parseFlags(argv: string[]) {
+  const values = new Map<string, string>()
+  for (let i = 0; i < argv.length; i++) {
+    const token = argv[i]!
+    if (!token.startsWith("--")) throw new Error(`Unexpected argument: ${token}`)
+    const name = token.slice(2)
+    if (!KNOWN_FLAGS.has(name)) throw new Error(`Unknown flag: --${name}`)
+    const val = argv[++i]
+    if (val === undefined || val.startsWith("--")) throw new Error(`Missing value for --${name}`)
+    values.set(name, val)
+  }
+  return values
+}
+const flags = parseFlags(process.argv.slice(2))
+const flag = (name: string) => flags.get(name)
+const profile = flag("profile") ?? "legacy"
+if (profile !== "legacy" && profile !== "full") {
+  throw new Error(`Invalid --profile ${JSON.stringify(profile)}. Expected "legacy" or "full".`)
+}
+const mode = flag("mode") ?? "crawl"
+if (mode !== "single" && mode !== "crawl") {
+  throw new Error(`Invalid --mode ${JSON.stringify(mode)}. Expected "single" or "crawl".`)
 }
 const liveUrl = flag("url")
-const pageCount = Number(flag("pages") ?? 4)
+const pageCount = mode === "single" ? 1 : Number(flag("pages") ?? 4)
+if (!Number.isInteger(pageCount) || pageCount < 1) {
+  throw new Error(`Invalid --pages value: ${JSON.stringify(flag("pages"))}`)
+}
 const saveDir = flag("save") // write every uploaded file here, to compare outputs between versions
 const extraArgs = flag("args")?.split(" ").filter(Boolean) ?? [] // extra Chromium flags to try
 const budget = Object.fromEntries((flag("assert") ?? "").split(",").filter(Boolean).map((kv) => kv.split("=")).map(([k, v]) => [k, Number(v)]))
+const browserPolicy = resolveCaptureBrowser({ env: process.env, purpose: "bench", extraArgs })
 
 // ---------------------------------------------------------------- fixture site
 // A static marketing-style site: sticky nav, gradient hero, marquee animation, scroll-reveal
@@ -207,11 +237,10 @@ class Sampler {
 if (!liveUrl) process.env.ALLOW_PRIVATE_URLS = "true" // the fixture is on localhost
 const fixture = liveUrl ? null : await startFixture()
 const url = liveUrl ?? `${fixture!.base}/`
-const { captureJob } = await import("../src/capture")
-
 const pages: PageUpload[] = []
 const uploads = new Map<string, { bytes: number; type: string }>()
 const sampler = new Sampler()
+const geometryDiagnostics = createGeometryDiagnostics()
 const api = {
   progress: async () => {},
   heartbeat: async () => {},
@@ -229,37 +258,82 @@ const api = {
   pause: async () => true,
   fail: async () => {},
 } as unknown as SnipApi
-const job: Job = { id: "bench", url, mode: "crawl", maxPages: pageCount, attempt: "a1", lease: "l1", resume: null, options: null, recordingFormats: ["gif", "webm"] }
-
-const browser = await chromium.launch({ headless: true, args: [...CAPTURE_ARGS, ...extraArgs], executablePath: process.env.CHROMIUM_PATH || undefined })
-await sampler.start()
-let failure: unknown
-try {
-  await captureJob(browser, api, job)
-} catch (error) {
-  failure = error
+const attempt = profile === "full" ? "a".repeat(32) : "a1"
+const job: Job = {
+  id: "bench",
+  url,
+  mode,
+  maxPages: pageCount,
+  attempt,
+  lease: "l1",
+  resume: null,
+  options: null,
+  recordingFormats: ["gif", "webm"],
+  ...(profile === "full" ? { features: FULL_FEATURES, assetBudget: FULL_ASSET_BUDGET_BYTES } : {}),
 }
-const m = await sampler.stop()
-await browser.close()
-await fixture?.close()
+
+let browser: Browser | null = null
+let browserVersion = "unknown"
+let failure: unknown
+let m!: Awaited<ReturnType<Sampler["stop"]>>
+try {
+  const { captureJob } = await import("../src/capture")
+  browser = await chromium.launch({ ...browserPolicy.launchOptions, headless: true })
+  browserVersion = browser.version()
+  await sampler.start()
+  try {
+    await captureJob(browser, api, job, undefined, undefined, { browserPolicy, geometryDiagnostics })
+  } catch (error) {
+    failure = error
+  } finally {
+    m = await sampler.stop()
+  }
+} finally {
+  await browser?.close().catch(() => {})
+  await fixture?.close().catch(() => {})
+}
 
 // ---------------------------------------------------------------- report
 const mb = (n: number) => `${Math.round(n)}MB`
 const bytesOf = (re: RegExp) => [...uploads].filter(([k]) => re.test(k)).reduce((s, [, v]) => s + v.bytes, 0)
 const animations = pages.flatMap((p) => p.animations)
-const output = pages.map((p) => ({
-  path: p.path, desktop: `${p.desktopWidth}x${p.desktopHeight}`, mobile: `${p.mobileWidth}x${p.mobileHeight}`,
-  animations: p.animations.map((a) => `${a.kind}:${a.meta?.frameCount ?? "?"}f:${a.width}x${a.height}:${Math.round((uploads.get(a.gifKey)?.bytes ?? 0) / 1024)}KB:${a.meta?.frames.length ?? 0}stills`),
-}))
+const output = pages.map((p) => {
+  const liveClips = [...new Map((p.sections ?? []).flatMap((s) => (s.live ? [[s.live.key, s.live]] : []))).values()]
+  return {
+    path: p.path,
+    desktop: `${p.desktopWidth}x${p.desktopHeight}`,
+    mobile: `${p.mobileWidth}x${p.mobileHeight}`,
+    warnings: p.warnings ?? [],
+    partial: Boolean(p.partial),
+    sections: p.sections?.length ?? 0,
+    liveKeys: liveClips.map((c) => ({ key: c.key, y: c.y, height: c.height, durationMs: c.durationMs, bytes: uploads.get(c.key)?.bytes ?? null })),
+    animations: p.animations.map((a) => `${a.kind}:${a.meta?.frameCount ?? "?"}f:${a.width}x${a.height}:${Math.round((uploads.get(a.gifKey)?.bytes ?? 0) / 1024)}KB:${a.meta?.frames.length ?? 0}stills`),
+  }
+})
+const uniqueLiveKeys = [...new Set(pages.flatMap((p) => (p.sections ?? []).flatMap((s) => (s.live ? [s.live.key] : []))))]
 const result = {
-  url, startedAt: Date.now() - Math.round(m.wall * 1000), pages: pages.length, failed: failure ? String((failure as Error).message ?? failure) : null,
-  wallS: +m.wall.toFixed(1), cpuS: +m.cpuTotal.toFixed(1), avgCpuPct: Math.round(m.avgCpu), cpuSPerPage: +(m.cpuTotal / Math.max(1, pages.length)).toFixed(2),
-  rssAvgMB: Math.round(m.rssAvg), rssP95MB: Math.round(m.rssP95), rssPeakMB: Math.round(m.rssPeak),
+  url,
+  profile,
+  mode,
+  browser: { kind: browserPolicy.kind, reason: browserPolicy.reason, guardRequired: browserPolicy.guardRequired, version: browserVersion },
+  startedAt: Date.now() - Math.round(m.wall * 1000),
+  pages: pages.length,
+  failed: failure ? String((failure as Error).message ?? failure) : null,
+  wallS: +m.wall.toFixed(1),
+  cpuS: +m.cpuTotal.toFixed(1),
+  avgCpuPct: Math.round(m.avgCpu),
+  cpuSPerPage: +(m.cpuTotal / Math.max(1, pages.length)).toFixed(2),
+  rssAvgMB: Math.round(m.rssAvg),
+  rssP95MB: Math.round(m.rssP95),
+  rssPeakMB: Math.round(m.rssPeak),
   cpuSByKind: Object.fromEntries(KINDS.filter((k) => m.byKind[k] != null).map((k) => [k, +m.byKind[k]!.toFixed(1)])),
   rssPeakByKindMB: Object.fromEntries(KINDS.filter((k) => sampler.peakByKind[k] != null).map((k) => [k, Math.round(sampler.peakByKind[k]!)])),
   uploads: { files: uploads.size, totalKB: Math.round([...uploads.values()].reduce((s, v) => s + v.bytes, 0) / 1024), recordingKB: Math.round(bytesOf(/\.(gif|webm)$/) / 1024), gifKB: Math.round(bytesOf(/\.gif$/) / 1024), webmKB: Math.round(bytesOf(/\.webm$/) / 1024), stillsKB: Math.round(bytesOf(/-(f\d+|sheet)\.jpg$/) / 1024) },
   scrollFrames: animations.filter((a) => a.kind === "scroll").reduce((s, a) => s + (a.meta?.frameCount ?? 0), 0),
   hoverRecordings: animations.filter((a) => a.kind === "hover").length,
+  sectionsTotal: pages.reduce((s, p) => s + (p.sections?.length ?? 0), 0),
+  uniqueLiveClips: uniqueLiveKeys.length,
+  geometryDiagnostics,
   output,
   timeline: sampler.timeline,
 }

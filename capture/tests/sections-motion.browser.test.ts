@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs"
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { chromium } from "playwright"
+import { launchTestBrowser } from "./browser-launcher"
 
 const SECTIONS_JS = readFileSync(new URL("../src/inpage/sections.js", import.meta.url), "utf8")
 const MOTION_JS = readFileSync(new URL("../src/inpage/motion.js", import.meta.url), "utf8")
-const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined })
+const launch = async () => (await launchTestBrowser()).browser
 
 test("sections are found through wrapper divs, open up a tall main, join heading bands, fold slivers and tile the page", async () => {
   const browser = await launch()
@@ -789,6 +789,136 @@ test("a tall section is recorded whole only if growing the viewport leaves the p
       assert.ok(blue! > 200 && red! < 100, `${name}: the first frame shows section b (r ${red}, b ${blue})`)
       await page.close()
     })
+  } finally {
+    await closeRenderer()
+    await browser.close()
+  }
+})
+
+test("patchInView crops overhanging patches in CSS space instead of squashing", async () => {
+  const sharp = (await import("sharp")).default
+  const { patchInView } = await import("../src/capture")
+  const shot = await sharp({ create: { width: 1440, height: 1000, channels: 3, background: { r: 255, g: 255, b: 255 } } }).jpeg({ quality: 95 }).toBuffer()
+  // Top half red, bottom half blue (total 300px tall at y=800 -> overhangs by 100px past shot height 1000).
+  const patch = await sharp({
+    create: { width: 1440, height: 300, channels: 3, background: { r: 255, g: 0, b: 0 } },
+  }).composite([{ input: await sharp({ create: { width: 1440, height: 150, channels: 3, background: { r: 0, g: 0, b: 255 } } }).png().toBuffer(), left: 0, top: 150 }]).jpeg({ quality: 95 }).toBuffer()
+  const out = await patchInView(shot, [{ y: 800, height: 300, jpeg: patch }], 1)
+  const px = async (y: number) => [...(await sharp(out).extract({ left: 100, top: y, width: 1, height: 1 }).raw().toBuffer())]
+  // If squashed into 200px, row 920 would already be blue; cropped properly, 800..949 stays red and 950..999 is blue.
+  const [r1, , b1] = await px(920)
+  const [r2, , b2] = await px(975)
+  assert.ok(r1! > 200 && b1! < 50, `expected red at y=920, got ${[r1, b1]}`)
+  assert.ok(b2! > 200 && r2! < 50, `expected blue at y=975, got ${[r2, b2]}`)
+})
+
+test("desktop tall animated section with landmarks records whole twice across grow/restore and survives DPR 1.5", { timeout: 180_000 }, async () => {
+  const { recordLiveSections } = await import("../src/capture")
+  const { createGeometryDiagnostics } = await import("../src/frame-geometry")
+  const { closeRenderer, renderer } = await import("../src/sheet")
+  const sharp = (await import("sharp")).default
+  const { browser, policy } = await (await import("./browser-launcher")).launchTestBrowser()
+  try {
+    for (const dpr of [1, 1.5] as const) {
+      const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: dpr })
+      const page = await context.newPage()
+      await page.setContent(`<style>
+        body { margin: 0 }
+        .top-band { height: 1200px; position: relative; background: linear-gradient(#20c040 0 120px, #2040ff 120px 1080px, #ff2020 1080px 1200px) }
+        .spacer { height: 400px; background: #eee }
+        .bot-band { height: 700px; position: relative; background: #9020e0 }
+        .dot { position: absolute; left: 40px; top: 520px; width: 100px; height: 100px; background: #ffd000; animation: mv 1s linear infinite }
+        @keyframes mv { to { transform: translateX(900px) } }
+      </style>
+      <section class="top-band"><div class="dot"></div></section>
+      <div class="spacer"></div>
+      <section class="bot-band"><div class="dot" style="top: 300px"></div></section>`)
+      const diag = createGeometryDiagnostics()
+      const blank = await sharp({ create: { width: Math.round(1440 * dpr), height: Math.round(2300 * dpr), channels: 3, background: "white" } }).jpeg().toBuffer()
+      const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[], dpr }
+      const cuts = [
+        { kind: "hero" as const, label: "top", y: 0, height: 1200 },
+        { kind: "section" as const, label: "bottom", y: 1600, height: 700 },
+      ]
+      for (let run = 0; run < 2; run++) {
+        const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag })
+        assert.deepEqual([clips[0]?.height, clips[0]?.recording?.width, clips[0]?.recording?.height], [1200, 1440, 1200], `dpr=${dpr} run=${run} top`)
+        assert.deepEqual([clips[1]?.height, clips[1]?.recording?.width, clips[1]?.recording?.height], [700, 1440, 700], `dpr=${dpr} run=${run} bottom`)
+        assert.deepEqual(page.viewportSize(), { width: 1440, height: 900 })
+        // Decode the actual uploaded clip first frame and verify top/middle/bottom landmark colors.
+        const player = await renderer(browser)
+        const samples = await player.evaluate(`(async (data) => {
+          const video = document.createElement("video")
+          video.muted = true
+          video.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: "video/webm" }))
+          await new Promise((r) => { video.onloadeddata = r })
+          const presented = new Promise((r) => { video.requestVideoFrameCallback(r); setTimeout(r, 500) })
+          await new Promise((r) => { video.onseeked = r; video.currentTime = 0.01 })
+          await presented
+          const c = Object.assign(document.createElement("canvas"), { width: video.videoWidth, height: video.videoHeight })
+          const g = c.getContext("2d")
+          g.drawImage(video, 0, 0)
+          return { w: video.videoWidth, h: video.videoHeight, top: [...g.getImageData(1200, 60, 1, 1).data.slice(0, 3)], mid: [...g.getImageData(1200, 600, 1, 1).data.slice(0, 3)], bot: [...g.getImageData(1200, 1140, 1, 1).data.slice(0, 3)] }
+        })(${JSON.stringify(clips[0]!.recording!.bytes.toString("base64"))})`) as { w: number; h: number; top: number[]; mid: number[]; bot: number[] }
+        assert.deepEqual([samples.w, samples.h], [1440, 1200])
+        assert.ok(samples.top[1]! > 150 && samples.top[0]! < 100, `top green landmark: ${samples.top}`)
+        assert.ok(samples.mid[2]! > 180 && samples.mid[0]! < 100, `mid blue landmark: ${samples.mid}`)
+        assert.ok(samples.bot[0]! > 180 && samples.bot[2]! < 100, `bot red landmark: ${samples.bot}`)
+      }
+      assert.equal(diag.invalidFrames, 0, `dpr=${dpr} unexpected invalid frames: ${JSON.stringify(diag)}`)
+      await context.close()
+    }
+  } finally {
+    await closeRenderer()
+    await browser.close()
+  }
+})
+
+test("recordLiveSections rejects short injected screencast frames, retries once, and falls back without short crops", { timeout: 90_000 }, async () => {
+  const { recordLiveSections } = await import("../src/capture")
+  const { createGeometryDiagnostics } = await import("../src/frame-geometry")
+  const { closeRenderer } = await import("../src/sheet")
+  const sharp = (await import("sharp")).default
+  const { browser } = await (await import("./browser-launcher")).launchTestBrowser()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    await page.setContent(`<style>body{margin:0}.s{height:1200px;background:#2040ff}#d{width:100px;height:100px;background:tomato;animation:m 1s linear infinite}@keyframes m{to{transform:translateX(800px)}}</style><section class="s"><div id="d"></div></section>`)
+    const shortJpeg = (await sharp({ create: { width: 1440, height: 1113, channels: 3, background: { r: 32, g: 64, b: 255 } } }).jpeg().toBuffer()).toString("base64")
+    const shortProbe = (await sharp({ create: { width: 1440, height: 813, channels: 3, background: { r: 32, g: 64, b: 255 } } }).jpeg().toBuffer()).toString("base64")
+    const origNewCdp = page.context().newCDPSession.bind(page.context())
+    let acks = 0
+    let stops = 0
+    ;(page.context() as unknown as { newCDPSession: typeof origNewCdp }).newCDPSession = async (p) => {
+      const real = await origNewCdp(p)
+      const listeners = new Set<(ev: unknown) => void>()
+      let iv: ReturnType<typeof setInterval> | undefined
+      let maxH = 900
+      return {
+        on: (ev: string, fn: (e: unknown) => void) => { if (ev === "Page.screencastFrame") listeners.add(fn); else real.on(ev as never, fn as never) },
+        off: (ev: string, fn: (e: unknown) => void) => { if (ev === "Page.screencastFrame") listeners.delete(fn); else real.off(ev as never, fn as never) },
+        send: async (method: string, params?: { maxHeight?: number }) => {
+          if (method === "Page.screencastFrameAck") { acks++; return {} }
+          if (method === "Page.startScreencast") {
+            maxH = params?.maxHeight ?? 900
+            const data = maxH === 1200 ? shortJpeg : shortProbe
+            iv = setInterval(() => {
+              for (const fn of listeners) fn({ data, metadata: { scrollOffsetY: 0, pageScaleFactor: 1, offsetTop: 0 }, sessionId: 1 })
+            }, 30)
+            return {}
+          }
+          if (method === "Page.stopScreencast") { stops++; clearInterval(iv); return {} }
+          return real.send(method as never, params as never)
+        },
+        detach: async () => { clearInterval(iv); return real.detach() },
+      } as unknown as typeof real
+    }
+    const diag = createGeometryDiagnostics()
+    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, { resizeRepair: true, diagnostics: diag })
+    assert.ok(diag.invalidFrames > 0, "short frames counted as invalid")
+    assert.ok(diag.windowFallbacks > 0, "persistent mismatch triggered whole-window fallback")
+    assert.ok(diag.fallbackFrames > 0, "fallback captured valid viewport screenshots")
+    assert.ok(acks > 0 && stops > 0, "every frame ACKed and cast stopped cleanly")
+    assert.deepEqual([clips[0]?.height, clips[0]?.recording?.height], [1200, 1200], "fallback clip kept full 1200px height")
   } finally {
     await closeRenderer()
     await browser.close()

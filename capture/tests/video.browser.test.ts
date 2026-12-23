@@ -1,9 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { chromium } from "playwright"
 import sharp from "sharp"
 import { closeRenderer, renderer } from "../src/sheet"
 import { encodeRecording, recordingWriter } from "../src/video"
+import { launchTestBrowser } from "./browser-launcher"
 
 const COLORS = [[230, 30, 30], [30, 160, 60], [40, 70, 220]] as const
 const frame = ([r, g, b]: readonly number[], width: number, height: number) =>
@@ -11,8 +11,7 @@ const frame = ([r, g, b]: readonly number[], width: number, height: number) =>
 
 /** Play a recording in the browser: its duration, and the top-left colour at each time. */
 async function play(bytes: Buffer, times: number[]) {
-  const browser = chromium.launch()
-  const b = await browser
+  const { browser: b } = await launchTestBrowser()
   try {
     const page = await renderer(b)
     return await page.evaluate(async ({ data, times }) => {
@@ -45,7 +44,7 @@ async function play(bytes: Buffer, times: number[]) {
 const near = (a: number[], b: readonly number[]) => a.every((v, i) => Math.abs(v - b[i]!) < 24)
 
 test("encodeRecording writes a WebM that plays each frame for its delay and holds the last one", async () => {
-  const browser = await chromium.launch()
+  const { browser } = await launchTestBrowser()
   let rec
   try {
     const frames = await Promise.all(COLORS.map(async (c) => ({ png: await frame(c, 161, 91), delay: 300 })))
@@ -67,7 +66,7 @@ test("encodeRecording writes a WebM that plays each frame for its delay and hold
 })
 
 test("recordingWriter scales frames and skips frames of another size", async () => {
-  const browser = await chromium.launch()
+  const { browser } = await launchTestBrowser()
   try {
     const writer = await recordingWriter(browser, { scale: 2, format: "webm" })
     await writer.add(await frame(COLORS[0], 200, 100), 100)
