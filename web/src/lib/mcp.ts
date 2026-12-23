@@ -26,14 +26,16 @@ export const codexToml = (url: string) => `[mcp_servers.snip]\nurl = ${JSON.stri
 
 /**
  * The Snip plugin bundles this MCP server, at Snip's local address, with a skill that teaches the agent the tools.
- * Its marketplace is this repository (.claude-plugin/ for Claude Code, .agents/plugins/ for Codex).
+ * Its marketplace is this repository (.claude-plugin/ for Claude Code, .agents/plugins/ for Codex, and plugins/snip/ for Antigravity and Agent Plugins 1.0.0 clients).
  */
 export const PLUGIN_MARKETPLACE = "MaxChen04/Snip"
-/** The library the plugin connects to: stable Snip on this Mac. Matches plugins/snip/.mcp.json. Snip Dev and cloud libraries live elsewhere. */
+/** The library the plugin connects to: stable Snip on this Mac. Matches plugins/snip/.mcp.json, mcp.json and mcp_config.json. Snip Dev and cloud libraries live elsewhere. */
 export const PLUGIN_MCP_URL = "http://localhost:5173/mcp"
 /** Two steps, which every Claude Code with plugins accepts; the one-step --marketplace flag needs 2.1.292 or later in a terminal. */
 export const claudePluginCommands = `claude plugin marketplace add ${PLUGIN_MARKETPLACE}\nclaude plugin install snip@snip`
 export const codexPluginCommands = `codex plugin marketplace add ${PLUGIN_MARKETPLACE}\ncodex plugin add snip@snip`
+export const antigravityCommand = (url: string) => `agy mcp add --type http snip ${url}`
+export const antigravityPluginCommand = `agy plugin install https://github.com/${PLUGIN_MARKETPLACE}`
 
 /** OpenCode wants an "mcp" block (not "mcpServers") and type "remote". */
 export const opencodeJson = (url: string) =>

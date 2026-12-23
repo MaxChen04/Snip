@@ -1,0 +1,28 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "snip",
+  "displayName": "Snip",
+  "version": "0.3.0",
+  "description": "Search and pull websites saved in Snip: section screenshots, animations, design tokens, computed styles, and HTML snapshots.",
+  "logo": "assets/icon.png",
+  "suggestedPrompts": [
+    "Find the pricing pages I saved in Snip",
+    "Pull the design tokens and button styles from a saved site",
+    "Capture https://example.com into my Snip library"
+  ],
+  "author": {
+    "name": "Max Chen",
+    "url": "https://usesnip.dev"
+  },
+  "homepage": "https://usesnip.dev",
+  "repository": "https://github.com/MaxChen04/Snip",
+  "license": "SEE LICENSE IN LICENSE",
+  "keywords": [
+    "design",
+    "references",
+    "mcp",
+    "screenshots",
+    "design-tokens",
+    "animations"
+  ]
+}

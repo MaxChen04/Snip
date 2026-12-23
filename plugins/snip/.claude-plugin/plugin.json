@@ -1,17 +1,21 @@
 {
   "name": "snip",
-  "version": "0.1.0",
+  "displayName": "Snip",
+  "version": "0.3.0",
   "description": "Search and pull the websites you saved in Snip: screenshots cut into sections, animations, design tokens and HTML. Connects to Snip running on your Mac.",
   "author": {
-    "name": "Max Chen"
+    "name": "Max Chen",
+    "url": "https://usesnip.dev"
   },
-  "homepage": "https://github.com/MaxChen04/Snip",
+  "homepage": "https://usesnip.dev",
   "repository": "https://github.com/MaxChen04/Snip",
+  "license": "SEE LICENSE IN LICENSE",
   "keywords": [
     "design",
     "references",
     "mcp",
     "screenshots",
-    "design-tokens"
+    "design-tokens",
+    "animations"
   ]
 }
