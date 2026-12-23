@@ -13,7 +13,7 @@ import type { Browser } from "playwright"
 
 test("observer closes nested spans, computes merged critical-path wall and self-exclusive time without double counting", () => {
   let clock = 0
-  const { observer, summarize } = createBenchObserver(() => clock)
+  const { observer, spans, summarize } = createBenchObserver(() => clock)
   const page = observer.startSpan({ phase: "page", dispatchId: 0, ord: 0, viewport: "job" })
   const desktop = observer.startSpan({ phase: "desktop", dispatchId: 0, ord: 0, viewport: "desktop" })
   clock = 100
@@ -42,19 +42,40 @@ test("observer closes nested spans, computes merged critical-path wall and self-
   // Verify idempotent end().
   cancelled.end("error")
 
+  // Explicit parentId keeps interleaved async branches isolated from the global open stack.
+  clock = 500
+  const p2 = observer.startSpan({ phase: "page", dispatchId: 3, ord: 3, viewport: "job", parentId: null })
+  const d2 = observer.startSpan({ phase: "desktop", dispatchId: 3, ord: 3, viewport: "desktop", parentId: p2.id })
+  const m2 = observer.startSpan({ phase: "mobile", dispatchId: 3, ord: 3, viewport: "mobile", parentId: p2.id })
+  const mLoad = observer.startSpan({ phase: "mobile_load", dispatchId: 3, ord: 3, viewport: "mobile", parentId: m2.id })
+  clock = 520
+  const dScroll = observer.startSpan({ phase: "desktop_scroll", dispatchId: 3, ord: 3, viewport: "desktop", parentId: d2.id })
+  const rootIcon = observer.startSpan({ phase: "upload_icon", dispatchId: null, ord: null, viewport: "job", parentId: null })
+  clock = 620
+  dScroll.end("ok")
+  clock = 650
+  mLoad.end("ok")
+  m2.end("ok")
+  d2.end("ok")
+  rootIcon.end("ok")
+  p2.end("ok")
+
   const summary = summarize()
   assert.equal(summary.unclosedSpans, 0)
-  assert.equal(summary.mergedSpanWallMs, 480)
-  assert.equal(summary.phases.page?.mergedWallMs, 480)
-  assert.equal(summary.phases.page?.outcomes.ok, 1)
+  assert.equal(summary.mergedSpanWallMs, 630)
+  assert.equal(summary.phases.page?.mergedWallMs, 630)
+  assert.equal(summary.phases.page?.outcomes.ok, 2)
   assert.equal(summary.phases.page?.outcomes.skipped, 1)
   assert.equal(summary.phases.page?.outcomes.cancelled, 1)
-  // Desktop [0,250] and mobile [100,400] overlap: merged=400, inclusiveSum=550, never double-counted.
+  // Desktop [0,250] and mobile [100,400] overlap via stack fallback; p2's desktop [500,650] has child dScroll [520,620] => 50ms self; mobile_load [500,650] keeps 150ms self (dScroll is NOT subtracted from mobile_load).
   assert.equal(mergeIntervals([[0, 250], [100, 400]]), 400)
-  assert.equal(summary.phases.desktop?.inclusiveSumMs, 250)
-  assert.equal(summary.phases.mobile?.inclusiveSumMs, 300)
-  // Desktop's direct child is mobile [100,400], clipped to [100,250], leaving 100ms self time.
-  assert.equal(summary.phases.desktop?.selfExclusiveMs, 100)
+  assert.equal(summary.phases.desktop?.inclusiveSumMs, 400)
+  assert.equal(summary.phases.mobile?.inclusiveSumMs, 450)
+  assert.equal(summary.phases.desktop?.selfExclusiveMs, 150)
+  assert.equal(summary.phases.mobile_load?.selfExclusiveMs, 150)
+  assert.equal(summary.phases.upload_icon?.selfExclusiveMs, 130)
+  const rootIconSpan = spans.find((s) => s.phase === "upload_icon")
+  assert.equal(rootIconSpan?.parentId, null)
 })
 
 test("byte attribution tracks unique stored bytes by actual returned key separately from attempted and retried wire bytes", () => {
@@ -279,6 +300,40 @@ test("Sampler keeps exited concurrent ps and footprint PIDs excluded until in-fl
   await sampler.stop()
 })
 
+test("Sampler.stop freezes workload wall and CPU metrics before draining slow footprint collection", async () => {
+  const sampler = new Sampler({
+    platform: "darwin",
+    intervalMs: 10_000,
+    footprint: true,
+    footprintIntervalMs: 10_000,
+    treeReader: async () => new Map([[1000, { pid: 1000, ppid: 1, startTag: "t1", cpuS: 0.05, rssMiB: 50, kind: "node", label: "node", identity: "1000:t1" }]]),
+    footprintRunner: async (pids) => {
+      await new Promise((r) => setTimeout(r, 300))
+      const total = pids.length * 100
+      return {
+        code: 0,
+        stdout: "",
+        stderr: "",
+        json: JSON.stringify({
+          unit: "byte",
+          "bytes per unit": 1,
+          processes: pids.map((pid) => ({ pid, name: "p", footprint: 100 })),
+          "total footprint": total,
+          summary: { total: { dirty: total } },
+          errors: [],
+          warnings: [],
+        }),
+      }
+    },
+  })
+  await sampler.start(1000)
+  await new Promise((r) => setTimeout(r, 50))
+  const stopped = await sampler.stop()
+  assert.ok(stopped.wall < 0.2, `expected frozen workload wall < 0.2s, got ${stopped.wall}s`)
+  assert.ok(stopped.summary.footprint.validSamples >= 1)
+  assert.equal(stopped.summary.footprint.available, true)
+})
+
 test("parseFootprintJson validates deduplicated Darwin totals and marks malformed/partial/denied samples unavailable", () => {
   const validJson = JSON.stringify({
     unit: "byte",
@@ -354,6 +409,14 @@ test("comparePaired, metricStats, and static pixel oracle enforce repeatability 
   assert.equal(regressed.observerOverheadFlag, true)
   assert.ok(regressed.regressions.some((r) => r.includes("incomplete")))
   assert.ok(regressed.regressions.some((r) => r.includes("live clips dropped")))
+
+  // A regression appearing only in a repeated run (healthy run 1, regressed run 2) must still be caught.
+  const repeatRegressed = comparePaired(
+    [run(10, 5), run(10, 5)],
+    [run(10, 5), run(10, 5, ["partial"], 0)],
+  )
+  assert.ok(repeatRegressed.regressions.some((r) => r.includes("partial")))
+  assert.ok(repeatRegressed.regressions.some((r) => r.includes("live clips dropped")))
 
   const w = 16
   const h = 16

@@ -112,6 +112,8 @@ export interface SpanInput {
   dispatchId: number | null
   ord: number | null
   viewport: CaptureViewport
+  /** Explicit parent span id. Pass null for a root span so concurrent spans never capture it. */
+  parentId?: number | null
   counters?: Record<string, SpanCounterValue>
 }
 
