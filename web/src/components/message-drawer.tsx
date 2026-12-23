@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react"
 import { toast, useSonner, type Action, type ToastT } from "sonner"
-import { CheckIcon, InfoIcon, OctagonXIcon, TriangleAlertIcon, XIcon } from "@/components/icons"
+import { AlertCircleIcon, CheckIcon, InfoIcon, TriangleAlertIcon } from "@/components/icons"
+import { DismissButton, DrawerRow, textAction } from "@/components/drawer-row"
 import { CapturePreview, CaptureStatus } from "@/components/canvas/capture-card"
 import { Spinner } from "@/components/ui/spinner"
 import { useCaptureSession, useCaptureView } from "@/lib/capture-session"
@@ -28,7 +29,7 @@ export function MessageDrawer() {
   useLayoutEffect(() => {
     const el = drawer.current!
     const ro = new ResizeObserver(() => document.body.style.setProperty("--drawer-height", `${el.offsetHeight}px`))
-    ro.observe(el)
+    ro.observe(el, { box: "border-box" })
     return () => {
       ro.disconnect()
       document.body.style.removeProperty("--drawer-height")
@@ -75,8 +76,8 @@ export function MessageDrawer() {
         }}
         onBlur={() => void (focused.current = false)}
         className={cn(
-          "fixed bottom-(--toast-bottom,24px) right-4 flex max-h-[calc(100svh-var(--toast-bottom,24px)-1rem)] w-90 max-w-[calc(100vw-2rem)] flex-col overflow-y-auto sm:right-6",
-          !idle && "surface-raised rounded-3xl bg-card p-2 text-foreground shadow-modal motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-200",
+          "fixed bottom-(--toast-bottom,24px) right-4 flex max-h-[calc(100svh-var(--toast-bottom,24px)-1rem)] w-fit max-w-[min(24rem,calc(100vw-2rem))] flex-col overflow-y-auto text-xs sm:right-6 [@media(pointer:coarse)_and_(min-width:360px)]:text-sm",
+          !idle && "surface-raised transition-none rounded-[20px] bg-card p-1.5 text-foreground shadow-modal motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-200",
           toasts.length ? "z-[60] sm:right-[calc(1.5rem+var(--details-room,0px))]" : "z-40",
         )}
       >
@@ -95,11 +96,11 @@ export function MessageDrawer() {
 }
 
 const ICONS = {
-  success: <span className="grid size-5 place-items-center rounded-full bg-(--green-3) text-(--green-11)"><CheckIcon className="size-3" /></span>,
-  error: <OctagonXIcon className="size-4 text-(--red-11)" />,
-  warning: <TriangleAlertIcon className="size-4 text-(--note-ink)" />,
-  loading: <Spinner aria-hidden className="size-3.5 text-ink-10" />,
-  info: <InfoIcon className="size-4 text-ink-10" />,
+  success: <CheckIcon className="text-(--green-11)" />,
+  error: <AlertCircleIcon className="text-(--red-11)" />,
+  warning: <TriangleAlertIcon className="text-(--note-ink)" />,
+  loading: <Spinner aria-hidden className="text-ink-10" />,
+  info: <InfoIcon className="text-ink-10" />,
 }
 
 const isAction = (a: ToastT["action"]): a is Action => !!a && typeof a === "object" && "onClick" in a
@@ -150,28 +151,27 @@ function Message({ t, list }: { t: ToastT; list: React.RefObject<HTMLOListElemen
           a.onClick(e)
           if (!e.defaultPrevented) close()
         }}
-        className="tactile press h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11"
+        className={textAction}
       >
         {a.label}
       </button>
     )
   return (
-    <li data-message data-type={t.type} className="flex flex-wrap items-start gap-x-2 px-1.5 py-1 text-xs motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200">
-      <span className="grid h-7 w-5 shrink-0 place-items-center">{ICONS[t.type as keyof typeof ICONS] ?? ICONS.info}</span>
-      <div className="min-w-32 flex-1 py-1 text-ink-12 wrap-anywhere">
-        <p>{typeof t.title === "function" ? t.title() : t.title}</p>
-        {t.description && <p className="text-ink-11">{typeof t.description === "function" ? t.description() : t.description}</p>}
-      </div>
-      <span className="ml-auto flex shrink-0 items-center gap-1">
-        {button(t.cancel)}
-        {button(t.action)}
-        {/* One that waits for a choice (an unsaved note to use or discard) has only its choices. */}
-        {t.type !== "loading" && !(t.cancel && t.duration === Infinity) && (
-          <button type="button" aria-label="Dismiss message" onClick={close} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92] pointer-coarse:size-11">
-            <XIcon className="size-3.5" />
-          </button>
-        )}
-      </span>
+    <li data-message data-type={t.type} className="motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-200">
+      <DrawerRow
+        glyph={ICONS[t.type as keyof typeof ICONS] ?? ICONS.info}
+        detail={typeof t.description === "function" ? t.description() : t.description}
+        actions={
+          <>
+            {button(t.cancel)}
+            {button(t.action)}
+            {/* One that waits for a choice (an unsaved note to use or discard) has only its choices. */}
+            {t.type !== "loading" && !(t.cancel && t.duration === Infinity) && <DismissButton label="Dismiss message" onClick={close} />}
+          </>
+        }
+      >
+        {typeof t.title === "function" ? t.title() : t.title}
+      </DrawerRow>
     </li>
   )
 }

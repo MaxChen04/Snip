@@ -400,3 +400,59 @@ test("on a phone it fits, above the controls, with full-size targets", async () 
     for (const b of await page.locator("[data-message-drawer] button, [data-capture-preview] button").all()) assert.ok((await b.boundingBox())!.height >= 44, await b.innerText())
   }
 })
+
+test("a running capture is one row, with pause and stop apart from dismiss, and the queue one step away", async () => {
+  const refs = [running({ claimedAt: at(9) }), running({ id: "ref2", domain: "atelier.example", mode: "single", claimedAt: at(2) })]
+  const { page } = await open(refs)
+  await status(page).getByText("+1 more").waitFor()
+  const row = await boxOf(drawer(page))
+  assert.ok(row.height <= 40 && row.width <= 384, JSON.stringify(row))
+  const inks = await status(page).getByRole("button", { name: /Pause|Cancel/ }).evaluateAll((els) => els.map((el) => { const s = getComputedStyle(el); return [s.backgroundColor, s.boxShadow] }))
+  assert.deepEqual(inks, [["rgba(0, 0, 0, 0)", "none"], ["rgba(0, 0, 0, 0)", "none"]], "no filled pills")
+  assert.equal(await status(page).getByRole("button", { name: /Dismiss/ }).count(), 0)
+  for (const name of ["Pause", "Cancel"]) assert.ok(await status(page).getByRole("button", { name, exact: true }).getAttribute("title"), `${name} says what it does on hover`)
+  const more = status(page).getByRole("button", { name: "+1 more" })
+  await more.focus()
+  await page.keyboard.press("Enter")
+  await status(page).getByRole("list", { name: "Capture queue" }).getByText("atelier.example").waitFor()
+  assert.equal((await boxOf(drawer(page))).width, row.width, "the list takes the row's width")
+  assert.equal(await more.getAttribute("aria-expanded"), "true")
+  await page.keyboard.press("Enter")
+  assert.deepEqual(await boxOf(drawer(page)), row)
+})
+
+test("pausing and resuming from the keyboard stays on the one button", async () => {
+  const t = await open([running()])
+  const { page } = t
+  const press = (action: string, next: Partial<Reference>) => t.on("POST", `/api/references/ref1/${action}`, () => ({ json: (t.state.references.ref1 = running(next)) }))
+  press("pause", { status: "paused", pageCount: 3, progress: "Paused" })
+  press("resume", {})
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label"))
+  await status(page).getByRole("button", { name: "Pause" }).focus()
+  await page.keyboard.press("Enter")
+  await status(page).getByText("Paused at 3 of 10").waitFor()
+  await until("on Resume", async () => (await focused()) === "Resume")
+  await page.keyboard.press("Enter")
+  await status(page).getByText("Crawling studio.example").waitFor()
+  await until("on Pause", async () => (await focused()) === "Pause")
+})
+
+test("on a narrow phone a long queued website keeps its name's line, and every target is a finger's size without overlapping", async () => {
+  const refs = [running({ domain: "a-very-long-domain.example.com", claimedAt: at(9) }), running({ id: "ref2", domain: "atelier.example", mode: "single", claimedAt: at(2) })]
+  const { page } = await open(refs, { viewport: { width: 320, height: 760 }, touch: true })
+  const more = status(page).getByRole("button", { name: "+1 more" })
+  await more.waitFor()
+  await boxOf(drawer(page))
+  const hit = await more.evaluate((el) => {
+    const b = el.getBoundingClientRect(), x = b.x + b.width / 2
+    let n = 0
+    for (let y = b.top - 40; y < b.bottom + 40; y++) if (document.elementFromPoint(x, y) === el) n++
+    return n
+  })
+  assert.ok(hit >= 44, `+1 more takes a finger: ${hit}`)
+  for (const name of ["Pause", "Cancel"]) {
+    const b = (await status(page).getByRole("button", { name, exact: true }).boundingBox())!
+    assert.ok(b.width >= 44 && b.height >= 44, name)
+  }
+  assert.equal(await drawer(page).evaluate((el) => el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth), false, "nothing scrolls")
+})

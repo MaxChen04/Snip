@@ -385,9 +385,9 @@ test("the drawer's progress is a live region, so each new page is announced as i
   const t = await open("/?site=hone")
   const { page } = t
   const status = page.locator('[data-capture-status] [aria-live="polite"]')
-  assert.match(await status.innerText(), /4 of 6 pages/)
+  assert.match((await status.textContent())!, /4 of 6 pages/)
   crawlStep(t.lib, "next")
-  await until("the next page is announced", async () => /5 of 6 pages/.test(await status.innerText()), 10_000)
+  await until("the next page is announced", async () => /5 of 6 pages/.test((await status.textContent())!), 10_000)
 })
 
 test("a Re-capture and a note save started on one site and finishing on another leave the second site alone", async () => {
