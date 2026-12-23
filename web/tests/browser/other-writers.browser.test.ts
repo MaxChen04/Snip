@@ -190,7 +190,7 @@ test("closing the inspector with the person's text beside a newer note keeps it 
   await t.page.getByRole("status").filter({ hasText: "changed elsewhere" }).getByText(DESIGNER).waitFor()
   await t.page.getByRole("button", { name: /^Close/ }).first().click()
   await until("the inspector closed", async () => (await field.count()) === 0)
-  const toast = t.page.locator("[data-sonner-toast]").filter({ hasText: "wasn't saved" })
+  const toast = t.page.locator("[data-message]").filter({ hasText: "wasn't saved" })
   await toast.getByText(DESIGNER).waitFor()
   await toast.getByRole("button", { name: "Use mine" }).click()
   await until("saved over the newer note, knowingly", () => patches.length === 2)
@@ -214,7 +214,7 @@ test("closing the site's details while its note's save is on its way keeps the t
   await t.page.mouse.click(5, 400)
   await until("the details closed", async () => (await note.count()) === 0)
   held.open()
-  const toast = t.page.locator("[data-sonner-toast]").filter({ hasText: "wasn't saved" })
+  const toast = t.page.locator("[data-message]").filter({ hasText: "wasn't saved" })
   await toast.getByText(DESIGNER).waitFor()
 })
 

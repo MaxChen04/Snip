@@ -1,4 +1,5 @@
 import { useState, useSyncExternalStore } from "react"
+import { toast } from "sonner"
 import { RefreshCwIcon } from "@/components/icons"
 import { Button } from "@/components/ui/button"
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
@@ -7,6 +8,7 @@ import { notify } from "@/components/notify"
 import { reloadCanvas } from "@/components/canvas/types"
 import { LIVE_POLL, usePoll } from "@/hooks/use-poll"
 import { api, NotFoundError } from "@/lib/api"
+import { trackCapture } from "@/lib/capture-session"
 import { cn } from "@/lib/utils"
 import { diagnoseCaptureError, NO_GOOGLE_ACCOUNT, SIGN_IN_AGAIN, STOPPED_EMPTY } from "../../shared/capture-errors"
 import { addGoogleAccount, useAccounts } from "@/lib/accounts"
@@ -79,13 +81,14 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
           setBusy(true)
           try {
             const { saved, problem } = await addGoogleAccount()
-            if (problem) notify(problem)
+            if (problem) toast.error(problem)
             if (!saved) return
             await api.recapture(id)
+            trackCapture(id)
             notify("Signed in. Capturing again")
             onRetried()
           } catch (err) {
-            notify(`Couldn't retry: ${(err as Error).message}`)
+            toast.error(`Couldn't retry: ${(err as Error).message}`)
           } finally {
             setBusy(false)
           }
@@ -107,10 +110,11 @@ export function RetryCaptureButton({ id, error, onRetried, className }: { id: st
         setBusy(true)
         try {
           await api.recapture(id)
+          trackCapture(id)
           notify(stopped ? "Re-capture queued" : "Retry queued")
           onRetried()
         } catch (err) {
-          notify(`Couldn't retry: ${(err as Error).message}`)
+          toast.error(`Couldn't retry: ${(err as Error).message}`)
         } finally {
           setBusy(false)
         }

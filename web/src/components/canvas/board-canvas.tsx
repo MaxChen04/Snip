@@ -34,6 +34,9 @@ import { galleryQuery } from "@/lib/search-intent"
 import { cn } from "@/lib/utils"
 import { MAX_NAME, type BoardItemStyle } from "../../../shared/types"
 
+/** One message for what the board just did, so the latest replaces the last. */
+const BOARD_SAID = "board-said"
+
 // The layer menu, the canvas handles and taking things off the board are undoable; everything else saves straight away.
 // Removing a website, page or image only takes it off the board; a note exists only here, so it is deleted.
 
@@ -308,8 +311,17 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
   // The layer menu: what it acts on (the right-clicked item first), where it opened, and its toast.
   type Menu = { open: boolean; at: { clientX: number; clientY: number }; session: number; keys: string[]; focus?: LayerActionId }
   const [menu, setMenu] = useState<Menu>({ open: false, at: { clientX: 0, clientY: 0 }, session: 0, keys: [] })
-  const [said, setSaid] = useState<{ text: string; id: number; undo?: boolean } | null>(null)
-  const say = (text: string, undo = true) => setSaid((t) => ({ text, id: (t?.id ?? 0) + 1, undo }))
+  // Its Undo is this board's, so it goes with the board, and an answer that comes after says nothing.
+  const shown = useRef(true)
+  const say = (text: string, undo = true) =>
+    void (shown.current && toast(text, { id: BOARD_SAID, action: undo ? { label: "Undo", onClick: () => void shortcuts.current.undoLast() } : undefined }))
+  useEffect(() => {
+    shown.current = true
+    return () => {
+      shown.current = false
+      toast.dismiss(BOARD_SAID)
+    }
+  }, [])
   // Undo steps for the layer menu, the handles and removals, newest last.
   const undos = useRef<(() => void | Promise<void>)[]>([])
   const remember = (undo: () => void | Promise<void>) => {
@@ -434,7 +446,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
 
   const nodes = board?.nodes ?? []
   const groups = board?.groups ?? []
-  // Websites still capturing refresh while they run (the capture card that polls lives on the home canvas), backing
+  // Websites still capturing refresh while they run (the message drawer reloads the board only as pages land), backing
   // off while queued or paused, since a queued one may wait for a Mac that is off.
   const statuses = nodes.flatMap((x) => (x.item?.kind === "website" ? [x.item.reference.status] : []))
   const capturing = statuses.includes("capturing")
@@ -710,6 +722,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
   const openMenu = (key: string, at: { clientX: number; clientY: number }, focus?: LayerActionId) => {
     const keys = sel.current.has(key) ? [key, ...[...sel.current].filter((k) => k !== key)] : [key]
     if (!sel.current.has(key)) setSelected(new Set([key]))
+    toast.dismiss(BOARD_SAID)
     setMenu((m) => ({ open: true, at, session: m.session + 1, keys, focus }))
   }
   /** The middle of an item on screen (where the keyboard opens the menu). */
@@ -1339,10 +1352,8 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
           session={menu.session}
           focus={menu.focus}
           target={menuTarget ?? NO_TARGET}
-          toast={said}
           onAction={(aid) => void runAction(aid, menu.keys)}
           onAdjust={onAdjust}
-          onUndo={() => void undoLast()}
           onClose={closeMenu}
         />
       )}
@@ -1357,7 +1368,7 @@ export function BoardCanvas({ login, id }: { login: string; id: string }) {
             id,
             remove: () => {
               const node = order[index]!
-              // A locked tile stays, and so does its inspector: the board's own toast would be under it.
+              // A locked tile stays, and so does its inspector: so this is said without the board's Undo.
               if (node.style.locked) return void toast(LOCKED)
               close()
               void removeNodes(new Set([node.key]))

@@ -1,3 +1,4 @@
+import { toast } from "sonner"
 import { useCallback, useEffect, useState } from "react"
 import { Link, useSearch } from "wouter"
 import { navigate } from "wouter/use-browser-location"
@@ -76,7 +77,7 @@ export function PasskeysPage({ me }: { me: Me | null }) {
       setRemoving(null)
       await load()
     } catch (e) {
-      notify(`Couldn't remove it: ${(e as Error).message}`)
+      toast.error(`Couldn't remove it: ${(e as Error).message}`)
     }
   }
 
@@ -85,7 +86,7 @@ export function PasskeysPage({ me }: { me: Me | null }) {
       await api.signOutAll()
       location.assign("/")
     } catch (e) {
-      notify(`Couldn't sign out: ${(e as Error).message}`)
+      toast.error(`Couldn't sign out: ${(e as Error).message}`)
       setSigningOut(false)
     }
   }

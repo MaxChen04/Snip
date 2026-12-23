@@ -1,8 +1,8 @@
 import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
-import { SearchModelsNotice } from "@/components/search-models-notice"
 import { ThemeProvider } from "@/components/theme-provider"
-import { Toaster } from "@/components/ui/sonner"
+import { MessageDrawer } from "@/components/message-drawer"
+import { SearchModelsNotice } from "@/components/search-models-notice"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { App } from "./App"
 import "./index.css"
@@ -11,8 +11,9 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <ThemeProvider>
       <TooltipProvider>
+        {/* Before the pages in the DOM, so Tab reaches its buttons without passing every tile. */}
+        <MessageDrawer />
         <App />
-        <Toaster position="bottom-center" offset={{ bottom: "var(--toast-bottom, 24px)" }} mobileOffset={{ bottom: "var(--toast-bottom, 16px)" }} />
         <SearchModelsNotice />
       </TooltipProvider>
     </ThemeProvider>
