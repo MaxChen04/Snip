@@ -13,6 +13,7 @@ const root = path.dirname(here)
 const args = process.argv.slice(2)
 let prepareStageDir = null
 let fromStageDir = null
+let noArchive = false
 const remainingArgs = []
 for (let i = 0; i < args.length; i++) {
   if (args[i] === '--prepare-stage' || args[i] === '--from-stage') {
@@ -21,12 +22,14 @@ for (let i = 0; i < args.length; i++) {
     if (!value || !path.isAbsolute(value)) throw new Error(`${flag} requires an absolute directory path.`)
     if (flag === '--prepare-stage') prepareStageDir = value
     else fromStageDir = value
+  } else if (args[i] === '--no-archive') {
+    noArchive = true
   } else {
     remainingArgs.push(args[i])
   }
 }
 if (prepareStageDir && fromStageDir) throw new Error('Pass either --prepare-stage or --from-stage, not both.')
-if (prepareStageDir && remainingArgs.length) throw new Error('--prepare-stage does not accept channel flags.')
+if (prepareStageDir && (remainingArgs.length || noArchive)) throw new Error('--prepare-stage does not accept channel or archive flags.')
 const manifest = JSON.parse(fs.readFileSync(path.join(here, 'package.json')))
 const { beta, channel, version } = prepareStageDir ? { beta: false, channel: 'stable', version: manifest.version } : releaseOptions(remainingArgs, manifest.version, process.env)
 const nightly = channel === 'nightly'
@@ -138,9 +141,13 @@ try {
   adHocSign(built, run)
   run('codesign', ['--verify', '--deep', '--strict', built])
   if (nightly) {
-    const archive = path.join(out, `${identity.name.replaceAll(' ', '-')}-${version}-darwin-arm64.zip`)
-    fs.rmSync(archive, { force: true })
-    run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', built, archive])
-    console.log(`Ad-hoc signed ${beta ? 'beta' : 'nightly'} (manual installation only): ${archive}`)
+    if (noArchive) {
+      console.log(`Ad-hoc signed ${beta ? 'beta' : 'nightly'} (archive skipped): ${built}`)
+    } else {
+      const archive = path.join(out, `${identity.name.replaceAll(' ', '-')}-${version}-darwin-arm64.zip`)
+      fs.rmSync(archive, { force: true })
+      run('ditto', ['-c', '-k', '--sequesterRsrc', '--keepParent', built, archive])
+      console.log(`Ad-hoc signed ${beta ? 'beta' : 'nightly'} (manual installation only): ${archive}`)
+    }
   } else console.log(`Standalone smoke-test app: ${built} (updates disabled; do not publish)`)
 } finally { fs.rmSync(work, { recursive: true, force: true }) }
