@@ -79,10 +79,6 @@ export interface ShotPixelSourceOptions {
   diagnostics?: ShotDecodeDiagnostics
   /** Single-decode fallback (e.g. browser canvas) used for cropBands when raw decode hits a limit. */
   fallbackCropBands?: (bytes: Buffer, bands: Band[]) => Promise<Buffer[]>
-  /** Optional hook invoked each time the source decodes bytes into normalized raw RGB8 pixels. */
-  onDecode?: (info: ShotDecodeEvent) => void
-  /** Optional hook invoked once when release() clears owned raw memory. */
-  onRelease?: () => void
 }
 
 const PIXEL_SOURCE_BRAND = Symbol("ShotPixelSource")
@@ -204,7 +200,9 @@ export function createShotPixelSource(bytes: Buffer, options: ShotPixelSourceOpt
       if (!Buffer.isBuffer(targetBytes) || targetBytes.length === 0) {
         throw new Error("Invalid screenshot buffer")
       }
-      const meta = await sharp(targetBytes, { limitInputPixels: maxPixels }).metadata()
+      // Read header dimensions without enforcing the decode pixel limit so oversized inputs raise RawDecodeLimitError
+      // and route cleanly through fallbackCropBands instead of rejecting inside metadata().
+      const meta = await sharp(targetBytes, { limitInputPixels: false }).metadata()
       const rawW = meta.width
       const rawH = meta.height
       if (!rawW || !rawH || !Number.isInteger(rawW) || !Number.isInteger(rawH) || rawW <= 0 || rawH <= 0) {
@@ -252,15 +250,6 @@ export function createShotPixelSource(bytes: Buffer, options: ShotPixelSourceOpt
       lastFlattened = flattened
       const decoded: DecodedPixels = { data, width: info.width, height: info.height, channels: 3, flattened }
       cached = decoded
-      const event: ShotDecodeEvent = {
-        ...(scheme ? { scheme } : {}),
-        width: info.width,
-        height: info.height,
-        channels: 3,
-        byteLength: data.byteLength,
-        flattened,
-        bytes: targetBytes,
-      }
       if (diagnostics) {
         diagnostics.decodes++
         countedActive = true
@@ -268,10 +257,17 @@ export function createShotPixelSource(bytes: Buffer, options: ShotPixelSourceOpt
         if (diagnostics.activeRawOwners > diagnostics.maxActiveRawOwners) {
           diagnostics.maxActiveRawOwners = diagnostics.activeRawOwners
         }
-        diagnostics.events.push(event)
+        diagnostics.events.push({
+          ...(scheme ? { scheme } : {}),
+          width: info.width,
+          height: info.height,
+          channels: 3,
+          byteLength: data.byteLength,
+          flattened,
+          bytes: targetBytes,
+        })
         if (scheme) diagnostics.releaseOrder.push(`decode:${scheme}`)
       }
-      options.onDecode?.(event)
       return decoded
     })().finally(() => {
       inFlight = null
@@ -380,7 +376,6 @@ export function createShotPixelSource(bytes: Buffer, options: ShotPixelSourceOpt
       cached = null
       inFlight = null
       sourceBytes = null
-      options.onRelease?.()
     },
   }
 }

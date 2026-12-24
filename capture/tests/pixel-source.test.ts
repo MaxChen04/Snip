@@ -163,6 +163,19 @@ test("pixel source validates inputs and uses fallbackCropBands once for raw-limi
   await assert.rejects(() => noFallback.cropBands([{ y: 0, height: 32 }]), RawDecodeLimitError)
   noFallback.release()
 
+  let pixelLimitFallbacks = 0
+  const pixelCapped = createShotPixelSource(valid, {
+    maxPixels: 1024,
+    fallbackCropBands: async (_bytes, bands) => {
+      pixelLimitFallbacks++
+      return bands.map(() => valid)
+    },
+  })
+  const pixelCappedOut = await pixelCapped.cropBands([{ y: 0, height: 32 }, { y: 32, height: 32 }])
+  assert.equal(pixelCappedOut.length, 2)
+  assert.equal(pixelLimitFallbacks, 1, "maxPixels refusal routes through fallbackCropBands once")
+  pixelCapped.release()
+
   // Corrupt bytes must not trigger low-memory fallback.
   let corruptFallback = 0
   const corrupt = createShotPixelSource(Buffer.from("not an image"), {

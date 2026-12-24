@@ -4,7 +4,7 @@ import type { AnimationFrame, AnimationMeta } from "../../web/shared/types"
 import type { SnipApi } from "./api"
 import { within } from "./deadline"
 import { imageSize, type Frame } from "./gif"
-import { createShotPixelSource, MAX_SHOT_PIXELS, type Band, type ShotPixelSourceOptions } from "./pixel-source"
+import { MAX_SHOT_PIXELS, type Band } from "./pixel-source"
 
 // Still representations of an animation, for models that can't watch a GIF (many only read the first frame).
 // Frames are sampled uniformly; the count and sheet width are settings to evaluate, not a proven recipe.
@@ -490,27 +490,5 @@ export async function cropBandsWithCanvas(owner: SheetRenderer, jpeg: Buffer, ba
   } finally {
     await clearDom(lease, page)
     lease.release()
-  }
-}
-
-/**
- * Cut a screenshot into horizontal bands (page sections), as JPEGs (quality 80), using one bounded sRGB RGB8
- * decode with the owner's helper canvas kept as the low-memory fallback.
- */
-export async function cropBands(
-  owner: SheetRenderer,
-  jpeg: Buffer,
-  bands: Band[],
-  options: Omit<ShotPixelSourceOptions, "fallbackCropBands"> = {},
-): Promise<Buffer[]> {
-  if (!bands.length) return []
-  const source = createShotPixelSource(jpeg, {
-    ...options,
-    fallbackCropBands: (buf, b) => cropBandsWithCanvas(owner, buf, b),
-  })
-  try {
-    return await source.cropBands(bands, 80)
-  } finally {
-    source.release()
   }
 }
