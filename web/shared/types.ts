@@ -476,6 +476,7 @@ export const CLAIM_FEATURES = [
   "incomplete",
   "partial",
   "panel",
+  "webp",
 ] as const
 export type ClaimFeature = (typeof CLAIM_FEATURES)[number]
 
@@ -511,7 +512,7 @@ export interface Job {
   /**
    * What the serving Worker stores beyond the basics: page sections, live clips of them, "icon" (it keeps a site icon saved with the capture), "gzip" (it reads text files
    * uploaded under a gzipKey), "sectionThumbs" (it keeps a section's thumbKey), "text" (page text for search), and "style-parts" (split styles files and summaries), "assets" (it keeps a page's images, icons and
-   * videos, see PageAssetUpload), "incomplete" and "panel" (it shows those page warnings), "partial" (it accepts PageUpload.partial and its warning, and never lets one replace a saved page). Older Workers omit this. Not persisted.
+   * videos, see PageAssetUpload), "incomplete" and "panel" (it shows those page warnings), "partial" (it accepts PageUpload.partial and its warning, and never lets one replace a saved page), and "webp" (page image outputs may be stored as .webp with image/webp). Older Workers omit this. Not persisted.
    */
   features?: ClaimFeature[]
   /** With "assets": bytes the library may still store for assets. At or below 0, the agent stores none and marks its pages "limit". Not persisted. */

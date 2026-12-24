@@ -120,6 +120,40 @@ test("a page whose addPage failed does not lend its ord (file prefix) to the nex
   })
 })
 
+test("a page whose addPage failed with negotiated webp keeps distinct .webp prefixes per attempt", { timeout: 240_000 }, async () => {
+  await withServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html" })
+    res.end(req.url === "/b" ? plain("Page B") : req.url === "/c" ? plain("Page C") : plain("Page A", `<nav><a href="/b">B</a> <a href="/c">C</a></nav>`))
+  }, async (base) => {
+    const browser = await launch()
+    try {
+      const attempted: { ord: number; desktopKey: string }[] = []
+      const uploads = new Map<string, string>()
+      let calls = 0
+      const api = {
+        control: async () => null,
+        progress: async () => {},
+        upload: async (key: string, _body: Buffer, contentType: string) => { uploads.set(key, contentType); return key },
+        addPage: async (_id: string, page: PageUpload) => {
+          attempted.push({ ord: page.ord, desktopKey: page.desktopKey })
+          if (++calls === 1) throw new Error("addPage failed: 500")
+        },
+        complete: async () => {},
+      }
+      await captureJob(browser, api as never, { id: "ords-webp", url: base, mode: "crawl", maxPages: 3, attempt, resume: null, options: null, features: ["webp"] } as unknown as Job)
+      assert.ok(attempted.length >= 2)
+      for (const a of attempted) {
+        assert.match(a.desktopKey, /\/desktop\.webp$/)
+        assert.equal(uploads.get(a.desktopKey), "image/webp")
+      }
+      const prefixes = attempted.map((a) => a.desktopKey.replace(/\/desktop\.webp$/, ""))
+      assert.equal(new Set(prefixes).size, prefixes.length, `distinct webp prefixes, got ${JSON.stringify(prefixes)}`)
+    } finally {
+      await browser.close()
+    }
+  })
+})
+
 test("complete() waits for a pending icon upload and carries its stored key", { timeout: 240_000 }, async () => {
   let releaseIcon!: () => void
   const iconGate = new Promise<void>((resolve) => { releaseIcon = resolve })

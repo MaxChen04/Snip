@@ -137,6 +137,36 @@ describe("the page deadline", { concurrency: true }, () => {
     })
   })
 
+  test("a snapshot exception with negotiated webp saves partial desktop/mobile and fallback thumbs as WebP", async () => {
+    await withServer(() => (_req, res) => {
+      res.writeHead(200, { "content-type": "text/html" })
+      res.end(body(`<script>document.documentElement.cloneNode = () => { throw Error("snapshot failed") }</script>`))
+    }, async (base) => {
+      const browser = await launch()
+      try {
+        const saved: PageUpload[] = []
+        const uploads: { key: string; contentType: string }[] = []
+        const api = {
+          control: async () => null, progress: async () => {}, complete: async () => {},
+          upload: async (key: string, _body: Buffer, contentType: string) => { uploads.push({ key, contentType }); return key },
+          addPage: async (_id: string, page: PageUpload) => { saved.push(page) },
+        }
+        await captureJob(browser, api as never, { ...crawl(base), mode: "single", resume: null, features: ["partial", "incomplete", "webp"] } as unknown as Job)
+        assert.equal(saved.length, 1)
+        const page = saved[0]!
+        assert.equal(page.partial, true)
+        assert.deepEqual(page.warnings, ["partial"])
+        assert.equal(uploads.filter((u) => u.key.endsWith("/desktop.webp")).length, 1, "the desktop shot is uploaded once as WebP")
+        for (const key of [page.desktopKey!, page.desktopThumbKey!, page.mobileKey!, page.mobileThumbKey!]) {
+          assert.match(key, /\.webp$/, key)
+          assert.equal(uploads.find((u) => u.key === key)?.contentType, "image/webp", key)
+        }
+      } finally {
+        await browser.close()
+      }
+    })
+  })
+
   test("without the Worker's partial feature, or when it keeps the page saved earlier, a late failure fails the page as before", async () => {
     await withServer(() => (_req, res) => {
       res.writeHead(200, { "content-type": "text/html" })
