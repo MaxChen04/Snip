@@ -98,8 +98,13 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
 
   // Lease queue serializes multi-step stages (such as a recording from first add() through finish()/abort())
   // on one owner while keeping separate owners completely concurrent.
-  let activeLease: { gen: number; released: boolean } | null = null
-  const waiters: Array<{ settle: () => void; cancel: (error: unknown) => void }> = []
+  type LeaseState = { gen: number; released: boolean }
+  let activeLease: LeaseState | null = null
+  const waiters: Array<{
+    signal?: AbortSignal
+    settle: (lease: SheetLease) => void
+    cancel: (error: unknown) => void
+  }> = []
   const closeCache = new WeakMap<BrowserContext, Promise<void>>()
 
   const closeContextOnce = (ctx: BrowserContext): Promise<void> => {
@@ -123,9 +128,44 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
     while (waiters.length) waiters.shift()!.cancel(error)
   }
 
+  let owner: SheetRenderer
+  const makeLease = (): SheetLease => {
+    const leaseState: LeaseState = { gen: generation, released: false }
+    activeLease = leaseState
+    return {
+      generation: leaseState.gen,
+      owner,
+      active: () => !leaseState.released && !disposed && !signal?.aborted && leaseState.gen === generation,
+      open: () => openForGeneration(leaseState.gen),
+      release: () => {
+        if (leaseState.released) return
+        leaseState.released = true
+        if (activeLease === leaseState) {
+          activeLease = null
+          wakeNextWaiter()
+        }
+      },
+    }
+  }
+
   const wakeNextWaiter = () => {
-    if (activeLease || !waiters.length) return
-    waiters.shift()!.settle()
+    while (!activeLease && waiters.length) {
+      const next = waiters.shift()!
+      if (next.signal?.aborted) {
+        next.cancel(abortReason(next.signal))
+        continue
+      }
+      if (signal?.aborted || disposed) {
+        const error = signal?.aborted ? abortReason(signal) : new SheetRendererDisposedError()
+        next.cancel(error)
+        cancelWaiters(error)
+        return
+      }
+      // Reserve ownership synchronously during handoff so an acquire() called before the woken
+      // waiter's continuation runs queues behind it instead of breaking exclusivity.
+      next.settle(makeLease())
+      return
+    }
   }
 
   const resetCurrentGeneration = (terminal: boolean): Promise<void> => {
@@ -212,7 +252,7 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
     return promise
   }
 
-  const owner: SheetRenderer = {
+  owner = {
     browser,
     get disposed() { return disposed },
     signal,
@@ -222,11 +262,12 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
       waitSignal?.throwIfAborted()
       throwIfUnavailable()
       if (activeLease) {
-        await new Promise<void>((resolve, reject) => {
+        const lease = await new Promise<SheetLease>((resolve, reject) => {
           const entry = {
-            settle: () => {
+            signal: waitSignal,
+            settle: (granted: SheetLease) => {
               cleanup()
-              resolve()
+              resolve(granted)
             },
             cancel: (error: unknown) => {
               cleanup()
@@ -248,26 +289,19 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
           }
           waiters.push(entry)
         })
+        if (waitSignal?.aborted) {
+          lease.release()
+          throw abortReason(waitSignal)
+        }
+        if (signal?.aborted || disposed || lease.generation !== generation) {
+          lease.release()
+          throwIfUnavailable(lease.generation)
+        }
+        return lease
       }
       waitSignal?.throwIfAborted()
       throwIfUnavailable()
-      const leaseState = { gen: generation, released: false }
-      activeLease = leaseState
-      const lease: SheetLease = {
-        generation: leaseState.gen,
-        owner,
-        active: () => !leaseState.released && !disposed && !signal?.aborted && leaseState.gen === generation,
-        open: () => openForGeneration(leaseState.gen),
-        release: () => {
-          if (leaseState.released) return
-          leaseState.released = true
-          if (activeLease === leaseState) {
-            activeLease = null
-            wakeNextWaiter()
-          }
-        },
-      }
-      return lease
+      return makeLease()
     },
 
     open: () => openForGeneration(),

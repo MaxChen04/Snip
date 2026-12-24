@@ -236,3 +236,53 @@ test("a hung context.close() is bounded by teardownMs and quarantined", { timeou
   await within(3000, (async () => { while (browser.contexts().length) await new Promise((r) => setTimeout(r, 20)) })(), "quarantined close never completed")
   assert.ok(realClose)
 })
+
+test("acquire() reserves ownership during waiter handoff and skips cancelled waiters", { timeout: 15_000 }, async () => {
+  const owner = createSheetRenderer(browser)
+  try {
+    const first = await owner.acquire()
+    const order: string[] = []
+    const secondPromise = owner.acquire().then((lease) => {
+      order.push("second")
+      return lease
+    })
+    first.release()
+    // Calling acquire() synchronously after release() must queue behind the woken waiter.
+    const thirdPromise = owner.acquire().then((lease) => {
+      order.push("third")
+      return lease
+    })
+
+    const second = await secondPromise
+    await new Promise((r) => setTimeout(r, 20))
+    assert.equal(second.active(), true)
+    assert.deepEqual(order, ["second"])
+
+    // Queue a waiter whose abort fires synchronously after second.release() settles its handoff,
+    // followed by a healthy waiter that must receive ownership instead.
+    const abortFourth = new AbortController()
+    const fourthPromise = owner.acquire(abortFourth.signal).then(() => "acquired", (error: unknown) => error)
+    const fifthPromise = owner.acquire().then((lease) => {
+      order.push("fifth")
+      return lease
+    })
+
+    second.release()
+    const third = await thirdPromise
+    assert.equal(second.active(), false)
+    assert.equal(third.active(), true)
+    assert.deepEqual(order, ["second", "third"])
+
+    third.release()
+    abortFourth.abort(new JobGoneError())
+    const fourthResult = await fourthPromise
+    assert.ok(fourthResult instanceof JobGoneError)
+    const fifth = await fifthPromise
+    assert.equal(fifth.active(), true)
+    assert.deepEqual(order, ["second", "third", "fifth"])
+    fifth.release()
+    assert.equal(fifth.active(), false)
+  } finally {
+    await owner.dispose()
+  }
+})
