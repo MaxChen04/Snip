@@ -115,71 +115,116 @@ async function canEncode(owner: SheetRenderer): Promise<boolean> {
   }
 }
 
+type WriterState =
+  | { kind: "idle" }
+  | { kind: "opening"; cancel: AbortController }
+  | { kind: "writing"; lease: SheetLease; page: Page; width: number; height: number }
+  | { kind: "closed" }
+
+const closedWriterError = () => new Error("Recording writer is closed")
+
 function webmWriter(owner: SheetRenderer, scale: number, quantizer = resolveVideoQuantizer()): RecordingWriter {
-  let lease: SheetLease | null = null
-  let page: Page | null = null
-  let started = false
-  let finished = false
-  let width = 0
-  let height = 0
+  let state: WriterState = { kind: "idle" }
+  let busy = false
+  let closing: Promise<void> | null = null
   let t = 0 // ms
   let lastKey = -Infinity
-  const abort = async () => {
-    const l = lease
-    const p = page
-    const wasStarted = started
-    finished = true
-    lease = null
-    page = null
-    started = false
+  const releaseWriting = (active: Extract<WriterState, { kind: "writing" }>): Promise<void> => (async () => {
     try {
-      if (wasStarted && p && !p.isClosed() && l?.active()) {
-        await p.evaluate(() => window.snipVideo?.abort?.()).catch(() => {})
+      if (!active.page.isClosed() && active.lease.active()) {
+        await active.page.evaluate(() => window.snipVideo?.abort?.()).catch(() => {})
       }
     } finally {
-      l?.release()
+      active.lease.release()
     }
+  })()
+  const abort = (): Promise<void> => {
+    const prev = state
+    if (prev.kind === "closed") return closing ?? Promise.resolve()
+    state = { kind: "closed" }
+    if (prev.kind === "opening") {
+      prev.cancel.abort(closedWriterError())
+      return Promise.resolve()
+    }
+    if (prev.kind === "writing") {
+      closing = releaseWriting(prev)
+      return closing
+    }
+    return Promise.resolve()
   }
   return {
     format: "webm",
     async add(png, delay, crop) {
-      if (finished) throw new Error("Recording writer is closed")
+      if (state.kind === "closed") throw closedWriterError()
+      if (state.kind === "opening" || busy) throw new Error("Recording writer is busy")
       const size = crop ?? imageSize(png)
       // Even sizes: 4:2:0 video stores colour per 2x2 pixels.
       const w = Math.max(2, Math.floor(size.width / scale / 2) * 2)
       const h = Math.max(2, Math.floor(size.height / scale / 2) * 2)
-      if (!page) {
+      let active: Extract<WriterState, { kind: "writing" }>
+      if (state.kind === "idle") {
+        const cancel = new AbortController()
+        const openingState: Extract<WriterState, { kind: "opening" }> = { kind: "opening", cancel }
+        state = openingState
+        const assertOpening = () => {
+          if (state !== openingState || cancel.signal.aborted) throw cancel.signal.reason ?? closedWriterError()
+        }
+        let localLease: SheetLease | null = null
+        let localPage: Page | null = null
+        let localStarted = false
         try {
-          lease = await owner.acquire()
-          page = await lease.open()
-          await ensureEncoder(page)
-          width = w
-          height = h
-          await page.evaluate((o) => window.snipVideo.start(o), { config: config(w, h), q: quantizer })
-          started = true
+          localLease = await owner.acquire(cancel.signal)
+          assertOpening()
+          localPage = await localLease.open()
+          assertOpening()
+          await ensureEncoder(localPage)
+          assertOpening()
+          await localPage.evaluate((o) => window.snipVideo.start(o), { config: config(w, h), q: quantizer })
+          localStarted = true
+          assertOpening()
+          active = { kind: "writing", lease: localLease, page: localPage, width: w, height: h }
+          state = active
         } catch (error) {
-          await abort()
+          try {
+            if (localStarted && localPage && !localPage.isClosed() && localLease?.active()) {
+              await localPage.evaluate(() => window.snipVideo?.abort?.()).catch(() => {})
+            }
+          } finally {
+            localLease?.release()
+          }
+          if (state === openingState) state = { kind: "closed" }
           throw error
         }
-      } else if (w !== width || h !== height) return // as with GIFs, a frame of another size is skipped
+      } else {
+        if (w !== state.width || h !== state.height) return // as with GIFs, a frame of another size is skipped
+        active = state
+      }
+      busy = true
       const key = t - lastKey >= KEYFRAME_MS
       if (key) lastKey = t
       try {
-        await page.evaluate((o) => window.snipVideo.add(o), { image: png.toString("base64"), mime: png[0] === 0xff ? "image/jpeg" : "image/png", timestamp: t * 1000, key, crop })
+        await active.page.evaluate((o) => window.snipVideo.add(o), { image: png.toString("base64"), mime: png[0] === 0xff ? "image/jpeg" : "image/png", timestamp: t * 1000, key, crop })
       } catch (error) {
         await abort()
         throw error
+      } finally {
+        busy = false
       }
       t += Math.max(MIN_FRAME_MS, Math.round(delay))
     },
     async finish() {
-      if (finished) throw new Error("Recording writer is closed")
-      if (!page || !started) {
+      if (state.kind === "closed") throw closedWriterError()
+      if (state.kind !== "writing") {
         await abort()
         throw new Error("No frames were recorded")
       }
+      if (busy) throw new Error("Recording writer is busy")
+      const active = state
+      state = { kind: "closed" }
+      let resolveClosing!: () => void
+      closing = new Promise<void>((resolve) => { resolveClosing = resolve })
       try {
-        const out = await page.evaluate(() => window.snipVideo.finish())
+        const out = await active.page.evaluate(() => window.snipVideo.finish())
         const data = Buffer.from(out.data, "base64")
         let at = 0
         const frames = out.chunks.map((c) => {
@@ -187,11 +232,16 @@ function webmWriter(owner: SheetRenderer, scale: number, quantizer = resolveVide
           at += c.n
           return frame
         })
-        const bytes = muxWebm({ width, height, frames, durationMs: t, colorSpace: out.colorSpace })
-        started = false
-        return { bytes, width, height, ext: "webm", contentType: "video/webm" }
+        const bytes = muxWebm({ width: active.width, height: active.height, frames, durationMs: t, colorSpace: out.colorSpace })
+        return { bytes, width: active.width, height: active.height, ext: "webm", contentType: "video/webm" }
+      } catch (error) {
+        if (!active.page.isClosed() && active.lease.active()) {
+          await active.page.evaluate(() => window.snipVideo?.abort?.()).catch(() => {})
+        }
+        throw error
       } finally {
-        await abort()
+        active.lease.release()
+        resolveClosing()
       }
     },
     abort,

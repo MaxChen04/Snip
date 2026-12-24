@@ -30,7 +30,7 @@
   }
 
   window.snipVideo = {
-    supported: async (config) => typeof VideoEncoder === "function" && !!(await VideoEncoder.isConfigSupported(config).catch(() => null))?.supported,
+    supported: async (config) => typeof VideoEncoder === "function" && !!(await VideoEncoder.isConfigSupported(config))?.supported,
 
     start: async ({ config, q }) => {
       reset()
