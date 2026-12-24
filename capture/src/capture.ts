@@ -30,6 +30,8 @@ import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddress
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
 import { buildStills, createSheetRenderer, cropBandsWithCanvas, sampleIndexes, type SheetRenderer } from "./sheet"
 import { createShotPixelSource, type ShotDecodeDiagnostics } from "./pixel-source"
+import { isPngBuffer } from "./frame-geometry"
+import { encodeTerminalImage, uploadTerminalImage, type EncodedTerminalImage } from "./image-output"
 import { redirectChain } from "./redirects"
 import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
@@ -89,10 +91,13 @@ const MAX_SHOT_PX = 16000 // Chromium texture limit for full-page screenshots
 // The home gallery's copy of a 1440 px section crop is 640 wide, or 160 tall for a strip.
 const THUMB = { desktop: { width: 960 }, mobile: { width: 320 }, section: { width: 640, height: 160 } }
 const thumbnail = (jpeg: Buffer, size: { width: number; height?: number }) => sharp(jpeg).resize({ ...size, fit: "outside", withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer()
-const viewportThumb = async (page: PwPage, size: { width: number }) => thumbnail(await screenshot(page, { type: "jpeg", quality: 75 }), size)
+const viewportThumb = async (page: PwPage, size: { width: number }, webp = false): Promise<EncodedTerminalImage> => {
+  const shot = webp ? await screenshot(page, { type: "png" }) : await screenshot(page, { type: "jpeg", quality: 75 })
+  return encodeTerminalImage(shot, { webp, kind: "thumb", resize: { ...size, fit: "outside", withoutEnlargement: true } })
+}
 /** A viewport-like thumbnail cut from the top of a full-page shot, for a page whose own viewport thumbnail was never taken. */
-const shotThumb = (buf: Buffer, width: number, aspect: number) =>
-  sharp(buf).resize({ width, height: Math.round(width * aspect), fit: "cover", position: "top" }).jpeg({ quality: 75 }).toBuffer()
+const shotThumb = (buf: Buffer, width: number, aspect: number, webp = false): Promise<EncodedTerminalImage> =>
+  encodeTerminalImage(buf, { webp, kind: "thumb", resize: { width, height: Math.round(width * aspect), fit: "cover", position: "top" } })
 /** A shot is flat when no channel strays more than this from one level, such as a page of background and film grain. Any text or picture on it strays far more. */
 const FLAT_RANGE = 32
 // Scroll recording: frames are captured at fixed scroll increments and played back at a fixed rate,
@@ -971,7 +976,8 @@ export async function patchInView(shot: Buffer, patches: InViewPatch[], dpr = 1)
     inputs.push({ input, left: dest.left, top: dest.top })
   }
   if (!inputs.length) return shot
-  return sharp(shot).composite(inputs).jpeg({ quality: 80 }).toBuffer()
+  const out = sharp(shot).composite(inputs)
+  return isPngBuffer(shot) ? out.png({ compressionLevel: 1 }).toBuffer() : out.jpeg({ quality: 80 }).toBuffer()
 }
 
 /**
@@ -1880,7 +1886,9 @@ export async function recordLiveSections(
           if (x1 <= x0 || y1 <= y0) continue
           const box = cssRectToPixelBox({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, d, size)
           if (!box) continue
-          inView.patches.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, jpeg: await sharp(inView.shot).extract(box).jpeg({ quality: 90 }).toBuffer() })
+          const barPipe = sharp(inView.shot).extract(box)
+          const barPatch = isPngBuffer(inView.shot) ? await barPipe.png({ compressionLevel: 1 }).toBuffer() : await barPipe.jpeg({ quality: 90 }).toBuffer()
+          inView.patches.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, jpeg: barPatch })
         }
       }
     }
@@ -1916,7 +1924,7 @@ export async function captureOtherScheme(page: PwPage, base: "light" | "dark", t
     tick()
     if ((await changedShare(before, after, { top: 0, height: imageSize(before).height })) < OTHER_SCHEME_CHANGED) return null
     const shot = await fullPageShot(page, 1, tick)
-    const thumb = await viewportThumb(page, THUMB.desktop)
+    const thumb = (await viewportThumb(page, THUMB.desktop)).bytes
     tick()
     return { scheme, shot, thumb }
   } catch (e) {
@@ -2021,14 +2029,16 @@ export async function checkHero(page: PwPage, shot: { buf: Buffer }, dpr: number
   const interior = { left: box.left + Math.round(box.width * 0.1), top: box.top + Math.round(box.height * 0.1), width: Math.max(1, Math.floor(box.width * 0.8)), height: Math.max(1, Math.floor(box.height * 0.8)) }
   const flat = async (buf: Buffer) => isFlat(await sharp(buf).extract(interior).png().toBuffer())
   if (!(await flat(shot.buf))) return false
+  const lossless = isPngBuffer(shot.buf)
   for (const delay of [350, 900]) {
     await page.waitForTimeout(delay)
-    const frame = await screenshot(page, { type: "jpeg", quality: 90 })
+    const frame = await screenshot(page, lossless ? { type: "png" } : { type: "jpeg", quality: 90 })
     if (await flat(frame)) continue
     const next = await heroRegion(page)
     if (!next || next.x !== region.x || next.y !== region.y || next.width !== region.width || next.height !== region.height) continue
     const input = await sharp(frame).extract(pixelBox(region, dpr, imageSize(frame))).resize({ width: box.width, height: box.height, fit: "fill" }).toBuffer()
-    shot.buf = await sharp(shot.buf).composite([{ input, left: box.left, top: box.top }]).jpeg({ quality: 80 }).toBuffer()
+    const composited = sharp(shot.buf).composite([{ input, left: box.left, top: box.top }])
+    shot.buf = lossless ? await composited.png({ compressionLevel: 1 }).toBuffer() : await composited.jpeg({ quality: 80 }).toBuffer()
     return false
   }
   return true
@@ -2041,13 +2051,17 @@ export async function checkHero(page: PwPage, shot: { buf: Buffer }, dpr: number
  * emulation state on its session is the likely difference). tall-text.browser.test.ts fails if an update changes that. At DPR 1
  * only: mobile shots keep Playwright's path, which scales to the page's DPR. Gives up like Playwright's screenshot does, after 30 s.
  */
-async function shotPastCap(page: PwPage, width: number, height: number) {
+async function shotPastCap(page: PwPage, width: number, height: number, lossless = false) {
   await fontsReady(page)
   const cdp = await page.context().newCDPSession(page)
   try {
     let timer: ReturnType<typeof setTimeout> | undefined
+    const clip = { x: 0, y: 0, width, height, scale: 1 }
+    const params = lossless
+      ? { format: "png" as const, captureBeyondViewport: true, clip }
+      : { format: "jpeg" as const, quality: 80, captureBeyondViewport: true, clip }
     const { data } = await Promise.race([
-      cdp.send("Page.captureScreenshot", { format: "jpeg", quality: 80, captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } }),
+      cdp.send("Page.captureScreenshot", params),
       new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error("page.screenshot: Timeout 30000ms exceeded.")), 30_000) }),
     ]).finally(() => clearTimeout(timer))
     return Buffer.from(data, "base64")
@@ -2056,7 +2070,7 @@ async function shotPastCap(page: PwPage, width: number, height: number) {
   }
 }
 
-async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick) {
+async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick, lossless = false) {
   const height = await docHeight(page)
   tick()
   const width = page.viewportSize()!.width
@@ -2074,7 +2088,11 @@ async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick) {
     }
   }).catch(() => {})
   try {
-    const buf = height > clipH && dpr === 1 ? await shotPastCap(page, width, clipH) : await screenshot(page, { type: "jpeg", quality: 80, fullPage: true, clip: { x: 0, y: 0, width, height: clipH } })
+    const buf = height > clipH && dpr === 1
+      ? await shotPastCap(page, width, clipH, lossless)
+      : await screenshot(page, lossless
+          ? { type: "png", fullPage: true, clip: { x: 0, y: 0, width, height: clipH } }
+          : { type: "jpeg", quality: 80, fullPage: true, clip: { x: 0, y: 0, width, height: clipH } })
     tick()
     return { buf, width: Math.round(width * dpr), height: Math.round(clipH * dpr), truncated: height > clipH }
   } finally {
@@ -2703,6 +2721,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   const liveSeen = new Map<string, LiveReuse>()
   // Sections and clips are only sent to a Worker that stores them; an older one would accept the files and drop them.
   const features = new Set<string>(job.features ?? [])
+  const useWebp = features.has("webp")
   // Assets go to a Worker that keeps them, never from a capture made with the saved sign-in, and only while the library's limit has room.
   // Files stored by earlier pages of this run cost nothing again; a resumed run is a new attempt, with a prefix of its own.
   const assetBudget: AssetBudget = { uploaded: new Set(), remaining: job.assetBudget ?? 0 }
@@ -2854,7 +2873,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     }
     const pageRenderer = createOwner()
     let uploadRenderer: SheetRenderer | null = null
-    type MobileShots = { shot: { buf: Buffer; width: number; height: number }; thumb: Buffer; patches: number; incomplete: boolean } | null
+    type MobileShots = { shot: { buf: Buffer; width: number; height: number }; thumb: EncodedTerminalImage; patches: number; incomplete: boolean } | null
     let mobileTask: Promise<MobileShots> | undefined
     let savedMobile: NonNullable<MobileShots>["shot"] | undefined
     const prepare = async () => {
@@ -3012,7 +3031,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             const mShotSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_full_shot", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             let shot: Awaited<ReturnType<typeof fullPageShot>>
             try {
-              shot = await fullPageShot(mPage, MOBILE_DPR, tick)
+              shot = await fullPageShot(mPage, MOBILE_DPR, tick, useWebp)
             } finally {
               if (mShotSpan) mShotSpan.end("ok")
             }
@@ -3051,9 +3070,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               if (mHeroSpan) mHeroSpan.end("ok", { incomplete })
             }
             const mThumbSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_thumb", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
-            let thumb: Buffer
+            let thumb: EncodedTerminalImage
             try {
-              thumb = await viewportThumb(mPage, THUMB.mobile)
+              thumb = await viewportThumb(mPage, THUMB.mobile, useWebp)
             } finally {
               if (mThumbSpan) mThumbSpan.end("ok")
             }
@@ -3104,7 +3123,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         }
         const shotSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_full_shot", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
         try {
-          desktopShot = await fullPageShot(dPage, 1, tick)
+          desktopShot = await fullPageShot(dPage, 1, tick, useWebp)
         } finally {
           if (shotSpan) shotSpan.end("ok")
         }
@@ -3199,9 +3218,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (!deadline.expired) desktopShot.buf = hero.buf
           got.incomplete = incomplete
           const thumbSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_thumb", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
-          let desktopThumb: Buffer
+          let desktopThumb: EncodedTerminalImage
           try {
-            desktopThumb = await viewportThumb(dPage, THUMB.desktop)
+            desktopThumb = await viewportThumb(dPage, THUMB.desktop, useWebp)
           } finally {
             if (thumbSpan) thumbSpan.end("ok")
           }
@@ -3281,7 +3300,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (!mobileThumb && mobileShot) {
             const ppSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_thumbs", dispatchId, ord, viewport: "mobile", parentId: upSpan!.id }) : undefined
             try {
-              mobileThumb = await shotThumb(mobileShot.buf, THUMB.mobile.width, MOBILE.height / MOBILE.width)
+              mobileThumb = await shotThumb(mobileShot.buf, THUMB.mobile.width, MOBILE.height / MOBILE.width, useWebp)
             } finally {
               if (ppSpan) ppSpan.end("ok")
             }
@@ -3290,7 +3309,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (!desktopThumb) {
             const ppSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_thumbs", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
             try {
-              desktopThumb = await shotThumb(desktopShot.buf, THUMB.desktop.width, DESKTOP.height / DESKTOP.width)
+              desktopThumb = await shotThumb(desktopShot.buf, THUMB.desktop.width, DESKTOP.height / desktopShot.width, useWebp)
             } finally {
               if (ppSpan) ppSpan.end("ok")
             }
@@ -3518,19 +3537,21 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             }
           }
           const pageAssets = await collectPageAssets()
+          const desktopOut = await encodeTerminalImage(desktopShot.buf, { webp: useWebp, kind: "full" })
+          const mobileOut = mobileShot ? await encodeTerminalImage(mobileShot.buf, { webp: useWebp, kind: "full" }) : null
           const upload: PageUpload = {
             url,
             path,
             title: pageMeta.title,
             ord,
-            desktopKey: await api.upload(`${p}/desktop.jpg`, desktopShot.buf, "image/jpeg"),
-            desktopThumbKey: await api.upload(`${p}/desktop-thumb.jpg`, desktopThumb, "image/jpeg"),
-            desktopWidth: desktopShot.width,
-            desktopHeight: desktopShot.height,
-            mobileKey: mobileShot ? await api.upload(`${p}/mobile.jpg`, mobileShot.buf, "image/jpeg") : null,
-            mobileThumbKey: mobileThumb ? await api.upload(`${p}/mobile-thumb.jpg`, mobileThumb, "image/jpeg") : null,
-            mobileWidth: mobileShot?.width ?? null,
-            mobileHeight: mobileShot?.height ?? null,
+            desktopKey: await uploadTerminalImage(api, `${p}/desktop`, desktopOut),
+            desktopThumbKey: await uploadTerminalImage(api, `${p}/desktop-thumb`, desktopThumb),
+            desktopWidth: desktopOut.width,
+            desktopHeight: desktopOut.height,
+            mobileKey: mobileOut ? await uploadTerminalImage(api, `${p}/mobile`, mobileOut) : null,
+            mobileThumbKey: mobileThumb ? await uploadTerminalImage(api, `${p}/mobile-thumb`, mobileThumb) : null,
+            mobileWidth: mobileOut?.width ?? null,
+            mobileHeight: mobileOut?.height ?? null,
             snapshotKey: html == null ? null : await uploadText(api, `${p}/snapshot.html`, html, "text/html; charset=utf-8", features.has("gzip")),
             stylesKey,
             stylesSummary: styles && stylesKey && features.has("style-parts") ? await uploadStyleParts(api, stylesKey, styles) : undefined,
@@ -3550,8 +3571,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (observer) {
             const uniqueLive = new Set(liveClips.filter(Boolean))
             coverageWarnings = [...warnings]
-            coverageDesktopSize = [desktopShot.width, desktopShot.height]
-            coverageMobileSize = mobileShot ? [mobileShot.width, mobileShot.height] : null
+            coverageDesktopSize = [desktopOut.width, desktopOut.height]
+            coverageMobileSize = mobileOut ? [mobileOut.width, mobileOut.height] : null
             coverageSections = upload.sections?.length ?? 0
             coverageSectionThumbs = upload.sections?.filter((s) => !!s.thumbKey).length ?? 0
             coverageLiveClips = uniqueLive.size

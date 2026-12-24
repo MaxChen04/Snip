@@ -66,6 +66,18 @@ export function recordGeometryEvent(
   diag.events.push(event)
 }
 
+/** Checks the 8-byte PNG signature for working-frame and terminal-encoding format checks (not WebP). */
+export const isPngBuffer = (buf: Buffer): boolean =>
+  buf.length >= 8 &&
+  buf[0] === 0x89 &&
+  buf[1] === 0x50 &&
+  buf[2] === 0x4e &&
+  buf[3] === 0x47 &&
+  buf[4] === 0x0d &&
+  buf[5] === 0x0a &&
+  buf[6] === 0x1a &&
+  buf[7] === 0x0a
+
 /** Validate PNG or JPEG header dimensions without trusting caller-supplied metadata. */
 export function parseImageSize(buf: Buffer): { ok: true; size: Size } | { ok: false; reason: GeometryReason } {
   if (!Buffer.isBuffer(buf) || buf.length < 24) {
@@ -75,7 +87,7 @@ export function parseImageSize(buf: Buffer): { ok: true; size: Size } | { ok: fa
   try {
     // Check PNG signature explicitly so arbitrary bytes don't read bogus uint32s from offsets 16..23.
     if (buf[0] !== 0xff) {
-      if (buf.length < 24 || buf[0] !== 0x89 || buf[1] !== 0x50 || buf[2] !== 0x4e || buf[3] !== 0x47 || buf[4] !== 0x0d || buf[5] !== 0x0a || buf[6] !== 0x1a || buf[7] !== 0x0a) {
+      if (buf.length < 24 || !isPngBuffer(buf)) {
         return { ok: false, reason: "invalid-image" }
       }
     }

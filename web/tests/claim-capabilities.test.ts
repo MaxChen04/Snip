@@ -43,7 +43,7 @@ test("defaultClaimCapabilities exactly matches a real /agent/jobs/claim response
     assert.equal(res.status, 200)
     const job = (await res.json()) as Job
     const expected = defaultClaimCapabilities()
-    assert.equal(expected.features.length, 12)
+    assert.equal(expected.features.length, 13)
     assert.deepEqual(expected.recordingFormats, [...CLAIM_RECORDING_FORMATS])
     assert.deepEqual(expected.features, [...CLAIM_FEATURES])
     assert.equal(expected.assetBudget, DEFAULT_ASSET_LIMIT_BYTES)

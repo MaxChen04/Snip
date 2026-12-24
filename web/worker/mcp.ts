@@ -180,6 +180,14 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
   const url = (key: string | null) => (key ? signFileUrl(env, origin, key) : Promise.resolve(null))
   const boardUrl = (collectionId: string) => `${origin}/b/${collectionId}`
 
+  const fallbackImageMime = (key: string) => {
+    const lower = key.toLowerCase()
+    if (lower.endsWith(".webp")) return "image/webp"
+    if (lower.endsWith(".png")) return "image/png"
+    if (lower.endsWith(".gif")) return "image/gif"
+    return "image/jpeg"
+  }
+
   async function inlineImage(key: string | null): Promise<{ image: Content } | { reason: string }> {
     if (!key) return { reason: "not captured" }
     const obj = await env.FILES.get(key)
@@ -188,7 +196,7 @@ function buildServer(env: Env, origin: string, ctx: ExecutionContext) {
     const bytes = new Uint8Array(await obj.arrayBuffer())
     let bin = ""
     for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
-    return { image: { type: "image", data: btoa(bin), mimeType: obj.httpMetadata?.contentType ?? "image/jpeg" } }
+    return { image: { type: "image", data: btoa(bin), mimeType: obj.httpMetadata?.contentType || fallbackImageMime(key) } }
   }
 
   const summarizeRef = async (r: Reference) => ({
