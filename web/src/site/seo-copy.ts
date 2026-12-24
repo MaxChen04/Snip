@@ -11,7 +11,7 @@ export const SITE_NAME = "Snip"
 /** Keep in sync with web/src/lib/site.ts, which reads import.meta.env and cannot load in the Node tests. */
 export const REPO_URL = "https://github.com/MaxChen04/Snip"
 export const LICENSE_NAME = "Apache License 2.0 with the Commons Clause"
-export const SOFTWARE_VERSION = "0.3.0"
+export const SOFTWARE_VERSION = "0.3.1"
 
 /**
  * The design and library tools that /docs/connect documents. The Worker also registers `get_cloud_setup_status`,
