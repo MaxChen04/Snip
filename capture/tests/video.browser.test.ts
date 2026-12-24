@@ -150,31 +150,49 @@ test("SNIP_SCROLL_QUANTIZER overrides scroll encoding including explicit 0 witho
     await page.setContent(`<style>body{margin:0;height:600px;background:repeating-linear-gradient(45deg,#111 0 4px,#eee 4px 8px)}</style>`)
 
     // Explicit "0" must be preserved (never treated as falsy/unset) even when SNIP_VIDEO_QUANTIZER is coarser.
-    process.env.SNIP_VIDEO_QUANTIZER = "63"
+    process.env.SNIP_VIDEO_QUANTIZER = "255"
     process.env.SNIP_SCROLL_QUANTIZER = "0"
     const scrollQ0 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
     assert.equal(scrollQ0.ext, "webm")
 
-    process.env.SNIP_SCROLL_QUANTIZER = "63"
-    const scrollQ63 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
-    assert.ok(scrollQ0.bytes.length > scrollQ63.bytes.length, `expected Q=0 (${scrollQ0.bytes.length} B) > Q=63 (${scrollQ63.bytes.length} B)`)
+    process.env.SNIP_SCROLL_QUANTIZER = "64"
+    const scrollQ64 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
+    process.env.SNIP_SCROLL_QUANTIZER = "255"
+    const scrollQ255 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
+    assert.ok(scrollQ0.bytes.length > scrollQ64.bytes.length, `expected Q=0 (${scrollQ0.bytes.length} B) > Q=64 (${scrollQ64.bytes.length} B)`)
+    assert.ok(scrollQ64.bytes.length > scrollQ255.bytes.length, `expected Q=64 (${scrollQ64.bytes.length} B) > Q=255 (${scrollQ255.bytes.length} B)`)
+
+    // Out-of-range env values must be ignored instead of wrapping modulo 256 (256 -> 0, -1 -> 255).
+    process.env.SNIP_VIDEO_QUANTIZER = "255"
+    process.env.SNIP_SCROLL_QUANTIZER = "256"
+    const scrollInvalid256 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
+    assert.equal(scrollInvalid256.bytes.length, scrollQ255.bytes.length, `expected invalid 256 to fall back to SNIP_VIDEO_QUANTIZER=255, not wrap to 0`)
+
+    process.env.SNIP_VIDEO_QUANTIZER = "0"
+    process.env.SNIP_SCROLL_QUANTIZER = "-1"
+    const scrollInvalidNeg = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
+    assert.equal(scrollInvalidNeg.bytes.length, scrollQ0.bytes.length, `expected invalid -1 to fall back to SNIP_VIDEO_QUANTIZER=0, not wrap to 255`)
 
     // Default writer (used by hovers) ignores SNIP_SCROLL_QUANTIZER and still honours SNIP_VIDEO_QUANTIZER.
     const frames = [{ png: await noisyFrame(0, 160, 120), delay: 100 }, { png: await noisyFrame(12, 160, 120), delay: 100 }]
-    process.env.SNIP_SCROLL_QUANTIZER = "63"
+    process.env.SNIP_SCROLL_QUANTIZER = "255"
     process.env.SNIP_VIDEO_QUANTIZER = "0"
     const hoverUsesVideo = await encodeRecording(browser, frames, { format: "webm" })
     process.env.SNIP_SCROLL_QUANTIZER = "0"
-    process.env.SNIP_VIDEO_QUANTIZER = "63"
+    process.env.SNIP_VIDEO_QUANTIZER = "255"
     const hoverUsesVideoCoarse = await encodeRecording(browser, frames, { format: "webm" })
     assert.ok(hoverUsesVideo.bytes.length > hoverUsesVideoCoarse.bytes.length, `default writer should follow SNIP_VIDEO_QUANTIZER (${hoverUsesVideo.bytes.length} vs ${hoverUsesVideoCoarse.bytes.length})`)
 
-    // Explicit quantizer (used by live clips: 40/52) ignores both env vars, including explicit 0.
-    process.env.SNIP_SCROLL_QUANTIZER = "63"
-    process.env.SNIP_VIDEO_QUANTIZER = "63"
+    // Explicit quantizer (used by live clips: 40/52) ignores both env vars, including explicit 0, and supports >63.
+    process.env.SNIP_SCROLL_QUANTIZER = "255"
+    process.env.SNIP_VIDEO_QUANTIZER = "255"
     const explicitQ0 = await encodeRecording(browser, frames, { format: "webm", quantizer: 0 })
-    const explicitQ40 = await encodeRecording(browser, frames, { format: "webm", quantizer: 40 })
-    assert.ok(explicitQ0.bytes.length > explicitQ40.bytes.length, `explicit quantizer should override env vars (${explicitQ0.bytes.length} vs ${explicitQ40.bytes.length})`)
+    const explicitQ63 = await encodeRecording(browser, frames, { format: "webm", quantizer: 63 })
+    const explicitQ64 = await encodeRecording(browser, frames, { format: "webm", quantizer: 64 })
+    const explicitQ255 = await encodeRecording(browser, frames, { format: "webm", quantizer: 255 })
+    assert.ok(explicitQ0.bytes.length > explicitQ63.bytes.length, `explicit Q=0 (${explicitQ0.bytes.length}) > Q=63 (${explicitQ63.bytes.length})`)
+    assert.equal(explicitQ63.bytes.length, explicitQ64.bytes.length, `Chromium rounds Q=63 and Q=64 to the same base_q_idx=64`)
+    assert.ok(explicitQ64.bytes.length > explicitQ255.bytes.length, `explicit Q=64 (${explicitQ64.bytes.length}) > Q=255 (${explicitQ255.bytes.length})`)
   } finally {
     if (prevScroll === undefined) delete process.env.SNIP_SCROLL_QUANTIZER
     else process.env.SNIP_SCROLL_QUANTIZER = prevScroll
@@ -196,7 +214,7 @@ test("multi-keyframe long WebM preserves increasing timestamps, 5 s keyframe int
       png: await frame(COLORS[i % COLORS.length]!, 160, 120),
       delay: delayMs,
     })))
-    const rec = await encodeRecording(browser, frames, { format: "webm", quantizer: 38 })
+    const rec = await encodeRecording(browser, frames, { format: "webm", quantizer: 72 })
     const dm = demuxWebm(rec.bytes)
     assert.equal(dm.codec, "V_VP9")
     assert.deepEqual([dm.width, dm.height], [160, 120])
