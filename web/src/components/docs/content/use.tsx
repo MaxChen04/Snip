@@ -246,7 +246,7 @@ export const use: DocPage = {
     {
       id: "limits",
       title: "Capture limits",
-      lede: "These limits are known in v0.3.0. Read them before you report a capture as broken.",
+      lede: "These limits are known in v0.3.1. Read them before you report a capture as broken.",
       blocks: [
         {
           t: "table",

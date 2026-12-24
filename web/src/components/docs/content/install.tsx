@@ -10,7 +10,7 @@ export const install: DocPage = {
   facts: [
     { label: "Apple silicon, macOS 14 or later", color: "blue" },
     { label: "Node.js 22.18+ or 24.11+", color: "green" },
-    { label: "Written for v0.3.0", color: "yellow" },
+    { label: "Written for v0.3.1", color: "yellow" },
   ],
   intro:
     "Snip runs on your Mac. The gallery, the API and the capture agent run from one folder, and Snip keeps every capture in that folder. You do not need an account or a server. Snip does not upload your library unless you turn on cloud mode.",
@@ -68,7 +68,7 @@ export const install: DocPage = {
           lines: [
             { cmd: "git clone https://github.com/MaxChen04/Snip && cd Snip && npm run setup" },
             { gap: true },
-            { out: "› Starting on v0.3.0, the newest release." },
+            { out: "› Starting on v0.3.1, the newest release." },
             { out: "› Wrote web/.dev.vars and capture/.env with new secrets" },
             { out: "› Installing dependencies (npm ci)" },
             { out: "› Installing the capture browser" },
