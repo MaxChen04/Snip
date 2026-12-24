@@ -50,7 +50,17 @@ export interface SignInOptions {
   chromeArgs?: string[]
 }
 
-const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+const wait = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve) => {
+    if (signal?.aborted) return resolve()
+    const timer = setTimeout(done, ms)
+    function done() {
+      clearTimeout(timer)
+      signal?.removeEventListener("abort", done)
+      resolve()
+    }
+    signal?.addEventListener("abort", done, { once: true })
+  })
 const LEGACY_PROFILE_PREFIX = ".sign-in-"
 
 /** Chrome DevTools Protocol over the pipe Chrome opens on fds 3 (commands in) and 4 (replies out), NUL-separated JSON. */
@@ -119,9 +129,10 @@ async function providerCookies(pipe: Pipe, provider: Provider): Promise<StorageS
 }
 
 /** localStorage of the provider's open pages, read through DevTools' storage view rather than by running script in the page. */
-async function providerStorage(pipe: Pipe, provider: Provider, pages: Target[]): Promise<StorageState["origins"]> {
+async function providerStorage(pipe: Pipe, provider: Provider, pages: Target[], shouldStop?: () => boolean): Promise<StorageState["origins"]> {
   const origins = new Map<string, { name: string; value: string }[]>()
   for (const page of pages) {
+    if (shouldStop?.()) break
     let origin: string
     try {
       origin = new URL(page.url).origin
@@ -285,14 +296,30 @@ async function withChrome<T>(chrome: string, profile: string, url: string, extra
   }
 }
 
-/** Saves the provider's cookies and the localStorage of its open pages, once a signed-in page is confirmed. */
-async function save(c: Chrome, provider: Provider, dir: string, settleMs: number) {
-  await wait(settleMs)
-  const cookies = await providerCookies(c.pipe, provider)
+type SignInStop = Exclude<SignInResult, "saved">
+type SignInCandidate =
+  | { kind: "ready"; state: StorageState }
+  | { kind: "retry" }
+  | { kind: "stop"; result: SignInStop }
+
+/** Collects the provider's settled cookies and open-page localStorage without persisting them. */
+async function collectSignIn(c: Chrome, provider: Provider, settleMs: number, signal: AbortSignal | undefined, stop: () => SignInStop | null): Promise<SignInCandidate> {
+  await wait(settleMs, signal)
+  const afterSettle = stop()
+  if (afterSettle) return { kind: "stop", result: afterSettle }
+  let cookies: StorageState["cookies"]
+  try {
+    cookies = await providerCookies(c.pipe, provider)
+  } catch (error) {
+    if (signal?.aborted || c.gone()) return { kind: "stop", result: "cancelled" }
+    throw error
+  }
   const pages = await c.pages().catch(() => [])
-  if (!signedIn(cookies, provider) || !pages.some((p) => onRefreshPage(p.url, provider))) return false
-  saveAccount(dir, provider, { cookies, origins: await providerStorage(c.pipe, provider, pages) })
-  return true
+  const afterCheck = stop()
+  if (afterCheck) return { kind: "stop", result: afterCheck }
+  if (!signedIn(cookies, provider) || !pages.some((p) => onRefreshPage(p.url, provider))) return { kind: "retry" }
+  const origins = await providerStorage(c.pipe, provider, pages, () => stop() !== null)
+  return { kind: "ready", state: { cookies, origins } }
 }
 
 export async function signIn(options: SignInOptions): Promise<SignInResult> {
@@ -310,18 +337,33 @@ export async function signIn(options: SignInOptions): Promise<SignInResult> {
 async function openWindow({ provider, chrome, dir, signal, onOpen, timeoutMs = 15 * 60_000, pollMs = 1000, settleMs = 3000, chromeArgs = [] }: SignInOptions): Promise<SignInResult> {
   const deadline = Date.now() + timeoutMs
   return withChrome(chrome, await openProfile(dir, provider), provider.signInUrl, chromeArgs, async (c) => {
+    const stop = (): SignInStop | null => (signal?.aborted || c.gone() ? "cancelled" : Date.now() > deadline ? "timed-out" : null)
     onOpen?.()
     let windowless = 0
     for (;;) {
-      if (signal?.aborted || c.gone()) return "cancelled"
-      if (Date.now() > deadline) return "timed-out"
+      const beforePoll = stop()
+      if (beforePoll) return beforePoll
       const pages = await c.pages().catch(() => [])
       // Closing the last window leaves Chrome running on a Mac: that is the user giving up too.
       windowless = pages.length ? 0 : windowless + 1
       if (windowless >= 2) return "cancelled"
       // A cookie alone is not a sign-in: a session Google ended keeps its cookie until Google's page clears it. Only a signed-in page counts.
-      if (pages.some((p) => onRefreshPage(p.url, provider)) && signedIn(await providerCookies(c.pipe, provider).catch(() => []), provider) && (await save(c, provider, dir, settleMs))) return "saved"
-      await wait(pollMs)
+      if (pages.some((p) => onRefreshPage(p.url, provider)) && signedIn(await providerCookies(c.pipe, provider).catch(() => []), provider)) {
+        const beforeCollect = stop()
+        if (beforeCollect) return beforeCollect
+        const candidate = await collectSignIn(c, provider, settleMs, signal, stop)
+        if (candidate.kind === "stop") return candidate.result
+        if (candidate.kind === "ready") {
+          // Commit synchronously after the final check so cancellation or expiry during collection never saves.
+          const beforeSave = stop()
+          if (beforeSave) return beforeSave
+          if (signedIn(candidate.state.cookies, provider)) {
+            saveAccount(dir, provider, candidate.state)
+            return "saved"
+          }
+        }
+      }
+      await wait(pollMs, signal)
     }
   })
 }
@@ -349,18 +391,23 @@ export interface RefreshOptions {
 export async function refreshSignIn({ provider, dir, signal, timeoutMs = 45_000, chromeArgs = [] }: RefreshOptions): Promise<RefreshResult> {
   const saved = readAccount(dir, provider)
   if (!saved) return "no-account"
+  if (signal?.aborted) return "cancelled"
   const { chromium } = await import("playwright")
+  if (signal?.aborted) return "cancelled"
   const browser = await chromium.launch({ headless: true, args: [...CHROMIUM_ARGS, ...chromeArgs], executablePath: process.env.CHROMIUM_PATH || undefined, handleSIGINT: false, handleSIGTERM: false })
   const abort = () => void browser.close().catch(() => {})
   signal?.addEventListener("abort", abort, { once: true })
   try {
+    if (signal?.aborted) return "cancelled"
     const context = await browser.newContext({ storageState: saved.state, locale: "en-US", serviceWorkers: "block" })
     const page = await context.newPage()
     await page.goto(provider.refreshUrl, { waitUntil: "load", timeout: timeoutMs })
     await page.waitForTimeout(1500)
     if (signal?.aborted) return "cancelled"
     const state = await context.storageState()
-    if (!onRefreshPage(page.url(), provider) || !signedIn(onlyProvider(state, provider).cookies, provider)) return "signed-out"
+    const url = page.url()
+    if (signal?.aborted) return "cancelled"
+    if (!onRefreshPage(url, provider) || !signedIn(onlyProvider(state, provider).cookies, provider)) return "signed-out"
     saveAccount(dir, provider, state)
     return "saved"
   } catch (error) {
