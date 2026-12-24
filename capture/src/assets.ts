@@ -4,6 +4,7 @@ import sharp from "sharp"
 import type { Page as PwPage, Response as PwResponse } from "playwright"
 import type { AssetRole, AssetSource, AssetsStatus, PageAssetUpload } from "../../web/shared/types"
 import { JobGoneError, type SnipApi } from "./api"
+import { createShotPixelSource, isShotPixelSource, type ShotPixelSource } from "./pixel-source"
 
 // A page's images, icons, videos and animations, taken from the browser's own responses while the page loads (never fetched again)
 // and tied to the elements that showed them by one pass over the rendered DOM. Each file is stored once per capture, named by its
@@ -314,36 +315,20 @@ async function describeFile(bytes: Buffer, url: string | null): Promise<FileInfo
   return { sha256: sha(stored), bytes: stored, ext: type.ext, mime: type.mime, url, width, height, frames, transparent }
 }
 
-/** The full-page screenshot decoded once per page, however many boxes are cut from it. */
-const decodedShots = new WeakMap<object, Promise<{ data: Buffer; info: { width: number; height: number; channels: 1 | 2 | 3 | 4 } }>>()
-function decoded(shot: { buf: Buffer }) {
-  let raw = decodedShots.get(shot)
-  if (!raw) {
-    raw = sharp(shot.buf, { limitInputPixels: false }).raw().toBuffer({ resolveWithObject: true }).then(({ data, info }) => ({ data, info: { width: info.width, height: info.height, channels: info.channels } }))
-    decodedShots.set(shot, raw)
-  }
-  return raw
-}
+export type AssetShotInput = ShotPixelSource | { buf: Buffer; width: number; height: number } | null
 
 /** A box of the screenshot, where the page showed something, as a preview or a drawn icon. */
-async function crop(shot: { buf: Buffer; width: number; height: number } | null, rect: Rect | null, format: "png" | "webp") {
+async function crop(shot: ShotPixelSource | null, rect: Rect | null, format: "png" | "webp") {
   if (!shot || !rect) return null
-  const left = Math.max(0, Math.round(rect[0]))
-  const top = Math.max(0, Math.round(rect[1]))
-  const width = Math.min(shot.width - left, Math.round(rect[2]) - (left - Math.round(rect[0])))
-  const height = Math.min(shot.height - top, Math.round(rect[3]) - (top - Math.round(rect[1])))
-  if (width < 4 || height < 4) return null
   try {
-    const raw = await decoded(shot)
-    const img = sharp(raw.data, { raw: raw.info }).extract({ left, top, width, height }).resize(THUMB_PX, THUMB_PX, { fit: "inside", withoutEnlargement: true })
-    return format === "png" ? await img.png().toBuffer() : await img.webp({ quality: 75 }).toBuffer()
+    return await shot.extractBox(rect, format, THUMB_PX)
   } catch {
     return null
   }
 }
 
 /** A small raster preview: the first frame of a large raster, an SVG drawn at up to 2x its size, or a box of the screenshot. */
-async function preview(info: FileInfo | null, shot: { buf: Buffer; width: number; height: number } | null, rect: Rect | null, always = false) {
+async function preview(info: FileInfo | null, shot: ShotPixelSource | null, rect: Rect | null, always = false) {
   if (info && info.ext === "svg") {
     try {
       const png = await sharp(info.bytes, { density: 144, limitInputPixels: 1e8 }).resize(256, 256, { fit: "inside", withoutEnlargement: true }).png().toBuffer()
@@ -416,140 +401,146 @@ const httpUrl = (url: string | null | undefined) => (url && /^https?:\/\//i.test
 export async function buildPageAssets(
   watch: Pick<AssetWatch, "log">,
   found: { dom: DomAssets; blobs: Map<string, Buffer> },
-  shot: { buf: Buffer; width: number; height: number } | null,
+  shot: AssetShotInput,
   step = () => {},
 ): Promise<BuiltAsset[]> {
-  const { dom, blobs } = found
-  const groups = new Map<string, Gathered>()
-  const byUrl = new Map<string, FileInfo | null>()
-  const fileFor = async (url: string): Promise<FileInfo | null> => {
-    if (byUrl.has(url)) return byUrl.get(url)!
-    let bytes: Buffer | null = null
-    if (url.startsWith("data:")) bytes = parseDataUrl(url)
-    else if (url.startsWith("blob:")) bytes = blobs.get(url) ?? null
-    else bytes = watch.log.get(url)?.body ?? null
-    const info = bytes && bytes.length <= ASSET_LIMITS.fileBytes ? await describeFile(bytes, httpUrl(url)) : null
-    byUrl.set(url, info)
-    return info
-  }
-  const group = (key: string, init: Omit<Gathered, "uses" | "meta" | "network">) => {
-    let g = groups.get(key)
-    if (!g) groups.set(key, (g = { ...init, uses: [], meta: [], network: false }))
-    return g
-  }
+  const ownsSource = shot !== null && !isShotPixelSource(shot)
+  const pixelSource = shot === null ? null : isShotPixelSource(shot) ? shot : createShotPixelSource(shot.buf)
+  try {
+    const { dom, blobs } = found
+    const groups = new Map<string, Gathered>()
+    const byUrl = new Map<string, FileInfo | null>()
+    const fileFor = async (url: string): Promise<FileInfo | null> => {
+      if (byUrl.has(url)) return byUrl.get(url)!
+      let bytes: Buffer | null = null
+      if (url.startsWith("data:")) bytes = parseDataUrl(url)
+      else if (url.startsWith("blob:")) bytes = blobs.get(url) ?? null
+      else bytes = watch.log.get(url)?.body ?? null
+      const info = bytes && bytes.length <= ASSET_LIMITS.fileBytes ? await describeFile(bytes, httpUrl(url)) : null
+      byUrl.set(url, info)
+      return info
+    }
+    const group = (key: string, init: Omit<Gathered, "uses" | "meta" | "network">) => {
+      let g = groups.get(key)
+      if (!g) groups.set(key, (g = { ...init, uses: [], meta: [], network: false }))
+      return g
+    }
 
-  const posters = new Set<string>()
-  const variants = new Set<string>()
-  const shown = new Set<string>()
-  let drawn = 0
-  for (const use of dom.items) {
-    if (use.kind === "video") {
-      const url = httpUrl(use.url)
-      if (!url && !use.poster) continue
-      const logged = url ? watch.log.get(url) : undefined
-      const g = group(`video:${url ?? use.poster}`, { info: null, video: { url: url ?? "", mime: logged?.type || mimeOfVideo(url ?? ""), poster: use.poster ?? null } })
-      g.uses.push(use)
-      if (use.poster) posters.add(use.poster)
-      if (url) shown.add(url)
-      continue
-    }
-    if (use.kind === "svg") {
-      const info = use.markup ? await describeFile(Buffer.from(use.markup, "utf8"), null) : null
-      if (info) group(info.sha256, { info, video: null }).uses.push(use)
-      continue
-    }
-    if (use.kind === "drawn") {
-      if (drawn >= DRAWN_PER_PAGE || !use.visible) continue
-      const png = await crop(shot, use.rect, "png")
-      const info = png ? await describeFile(png, null) : null
-      if (info) {
-        drawn++
-        group(info.sha256, { info, video: null }).uses.push(use)
+    const posters = new Set<string>()
+    const variants = new Set<string>()
+    const shown = new Set<string>()
+    let drawn = 0
+    for (const use of dom.items) {
+      if (use.kind === "video") {
+        const url = httpUrl(use.url)
+        if (!url && !use.poster) continue
+        const logged = url ? watch.log.get(url) : undefined
+        const g = group(`video:${url ?? use.poster}`, { info: null, video: { url: url ?? "", mime: logged?.type || mimeOfVideo(url ?? ""), poster: use.poster ?? null } })
+        g.uses.push(use)
+        if (use.poster) posters.add(use.poster)
+        if (url) shown.add(url)
+        continue
       }
-      continue
+      if (use.kind === "svg") {
+        const info = use.markup ? await describeFile(Buffer.from(use.markup, "utf8"), null) : null
+        if (info) group(info.sha256, { info, video: null }).uses.push(use)
+        continue
+      }
+      if (use.kind === "drawn") {
+        if (drawn >= DRAWN_PER_PAGE || !use.visible) continue
+        const png = await crop(pixelSource, use.rect, "png")
+        const info = png ? await describeFile(png, null) : null
+        if (info) {
+          drawn++
+          group(info.sha256, { info, video: null }).uses.push(use)
+        }
+        continue
+      }
+      if (!use.url) continue
+      shown.add(use.url)
+      const info = await fileFor(use.url)
+      if (!info) continue
+      group(info.sha256, { info, video: null }).uses.push(use)
+      // The other sizes of an image that the page also loaded are the same picture: kept only if something else showed them.
+      for (const candidate of use.candidates ?? []) if (candidate !== use.url) variants.add(candidate)
     }
-    if (!use.url) continue
-    shown.add(use.url)
-    const info = await fileFor(use.url)
-    if (!info) continue
-    group(info.sha256, { info, video: null }).uses.push(use)
-    // The other sizes of an image that the page also loaded are the same picture: kept only if something else showed them.
-    for (const candidate of use.candidates ?? []) if (candidate !== use.url) variants.add(candidate)
-  }
-  for (const link of dom.links) {
-    const info = await fileFor(link.url)
-    if (!info) continue
-    shown.add(link.url)
-    group(info.sha256, { info, video: null }).meta.push(link.rel)
-  }
-  // Loaded but never shown by an element: carousel slides, hover states, Lottie and Rive files, a video the page fetched itself.
-  for (const entry of watch.log.values()) {
-    if (shown.has(entry.url) || variants.has(entry.url) || posters.has(entry.url)) continue
-    if (entry.video) {
-      if (entry.status === 200 || entry.status === 206) group(`video:${entry.url}`, { info: null, video: { url: entry.url, mime: entry.type || mimeOfVideo(entry.url), poster: null } }).network = true
-      continue
+    for (const link of dom.links) {
+      const info = await fileFor(link.url)
+      if (!info) continue
+      shown.add(link.url)
+      group(info.sha256, { info, video: null }).meta.push(link.rel)
     }
-    const info = await fileFor(entry.url)
-    if (!info || (info.ext !== "svg" && info.width !== null && Math.max(info.width, info.height ?? 0) < 16)) continue
-    const g = group(info.sha256, { info, video: null })
-    if (!g.uses.length && !g.meta.length) g.network = true
-  }
+    // Loaded but never shown by an element: carousel slides, hover states, Lottie and Rive files, a video the page fetched itself.
+    for (const entry of watch.log.values()) {
+      if (shown.has(entry.url) || variants.has(entry.url) || posters.has(entry.url)) continue
+      if (entry.video) {
+        if (entry.status === 200 || entry.status === 206) group(`video:${entry.url}`, { info: null, video: { url: entry.url, mime: entry.type || mimeOfVideo(entry.url), poster: null } }).network = true
+        continue
+      }
+      const info = await fileFor(entry.url)
+      if (!info || (info.ext !== "svg" && info.width !== null && Math.max(info.width, info.height ?? 0) < 16)) continue
+      const g = group(info.sha256, { info, video: null })
+      if (!g.uses.length && !g.meta.length) g.network = true
+    }
 
-  const built: (BuiltAsset & { priority: number; order: [number, number, number, number] })[] = []
-  for (const g of groups.values()) {
-    step()
-    if (g.info && posters.has(g.info.url ?? "") && !g.uses.length) continue
-    const role = roleOf(g, dom.viewport)
-    if (!role) continue
-    const visibleUses = g.uses.filter((u) => u.visible)
-    const best = visibleUses.reduce<DomUse | null>((top, u) => (area(u.rect) > area(top?.rect ?? null) ? u : top), null)
-    const placed = best ?? g.uses.find((u) => u.section !== null) ?? g.uses[0] ?? null
-    const rect = best ? (best.rect.map((n) => Math.round(n)) as Rect) : null
-    let thumb: BuiltAsset["thumb"] = null
-    if (g.video) {
-      const poster = g.video.poster ? await fileFor(g.video.poster) : null
-      // The poster is not stored on its own: its preview is the video's.
-      const p = await preview(poster, shot, rect, true)
-      thumb = p ? { ...p, name: sha(g.video.url || g.video.poster || "") } : null
-    } else if (g.info && !g.uses.some((u) => u.kind === "drawn")) {
-      const p = await preview(g.info, shot, rect)
-      thumb = p ? { ...p, name: g.info.sha256 } : null
+    const built: (BuiltAsset & { priority: number; order: [number, number, number, number] })[] = []
+    for (const g of groups.values()) {
+      step()
+      if (g.info && posters.has(g.info.url ?? "") && !g.uses.length) continue
+      const role = roleOf(g, dom.viewport)
+      if (!role) continue
+      const visibleUses = g.uses.filter((u) => u.visible)
+      const best = visibleUses.reduce<DomUse | null>((top, u) => (area(u.rect) > area(top?.rect ?? null) ? u : top), null)
+      const placed = best ?? g.uses.find((u) => u.section !== null) ?? g.uses[0] ?? null
+      const rect = best ? (best.rect.map((n) => Math.round(n)) as Rect) : null
+      let thumb: BuiltAsset["thumb"] = null
+      if (g.video) {
+        const poster = g.video.poster ? await fileFor(g.video.poster) : null
+        // The poster is not stored on its own: its preview is the video's.
+        const p = await preview(poster, pixelSource, rect, true)
+        thumb = p ? { ...p, name: sha(g.video.url || g.video.poster || "") } : null
+      } else if (g.info && !g.uses.some((u) => u.kind === "drawn")) {
+        const p = await preview(g.info, pixelSource, rect)
+        thumb = p ? { ...p, name: g.info.sha256 } : null
+      }
+      if (thumb && thumb.bytes.length > ASSET_LIMITS.thumbBytes) thumb = null
+      const info = g.info
+      const natural = g.uses.find((u) => u.natural && u.natural[0] > 0)?.natural
+      built.push({
+        sha256: info?.sha256 ?? null,
+        ext: info?.ext ?? null,
+        file: info?.bytes ?? null,
+        thumb,
+        mime: info?.mime ?? g.video!.mime,
+        width: info?.width ?? natural?.[0] ?? null,
+        height: info?.height ?? natural?.[1] ?? null,
+        role,
+        source: sourceOf(g),
+        url: httpUrl(g.video?.url) ?? info?.url ?? null,
+        alt: g.uses.find((u) => u.alt)?.alt?.slice(0, 300) ?? null,
+        section: placed?.section ?? null,
+        rect,
+        visible: visibleUses.length > 0,
+        uses: Math.max(1, g.uses.length),
+        // Visible first, then the small ones: logos and icons are never squeezed out by one large photo.
+        priority: (visibleUses.length ? 0 : 1) * 1e12 + (info?.bytes.length ?? 0),
+        order: [visibleUses.length ? 0 : g.network ? 2 : 1, placed?.section ?? 99, rect?.[1] ?? 1e9, rect?.[0] ?? 0],
+      })
     }
-    if (thumb && thumb.bytes.length > ASSET_LIMITS.thumbBytes) thumb = null
-    const info = g.info
-    const natural = g.uses.find((u) => u.natural && u.natural[0] > 0)?.natural
-    built.push({
-      sha256: info?.sha256 ?? null,
-      ext: info?.ext ?? null,
-      file: info?.bytes ?? null,
-      thumb,
-      mime: info?.mime ?? g.video!.mime,
-      width: info?.width ?? natural?.[0] ?? null,
-      height: info?.height ?? natural?.[1] ?? null,
-      role,
-      source: sourceOf(g),
-      url: httpUrl(g.video?.url) ?? info?.url ?? null,
-      alt: g.uses.find((u) => u.alt)?.alt?.slice(0, 300) ?? null,
-      section: placed?.section ?? null,
-      rect,
-      visible: visibleUses.length > 0,
-      uses: Math.max(1, g.uses.length),
-      // Visible first, then the small ones: logos and icons are never squeezed out by one large photo.
-      priority: (visibleUses.length ? 0 : 1) * 1e12 + (info?.bytes.length ?? 0),
-      order: [visibleUses.length ? 0 : g.network ? 2 : 1, placed?.section ?? 99, rect?.[1] ?? 1e9, rect?.[0] ?? 0],
-    })
+    let pageBytes = 0
+    const kept = new Set<object>()
+    for (const a of [...built].sort((x, y) => x.priority - y.priority)) {
+      if (kept.size >= ASSET_LIMITS.perPage) break
+      const size = a.file?.length ?? 0
+      if (pageBytes + size > ASSET_LIMITS.pageBytes) continue
+      pageBytes += size
+      kept.add(a)
+    }
+    const cmp = (x: number[], y: number[]) => x.reduce((r, v, i) => r || v - y[i]!, 0)
+    return built.filter((a) => kept.has(a)).sort((x, y) => cmp(x.order, y.order)).map(({ priority: _p, order: _o, ...a }) => a)
+  } finally {
+    if (ownsSource) pixelSource?.release()
   }
-  let pageBytes = 0
-  const kept = new Set<object>()
-  for (const a of [...built].sort((x, y) => x.priority - y.priority)) {
-    if (kept.size >= ASSET_LIMITS.perPage) break
-    const size = a.file?.length ?? 0
-    if (pageBytes + size > ASSET_LIMITS.pageBytes) continue
-    pageBytes += size
-    kept.add(a)
-  }
-  const cmp = (x: number[], y: number[]) => x.reduce((r, v, i) => r || v - y[i]!, 0)
-  return built.filter((a) => kept.has(a)).sort((x, y) => cmp(x.order, y.order)).map(({ priority: _p, order: _o, ...a }) => a)
 }
 
 function mimeOfVideo(url: string) {

@@ -1,8 +1,10 @@
+import sharp from "sharp"
 import type { Browser, BrowserContext, Page } from "playwright"
 import type { AnimationFrame, AnimationMeta } from "../../web/shared/types"
 import type { SnipApi } from "./api"
 import { within } from "./deadline"
 import { imageSize, type Frame } from "./gif"
+import { MAX_SHOT_PIXELS, type Band } from "./pixel-source"
 
 // Still representations of an animation, for models that can't watch a GIF (many only read the first frame).
 // Frames are sampled uniformly; the count and sheet width are settings to evaluate, not a proven recipe.
@@ -357,26 +359,31 @@ export async function renderJpegDocument(
   }
 }
 
-/** Re-encode same-size PNG frames as JPEGs: decode them in one document, then show and capture each in turn. */
-async function toJpegs(owner: SheetRenderer, pngs: Buffer[], width: number, height: number) {
-  if (!pngs.length) return []
-  const lease = await owner.acquire()
-  let page: Page | null = null
-  try {
-    page = await lease.open()
-    await page.setViewportSize({ width, height })
-    await page.setContent(`<style>*{margin:0}img{display:block;position:fixed;top:0;left:0;visibility:hidden}</style>${pngs.map((png) => `<img src="${imageDataUrl(png)}" width="${width}" height="${height}">`).join("")}`)
-    await decodeImages(page)
-    const out: Buffer[] = []
-    for (let i = 0; i < pngs.length; i++) {
-      await page.evaluate((shown) => [...document.images].forEach((img, n) => { img.style.visibility = n === shown ? "visible" : "hidden" }), i)
-      out.push(await page.screenshot({ type: "jpeg", quality: 82 }))
+/**
+ * Re-encode selected matching frames without an existing still as JPEGs (quality 82) sequentially via sharp.
+ * Flattens real alpha onto white to match the helper page background previously used by browser screenshots.
+ */
+async function encodeMatchingFrames(frames: Buffer[], width: number, height: number): Promise<Buffer[]> {
+  const out: Buffer[] = []
+  for (const frame of frames) {
+    if (!Buffer.isBuffer(frame) || frame.length === 0) throw new Error("Invalid frame buffer")
+    const meta = await sharp(frame, { limitInputPixels: MAX_SHOT_PIXELS }).metadata()
+    const rawW = meta.width
+    const rawH = meta.height
+    if (!rawW || !rawH || !Number.isInteger(rawW) || !Number.isInteger(rawH)) throw new Error("Invalid frame dimensions")
+    const rotated = (meta.orientation ?? 1) >= 5
+    const actualW = rotated ? rawH : rawW
+    const actualH = rotated ? rawW : rawH
+    if (actualW !== width || actualH !== height) {
+      throw new Error(`Frame size ${actualW}x${actualH} did not match expected ${width}x${height}`)
     }
-    return out
-  } finally {
-    await clearDom(lease, page)
-    lease.release()
+    let pipeline = sharp(frame, { limitInputPixels: MAX_SHOT_PIXELS })
+    if (meta.orientation && meta.orientation !== 1) pipeline = pipeline.rotate()
+    pipeline = pipeline.toColorspace("srgb")
+    if (meta.hasAlpha) pipeline = pipeline.flatten({ background: { r: 255, g: 255, b: 255 } })
+    out.push(await pipeline.jpeg({ quality: 82 }).toBuffer())
   }
+  return out
 }
 
 /** Tile frames into a labelled grid. Labels show order and playback time, plus measured offsets or scroll position when known. */
@@ -424,7 +431,7 @@ export async function buildStills(
   const size = sizeOf(frames[picked[0]!]!)
   const fits = (f: Frame) => sizeOf(f).width === size.width && sizeOf(f).height === size.height
   const convert = picked.filter((i) => fits(frames[i]!) && !frames[i]!.still)
-  const converted = await toJpegs(owner, convert.map((i) => frames[i]!.png!), size.width, size.height)
+  const converted = convert.length ? await encodeMatchingFrames(convert.map((i) => frames[i]!.png!), size.width, size.height) : []
   const jpegs = new Map(convert.map((i, k) => [i, converted[k]!]))
   const out: AnimationFrame[] = []
   const labelled: { image: Buffer; label: string }[] = []
@@ -452,11 +459,10 @@ export async function buildStills(
 }
 
 /**
- * Cut a full-page screenshot into horizontal bands (page sections), as JPEGs. The screenshot is decoded once in
- * the owner's helper page and each band drawn from it, which is far cheaper than asking the captured page to re-render
- * its full height for every section. Bands are in the screenshot's pixels; any past its bottom are clipped.
+ * Single-decode browser-canvas fallback for horizontal band cropping when raw RGB8 allocation is refused.
+ * Decodes the screenshot once in the owner's helper page and draws each band from it at JPEG quality 80.
  */
-export async function cropBands(owner: SheetRenderer, jpeg: Buffer, bands: { y: number; height: number }[]): Promise<Buffer[]> {
+export async function cropBandsWithCanvas(owner: SheetRenderer, jpeg: Buffer, bands: Band[]): Promise<Buffer[]> {
   if (!bands.length) return []
   const lease = await owner.acquire()
   let page: Page | null = null
@@ -470,10 +476,12 @@ export async function cropBands(owner: SheetRenderer, jpeg: Buffer, bands: { y: 
       const ctx = canvas.getContext("2d")!
       const parts: string[] = []
       for (const b of bands) {
-        const h = Math.max(1, Math.min(b.height, img.naturalHeight - b.y))
+        const top = Math.min(img.naturalHeight - 1, Math.max(0, Math.round(b.y)))
+        const bottom = Math.min(img.naturalHeight, Math.max(top + 1, Math.round(b.y + b.height)))
+        const h = bottom - top
         canvas.width = img.naturalWidth
         canvas.height = h
-        ctx.drawImage(img, 0, b.y, img.naturalWidth, h, 0, 0, img.naturalWidth, h)
+        ctx.drawImage(img, 0, top, img.naturalWidth, h, 0, 0, img.naturalWidth, h)
         parts.push(canvas.toDataURL("image/jpeg", 0.8).slice("data:image/jpeg;base64,".length))
       }
       return parts

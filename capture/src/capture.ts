@@ -28,12 +28,13 @@ import type { CaptureBrowserPolicy } from "./browser"
 import { createDocumentBodyBudget, createPopupGuard, PopupGuardError, type ContextPopupGuard, type PopupGuardHooks } from "./popup-guard"
 import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddressError } from "./network-guard"
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
-import { buildStills, createSheetRenderer, cropBands, sampleIndexes, type SheetRenderer } from "./sheet"
+import { buildStills, createSheetRenderer, cropBandsWithCanvas, sampleIndexes, type SheetRenderer } from "./sheet"
+import { createShotPixelSource, type ShotDecodeDiagnostics } from "./pixel-source"
 import { redirectChain } from "./redirects"
 import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, resolveScrollQuantizer, type Recording } from "./video"
-import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget } from "./assets"
+import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget, type BuiltAsset } from "./assets"
 import { providerFor, readAccount, signedIn, type Provider, type StorageState } from "./accounts"
 import { classifyUploadKey, type CaptureObserver, type CapturePhase, type ScreencastStats, type SnapshotStats, type SpanOutcome } from "./observer"
 
@@ -2402,6 +2403,7 @@ export type CaptureJobOptions = {
   /** Override whether site contexts enforce the CDP popup sandbox guard (defaults to browserPolicy.guardRequired). */
   popupGuard?: boolean
   geometryDiagnostics?: FrameGeometryDiagnostics
+  decodeDiagnostics?: ShotDecodeDiagnostics
   popupGuardHooks?: PopupGuardHooks
 }
 
@@ -2409,7 +2411,7 @@ export type CaptureJobOptions = {
  * `signal` asks the crawl to wind down at its next page boundary; `progress` tells the runtime the capture is still moving.
  * A page that finishes no step for `pageStallMs` (see PAGE_STALL_MS) is given up on like any page that fails.
  */
-export async function captureJob(browser: Browser, api: SnipApi, job: Job, signal = new AbortController().signal, progress = () => {}, { pageStallMs = PAGE_STALL_MS, leaseCheckMs = LEASE_CHECK_MS, liveCrawlPages = LIVE_CRAWL_PAGES, loadMs = LOAD_MS, observer, browserPolicy, popupGuard, geometryDiagnostics, popupGuardHooks }: CaptureJobOptions = {}) {
+export async function captureJob(browser: Browser, api: SnipApi, job: Job, signal = new AbortController().signal, progress = () => {}, { pageStallMs = PAGE_STALL_MS, leaseCheckMs = LEASE_CHECK_MS, liveCrawlPages = LIVE_CRAWL_PAGES, loadMs = LOAD_MS, observer, browserPolicy, popupGuard, geometryDiagnostics, decodeDiagnostics, popupGuardHooks }: CaptureJobOptions = {}) {
   await assertPublicUrl(job.url)
   const options = job.options ?? {}
   const colorScheme = options.colorScheme === "dark" ? "dark" : "light"
@@ -2625,6 +2627,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
       fatal: () => firstGuardError,
       resizeRepair,
       diagnostics: geometryDiagnostics,
+      decodeDiagnostics,
     })
     cancelled.signal.throwIfAborted()
     assertGuardHealthy()
@@ -2653,6 +2656,7 @@ type GuardState = {
   fatal: () => PopupGuardError | null
   resizeRepair: boolean
   diagnostics?: FrameGeometryDiagnostics
+  decodeDiagnostics?: ShotDecodeDiagnostics
 }
 
 async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number, loadMs: number, account: Provider | null, createOwner: () => SheetRenderer, disposeOwner: (owner: SheetRenderer | null | undefined) => Promise<void>, observer?: CaptureObserver, uploadCtx: AsyncLocalStorage<{ dispatchId: number | null; ord: number | null; parentId: number | null }> | null = null, guardState?: GuardState) {
@@ -3340,19 +3344,62 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             })
           }
 
+          // Derive base-scheme asset previews and section crops from one lazy, explicitly released final-shot
+          // pixel source, then drop the raw buffer before any network waits or alternate-scheme decoding.
+          const decodeDiagnostics = guardState?.decodeDiagnostics
+          let builtAssets: BuiltAsset[] | null = null
+          let desktopCrops: Buffer[] | null = null
+          const needsBaseAssets = features.has("assets") && !!assetWatch && !!domAssets
+          const needsBaseSections = features.has("sections")
+          if (needsBaseAssets || needsBaseSections) {
+            const desktopPixels = createShotPixelSource(desktopShot.buf, {
+              scheme: "base",
+              diagnostics: decodeDiagnostics,
+              fallbackCropBands: (buf, bands) => cropBandsWithCanvas(uploadOwner, buf, bands),
+            })
+            try {
+              if (needsBaseAssets) {
+                const ppAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_assets", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
+                try {
+                  builtAssets = await buildPageAssets(assetWatch!, domAssets!, desktopPixels, tick)
+                } catch (e) {
+                  if (e instanceof JobGoneError) throw e
+                  const reason = (e as Error).message.split("\n")[0] ?? String(e)
+                  log("  assets not saved:", reason)
+                  if (desktopObs) desktopObs.observer.onEvent?.({ type: "optional_loss", dispatchId, ord, what: "assets", reason })
+                  builtAssets = null
+                } finally {
+                  if (ppAssetSpan) ppAssetSpan.end("ok")
+                }
+              }
+              if (needsBaseSections) {
+                const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_sections", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
+                try {
+                  desktopCrops = await desktopPixels.cropBands(sectionCuts)
+                } catch (e) {
+                  if (e instanceof JobGoneError) throw e
+                  const reason = (e as Error).message.split("\n")[0] ?? String(e)
+                  log("  sections skipped:", reason)
+                  if (desktopObs) desktopObs.observer.onEvent?.({ type: "optional_loss", dispatchId, ord, what: "sections", reason })
+                  desktopCrops = null
+                } finally {
+                  if (cropSpan) cropSpan.end("ok", { sections: sectionCuts.length })
+                }
+              }
+            } finally {
+              desktopPixels.release()
+            }
+          }
+
           // Cut from the full-page screenshot, which is clipped at MAX_SHOT_PX like the sections. A failed crop or section
           // upload loses the sections; a failed clip upload loses only that clip. Each upload is retried once.
           const newClips = new Map<string, LiveReuse>() // offered to later pages only once this page is stored
           const uploadSections = async (): Promise<PageSection[] | undefined> => {
             if (!features.has("sections")) return undefined
+            const crops = desktopCrops
+            desktopCrops = null
+            if (!crops) return []
             try {
-              const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_sections", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
-              let crops: Buffer[]
-              try {
-                crops = await cropBands(uploadOwner, desktopShot.buf, sectionCuts)
-              } finally {
-                if (cropSpan) cropSpan.end("ok", { sections: sectionCuts.length })
-              }
               // Sections recorded together share one clip, uploaded once; a clip from an earlier page is reused as is.
               const clipKeys = new Map<LiveClip, Promise<string | null>>()
               const clipKey = (clip: LiveClip, i: number) => {
@@ -3398,9 +3445,15 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               const inside = sectionCuts.filter((s) => s.y < other.shot.height)
               const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_other_scheme", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
               let cropped: Buffer[]
+              const altPixels = createShotPixelSource(other.shot.buf, {
+                scheme: "alt",
+                diagnostics: decodeDiagnostics,
+                fallbackCropBands: (buf, bands) => cropBandsWithCanvas(uploadOwner, buf, bands),
+              })
               try {
-                cropped = await cropBands(uploadOwner, other.shot.buf, inside)
+                cropped = await altPixels.cropBands(inside)
               } finally {
+                altPixels.release()
                 if (cropSpan) cropSpan.end("ok", { sections: inside.length })
               }
               const crop = new Map(inside.map((s, n) => [s, cropped[n]!]))
@@ -3443,16 +3496,10 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
             if (!features.has("assets")) return {}
             if (assetBudget.remaining <= 0 && !assetWatch) return { assets: [], assetsStatus: "limit" }
-            if (!assetWatch || !domAssets) return {}
+            if (!builtAssets) return {}
             try {
-              // Each asset built and each file stored is a step, so a page with many assets isn't taken for a stalled one.
-              const ppAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_assets", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
-              let built: Awaited<ReturnType<typeof buildPageAssets>>
-              try {
-                built = await buildPageAssets(assetWatch, domAssets, desktopShot, tick)
-              } finally {
-                if (ppAssetSpan) ppAssetSpan.end("ok")
-              }
+              const built = builtAssets
+              builtAssets = null
               const upAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_assets", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
               try {
                 const { assets, status } = uploadCtx && upAssetSpan
