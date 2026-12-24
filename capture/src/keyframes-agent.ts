@@ -1,11 +1,11 @@
 import { readFileSync } from "node:fs"
-import type { Browser } from "playwright"
+import type { Browser, Page } from "playwright"
 import sharp from "sharp"
 import type { KeyFrames, MotionBox } from "../../web/shared/types"
 import { JobGoneError, type PendingKeyFrames, type SnipApi } from "./api"
 import { analyzeHover, analyzeScroll, KEY_FRAMES_VERSION, type GrayFrames } from "./keyframes"
 import { within } from "./deadline"
-import { closeRenderer, escapeHtml, fenceRenderer, imageDataUrl, renderer, renderJpegDocument } from "./sheet"
+import { createSheetRenderer, escapeHtml, imageDataUrl, renderJpegDocument, type SheetRenderer } from "./sheet"
 import { demuxWebm } from "./webm"
 
 // Works out key frames for recordings that lack them, while the agent has no capture to do: new captures within
@@ -34,7 +34,7 @@ const smallSize = (kind: PendingKeyFrames["kind"], width: number, height: number
   return { width: Math.max(8, Math.round(width / k)), height: Math.max(8, Math.round(height / k)) }
 }
 
-async function decodeWebm(browser: Browser, bytes: Buffer, kind: PendingKeyFrames["kind"], keep: number[], wantGray: boolean): Promise<Decoded> {
+async function decodeWebm(owner: SheetRenderer, bytes: Buffer, kind: PendingKeyFrames["kind"], keep: number[], wantGray: boolean, signal?: AbortSignal): Promise<Decoded> {
   let demuxed: ReturnType<typeof demuxWebm>
   try {
     demuxed = demuxWebm(bytes)
@@ -43,33 +43,44 @@ async function decodeWebm(browser: Browser, bytes: Buffer, kind: PendingKeyFrame
   }
   const codec = codecOf(demuxed.codec)
   if (!codec || !demuxed.frames.length || !demuxed.width) throw new UnreadableRecordingError(`can't read this recording (${demuxed.codec || "no video track"})`)
-  const page = await renderer(browser)
-  if (!(await page.evaluate(() => "snipDecode" in window))) await page.evaluate(`(${DECODER_JS})()`)
-  let offset = 0
-  const chunks = demuxed.frames.map((f) => { const c = { offset, size: f.data.length, ms: f.ms, key: f.key }; offset += f.data.length; return c })
-  const small = wantGray ? smallSize(kind, demuxed.width, demuxed.height) : null
-  const result = await page.evaluate((o) => (window as unknown as { snipDecode: { decode(o: unknown): Promise<{ frames: number; kept: Record<string, string> }> } }).snipDecode.decode(o)
-    .catch((e: unknown) => ({ failure: String((e as Error)?.message ?? e), name: String((e as Error)?.name) })), {
-    data: Buffer.concat(demuxed.frames.map((f) => f.data)).toString("base64"), chunks, codec, width: demuxed.width, height: demuxed.height, small, keep,
-  })
-  if ("failure" in result) throw result.name === "DataError" || result.name === "EncodingError" ? new UnreadableRecordingError(result.failure) : new Error(result.failure)
-  const frames: Uint8Array[] = []
-  if (small) {
-    const per = small.width * small.height
-    for (let from = 0; from < result.frames; from += 40) {
-      const part = Buffer.from(await page.evaluate((r) => (window as unknown as { snipDecode: { gray(r: unknown): string } }).snipDecode.gray(r), { from, to: from + 40 }), "base64")
-      for (let at = 0; at + per <= part.length; at += per) frames.push(new Uint8Array(part.subarray(at, at + per)))
+  const lease = await owner.acquire(signal)
+  let page: Page | null = null
+  let installed = false
+  try {
+    page = await lease.open()
+    if (!(await page.evaluate(() => "snipDecode" in window))) await page.evaluate(`(${DECODER_JS})()`)
+    installed = true
+    let offset = 0
+    const chunks = demuxed.frames.map((f) => { const c = { offset, size: f.data.length, ms: f.ms, key: f.key }; offset += f.data.length; return c })
+    const small = wantGray ? smallSize(kind, demuxed.width, demuxed.height) : null
+    const result = await page.evaluate((o) => (window as unknown as { snipDecode: { decode(o: unknown): Promise<{ frames: number; kept: Record<string, string> }> } }).snipDecode.decode(o)
+      .catch((e: unknown) => ({ failure: String((e as Error)?.message ?? e), name: String((e as Error)?.name) })), {
+      data: Buffer.concat(demuxed.frames.map((f) => f.data)).toString("base64"), chunks, codec, width: demuxed.width, height: demuxed.height, small, keep,
+    })
+    if ("failure" in result) throw result.name === "DataError" || result.name === "EncodingError" ? new UnreadableRecordingError(result.failure) : new Error(result.failure)
+    const frames: Uint8Array[] = []
+    if (small) {
+      const per = small.width * small.height
+      for (let from = 0; from < result.frames; from += 40) {
+        signal?.throwIfAborted()
+        const part = Buffer.from(await page.evaluate((r) => (window as unknown as { snipDecode: { gray(r: unknown): string } }).snipDecode.gray(r), { from, to: from + 40 }), "base64")
+        for (let at = 0; at + per <= part.length; at += per) frames.push(new Uint8Array(part.subarray(at, at + per)))
+      }
     }
-    await page.evaluate(() => (window as unknown as { snipDecode: { clear(): void } }).snipDecode.clear())
-  }
-  const last = demuxed.frames.at(-1)!.ms
-  return {
-    gray: { width: small?.width ?? 0, height: small?.height ?? 0, frames, ms: demuxed.frames.map((f) => f.ms) },
-    recWidth: demuxed.width,
-    recHeight: demuxed.height,
-    frames: result.frames,
-    durationMs: Math.round(demuxed.durationMs ?? last),
-    images: new Map(Object.entries(result.kept).map(([i, b64]) => [Number(i), Buffer.from(b64, "base64")])),
+    const last = demuxed.frames.at(-1)!.ms
+    return {
+      gray: { width: small?.width ?? 0, height: small?.height ?? 0, frames, ms: demuxed.frames.map((f) => f.ms) },
+      recWidth: demuxed.width,
+      recHeight: demuxed.height,
+      frames: result.frames,
+      durationMs: Math.round(demuxed.durationMs ?? last),
+      images: new Map(Object.entries(result.kept).map(([i, b64]) => [Number(i), Buffer.from(b64, "base64")])),
+    }
+  } finally {
+    if (installed && page && !page.isClosed() && lease.active()) {
+      await page.evaluate(() => (window as unknown as { snipDecode?: { clear(): void } }).snipDecode?.clear()).catch(() => {})
+    }
+    lease.release()
   }
 }
 
@@ -110,7 +121,7 @@ async function decodeGif(bytes: Buffer, kind: PendingKeyFrames["kind"], keep: nu
 }
 
 /** Tile the key frames with what moves outlined. Hovers stay at their own size; scroll frames take a third of the sheet. */
-export async function keyFrameSheet(browser: Browser, kind: PendingKeyFrames["kind"], frames: { image: Buffer; label: string; boxes: MotionBox[] }[], frameW: number, frameH: number) {
+export async function keyFrameSheet(owner: SheetRenderer, kind: PendingKeyFrames["kind"], frames: { image: Buffer; label: string; boxes: MotionBox[] }[], frameW: number, frameH: number) {
   const columns = kind === "scroll"
     ? Math.min(3, frames.length)
     : Math.max(1, Math.min(4, frames.length, Math.floor(SHEET_MAX_WIDTH / frameW)))
@@ -128,16 +139,16 @@ export async function keyFrameSheet(browser: Browser, kind: PendingKeyFrames["ki
   const html = `<style>*{margin:0;box-sizing:border-box}body{display:grid;grid-template-columns:repeat(${columns},${cellW}px);background:#fff}
     figcaption{height:${labelH}px;font:11px/${labelH}px ui-monospace,Menlo,monospace;padding:0 5px;color:#111;background:#fafafa;white-space:nowrap;overflow:hidden}
     div{position:relative;height:${cellH}px}img{display:block}i{position:absolute;border:2px solid #ff2d2d;box-shadow:0 0 0 1px #fff}</style>${cells}`
-  const buf = await renderJpegDocument(browser, { width, height, html, quality: 80 })
+  const buf = await renderJpegDocument(owner, { width, height, html, quality: 80 })
   return { buf, width, height, columns }
 }
 
 /** Key frames for one recording: decode, analyse, then decode again keeping just the chosen frames for the sheet. */
-export async function keyFramesFor(browser: Browser, item: PendingKeyFrames, bytes: Buffer, signal?: AbortSignal): Promise<KeyFrameResult> {
+export async function keyFramesFor(owner: SheetRenderer, item: PendingKeyFrames, bytes: Buffer, signal?: AbortSignal): Promise<KeyFrameResult> {
   const gif = bytes.subarray(0, 3).toString("latin1") === "GIF"
   const decode = (keep: number[], gray: boolean) => {
     signal?.throwIfAborted()
-    return gif ? decodeGif(bytes, item.kind, keep) : decodeWebm(browser, bytes, item.kind, keep, gray)
+    return gif ? decodeGif(bytes, item.kind, keep) : decodeWebm(owner, bytes, item.kind, keep, gray, signal)
   }
   const first = await decode([], true)
   const { gray } = first
@@ -154,7 +165,7 @@ export async function keyFramesFor(browser: Browser, item: PendingKeyFrames, byt
     return image ? [{ image, label: `#${f.index} ${f.ms}ms${where} · ${f.role}`, boxes: f.boxes }] : []
   })
   signal?.throwIfAborted()
-  const sheet = tiles.length ? await keyFrameSheet(browser, item.kind, tiles, first.recWidth, first.recHeight) : null
+  const sheet = tiles.length ? await keyFrameSheet(owner, item.kind, tiles, first.recWidth, first.recHeight) : null
   return {
     keyFrames: {
       version: KEY_FRAMES_VERSION,
@@ -190,19 +201,25 @@ export function keyFramesWorker(api: Pick<SnipApi, "keyFramesPending" | "recordi
       if (!item) { nextCheck = Date.now() + QUIET_MS; return false }
       if (signal.aborted) return false
       const t0 = Date.now()
-      const limited = async <T>(work: (stop: AbortSignal) => Promise<T>) => {
+      const limited = async <T>(work: (stop: AbortSignal, owner: SheetRenderer | null) => Promise<T>, createOwner?: (stop: AbortSignal) => SheetRenderer) => {
         const limit = new AbortController()
         const timer = setTimeout(() => limit.abort(new Error(`it took longer than ${Math.round(itemMs / 1000)} s`)), itemMs)
         const stop = AbortSignal.any([signal, limit.signal])
-        const release = fenceRenderer(stop)
+        const owner = createOwner ? createOwner(stop) : null
+        let onAbort: (() => void) | undefined
         try {
-          const running = work(stop)
+          const running = work(stop, owner)
           running.catch(() => {})
-          return await Promise.race([running, new Promise<never>((_, reject) => stop.addEventListener("abort", () => reject(stop.reason), { once: true }))])
+          const aborted = new Promise<never>((_, reject) => {
+            if (stop.aborted) { reject(stop.reason); return }
+            onAbort = () => reject(stop.reason)
+            stop.addEventListener("abort", onAbort, { once: true })
+          })
+          return await Promise.race([running, aborted])
         } finally {
           clearTimeout(timer)
-          await within(TEARDOWN_MS, closeRenderer())
-          release()
+          if (onAbort) stop.removeEventListener("abort", onAbort)
+          if (owner) await within(TEARDOWN_MS, owner.dispose())
         }
       }
       try {
@@ -223,10 +240,14 @@ export function keyFramesWorker(api: Pick<SnipApi, "keyFramesPending" | "recordi
             return false
           }
           signal.throwIfAborted()
-          result = await limited((stop) => keyFramesFor(open, item, bytes, stop).catch((error: unknown) => {
-            if (error instanceof UnreadableRecordingError) return unavailable(`Key frames couldn't be worked out: ${error.message.split("\n")[0]}`)
-            throw error
-          }))
+          // Allocate an independent owner only after download and browser acquisition succeeded.
+          result = await limited(
+            (stop, owner) => keyFramesFor(owner!, item, bytes, stop).catch((error: unknown) => {
+              if (error instanceof UnreadableRecordingError) return unavailable(`Key frames couldn't be worked out: ${error.message.split("\n")[0]}`)
+              throw error
+            }),
+            (stop) => createSheetRenderer(open, { signal: stop, teardownMs: TEARDOWN_MS }),
+          )
         }
         // False when the recording was deleted or recaptured meanwhile; the Worker no longer lists it then.
         if (!(await api.saveKeyFrames(item.id, { recordingKey: item.recordingKey, ...result }))) skipped.add(item.id)

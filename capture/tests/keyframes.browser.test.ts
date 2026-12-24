@@ -3,8 +3,9 @@ import assert from "node:assert/strict"
 import { chromium } from "playwright"
 import sharp from "sharp"
 import type { PendingKeyFrames } from "../src/api"
+import { recordScroll } from "../src/capture"
 import { keyFramesFor, keyFramesWorker, UnreadableRecordingError } from "../src/keyframes-agent"
-import { closeRenderer } from "../src/sheet"
+import { createSheetRenderer } from "../src/sheet"
 import { encodeRecording } from "../src/video"
 import { muxWebm } from "../src/webm"
 
@@ -35,10 +36,11 @@ const item = (over: Partial<PendingKeyFrames> = {}): PendingKeyFrames => ({
 for (const format of ["webm", "gif"] as const) {
   test(`key frames are read from a ${format} recording: frames, the region that changed and an outlined sheet`, async () => {
     const browser = await chromium.launch()
+    const owner = createSheetRenderer(browser)
     try {
-      const recording = await encodeRecording(browser, await hoverFrames(), { format })
+      const recording = await encodeRecording(owner, await hoverFrames(), { format })
       assert.equal(recording.ext, format)
-      const { keyFrames, sheet } = await keyFramesFor(browser, item(), recording.bytes)
+      const { keyFrames, sheet } = await keyFramesFor(owner, item(), recording.bytes)
       assert.equal(keyFrames.unavailable, undefined)
       assert.equal(keyFrames.probe.frames, 8)
       assert.equal(keyFrames.probe.width, 160)
@@ -52,7 +54,7 @@ for (const format of ["webm", "gif"] as const) {
       assert.equal(size.width, keyFrames.sheet!.width)
       assert.equal(keyFrames.sheet!.width, 160 * keyFrames.sheet!.columns, "hovers are tiled at their own size, never enlarged")
     } finally {
-      await closeRenderer()
+      await owner.dispose()
       await browser.close()
     }
   })
@@ -60,9 +62,11 @@ for (const format of ["webm", "gif"] as const) {
 
 test("the idle worker saves key frames for what is pending, an unreadable recording as unavailable, and skips what is gone", async () => {
   const browser = await chromium.launch()
+  const owner = createSheetRenderer(browser)
   const saved: { id: string; keyFrames: { unavailable?: string; frames: unknown[] }; sheet: Buffer | null }[] = []
   try {
-    const recording = await encodeRecording(browser, await hoverFrames(), { format: "webm" })
+    const recording = await encodeRecording(owner, await hoverFrames(), { format: "webm" })
+    await owner.dispose()
     const pending = [item({ id: "good" }), item({ id: "broken" }), item({ id: "gone" })]
     const api = {
       keyFramesPending: async () => pending.filter((p) => !saved.some((s) => s.id === p.id)),
@@ -78,6 +82,7 @@ test("the idle worker saves key frames for what is pending, an unreadable record
     assert.deepEqual(saved.map((s) => s.id), ["good", "broken"])
     assert.ok(saved[0]!.keyFrames.frames.length && saved[0]!.sheet)
     assert.match(saved[1]!.keyFrames.unavailable!, /couldn't be worked out/)
+    assert.equal(browser.contexts().length, 0, "each idle analysis disposes its own renderer owner")
     assert.equal(await worker.run(async () => browser, new AbortController().signal), false, "nothing new: it waits before asking again")
     const stopped = new AbortController()
     stopped.abort()
@@ -85,16 +90,17 @@ test("the idle worker saves key frames for what is pending, an unreadable record
     saved.length = 0
     assert.equal(await worker.run(async () => browser, stopped.signal), false, "a stop ends the batch before the next recording")
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
 
 test("a recording whose frames the browser can't decode is unreadable, so it is stored as unavailable rather than retried", async () => {
   const browser = await chromium.launch()
+  const owner = createSheetRenderer(browser)
   try {
     const junk = muxWebm({ width: 64, height: 48, frames: [0, 33_000, 66_000].map((timestamp, i) => ({ data: Buffer.from([i, 1, 2, 3]), timestamp, key: i === 0 })), durationMs: 100 })
-    await assert.rejects(keyFramesFor(browser, item(), junk), UnreadableRecordingError)
+    await assert.rejects(keyFramesFor(owner, item(), junk), UnreadableRecordingError)
     const saved: { id: string; unavailable?: string }[] = []
     const worker = keyFramesWorker({
       keyFramesPending: async () => (saved.length ? [] : [item({ id: "junk" })]),
@@ -105,7 +111,38 @@ test("a recording whose frames the browser can't decode is unreadable, so it is 
     assert.equal(saved[0]?.id, "junk")
     assert.match(saved[0]?.unavailable ?? "", /couldn't be worked out/)
   } finally {
-    await closeRenderer()
+    await owner.dispose()
+    await browser.close()
+  }
+})
+
+test("scroll owner can reopen after release while idle keyframe analysis runs on its own independent owner", { timeout: 60_000 }, async () => {
+  const browser = await chromium.launch()
+  const scrollOwner = createSheetRenderer(browser)
+  try {
+    const hover = await encodeRecording(scrollOwner, await hoverFrames(), { format: "webm" })
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    await page.setContent("<style>body{margin:0;height:1800px;background:linear-gradient(red,blue)}</style>")
+    const scrolled = await recordScroll(page, true, "webm", undefined, undefined, undefined, { renderer: scrollOwner })
+    assert.ok(scrolled.recording)
+    assert.equal(scrollOwner.disposed, false, "scroll released without disposing")
+    const saved: string[] = []
+    const worker = keyFramesWorker({
+      keyFramesPending: async () => (saved.length ? [] : [item({ id: "idle" })]),
+      recording: async () => hover.bytes,
+      saveKeyFrames: async (id) => { saved.push(id); return true },
+    }, () => {})
+    const [reopened, ran] = await Promise.all([
+      scrollOwner.open(),
+      worker.run(async () => browser, new AbortController().signal),
+    ])
+    assert.equal(reopened.isClosed(), false, "idle analysis must not close or disrupt the reopened scroll owner")
+    assert.equal(ran, true)
+    assert.deepEqual(saved, ["idle"])
+    await page.close()
+  } finally {
+    await scrollOwner.dispose()
+    assert.equal(browser.contexts().length, 0)
     await browser.close()
   }
 })

@@ -24,7 +24,6 @@ import {
   PopupGuardError,
   prepareFulfillHeaders,
 } from "../src/popup-guard"
-import { closeRenderer } from "../src/sheet"
 import { testBrowserArms } from "./browser-launcher"
 
 const attempt = "a".repeat(32)
@@ -356,7 +355,6 @@ test("a page that opens a popup while a cross-site iframe loads is captured prom
           assert.ok(took < 30_000, `${arm.label}/${name}: took ${took} ms`)
           assert.equal(popups(), 0, `${arm.label}/${name}: no popup was opened`)
         } finally {
-          await closeRenderer()
           await browser.close()
         }
       })
@@ -378,7 +376,6 @@ test("a page whose load never fires is captured with what has loaded once the lo
         assert.deepEqual(saved.map((p) => p.title), ["Hung frame"], `${arm.label}: the page is saved`)
         assert.ok(took < 60_000, `${arm.label}: took ${took} ms`)
       } finally {
-        await closeRenderer()
         await browser.close()
       }
     })
@@ -672,7 +669,6 @@ test("captureJob propagates PopupGuardError, bypasses partial recovery, suppress
         JobGoneError,
       )
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -891,7 +887,6 @@ test("graceful stop signal does not abort in-flight document interception on gua
     assert.ok(pausedCount >= 1, "document interception ran")
     assert.deepEqual(saved.map((p) => p.title), ["Finished Page"], "active page finished loading and saved despite graceful stop")
   } finally {
-    await closeRenderer()
     await browser.close()
     server.closeAllConnections()
     await new Promise<void>((r) => server.close(() => r()))

@@ -4,7 +4,6 @@ import http from "node:http"
 import { chromium } from "playwright"
 import type { Job, JobComplete, PageUpload } from "../../web/shared/types"
 import { captureJob } from "../src/capture"
-import { closeRenderer } from "../src/sheet"
 
 // Each saved page says where its load ended and the redirects on the way (HTTP ones with their status, a script's with null),
 // without query strings.
@@ -73,7 +72,6 @@ test("a saved page reports its final URL and every redirect on the way, without 
       assert.deepEqual(scripted.redirects, [{ url: `${base}/scripted`, status: null }])
       assert.ok(!JSON.stringify([straight, chained, scripted].map((p) => [p.finalUrl, p.redirects])).match(/session|next=|from=/))
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })

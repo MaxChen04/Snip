@@ -6,7 +6,6 @@ import sharp from "sharp"
 import type { Job, PageUpload } from "../../web/shared/types"
 import { JobGoneError, type SnipApi } from "../src/api"
 import { captureJob } from "../src/capture"
-import { closeRenderer } from "../src/sheet"
 
 // A header bar and footer too short to be worth shrinking around three blocks that are, and a dark theme for the other color scheme.
 const PAGE = `<!doctype html><title>Thumbs</title>
@@ -118,7 +117,6 @@ test("section thumbnails are made for a Worker that says it reads them, and neve
         await assert.rejects(capture(["sections", "sectionThumbs"], { goneOnThumbs: true }), JobGoneError)
       })
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })

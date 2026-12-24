@@ -11,7 +11,6 @@ import { GOOGLE, readAccount, saveAccount, type Provider } from "../src/accounts
 import { captureJob, SignInAgainError } from "../src/capture"
 import { NOT_A_GOOGLE_PAGE } from "../../web/shared/capture-errors"
 import { profileOf, refreshSignIn, signIn } from "../src/sign-in"
-import { closeRenderer } from "../src/sheet"
 
 // The sign-in window against a fake Google: every host goes to a local HTTPS server (a host resolver rule), so the real
 // Google provider and its google.com filter are what is tested. Chrome for Testing stands in for the installed Chrome.
@@ -327,7 +326,6 @@ test("a later capture of a Google page uses the saved sign-in, and a signed-out 
           assert.equal(error.saved.pages.length, 0, `${value}: no sign-in page is saved`)
         }
       } finally {
-        await closeRenderer()
         await browser.close()
         if (previous === undefined) delete process.env.SNIP_ACCOUNTS_DIR
         else process.env.SNIP_ACCOUNTS_DIR = previous

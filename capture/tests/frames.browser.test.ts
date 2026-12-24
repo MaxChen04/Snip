@@ -7,7 +7,7 @@ import type { SnipApi } from "../src/api"
 import { recordScroll, screencast } from "../src/capture"
 import { createGeometryDiagnostics } from "../src/frame-geometry"
 import type { Frame } from "../src/gif"
-import { buildStills, closeRenderer, pickStills, renderer, sampleIndexes } from "../src/sheet"
+import { buildStills, createSheetRenderer, pickStills, sampleIndexes } from "../src/sheet"
 import { launchTestBrowser } from "./browser-launcher"
 
 const solidPng = (width: number, height: number, r: number, g = 0, b = 0) =>
@@ -89,12 +89,13 @@ test("screencast is given up after 3 misses in a row, and invalid or wrong-sized
 
 test("an expensive scroll takes fewer frames but still visits the bottom and returns to the top", async (t) => {
   const { browser, policy } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     await page.setContent("<style>body{margin:0;height:4600px;background:linear-gradient(red,blue)}</style>")
     let elapsed = 0
     t.mock.method(performance, "now", () => elapsed)
-    const { frames, recording } = await recordScroll(page, true, "webm", () => { elapsed += 2000 }, undefined, undefined, { resizeRepair: policy.guardRequired })
+    const { frames, recording } = await recordScroll(page, true, "webm", () => { elapsed += 2000 }, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     assert.ok(recording)
     assert.ok(frames.length > 5 && frames.length < 30, `got ${frames.length} frames instead of 101`)
     assert.equal(frames.at(-1)?.scrollY, 4000)
@@ -102,20 +103,26 @@ test("an expensive scroll takes fewer frames but still visits the bottom and ret
     const stills = frames.flatMap((f, i) => (f.still ? [i] : []))
     assert.ok(stills.some((i) => i > frames.length / 2 && i < frames.length - 1), `stills keep being sampled after the steps grow, got ${stills} of ${frames.length}`)
     assert.equal(await page.evaluate(() => scrollY), 0)
+    // recordScroll releases (resets) the owner rather than terminally disposing it, so later stages can reopen it.
+    assert.equal(owner.disposed, false)
+    assert.equal(browser.contexts().length, 1, "scroll helper context was released (only the test page context remains)")
+    const reopened = await owner.open()
+    assert.equal(reopened.isClosed(), false)
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
 
 test("stills converted together keep each frame's own image, in order", { timeout: 60_000 }, async () => {
   const { browser } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const solid = ([r, g, b]: readonly number[]) => sharp({ create: { width: 120, height: 80, channels: 3, background: { r: r!, g: g!, b: b! } } }).png().toBuffer()
     const frames: Frame[] = await Promise.all(Array.from({ length: 20 }, async (_, i) => ({ png: await solid(COLORS[i % COLORS.length]!), delay: 33, offsetMs: i * 33, phase: "enter" as const })))
     const uploads = new Map<string, Buffer>()
     const api = { upload: async (key: string, body: Buffer) => { uploads.set(key, body); return key } } as unknown as SnipApi
-    const { meta, sheetKey } = await buildStills(browser, api, "t", frames, "measured", null)
+    const { meta, sheetKey } = await buildStills(owner, api, "t", frames, "measured", null)
     assert.equal(meta.frames.length, sampleIndexes(20).length)
     assert.ok(sheetKey && uploads.get(sheetKey)?.[0] === 0xff, "contact sheet is a JPEG")
     const page = await browser.newPage()
@@ -133,17 +140,18 @@ test("stills converted together keep each frame's own image, in order", { timeou
       assert.ok(center.every((v, c) => Math.abs(v - expected[c]!) < 12), `still for frame ${f.sourceIndex} shows ${center}, expected ${expected}`)
     }
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
 
 test("scroll recording streams frames into a half-size video and keeps full-size stills where sampled", { timeout: 60_000 }, async () => {
   const { browser, policy } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await page.setContent(`<style>body{margin:0}div{height:${BAND}px}</style>${COLORS.map(([r, g, b]) => `<div style="background:rgb(${r},${g},${b})"></div>`).join("")}`)
-    const { frames, recording } = await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })
+    const { frames, recording } = await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     const travel = COLORS.length * BAND - 900
     assert.equal(frames.length, Math.ceil(travel / 40) + 1)
     assert.deepEqual(frames.flatMap((f, i) => (f.still ? [i] : [])), sampleIndexes(frames.length))
@@ -157,7 +165,7 @@ test("scroll recording streams frames into a half-size video and keeps full-size
       starts.push(t)
       t += f.delay
     }
-    const player = await renderer(browser)
+    const player = await owner.open()
     const pixels = await player.evaluate(`(async ({ data, times }) => {
       const video = document.createElement("video")
       video.muted = true
@@ -199,7 +207,18 @@ test("scroll recording streams frames into a half-size video and keeps full-size
       assert.ok(px.every((v, c) => Math.abs(v - expected[c]!) < 12), `still at y=${f.scrollY} shows ${px}, expected ${expected}`)
     }
   } finally {
-    await closeRenderer()
+    await owner.dispose()
+    await browser.close()
+  }
+})
+
+test("recordScroll requires an explicit SheetRenderer when recording", async () => {
+  const { browser } = await launchTestBrowser()
+  try {
+    const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
+    await page.setContent("<div style='height:1200px'></div>")
+    await assert.rejects(recordScroll(page, true, "webm"), /requires a SheetRenderer/)
+  } finally {
     await browser.close()
   }
 })

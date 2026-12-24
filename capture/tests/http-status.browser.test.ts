@@ -4,7 +4,6 @@ import http from "node:http"
 import { chromium } from "playwright"
 import type { Job, JobComplete, PageUpload } from "../../web/shared/types"
 import { captureJob } from "../src/capture"
-import { closeRenderer } from "../src/sheet"
 
 const attempt = "a".repeat(32)
 const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined })
@@ -66,7 +65,6 @@ test("a root HTTP error fails single-page and crawl captures before saving or fo
         })
       }
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -83,7 +81,6 @@ test("a healthy crawl skips HTTP-error child links and keeps its successful page
       assert.equal(saved.completed?.title, "Home")
       assert.ok(saved.pages.every((page) => page.title !== "HTTP 404" && page.title !== "HTTP 503"))
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })

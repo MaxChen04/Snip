@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import sharp from "sharp"
-import { closeRenderer, renderer } from "../src/sheet"
+import { createSheetRenderer } from "../src/sheet"
 import { recordScroll } from "../src/capture"
 import { encodeRecording, recordingWriter } from "../src/video"
 import { demuxWebm } from "../src/webm"
@@ -11,34 +11,39 @@ const COLORS = [[230, 30, 30], [30, 160, 60], [40, 70, 220]] as const
 const frame = ([r, g, b]: readonly number[], width: number, height: number) =>
   sharp({ create: { width, height, channels: 3, background: { r: r!, g: g!, b: b! } } }).png().toBuffer()
 
-/** Play a recording in the browser: its duration, and the top-left colour at each time. */
+/** Play a recording in an owner's helper page: its duration, and the top-left colour at each time. */
+async function playWithOwner(owner: ReturnType<typeof createSheetRenderer>, bytes: Buffer, times: number[]) {
+  const page = await owner.open()
+  return await page.evaluate(async ({ data, times }) => {
+    const video = document.createElement("video")
+    video.muted = true
+    video.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: "video/webm" }))
+    await new Promise((resolve, reject) => { video.onloadeddata = resolve; video.onerror = () => reject(new Error(video.error?.message ?? "video error")) })
+    const canvas = document.createElement("canvas")
+    canvas.width = video.videoWidth
+    canvas.height = video.videoHeight
+    const ctx = canvas.getContext("2d")!
+    const colors: number[][] = []
+    for (const t of times) {
+      // "seeked" can fire before the new frame reaches the element, so drawImage would read the old one. Also
+      // wait for the frame to be presented (a seek that lands on the frame already shown presents nothing).
+      const presented = new Promise((resolve) => { video.requestVideoFrameCallback(resolve); setTimeout(resolve, 500) })
+      await new Promise((resolve) => { video.onseeked = resolve; video.currentTime = t })
+      await presented
+      ctx.drawImage(video, 0, 0)
+      colors.push([...ctx.getImageData(4, 4, 1, 1).data.slice(0, 3)])
+    }
+    return { duration: video.duration, width: video.videoWidth, height: video.videoHeight, colors }
+  }, { data: bytes.toString("base64"), times })
+}
+
 async function play(bytes: Buffer, times: number[]) {
   const { browser: b } = await launchTestBrowser()
+  const owner = createSheetRenderer(b)
   try {
-    const page = await renderer(b)
-    return await page.evaluate(async ({ data, times }) => {
-      const video = document.createElement("video")
-      video.muted = true
-      video.src = URL.createObjectURL(new Blob([Uint8Array.from(atob(data), (c) => c.charCodeAt(0))], { type: "video/webm" }))
-      await new Promise((resolve, reject) => { video.onloadeddata = resolve; video.onerror = () => reject(new Error(video.error?.message ?? "video error")) })
-      const canvas = document.createElement("canvas")
-      canvas.width = video.videoWidth
-      canvas.height = video.videoHeight
-      const ctx = canvas.getContext("2d")!
-      const colors: number[][] = []
-      for (const t of times) {
-        // "seeked" can fire before the new frame reaches the element, so drawImage would read the old one. Also
-        // wait for the frame to be presented (a seek that lands on the frame already shown presents nothing).
-        const presented = new Promise((resolve) => { video.requestVideoFrameCallback(resolve); setTimeout(resolve, 500) })
-        await new Promise((resolve) => { video.onseeked = resolve; video.currentTime = t })
-        await presented
-        ctx.drawImage(video, 0, 0)
-        colors.push([...ctx.getImageData(4, 4, 1, 1).data.slice(0, 3)])
-      }
-      return { duration: video.duration, width: video.videoWidth, height: video.videoHeight, colors }
-    }, { data: bytes.toString("base64"), times })
+    return await playWithOwner(owner, bytes, times)
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await b.close()
   }
 }
@@ -47,13 +52,14 @@ const near = (a: number[], b: readonly number[]) => a.every((v, i) => Math.abs(v
 
 test("encodeRecording writes a WebM that plays each frame for its delay and holds the last one", async () => {
   const { browser } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   let rec
   try {
     const frames = await Promise.all(COLORS.map(async (c) => ({ png: await frame(c, 161, 91), delay: 300 })))
     frames[2]!.delay = 900
-    rec = await encodeRecording(browser, frames, { scale: 1, format: "webm" })
+    rec = await encodeRecording(owner, frames, { scale: 1, format: "webm" })
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
   assert.equal(rec.ext, "webm")
@@ -69,15 +75,16 @@ test("encodeRecording writes a WebM that plays each frame for its delay and hold
 
 test("recordingWriter scales frames and skips frames of another size", async () => {
   const { browser } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
-    const writer = await recordingWriter(browser, { scale: 2, format: "webm" })
+    const writer = await recordingWriter(owner, { scale: 2, format: "webm" })
     await writer.add(await frame(COLORS[0], 200, 100), 100)
     await writer.add(await frame(COLORS[1], 120, 100), 100) // another size: skipped
     await writer.add(await frame(COLORS[2], 200, 100), 100)
     const rec = await writer.finish()
     assert.deepEqual([rec.ext, rec.width, rec.height], ["webm", 100, 50])
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
@@ -145,6 +152,7 @@ test("SNIP_SCROLL_QUANTIZER overrides scroll encoding including explicit 0 witho
   const prevScroll = process.env.SNIP_SCROLL_QUANTIZER
   const prevVideo = process.env.SNIP_VIDEO_QUANTIZER
   const { browser, policy } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 640, height: 360 } })
     await page.setContent(`<style>body{margin:0;height:600px;background:repeating-linear-gradient(45deg,#111 0 4px,#eee 4px 8px)}</style>`)
@@ -152,44 +160,44 @@ test("SNIP_SCROLL_QUANTIZER overrides scroll encoding including explicit 0 witho
     // Explicit "0" must be preserved (never treated as falsy/unset) even when SNIP_VIDEO_QUANTIZER is coarser.
     process.env.SNIP_VIDEO_QUANTIZER = "255"
     process.env.SNIP_SCROLL_QUANTIZER = "0"
-    const scrollQ0 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
+    const scrollQ0 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })).recording!
     assert.equal(scrollQ0.ext, "webm")
 
     process.env.SNIP_SCROLL_QUANTIZER = "64"
-    const scrollQ64 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
+    const scrollQ64 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })).recording!
     process.env.SNIP_SCROLL_QUANTIZER = "255"
-    const scrollQ255 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
+    const scrollQ255 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })).recording!
     assert.ok(scrollQ0.bytes.length > scrollQ64.bytes.length, `expected Q=0 (${scrollQ0.bytes.length} B) > Q=64 (${scrollQ64.bytes.length} B)`)
     assert.ok(scrollQ64.bytes.length > scrollQ255.bytes.length, `expected Q=64 (${scrollQ64.bytes.length} B) > Q=255 (${scrollQ255.bytes.length} B)`)
 
     // Out-of-range env values must be ignored instead of wrapping modulo 256 (256 -> 0, -1 -> 255).
     process.env.SNIP_VIDEO_QUANTIZER = "255"
     process.env.SNIP_SCROLL_QUANTIZER = "256"
-    const scrollInvalid256 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
+    const scrollInvalid256 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })).recording!
     assert.equal(scrollInvalid256.bytes.length, scrollQ255.bytes.length, `expected invalid 256 to fall back to SNIP_VIDEO_QUANTIZER=255, not wrap to 0`)
 
     process.env.SNIP_VIDEO_QUANTIZER = "0"
     process.env.SNIP_SCROLL_QUANTIZER = "-1"
-    const scrollInvalidNeg = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
+    const scrollInvalidNeg = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })).recording!
     assert.equal(scrollInvalidNeg.bytes.length, scrollQ0.bytes.length, `expected invalid -1 to fall back to SNIP_VIDEO_QUANTIZER=0, not wrap to 255`)
 
     // Default writer (used by hovers) ignores SNIP_SCROLL_QUANTIZER and still honours SNIP_VIDEO_QUANTIZER.
     const frames = [{ png: await noisyFrame(0, 160, 120), delay: 100 }, { png: await noisyFrame(12, 160, 120), delay: 100 }]
     process.env.SNIP_SCROLL_QUANTIZER = "255"
     process.env.SNIP_VIDEO_QUANTIZER = "0"
-    const hoverUsesVideo = await encodeRecording(browser, frames, { format: "webm" })
+    const hoverUsesVideo = await encodeRecording(owner, frames, { format: "webm" })
     process.env.SNIP_SCROLL_QUANTIZER = "0"
     process.env.SNIP_VIDEO_QUANTIZER = "255"
-    const hoverUsesVideoCoarse = await encodeRecording(browser, frames, { format: "webm" })
+    const hoverUsesVideoCoarse = await encodeRecording(owner, frames, { format: "webm" })
     assert.ok(hoverUsesVideo.bytes.length > hoverUsesVideoCoarse.bytes.length, `default writer should follow SNIP_VIDEO_QUANTIZER (${hoverUsesVideo.bytes.length} vs ${hoverUsesVideoCoarse.bytes.length})`)
 
     // Explicit quantizer (used by live clips: 40/52) ignores both env vars, including explicit 0, and supports >63.
     process.env.SNIP_SCROLL_QUANTIZER = "255"
     process.env.SNIP_VIDEO_QUANTIZER = "255"
-    const explicitQ0 = await encodeRecording(browser, frames, { format: "webm", quantizer: 0 })
-    const explicitQ63 = await encodeRecording(browser, frames, { format: "webm", quantizer: 63 })
-    const explicitQ64 = await encodeRecording(browser, frames, { format: "webm", quantizer: 64 })
-    const explicitQ255 = await encodeRecording(browser, frames, { format: "webm", quantizer: 255 })
+    const explicitQ0 = await encodeRecording(owner, frames, { format: "webm", quantizer: 0 })
+    const explicitQ63 = await encodeRecording(owner, frames, { format: "webm", quantizer: 63 })
+    const explicitQ64 = await encodeRecording(owner, frames, { format: "webm", quantizer: 64 })
+    const explicitQ255 = await encodeRecording(owner, frames, { format: "webm", quantizer: 255 })
     assert.ok(explicitQ0.bytes.length > explicitQ63.bytes.length, `explicit Q=0 (${explicitQ0.bytes.length}) > Q=63 (${explicitQ63.bytes.length})`)
     assert.equal(explicitQ63.bytes.length, explicitQ64.bytes.length, `Chromium rounds Q=63 and Q=64 to the same base_q_idx=64`)
     assert.ok(explicitQ64.bytes.length > explicitQ255.bytes.length, `explicit Q=64 (${explicitQ64.bytes.length}) > Q=255 (${explicitQ255.bytes.length})`)
@@ -198,13 +206,14 @@ test("SNIP_SCROLL_QUANTIZER overrides scroll encoding including explicit 0 witho
     else process.env.SNIP_SCROLL_QUANTIZER = prevScroll
     if (prevVideo === undefined) delete process.env.SNIP_VIDEO_QUANTIZER
     else process.env.SNIP_VIDEO_QUANTIZER = prevVideo
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
 
 test("multi-keyframe long WebM preserves increasing timestamps, 5 s keyframe intervals, cues, colour, duration and seek", { timeout: 60_000 }, async () => {
   const { browser } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     // 25 frames x 500 ms = 12.5 s (keyframes requested at 0, 5000, 10000 ms).
     const frameCount = 25
@@ -214,7 +223,7 @@ test("multi-keyframe long WebM preserves increasing timestamps, 5 s keyframe int
       png: await frame(COLORS[i % COLORS.length]!, 160, 120),
       delay: delayMs,
     })))
-    const rec = await encodeRecording(browser, frames, { format: "webm", quantizer: 72 })
+    const rec = await encodeRecording(owner, frames, { format: "webm", quantizer: 72 })
     const dm = demuxWebm(rec.bytes)
     assert.equal(dm.codec, "V_VP9")
     assert.deepEqual([dm.width, dm.height], [160, 120])
@@ -236,7 +245,148 @@ test("multi-keyframe long WebM preserves increasing timestamps, 5 s keyframe int
       assert.ok(near(c, want), `seek sample ${i} saw ${c}, expected ${want}`)
     })
   } finally {
-    await closeRenderer()
+    await owner.dispose()
+    await browser.close()
+  }
+})
+
+test("distinct concurrent clips in one browser keep independent pixels and timestamps, even when owner A closes mid-encode", { timeout: 60_000 }, async () => {
+  const { browser } = await launchTestBrowser()
+  const ownerA = createSheetRenderer(browser)
+  const ownerB = createSheetRenderer(browser)
+  const ownerC = createSheetRenderer(browser)
+  try {
+    const framesA = [
+      { png: await frame([220, 40, 40], 160, 96), delay: 300 },
+      { png: await frame([240, 200, 20], 160, 96), delay: 300 },
+      { png: await frame([200, 60, 180], 160, 96), delay: 400 },
+    ]
+    const framesB = [
+      { png: await frame([30, 180, 70], 160, 96), delay: 300 },
+      { png: await frame([40, 80, 230], 160, 96), delay: 400 },
+      { png: await frame([20, 190, 210], 160, 96), delay: 500 },
+    ]
+    const [recA, recB] = await Promise.all([
+      encodeRecording(ownerA, framesA, { format: "webm" }),
+      encodeRecording(ownerB, framesB, { format: "webm" }),
+    ])
+    assert.deepEqual(demuxWebm(recA.bytes).frames.map((f) => f.ms), [0, 300, 600])
+    assert.deepEqual(demuxWebm(recB.bytes).frames.map((f) => f.ms), [0, 300, 700])
+    const playedA = await playWithOwner(ownerA, recA.bytes, [0.1, 0.45, 0.8])
+    const playedB = await playWithOwner(ownerB, recB.bytes, [0.1, 0.5, 0.95])
+    assert.ok(Math.abs(playedA.duration - 1.0) < 0.05, `duration A ${playedA.duration}`)
+    assert.ok(Math.abs(playedB.duration - 1.2) < 0.05, `duration B ${playedB.duration}`)
+    assert.ok(near(playedA.colors[0]!, [220, 40, 40]))
+    assert.ok(near(playedA.colors[1]!, [240, 200, 20]))
+    assert.ok(near(playedA.colors[2]!, [200, 60, 180]))
+    assert.ok(near(playedB.colors[0]!, [30, 180, 70]))
+    assert.ok(near(playedB.colors[1]!, [40, 80, 230]))
+    assert.ok(near(playedB.colors[2]!, [20, 190, 210]))
+
+    // Start encoding on ownerC and opening on ownerD, dispose both during setup/encode while ownerB decodes its own clip.
+    const writerC = await recordingWriter(ownerC, { format: "webm" })
+    await writerC.add(framesA[0]!.png, 200)
+    const setupEntered = Promise.withResolvers<void>()
+    const setupRelease = Promise.withResolvers<void>()
+    const delayedBrowser = Object.create(browser, {
+      newContext: { value: async (options: Parameters<typeof browser.newContext>[0]) => {
+        setupEntered.resolve()
+        await setupRelease.promise
+        return browser.newContext(options)
+      } },
+    }) as typeof browser
+    const ownerD = createSheetRenderer(delayedBrowser)
+    const setupD = ownerD.open().then(() => "opened", (error: unknown) => error)
+    await setupEntered.promise
+    const decodeB = playWithOwner(ownerB, recB.bytes, [0.1, 0.5, 0.95])
+    await Promise.all([ownerC.dispose(), ownerD.dispose()])
+    setupRelease.resolve()
+    assert.ok((await setupD) instanceof Error, "ownerD disposed during setup must fail")
+    await assert.rejects(writerC.add(framesA[1]!.png, 200))
+    const decodedB = await decodeB
+    assert.ok(near(decodedB.colors[0]!, [30, 180, 70]))
+    assert.ok(near(decodedB.colors[1]!, [40, 80, 230]))
+    assert.ok(near(decodedB.colors[2]!, [20, 190, 210]))
+    await writerC.abort() // idempotent
+  } finally {
+    await Promise.allSettled([ownerA.dispose(), ownerB.dispose(), ownerC.dispose()])
+    assert.equal(browser.contexts().length, 0)
+    await browser.close()
+  }
+})
+
+test("a cancelled or failed probe never poisons WebCodecs support for later owners, and abort() cleans up one-frame writers", { timeout: 60_000 }, async () => {
+  const { browser } = await launchTestBrowser()
+  const abort = new AbortController()
+  const cancelledOwner = createSheetRenderer(browser, { signal: abort.signal })
+  const healthyOwner = createSheetRenderer(browser)
+  try {
+    abort.abort(new Error("cancelled before probe"))
+    await assert.rejects(recordingWriter(cancelledOwner, { format: "webm" }))
+
+    // A transient goto failure on a separate owner must not poison healthyOwner either.
+    let failOnce = true
+    const flaky = Object.create(browser, {
+      newContext: { value: async (options: Parameters<typeof browser.newContext>[0]) => {
+        const ctx = await browser.newContext(options)
+        if (failOnce) {
+          failOnce = false
+          const newPage = ctx.newPage.bind(ctx)
+          ctx.newPage = async () => {
+            const p = await newPage()
+            const route = p.route.bind(p)
+            p.route = (async (url: string) => route(url, (r) => r.abort("failed"))) as typeof p.route
+            return p
+          }
+        }
+        return ctx
+      } },
+    }) as typeof browser
+    const flakyOwner = createSheetRenderer(flaky)
+    await assert.rejects(recordingWriter(flakyOwner, { format: "webm" }))
+    await flakyOwner.dispose()
+
+    const writer = await recordingWriter(healthyOwner, { format: "webm" })
+    assert.equal(writer.format, "webm", "prior cancelled/failed openings must not poison VP9 capability")
+    // One-frame path followed by abort() releases the lease so the next recording succeeds on the same owner.
+    await writer.add(await frame(COLORS[0], 160, 96), 200)
+    await writer.abort()
+    await writer.abort() // idempotent
+    const next = await encodeRecording(healthyOwner, [
+      { png: await frame(COLORS[1], 160, 96), delay: 200 },
+      { png: await frame(COLORS[2], 160, 96), delay: 200 },
+    ], { format: "webm" })
+    assert.equal(next.ext, "webm")
+  } finally {
+    await Promise.allSettled([cancelledOwner.dispose(), healthyOwner.dispose()])
+    assert.equal(browser.contexts().length, 0)
+    await browser.close()
+  }
+})
+
+test("two recordings sharing one owner serialize from start through finish without clobbering encoder state", { timeout: 60_000 }, async () => {
+  const { browser } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
+  try {
+    const w1 = await recordingWriter(owner, { format: "webm" })
+    const w2 = await recordingWriter(owner, { format: "webm" })
+    await w1.add(await frame(COLORS[0], 160, 96), 300)
+    const w2Add = w2.add(await frame(COLORS[1], 160, 96), 300)
+    await w1.add(await frame(COLORS[0], 160, 96), 400)
+    const rec1 = await w1.finish()
+    await w2Add
+    await w2.add(await frame(COLORS[2], 160, 96), 300)
+    await w2.add(await frame(COLORS[0], 160, 96), 400)
+    const rec2 = await w2.finish()
+    assert.deepEqual(demuxWebm(rec1.bytes).frames.map((f) => f.ms), [0, 300])
+    assert.deepEqual(demuxWebm(rec2.bytes).frames.map((f) => f.ms), [0, 300, 600])
+    const p1 = await playWithOwner(owner, rec1.bytes, [0.1, 0.5])
+    const p2 = await playWithOwner(owner, rec2.bytes, [0.1, 0.45, 0.8])
+    assert.ok(Math.abs(p1.duration - 0.7) < 0.05 && near(p1.colors[0]!, COLORS[0]) && near(p1.colors[1]!, COLORS[0]))
+    assert.ok(Math.abs(p2.duration - 1.0) < 0.05 && near(p2.colors[0]!, COLORS[1]) && near(p2.colors[1]!, COLORS[2]) && near(p2.colors[2]!, COLORS[0]))
+  } finally {
+    await owner.dispose()
+    assert.equal(browser.contexts().length, 0)
     await browser.close()
   }
 })

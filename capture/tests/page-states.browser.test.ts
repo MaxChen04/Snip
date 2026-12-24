@@ -5,7 +5,6 @@ import { chromium } from "playwright"
 import type { Job, JobComplete, PageUpload } from "../../web/shared/types"
 import { BOT_CHECK, diagnoseCaptureError } from "../../web/shared/capture-errors"
 import { captureJob } from "../src/capture"
-import { closeRenderer } from "../src/sheet"
 
 // A capture that ended on a sign-in page says so on the page it saves, the website is not named after it, and two links that
 // both landed on the same sign-in page save it once. One that met a robot check where the page should be saves nothing and says why.
@@ -84,7 +83,6 @@ test("pages that landed on a sign-in page are labelled so, saved once, and name 
         // The site's sitemap lists other pages: a crawl that met a robot check at its start doesn't go on to them.
       }
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })

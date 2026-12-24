@@ -8,7 +8,6 @@ import type { Job, PageUpload } from "../../web/shared/types"
 import { validAssets } from "../../web/worker/assets"
 import type { SnipApi } from "../src/api"
 import { captureJob } from "../src/capture"
-import { closeRenderer } from "../src/sheet"
 import { UNSAFE_SVG } from "../src/assets"
 
 // A page that uses images every way the DOM parser used to miss: a header logo, an inline sprite, <picture> sizes, a CSS background,
@@ -151,7 +150,6 @@ test("a capture keeps every asset the page used, tied to its element and section
       })
     } finally {
       await browser.close()
-      await closeRenderer()
     }
   })
 })

@@ -1,6 +1,7 @@
 import type { Browser, BrowserContext, Page } from "playwright"
 import type { AnimationFrame, AnimationMeta } from "../../web/shared/types"
 import type { SnipApi } from "./api"
+import { within } from "./deadline"
 import { imageSize, type Frame } from "./gif"
 
 // Still representations of an animation, for models that can't watch a GIF (many only read the first frame).
@@ -8,6 +9,7 @@ import { imageSize, type Frame } from "./gif"
 const SHEET_FRAMES = Math.min(16, Math.max(2, Number(process.env.SHEET_FRAMES ?? 9)))
 const SHEET_WIDTH = Math.max(600, Number(process.env.SHEET_WIDTH ?? 1536))
 const SHEET_COLUMNS = 3
+const DEFAULT_TEARDOWN_MS = 10_000
 
 /** Evenly spaced indexes that always include the first and last frame. */
 export function sampleIndexes(n: number, k = SHEET_FRAMES) {
@@ -22,54 +24,306 @@ export function pickStills(frames: Frame[]) {
   return [...new Set(sampleIndexes(frames.length).map(nearest))]
 }
 
-// One helper page renders every still and contact sheet and encodes recordings (video.ts). It is served at
+// Each owner's helper page renders its stills and contact sheets and encodes its recordings (video.ts). It is served at
 // http://localhost/ (answered here, never fetched) so it is a secure context, which WebCodecs needs.
 const HELPER_URL = "http://localhost/snip-helper"
-let rendererPage: Page | null = null
-/** The helper's context while it opens: until its page has loaded, nothing else can reach it to close it. */
-let openingContext: BrowserContext | null = null
-/** The capture the helper works for. Once it is cancelled no helper opens, so nothing can wait in one until the page deadline. */
-let fence: AbortSignal | null = null
 
-/** Tie the helper to a capture's cancellation until the returned release is called. */
-export function fenceRenderer(signal: AbortSignal) {
-  fence = signal
-  return () => {
-    if (fence === signal) fence = null
+export interface SheetRendererOptions {
+  /** Cancellation signal tied to this owner (e.g. a job's cancel signal or an idle analysis deadline). */
+  signal?: AbortSignal
+  /** Max time to wait when closing a helper context during release/dispose. Defaults to 10 s. */
+  teardownMs?: number
+}
+
+export interface SheetLease {
+  readonly generation: number
+  readonly owner: SheetRenderer
+  /** Open or reuse this owner's helper page for this lease's generation. */
+  open(): Promise<Page>
+  /** True while this lease's generation is current and the owner is not disposed or aborted. */
+  active(): boolean
+  /** Release exclusive access to the helper page. Idempotent and safe if superseded by release/dispose. */
+  release(): void
+}
+
+export interface SheetRenderer {
+  readonly browser: Browser
+  readonly disposed: boolean
+  readonly signal: AbortSignal | undefined
+  readonly generation: number
+  /** Acquire exclusive sequential access to this owner's helper page (e.g. a full recording or document render). */
+  acquire(signal?: AbortSignal): Promise<SheetLease>
+  /** Open or reuse this owner's helper page (single-flight, generation-fenced). */
+  open(): Promise<Page>
+  /**
+   * Release/reset the helper context so later work on this owner opens a fresh page.
+   * Advances the generation fence so timed-out work cannot reopen a helper or close the next generation.
+   */
+  release(): Promise<void>
+  /**
+   * Terminal, idempotent dispose. Prevents future opens, wakes queued leases, and closes active/pending contexts
+   * bounded by teardownMs. Late completions are closed and quarantined.
+   */
+  dispose(): Promise<void>
+}
+
+export class SheetRendererDisposedError extends Error {
+  constructor() {
+    super("SheetRenderer has been disposed")
+    this.name = "SheetRendererDisposedError"
   }
 }
 
-export async function renderer(browser: Browser) {
-  const signal = fence
-  signal?.throwIfAborted()
-  if (rendererPage && !rendererPage.isClosed() && rendererPage.context().browser() === browser && browser.isConnected()) return rendererPage
-  const ctx = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 })
-  openingContext = ctx
-  try {
-    signal?.throwIfAborted()
-    const page = await ctx.newPage()
-    await page.route(HELPER_URL, (route) => route.fulfill({ contentType: "text/html", body: "<!doctype html><title>snip</title>" }))
-    await page.goto(HELPER_URL)
-    signal?.throwIfAborted()
-    rendererPage = page
-    return page
-  } catch (error) {
-    await ctx.close().catch(() => {})
-    throw error
-  } finally {
-    if (openingContext === ctx) openingContext = null
+class SheetRendererReleasedError extends Error {
+  constructor() {
+    super("SheetRenderer was released while opening")
+    this.name = "SheetRendererReleasedError"
   }
 }
 
-/**
- * Close the helper page once a page's stills are done, so its process doesn't idle through the next capture.
- * After a cancellation it also closes a helper that is still opening.
- */
-export async function closeRenderer() {
-  const page = rendererPage
-  const opening = fence?.aborted ? openingContext : null
-  rendererPage = null
-  await Promise.allSettled([page?.context().close(), opening?.close()])
+const abortReason = (signal: AbortSignal) => signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError" })
+
+/** Create an isolated helper-page owner bound to one browser and optional cancellation signal. */
+export function createSheetRenderer(browser: Browser, options: SheetRendererOptions = {}): SheetRenderer {
+  const signal = options.signal
+  const teardownMs = options.teardownMs ?? DEFAULT_TEARDOWN_MS
+  let disposed = false
+  let generation = 0
+  let activePage: Page | null = null
+  let activeContext: BrowserContext | null = null
+  let opening: { gen: number; promise: Promise<Page> } | null = null
+  let pendingContext: { gen: number; ctx: BrowserContext | null } | null = null
+  let abortClose: Promise<void> | null = null
+  let disposing: Promise<void> | null = null
+
+  // Lease queue serializes multi-step stages (such as a recording from first add() through finish()/abort())
+  // on one owner while keeping separate owners completely concurrent.
+  type LeaseState = { gen: number; released: boolean }
+  let activeLease: LeaseState | null = null
+  const waiters: Array<{
+    signal?: AbortSignal
+    settle: (lease: SheetLease) => void
+    cancel: (error: unknown) => void
+  }> = []
+  const closeCache = new WeakMap<BrowserContext, Promise<void>>()
+
+  const closeContextOnce = (ctx: BrowserContext): Promise<void> => {
+    let existing = closeCache.get(ctx)
+    if (!existing) {
+      existing = ctx.close().catch(() => {})
+      closeCache.set(ctx, existing)
+    }
+    return existing
+  }
+
+  const closeContextBounded = (ctx: BrowserContext) => within(teardownMs, closeContextOnce(ctx))
+
+  const throwIfUnavailable = (expectedGen?: number) => {
+    if (signal?.aborted) throw abortReason(signal)
+    if (disposed) throw new SheetRendererDisposedError()
+    if (expectedGen !== undefined && expectedGen !== generation) throw new SheetRendererReleasedError()
+  }
+
+  const cancelWaiters = (error: unknown) => {
+    while (waiters.length) waiters.shift()!.cancel(error)
+  }
+
+  let owner: SheetRenderer
+  const makeLease = (): SheetLease => {
+    const leaseState: LeaseState = { gen: generation, released: false }
+    activeLease = leaseState
+    return {
+      generation: leaseState.gen,
+      owner,
+      active: () => !leaseState.released && !disposed && !signal?.aborted && leaseState.gen === generation,
+      open: () => openForGeneration(leaseState.gen),
+      release: () => {
+        if (leaseState.released) return
+        leaseState.released = true
+        if (activeLease === leaseState) {
+          activeLease = null
+          wakeNextWaiter()
+        }
+      },
+    }
+  }
+
+  const wakeNextWaiter = () => {
+    while (!activeLease && waiters.length) {
+      const next = waiters.shift()!
+      if (next.signal?.aborted) {
+        next.cancel(abortReason(next.signal))
+        continue
+      }
+      if (signal?.aborted || disposed) {
+        const error = signal?.aborted ? abortReason(signal) : new SheetRendererDisposedError()
+        next.cancel(error)
+        cancelWaiters(error)
+        return
+      }
+      // Reserve ownership synchronously during handoff so an acquire() called before the woken
+      // waiter's continuation runs queues behind it instead of breaking exclusivity.
+      next.settle(makeLease())
+      return
+    }
+  }
+
+  const resetCurrentGeneration = (terminal: boolean): Promise<void> => {
+    generation++
+    if (terminal) disposed = true
+    const page = activePage
+    const ctx = activeContext
+    const pendingCtx = pendingContext?.ctx ?? null
+    activePage = null
+    activeContext = null
+    opening = null
+    pendingContext = null
+    if (activeLease) {
+      activeLease.released = true
+      activeLease = null
+    }
+    const closes: Promise<void>[] = []
+    if (page && ctx) closes.push(closeContextOnce(ctx))
+    else if (ctx) closes.push(closeContextOnce(ctx))
+    if (pendingCtx && pendingCtx !== ctx) closes.push(closeContextOnce(pendingCtx))
+    if (terminal) cancelWaiters(signal?.aborted ? abortReason(signal) : new SheetRendererDisposedError())
+    else wakeNextWaiter()
+    return closes.length ? within(teardownMs, Promise.allSettled(closes)) : Promise.resolve()
+  }
+
+  const onAbort = () => {
+    abortClose = resetCurrentGeneration(false)
+    cancelWaiters(abortReason(signal!))
+  }
+  if (signal) {
+    if (signal.aborted) onAbort()
+    else signal.addEventListener("abort", onAbort, { once: true })
+  }
+
+  const openForGeneration = async (expectedGen?: number): Promise<Page> => {
+    throwIfUnavailable(expectedGen)
+    if (activePage && !activePage.isClosed() && activeContext && activePage.context().browser() === browser && browser.isConnected()) {
+      return activePage
+    }
+    // Discard a dead page/context before opening a replacement.
+    if (activePage || activeContext) {
+      const staleCtx = activeContext
+      activePage = null
+      activeContext = null
+      if (staleCtx) void closeContextBounded(staleCtx)
+    }
+    if (!browser.isConnected()) throw new Error("The capture browser closed")
+    const gen = generation
+    if (opening && opening.gen === gen) return opening.promise
+
+    const pending = { gen, ctx: null as BrowserContext | null }
+    pendingContext = pending
+
+    const promise = (async () => {
+      let ctx: BrowserContext | null = null
+      try {
+        throwIfUnavailable(gen)
+        ctx = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 })
+        if (gen !== generation || disposed || signal?.aborted) {
+          await closeContextBounded(ctx)
+          throwIfUnavailable(gen)
+        }
+        pending.ctx = ctx
+        const page = await ctx.newPage()
+        throwIfUnavailable(gen)
+        await page.route(HELPER_URL, (route) => {
+          void route.fulfill({ contentType: "text/html", body: "<!doctype html><title>snip</title>" }).catch(() => {})
+        })
+        throwIfUnavailable(gen)
+        await page.goto(HELPER_URL)
+        throwIfUnavailable(gen)
+        activeContext = ctx
+        activePage = page
+        return page
+      } catch (error) {
+        if (ctx) await closeContextBounded(ctx)
+        throw error
+      } finally {
+        if (opening?.gen === gen) opening = null
+        if (pendingContext?.gen === gen) pendingContext = null
+      }
+    })()
+    opening = { gen, promise }
+    return promise
+  }
+
+  owner = {
+    browser,
+    get disposed() { return disposed },
+    signal,
+    get generation() { return generation },
+
+    async acquire(waitSignal?: AbortSignal): Promise<SheetLease> {
+      waitSignal?.throwIfAborted()
+      throwIfUnavailable()
+      if (activeLease) {
+        const lease = await new Promise<SheetLease>((resolve, reject) => {
+          const entry = {
+            signal: waitSignal,
+            settle: (granted: SheetLease) => {
+              cleanup()
+              resolve(granted)
+            },
+            cancel: (error: unknown) => {
+              cleanup()
+              reject(error)
+            },
+          }
+          const onWaitAbort = () => {
+            const idx = waiters.indexOf(entry)
+            if (idx >= 0) waiters.splice(idx, 1)
+            cleanup()
+            reject(abortReason(waitSignal!))
+          }
+          const cleanup = () => {
+            waitSignal?.removeEventListener("abort", onWaitAbort)
+          }
+          if (waitSignal) {
+            if (waitSignal.aborted) { onWaitAbort(); return }
+            waitSignal.addEventListener("abort", onWaitAbort, { once: true })
+          }
+          waiters.push(entry)
+        })
+        if (waitSignal?.aborted) {
+          lease.release()
+          throw abortReason(waitSignal)
+        }
+        if (signal?.aborted || disposed || lease.generation !== generation) {
+          lease.release()
+          throwIfUnavailable(lease.generation)
+        }
+        return lease
+      }
+      waitSignal?.throwIfAborted()
+      throwIfUnavailable()
+      return makeLease()
+    },
+
+    open: () => openForGeneration(),
+
+    release: async () => {
+      if (disposed) {
+        await disposing
+        return
+      }
+      const pending = abortClose
+      await Promise.allSettled([pending, resetCurrentGeneration(false)])
+    },
+
+    dispose: async () => {
+      if (disposing) return disposing
+      if (signal) signal.removeEventListener("abort", onAbort)
+      const pending = abortClose
+      disposing = Promise.allSettled([pending, resetCurrentGeneration(true)]).then(() => {})
+      return disposing
+    },
+  }
+  return owner
 }
 
 export const imageDataUrl = (image: Buffer) => `data:image/${image[0] === 0xff ? "jpeg" : "png"};base64,${image.toString("base64")}`
@@ -79,29 +333,39 @@ export async function decodeImages(page: Page) {
   await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode())))
 }
 
-/** Render an HTML document into the helper page, wait for images to decode, capture a JPEG, and clear the DOM. */
+const clearDom = async (lease: SheetLease, page: Page | null) => {
+  if (!page || page.isClosed() || !lease.active()) return
+  await page.setContent("").catch(() => {}) // drop the decoded frames until the next render
+}
+
+/** Render an HTML document into the owner's helper page, wait for images to decode, capture a JPEG, and clear the DOM. */
 export async function renderJpegDocument(
-  browser: Browser,
+  owner: SheetRenderer,
   { width, height, html, quality = 80 }: { width: number; height: number; html: string; quality?: number },
 ): Promise<Buffer> {
-  const page = await renderer(browser)
-  await page.setViewportSize({ width, height })
-  await page.setContent(html)
+  const lease = await owner.acquire()
+  let page: Page | null = null
   try {
+    page = await lease.open()
+    await page.setViewportSize({ width, height })
+    await page.setContent(html)
     await decodeImages(page)
     return await page.screenshot({ type: "jpeg", quality })
   } finally {
-    await page.setContent("").catch(() => {}) // drop the decoded frames until the next render
+    await clearDom(lease, page)
+    lease.release()
   }
 }
 
 /** Re-encode same-size PNG frames as JPEGs: decode them in one document, then show and capture each in turn. */
-async function toJpegs(browser: Browser, pngs: Buffer[], width: number, height: number) {
+async function toJpegs(owner: SheetRenderer, pngs: Buffer[], width: number, height: number) {
   if (!pngs.length) return []
-  const page = await renderer(browser)
-  await page.setViewportSize({ width, height })
-  await page.setContent(`<style>*{margin:0}img{display:block;position:fixed;top:0;left:0;visibility:hidden}</style>${pngs.map((png) => `<img src="${imageDataUrl(png)}" width="${width}" height="${height}">`).join("")}`)
+  const lease = await owner.acquire()
+  let page: Page | null = null
   try {
+    page = await lease.open()
+    await page.setViewportSize({ width, height })
+    await page.setContent(`<style>*{margin:0}img{display:block;position:fixed;top:0;left:0;visibility:hidden}</style>${pngs.map((png) => `<img src="${imageDataUrl(png)}" width="${width}" height="${height}">`).join("")}`)
     await decodeImages(page)
     const out: Buffer[] = []
     for (let i = 0; i < pngs.length; i++) {
@@ -110,12 +374,13 @@ async function toJpegs(browser: Browser, pngs: Buffer[], width: number, height: 
     }
     return out
   } finally {
-    await page.setContent("").catch(() => {})
+    await clearDom(lease, page)
+    lease.release()
   }
 }
 
 /** Tile frames into a labelled grid. Labels show order and playback time, plus measured offsets or scroll position when known. */
-async function contactSheet(browser: Browser, frames: { image: Buffer; label: string }[], frameW: number, frameH: number) {
+async function contactSheet(owner: SheetRenderer, frames: { image: Buffer; label: string }[], frameW: number, frameH: number) {
   const columns = Math.min(SHEET_COLUMNS, frames.length)
   const cellW = Math.min(frameW, Math.floor(SHEET_WIDTH / columns)) // never upscale small hover crops
   const cellH = Math.round((cellW * frameH) / frameW)
@@ -132,7 +397,7 @@ async function contactSheet(browser: Browser, frames: { image: Buffer; label: st
   const html = `<style>*{margin:0;box-sizing:border-box}body{display:grid;grid-template-columns:repeat(${columns},${cellW}px);background:#fff}
     figure{border:1px solid #ddd}img{display:block;object-fit:contain;background:#f4f4f4}
     figcaption{height:${labelH}px;font:12px/${labelH}px ui-monospace,Menlo,monospace;padding:0 6px;color:#111;background:#fafafa;white-space:nowrap;overflow:hidden}</style>${cells}`
-  const buf = await renderJpegDocument(browser, { width, height, html, quality: 80 })
+  const buf = await renderJpegDocument(owner, { width, height, html, quality: 80 })
   return { buf, width, height, columns }
 }
 
@@ -141,7 +406,7 @@ async function contactSheet(browser: Browser, frames: { image: Buffer; label: st
  * `frames` are the GIF's source frames; a frame's `still`, when present, is its full-size image.
  */
 export async function buildStills(
-  browser: Browser,
+  owner: SheetRenderer,
   api: SnipApi,
   keyPrefix: string,
   frames: Frame[],
@@ -159,7 +424,7 @@ export async function buildStills(
   const size = sizeOf(frames[picked[0]!]!)
   const fits = (f: Frame) => sizeOf(f).width === size.width && sizeOf(f).height === size.height
   const convert = picked.filter((i) => fits(frames[i]!) && !frames[i]!.still)
-  const converted = await toJpegs(browser, convert.map((i) => frames[i]!.png!), size.width, size.height)
+  const converted = await toJpegs(owner, convert.map((i) => frames[i]!.png!), size.width, size.height)
   const jpegs = new Map(convert.map((i, k) => [i, converted[k]!]))
   const out: AnimationFrame[] = []
   const labelled: { image: Buffer; label: string }[] = []
@@ -176,7 +441,7 @@ export async function buildStills(
   let sheetKey: string | null = null
   let sheet: AnimationMeta["sheet"] = null
   if (labelled.length > 1) {
-    const s = await contactSheet(browser, labelled, size.width, size.height)
+    const s = await contactSheet(owner, labelled, size.width, size.height)
     sheetKey = await api.upload(`${keyPrefix}-sheet.jpg`, s.buf, "image/jpeg")
     sheet = { width: s.width, height: s.height, columns: s.columns }
   }
@@ -188,13 +453,15 @@ export async function buildStills(
 
 /**
  * Cut a full-page screenshot into horizontal bands (page sections), as JPEGs. The screenshot is decoded once in
- * the helper page and each band drawn from it, which is far cheaper than asking the captured page to re-render
+ * the owner's helper page and each band drawn from it, which is far cheaper than asking the captured page to re-render
  * its full height for every section. Bands are in the screenshot's pixels; any past its bottom are clipped.
  */
-export async function cropBands(browser: Browser, jpeg: Buffer, bands: { y: number; height: number }[]): Promise<Buffer[]> {
+export async function cropBands(owner: SheetRenderer, jpeg: Buffer, bands: { y: number; height: number }[]): Promise<Buffer[]> {
   if (!bands.length) return []
-  const page = await renderer(browser)
+  const lease = await owner.acquire()
+  let page: Page | null = null
   try {
+    page = await lease.open()
     const out = await page.evaluate(async ({ src, bands }) => {
       const img = new Image()
       img.src = src
@@ -213,6 +480,7 @@ export async function cropBands(browser: Browser, jpeg: Buffer, bands: { y: numb
     }, { src: imageDataUrl(jpeg), bands })
     return out.map((b64) => Buffer.from(b64, "base64"))
   } finally {
-    await page.setContent("").catch(() => {})
+    await clearDom(lease, page)
+    lease.release()
   }
 }
