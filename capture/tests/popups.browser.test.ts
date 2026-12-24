@@ -841,3 +841,59 @@ test("HTTP/2 TLS documents with empty responseStatusText commit cleanly under po
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test("graceful stop signal does not abort in-flight document interception on guarded Chromium", { timeout: 60_000 }, async () => {
+  const stop = new AbortController()
+  let releasePage: (() => void) | null = null
+  const server = http.createServer((req, res) => {
+    if (req.url === "/slow") {
+      // Trigger graceful stop while the document response is still paused/in flight.
+      stop.abort()
+      releasePage = () => html(res, "<title>Finished Page</title><body><h1>Finished</h1><p>Done.</p></body>")
+      setTimeout(() => releasePage?.(), 150)
+      return
+    }
+    html(res, "<title>Other</title><p>other</p>")
+  })
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+  const browser = await chromium.launch({ headless: true, channel: "chromium", args: CAPTURE_ARGS, ignoreDefaultArgs: FULL_CAPTURE_IGNORED_ARGS })
+  try {
+    const saved: PageUpload[] = []
+    let pausedCount = 0
+    const api = {
+      control: async () => null,
+      progress: async () => {},
+      upload: async (key: string) => key,
+      addPage: async (_id: string, page: PageUpload) => { saved.push(page) },
+      complete: async () => {},
+      pause: async () => true,
+    }
+    const job = {
+      id: "graceful-stop",
+      url: `http://127.0.0.1:${(server.address() as { port: number }).port}/slow`,
+      mode: "crawl",
+      maxPages: 2,
+      attempt,
+      lease: "l1",
+      resume: null,
+      options: null,
+      features: [],
+    } as unknown as Job
+    await captureJob(browser, api as never, job, stop.signal, undefined, {
+      popupGuard: true,
+      popupGuardHooks: {
+        onResponseEvent: () => {
+          pausedCount++
+          return false
+        },
+      },
+    })
+    assert.ok(pausedCount >= 1, "document interception ran")
+    assert.deepEqual(saved.map((p) => p.title), ["Finished Page"], "active page finished loading and saved despite graceful stop")
+  } finally {
+    await closeRenderer()
+    await browser.close()
+    server.closeAllConnections()
+    await new Promise<void>((r) => server.close(() => r()))
+  }
+})

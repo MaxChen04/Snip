@@ -929,3 +929,120 @@ test("recordLiveSections rejects short injected screencast frames, retries once,
     await browser.close()
   }
 })
+
+test("recordLiveSections propagates restore-failed even when a grown section exits via continue", { timeout: 60_000 }, async () => {
+  const { recordLiveSections, GeometryError } = await import("../src/capture")
+  const { createGeometryDiagnostics } = await import("../src/frame-geometry")
+  const { closeRenderer } = await import("../src/sheet")
+  const sharp = (await import("sharp")).default
+  const { browser, policy } = await (await import("./browser-launcher")).launchTestBrowser()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    await page.setContent(`<style>body{margin:0}.s{height:1200px;background:#2040ff}</style><section class="s"></section>`)
+    const probeA = (await sharp({ create: { width: 1440, height: 900, channels: 3, background: { r: 32, g: 64, b: 255 } } }).jpeg().toBuffer()).toString("base64")
+    const probeB = (await sharp({ create: { width: 1440, height: 900, channels: 3, background: { r: 255, g: 80, b: 32 } } }).jpeg().toBuffer()).toString("base64")
+    const origNewCdp = page.context().newCDPSession.bind(page.context())
+    ;(page.context() as unknown as { newCDPSession: typeof origNewCdp }).newCDPSession = async (p) => {
+      const real = await origNewCdp(p)
+      const listeners = new Set<(ev: unknown) => void>()
+      let timers: ReturnType<typeof setTimeout>[] = []
+      return {
+        on: (ev: string, fn: (e: unknown) => void) => { if (ev === "Page.screencastFrame") listeners.add(fn); else real.on(ev as never, fn as never) },
+        off: (ev: string, fn: (e: unknown) => void) => { if (ev === "Page.screencastFrame") listeners.delete(fn); else real.off(ev as never, fn as never) },
+        send: async (method: string, params?: { maxHeight?: number }) => {
+          if (method === "Page.screencastFrameAck") return {}
+          if (method === "Page.startScreencast") {
+            if (params?.maxHeight === 900) {
+              // Emit two differing probe frames so the section is marked moving.
+              timers.push(setTimeout(() => { for (const fn of listeners) fn({ data: probeA, metadata: { scrollOffsetY: 0, pageScaleFactor: 1, offsetTop: 0 }, sessionId: 1 }) }, 20))
+              timers.push(setTimeout(() => { for (const fn of listeners) fn({ data: probeB, metadata: { scrollOffsetY: 0, pageScaleFactor: 1, offsetTop: 0 }, sessionId: 2 }) }, 80))
+            }
+            // During the grown live window (maxHeight 1200), emit 0 frames so the loop exits via `continue`.
+            return {}
+          }
+          if (method === "Page.stopScreencast") { timers.forEach(clearTimeout); timers = []; return {} }
+          return real.send(method as never, params as never)
+        },
+        detach: async () => { timers.forEach(clearTimeout); timers = []; return real.detach() },
+      } as unknown as typeof real
+    }
+    const origSetViewportSize = page.setViewportSize.bind(page)
+    let grew = false
+    page.setViewportSize = async (size) => {
+      if (size.height === 1200) {
+        grew = true
+        return origSetViewportSize(size)
+      }
+      if (grew && size.height === 900) {
+        throw new Error("simulated restore failure")
+      }
+      return origSetViewportSize(size)
+    }
+    const diag = createGeometryDiagnostics()
+    await assert.rejects(
+      recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag }),
+      (e: unknown) => e instanceof GeometryError && e.reason === "restore-failed",
+    )
+  } finally {
+    await closeRenderer()
+    await browser.close()
+  }
+})
+
+test("recordLiveSections fallback rejects a clip whose motion stops before the quiet window", { timeout: 60_000 }, async () => {
+  const { recordLiveSections } = await import("../src/capture")
+  const { createGeometryDiagnostics } = await import("../src/frame-geometry")
+  const { closeRenderer } = await import("../src/sheet")
+  const sharp = (await import("sharp")).default
+  const { browser, policy } = await (await import("./browser-launcher")).launchTestBrowser()
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    await page.setContent(`<style>body{margin:0}.s{height:900px;background:#2040ff}</style><section class="s"></section>`)
+    const shortProbe = (await sharp({ create: { width: 1440, height: 813, channels: 3, background: { r: 32, g: 64, b: 255 } } }).jpeg().toBuffer()).toString("base64")
+    const frameA = await sharp({ create: { width: 1440, height: 900, channels: 3, background: { r: 32, g: 64, b: 255 } } }).jpeg().toBuffer()
+    const frameB = await sharp({ create: { width: 1440, height: 900, channels: 3, background: { r: 255, g: 80, b: 32 } } }).jpeg().toBuffer()
+    const origNewCdp = page.context().newCDPSession.bind(page.context())
+    ;(page.context() as unknown as { newCDPSession: typeof origNewCdp }).newCDPSession = async (p) => {
+      const real = await origNewCdp(p)
+      const listeners = new Set<(ev: unknown) => void>()
+      let iv: ReturnType<typeof setInterval> | undefined
+      return {
+        on: (ev: string, fn: (e: unknown) => void) => { if (ev === "Page.screencastFrame") listeners.add(fn); else real.on(ev as never, fn as never) },
+        off: (ev: string, fn: (e: unknown) => void) => { if (ev === "Page.screencastFrame") listeners.delete(fn); else real.off(ev as never, fn as never) },
+        send: async (method: string, params?: object) => {
+          if (method === "Page.screencastFrameAck") return {}
+          if (method === "Page.startScreencast") {
+            iv = setInterval(() => {
+              for (const fn of listeners) fn({ data: shortProbe, metadata: { scrollOffsetY: 0, pageScaleFactor: 1, offsetTop: 0 }, sessionId: 1 })
+            }, 30)
+            return {}
+          }
+          if (method === "Page.stopScreencast") { clearInterval(iv); return {} }
+          return real.send(method as never, params as never)
+        },
+        detach: async () => { clearInterval(iv); return real.detach() },
+      } as unknown as typeof real
+    }
+    const events: string[] = []
+    let probeShots = 0
+    let liveShots = 0
+    const diag = createGeometryDiagnostics()
+    page.screenshot = async () => {
+      // First fallback window is probe (alternate A/B so section is marked moving); second is live (one change, then frozen tail).
+      if (diag.windowFallbacks === 1) return ++probeShots % 2 === 1 ? frameA : frameB
+      return ++liveShots === 1 ? frameA : frameB
+    }
+    const observer = {
+      startSpan: () => ({ id: "s", end: () => {} }),
+      onEvent: (e: { type: string; kind?: string }) => { if (e.type === "live_event" && e.kind) events.push(e.kind) },
+    }
+    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 900 }], "webm", new Map(), undefined, undefined, { observer: observer as never, dispatchId: "t", ord: 0, viewport: "desktop" }, { resizeRepair: policy.guardRequired, diagnostics: diag })
+    assert.ok(diag.windowFallbacks >= 2, `expected probe + live fallback windows, got ${diag.windowFallbacks}`)
+    assert.ok(liveShots >= 3, `expected repeated fallback shots in live window, got ${liveShots}`)
+    assert.ok(events.includes("dropped_quiet"), `expected dropped_quiet, got ${JSON.stringify(events)}`)
+    assert.equal(clips[0], null, "frozen-tail fallback clip must be rejected by quiet-window check")
+  } finally {
+    await closeRenderer()
+    await browser.close()
+  }
+})

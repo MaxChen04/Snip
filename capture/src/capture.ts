@@ -1010,7 +1010,7 @@ export type LiveSectionsOptions = {
 
 type ValidFrame = { buf: Buffer; size: Size; t: number; scrollOffsetY?: number; pageScaleFactor?: number; offsetTop?: number }
 type CastResult =
-  | { ok: true; frames: ValidFrame[]; from: number; to: number; fallback: boolean; changedCount: number }
+  | { ok: true; frames: ValidFrame[]; from: number; to: number; fallback: boolean; changedCount: number; lastChangedAt: number }
   | { ok: false; reason: GeometryReason; actual: Size | null; from: number; to: number }
 
 const withCdpTimeout = <T>(ms: number, promise: Promise<T>, label: string): Promise<T> => {
@@ -1280,7 +1280,7 @@ export async function recordLiveSections(
     const to = Date.now()
     if (invalidState.value) return { ok: false, reason: invalidState.value.reason, actual: invalidState.value.actual, from: castStart, to }
     if (frames.length) tick() // the window brought valid frames: the page is painting, not just waited on
-    return { ok: true, frames, from: castStart, to, fallback: false, changedCount: frames.length }
+    return { ok: true, frames, from: castStart, to, fallback: false, changedCount: frames.length, lastChangedAt: frames.at(-1)?.t ?? castStart }
   }
 
   /**
@@ -1298,6 +1298,7 @@ export async function recordLiveSections(
     const expected: Size = { width: vw, height: view }
     const frames: ValidFrame[] = []
     let changedCount = 0
+    let lastChangedAt = 0
     const from = Date.now()
     let lastShotStart = 0
     while (Date.now() - from < ms) {
@@ -1326,12 +1327,15 @@ export async function recordLiveSections(
       diag.fallbackFrames++
       const t = Date.now()
       const prev = frames.at(-1)
-      if (!prev || !prev.buf.equals(buf)) changedCount++
+      if (!prev || !prev.buf.equals(buf)) {
+        changedCount++
+        lastChangedAt = t
+      }
       frames.push({ buf, size: check.size, t, scrollOffsetY: yAfter })
     }
     const to = Date.now()
     if (frames.length) tick()
-    return { ok: true, frames, from, to, fallback: true, changedCount }
+    return { ok: true, frames, from, to, fallback: true, changedCount, lastChangedAt }
   }
 
   const holdResize = (on: boolean) => page.evaluate((on) => new Promise<void>((done) => {
@@ -1712,8 +1716,8 @@ export async function recordLiveSections(
           if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_short" })
           continue
         }
-        const { frames, to, fallback } = acquired.result
-        if (frames.length < 2 || to - frames.at(-1)!.t > LIVE_QUIET_MS) {
+        const { frames, to, fallback, lastChangedAt } = acquired.result
+        if (frames.length < 2 || to - lastChangedAt > LIVE_QUIET_MS) {
           if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: frames.length < 2 ? "dropped_short" : "dropped_quiet" })
           continue // still, or the motion stopped: it wouldn't loop
         }
@@ -1824,7 +1828,7 @@ export async function recordLiveSections(
           try {
             await viewport(vh)
           } catch (e) {
-            restoreFailed = e instanceof GeometryError ? e : new GeometryError("restore-failed", String(e))
+            restoreFailed ??= e instanceof GeometryError ? e : new GeometryError("restore-failed", String(e))
           } finally {
             await holdResize(false)
             visibleSizeTriedFor = new Set<number>()
@@ -1832,8 +1836,9 @@ export async function recordLiveSections(
         }
         tall = false
         i = j
+        // Throw inside finally so pending continue/break statements cannot skip a failed viewport restore.
+        if (restoreFailed) throw restoreFailed
       }
-      if (restoreFailed) throw restoreFailed
     }
     recOutcome = "ok"
     } catch (error) {
@@ -2456,7 +2461,10 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
       await desktop.addInitScript(`(${MOTION_JS})({ "op": "install" })`)
       if (guardEnabled) {
         const bodyBudget = popupGuardHooks?.bodyBudget ?? createDocumentBodyBudget()
-        const guardSignal = AbortSignal.any([signal, cancelled.signal])
+        // Exclude the outer graceful-stop signal so an in-flight page can finish loading before crawl hand-back.
+        const guardSignal = popupGuardHooks?.signal
+          ? AbortSignal.any([cancelled.signal, guardAbort.signal, popupGuardHooks.signal])
+          : AbortSignal.any([cancelled.signal, guardAbort.signal])
         const hooks: PopupGuardHooks = { ...popupGuardHooks, bodyBudget, signal: guardSignal, onFatal: onGuardFatal }
         desktopGuard = createPopupGuard(desktop, hooks)
         mobileGuard = createPopupGuard(mobile, hooks)
