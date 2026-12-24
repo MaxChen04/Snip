@@ -255,8 +255,9 @@ test("motion installed before load logs entrance staggers, and names the page's 
 
 test("live clips are recorded only for sections that move, cropped to the section, with fixed bars put back", async () => {
   const { recordLiveSections } = await import("../src/capture")
-  const { closeRenderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const { browser, policy } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     await page.setContent(`<style>
@@ -268,7 +269,7 @@ test("live clips are recorded only for sections that move, cropped to the sectio
     const sharp = (await import("sharp")).default
     const blank = await sharp({ create: { width: 800, height: 1500, channels: 3, background: "white" } }).jpeg().toBuffer()
     const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
-    const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired })
+    const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     // The clip's first frame is the last patch of its band, so the screenshot shows the frame the clip starts on.
     const last = inView.patches.at(-1)!
     assert.deepEqual([last.y, last.height, last.jpeg === clips[1]!.still], [500, 500, true], "the clip's first frame is patched into the shot, over any in-view patch")
@@ -293,20 +294,21 @@ test("live clips are recorded only for sections that move, cropped to the sectio
     </style><div class="bg"></div><header>nav</header><div class="hero">hero</div><div class="rest">still</div>`)
     const shared = await recordLiveSections(page, [
       { kind: "header", label: "h", y: 0, height: 100 }, { kind: "hero", label: "hero", y: 100, height: 400 }, { kind: "section", label: "rest", y: 500, height: 900 },
-    ], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired })
+    ], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     assert.ok(shared[0] && shared[0] === shared[1], "header and hero share one clip")
     assert.deepEqual([shared[0]!.y, shared[0]!.height], [0, 500])
     assert.equal(shared[2], null)
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
 
 test("a section whose motion only starts a beat after it scrolls in is recorded, as long as the page keeps repainting", async () => {
   const { recordLiveSections } = await import("../src/capture")
-  const { closeRenderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const { browser, policy } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     // Like a product video that holds on its last frame before looping, or a demo that loads on view: nothing moves for
@@ -323,20 +325,21 @@ test("a section whose motion only starts a beat after it scrolls in is recorded,
       new IntersectionObserver((es, io) => { if (es[0].isIntersecting) { io.disconnect(); setTimeout(() => document.getElementById("box").classList.add("go"), 1000) } }).observe(document.getElementById("demo"))
     </script>`)
     const cuts = [0, 800, 1600].map((y, i) => ({ kind: "section" as const, label: `Part ${i}`, y, height: 800 }))
-    const clips = await recordLiveSections(page, cuts, "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired })
+    const clips = await recordLiveSections(page, cuts, "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     assert.equal(clips[0], null)
     assert.ok(clips[1], "the demo is recorded although it was still for the first probe window")
     assert.equal(clips[2], null)
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
 
 test("one-shot reveals and a focused caret don't make clips, and a section seen on an earlier page reuses its clip", async () => {
   const { recordLiveSections, liveSignature } = await import("../src/capture")
-  const { closeRenderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const { browser, policy } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     await page.setContent(`<style>body { margin: 0 } section { height: 500px } .reveal { opacity: 0; transition: opacity 1.2s } .reveal.in { opacity: 1 }</style>
@@ -348,11 +351,11 @@ test("one-shot reveals and a focused caret don't make clips, and a section seen 
         document.getElementById("field").focus()
       </script>`)
     const cuts = [0, 500, 1000].map((y, i) => ({ kind: "section" as const, label: `Block ${i}`, y, height: 500 }))
-    assert.deepEqual(await recordLiveSections(page, cuts, "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired }), [null, null, null])
+    assert.deepEqual(await recordLiveSections(page, cuts, "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner }), [null, null, null])
 
     const earlier = { key: "refs/r/a/p0/section-2-live.webm", height: 500, durationMs: 3000 }
     const seenCut = { ...cuts[2]!, fp: "abc" }
-    const reused = await recordLiveSections(page, [cuts[0]!, cuts[1]!, seenCut], "webm", new Map([[liveSignature(seenCut)!, earlier]]), undefined, undefined, undefined, { resizeRepair: policy.guardRequired })
+    const reused = await recordLiveSections(page, [cuts[0]!, cuts[1]!, seenCut], "webm", new Map([[liveSignature(seenCut)!, earlier]]), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     assert.deepEqual([reused[0], reused[1]], [null, null])
     assert.equal(reused[2]!.recording, null, "nothing recorded again")
     assert.deepEqual(reused[2]!.reuse, earlier)
@@ -360,7 +363,7 @@ test("one-shot reveals and a focused caret don't make clips, and a section seen 
     assert.equal(liveSignature({ kind: "section", label: "Overview", y: 0, height: 500 }), null, "nor sections without a content fingerprint")
     assert.notEqual(liveSignature({ kind: "hero", label: "Overview", y: 0, height: 500, fp: "a" }), liveSignature({ kind: "hero", label: "Overview", y: 0, height: 500, fp: "b" }), "same label and height, different content")
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
@@ -417,9 +420,10 @@ test("a full-page shot doesn't send the page a resize, and paints content-visibi
 
 test("sections that look different scrolled into view are patched into the full-page shot, down tall sections too", async () => {
   const { recordLiveSections, patchInView, fullPageShotForTest } = await import("../src/capture")
-  const { closeRenderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const sharp = (await import("sharp")).default
   const { browser, policy } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     // Reveals that undo themselves out of view: a shot taken from the top shows them hidden.
@@ -435,7 +439,7 @@ test("sections that look different scrolled into view are patched into the full-
 
     const cuts = [{ kind: "section" as const, label: "Top", y: 0, height: 600 }, { kind: "section" as const, label: "Tall", y: 600, height: 1500 }, { kind: "section" as const, label: "End", y: 2100, height: 600 }]
     const inView = { shot: shot.buf, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
-    await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired })
+    await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     assert.ok(inView.patches.length >= 2, `the tall section is patched in several frames, got ${inView.patches.length}`)
     assert.ok(inView.patches.every((p) => p.y >= 600 && p.y < 2100), "only the section that differs")
     const patched = await patchInView(shot.buf, inView.patches)
@@ -444,7 +448,7 @@ test("sections that look different scrolled into view are patched into the full-
     assert.ok(teal(await px(patched, 400, 1950)), "the reveal far down the tall section is in")
     assert.deepEqual((await px(patched, 400, 300)).slice(0, 3), (await px(shot.buf, 400, 300)).slice(0, 3), "sections that match are left alone")
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
@@ -452,8 +456,9 @@ test("sections that look different scrolled into view are patched into the full-
 test("only bars pinned to the viewport edges are hidden: fixed backgrounds and pinned section content stay", async () => {
   const { recordLiveSections } = await import("../src/capture")
   const sharp = (await import("sharp")).default
-  const { closeRenderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const { browser, policy } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     // The only motion on the page is a full-screen fixed background, and a header bar that blinks.
@@ -469,7 +474,7 @@ test("only bars pinned to the viewport edges are hidden: fixed backgrounds and p
     // A blank shot, so every section differs and keeps its in-view frame: that frame shows what was hidden.
     const blank = await sharp({ create: { width: 800, height: 1800, channels: 3, background: "white" } }).jpeg().toBuffer()
     const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
-    const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired })
+    const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     assert.ok(clips[1] && clips[2], "the fixed background is kept, so lower sections still move")
     const frame = inView.patches.find((p) => p.y === 600)!
     const px = [...(await sharp(frame.jpeg).extract({ left: 100, top: 20, width: 1, height: 1 }).raw().toBuffer())]
@@ -477,14 +482,13 @@ test("only bars pinned to the viewport edges are hidden: fixed backgrounds and p
     await page.evaluate(() => scrollTo(0, 600))
     assert.deepEqual(await page.evaluate(() => ["#bar", "#bg", ".col"].map((s) => getComputedStyle(document.querySelector(s)!).visibility)), ["visible", "visible", "visible"], "everything is restored afterwards")
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
 
 test("a fixed header and a stuck sticky sub-nav do not repeat in the stitched shot, a floating widget shows once in the first viewport, and a sticky one in its place stays", async () => {
   const { recordLiveSections, patchInView, fullPageShotAtForTest, OBSERVED_FOR_TEST, HOLD_RESIZE_FOR_TEST } = await import("../src/capture")
-  const { closeRenderer } = await import("../src/sheet")
   const sharp = (await import("sharp")).default
   const browser = await launch()
   try {
@@ -529,14 +533,12 @@ test("a fixed header and a stuck sticky sub-nav do not repeat in the stitched sh
     assert.equal(await page.evaluate(() => document.querySelectorAll("[data-snip-live-hidden]").length), 0, "everything is restored afterwards")
     assert.equal(await page.evaluate(() => (document.querySelector("#top nav") as HTMLElement).style.cssText + (document.querySelector("#sub") as HTMLElement).style.cssText), "", "no style is left behind")
   } finally {
-    await closeRenderer()
     await browser.close()
   }
 })
 
 test("a floating widget stays in the first viewport when a header section is followed by a hero that starts below it", async () => {
   const { recordLiveSections, patchInView, fullPageShotAtForTest, OBSERVED_FOR_TEST, HOLD_RESIZE_FOR_TEST } = await import("../src/capture")
-  const { closeRenderer } = await import("../src/sheet")
   const sharp = (await import("sharp")).default
   const browser = await launch()
   try {
@@ -564,7 +566,6 @@ test("a floating widget stays in the first viewport when a header section is fol
     const orange = Array.from({ length: info.height }, (_, y) => y).filter((y) => data[y * info.channels]! > 200 && data[y * info.channels + 1]! > 120 && data[y * info.channels + 1]! < 200 && data[y * info.channels + 2]! < 60)
     assert.ok(orange.length >= 25 && orange.every((y) => y >= 540 && y < 590), `the widget shows once, where the shot has it, got ${orange.length} rows at ${orange.at(0)}-${orange.at(-1)}`)
   } finally {
-    await closeRenderer()
     await browser.close()
   }
 })
@@ -720,8 +721,9 @@ test("a crawl page past the clip limit and the mobile shot still get in-view pat
 
 test("a moving section taller than the viewport is recorded whole, unless growing the viewport moves the layout", { timeout: 120_000 }, async () => {
   const { recordLiveSections } = await import("../src/capture")
-  const { closeRenderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const { browser, policy } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     for (const [name, css, height, want] of [["fixed height", "height: 800px", 800, 800], ["viewport-sized", "height: 130vh", 780, 600]] as const) {
       const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
@@ -729,22 +731,23 @@ test("a moving section taller than the viewport is recorded whole, unless growin
         body { margin: 0 } section { ${css} } .rest { height: 1200px }
         #spin { width: 80px; height: 80px; background: tomato; animation: move 1s linear infinite } @keyframes move { to { transform: translateX(600px) } }
       </style><section><div id="spin"></div></section><div class="rest"></div>`)
-      const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "hero", y: 0, height }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired })
+      const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "hero", y: 0, height }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
       assert.deepEqual([clips[0]?.height, clips[0]?.recording?.height], [want, want], name)
       assert.deepEqual(page.viewportSize(), { width: 800, height: 600 }, `${name}: the viewport is put back`)
       await page.close()
     }
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
 
 test("a tall section is recorded whole only if growing the viewport leaves the page where it was cut", { timeout: 240_000 }, async (t) => {
   const { recordLiveSections } = await import("../src/capture")
-  const { closeRenderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const sharp = (await import("sharp")).default
   const { browser, policy } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   // The viewport is 600 tall and grows to 800 for the 800px section "b", cut at y=600 of a 1800px page. Every case
   // keeps the page 1800px tall at both heights, so only where the sections sit tells whether the layout moved.
   const sec = (cls: string, height: string) => `<section class="${cls}" style="height: ${height}"></section>`
@@ -779,7 +782,7 @@ test("a tall section is recorded whole only if growing the viewport leaves the p
 
       const blank = await sharp({ create: { width: 800, height: 1800, channels: 3, background: "white" } }).jpeg().toBuffer()
       const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
-      const clips = await recordLiveSections(page, [{ kind: "section" as const, label: "b", y: 600, height: 800 }], "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired })
+      const clips = await recordLiveSections(page, [{ kind: "section" as const, label: "b", y: 600, height: 800 }], "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
       assert.deepEqual([clips[0]?.height, clips[0]?.recording?.height], [want, want], name)
       assert.deepEqual(page.viewportSize(), { width: 800, height: 600 }, `${name}: the viewport is put back`)
       // The clip's first frame is pasted into the screenshot at the section's place: it must show the section, not the one above it.
@@ -790,7 +793,7 @@ test("a tall section is recorded whole only if growing the viewport leaves the p
       await page.close()
     })
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
@@ -815,9 +818,10 @@ test("patchInView crops overhanging patches in CSS space instead of squashing", 
 test("desktop tall animated section with landmarks records whole twice across grow/restore and survives DPR 1.5", { timeout: 180_000 }, async () => {
   const { recordLiveSections } = await import("../src/capture")
   const { createGeometryDiagnostics } = await import("../src/frame-geometry")
-  const { closeRenderer, renderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const sharp = (await import("sharp")).default
   const { browser, policy } = await (await import("./browser-launcher")).launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     for (const dpr of [1, 1.5] as const) {
       const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: dpr })
@@ -841,12 +845,12 @@ test("desktop tall animated section with landmarks records whole twice across gr
         { kind: "section" as const, label: "bottom", y: 1600, height: 700 },
       ]
       for (let run = 0; run < 2; run++) {
-        const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag })
+        const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag, renderer: owner })
         assert.deepEqual([clips[0]?.height, clips[0]?.recording?.width, clips[0]?.recording?.height], [1200, 1440, 1200], `dpr=${dpr} run=${run} top`)
         assert.deepEqual([clips[1]?.height, clips[1]?.recording?.width, clips[1]?.recording?.height], [700, 1440, 700], `dpr=${dpr} run=${run} bottom`)
         assert.deepEqual(page.viewportSize(), { width: 1440, height: 900 })
         // Decode the actual uploaded clip first frame and verify top/middle/bottom landmark colors.
-        const player = await renderer(browser)
+        const player = await owner.open()
         const samples = await player.evaluate(`(async (data) => {
           const video = document.createElement("video")
           video.muted = true
@@ -874,7 +878,7 @@ test("desktop tall animated section with landmarks records whole twice across gr
       await context.close()
     }
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
@@ -882,9 +886,10 @@ test("desktop tall animated section with landmarks records whole twice across gr
 test("recordLiveSections rejects short injected screencast frames, retries once, and falls back without short crops", { timeout: 90_000 }, async () => {
   const { recordLiveSections } = await import("../src/capture")
   const { createGeometryDiagnostics } = await import("../src/frame-geometry")
-  const { closeRenderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const sharp = (await import("sharp")).default
   const { browser } = await (await import("./browser-launcher")).launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await page.setContent(`<style>body{margin:0}.s{height:1200px;background:#2040ff}#d{width:100px;height:100px;background:tomato;animation:m 1s linear infinite}@keyframes m{to{transform:translateX(800px)}}</style><section class="s"><div id="d"></div></section>`)
@@ -918,14 +923,14 @@ test("recordLiveSections rejects short injected screencast frames, retries once,
       } as unknown as typeof real
     }
     const diag = createGeometryDiagnostics()
-    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: true, diagnostics: diag })
+    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: true, diagnostics: diag, renderer: owner })
     assert.ok(diag.invalidFrames > 0, "short frames counted as invalid")
     assert.ok(diag.windowFallbacks > 0, "persistent mismatch triggered whole-window fallback")
     assert.ok(diag.fallbackFrames > 0, "fallback captured valid viewport screenshots")
     assert.ok(acks > 0 && stops > 0, "every frame ACKed and cast stopped cleanly")
     assert.deepEqual([clips[0]?.height, clips[0]?.recording?.height], [1200, 1200], "fallback clip kept full 1200px height")
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
@@ -933,9 +938,10 @@ test("recordLiveSections rejects short injected screencast frames, retries once,
 test("recordLiveSections propagates restore-failed even when a grown section exits via continue", { timeout: 60_000 }, async () => {
   const { recordLiveSections, GeometryError } = await import("../src/capture")
   const { createGeometryDiagnostics } = await import("../src/frame-geometry")
-  const { closeRenderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const sharp = (await import("sharp")).default
   const { browser, policy } = await (await import("./browser-launcher")).launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await page.setContent(`<style>body{margin:0}.s{height:1200px;background:#2040ff}</style><section class="s"></section>`)
@@ -980,11 +986,11 @@ test("recordLiveSections propagates restore-failed even when a grown section exi
     }
     const diag = createGeometryDiagnostics()
     await assert.rejects(
-      recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag }),
+      recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag, renderer: owner }),
       (e: unknown) => e instanceof GeometryError && e.reason === "restore-failed",
     )
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })
@@ -992,9 +998,10 @@ test("recordLiveSections propagates restore-failed even when a grown section exi
 test("recordLiveSections fallback rejects a clip whose motion stops before the quiet window", { timeout: 60_000 }, async () => {
   const { recordLiveSections } = await import("../src/capture")
   const { createGeometryDiagnostics } = await import("../src/frame-geometry")
-  const { closeRenderer } = await import("../src/sheet")
+  const { createSheetRenderer } = await import("../src/sheet")
   const sharp = (await import("sharp")).default
   const { browser, policy } = await (await import("./browser-launcher")).launchTestBrowser()
+  const owner = createSheetRenderer(browser)
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await page.setContent(`<style>body{margin:0}.s{height:900px;background:#2040ff}</style><section class="s"></section>`)
@@ -1036,13 +1043,13 @@ test("recordLiveSections fallback rejects a clip whose motion stops before the q
       startSpan: () => ({ id: "s", end: () => {} }),
       onEvent: (e: { type: string; kind?: string }) => { if (e.type === "live_event" && e.kind) events.push(e.kind) },
     }
-    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 900 }], "webm", new Map(), undefined, undefined, { observer: observer as never, dispatchId: "t", ord: 0, viewport: "desktop" }, { resizeRepair: policy.guardRequired, diagnostics: diag })
+    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 900 }], "webm", new Map(), undefined, undefined, { observer: observer as never, dispatchId: "t", ord: 0, viewport: "desktop" }, { resizeRepair: policy.guardRequired, diagnostics: diag, renderer: owner })
     assert.ok(diag.windowFallbacks >= 2, `expected probe + live fallback windows, got ${diag.windowFallbacks}`)
     assert.ok(liveShots >= 3, `expected repeated fallback shots in live window, got ${liveShots}`)
     assert.ok(events.includes("dropped_quiet"), `expected dropped_quiet, got ${JSON.stringify(events)}`)
     assert.equal(clips[0], null, "frozen-tail fallback clip must be rejected by quiet-window check")
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })

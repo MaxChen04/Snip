@@ -3,7 +3,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { chromium } from "playwright"
 import { recordScroll } from "../src/capture"
-import { closeRenderer, renderer } from "../src/sheet"
+import { createSheetRenderer } from "../src/sheet"
 
 const TRANSITION_JS = readFileSync(new URL("../src/inpage/transition-ms.js", import.meta.url), "utf8")
 const launch = () => chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined })
@@ -45,14 +45,15 @@ test("hover timing reads the longest transition or animation on the target, its 
 
 test("a scroll that isn't recording (mobile) leaves the encoder page of a recording running alongside it open", async () => {
   const browser = await launch()
+  const owner = createSheetRenderer(browser)
   try {
-    const helper = await renderer(browser)
+    const helper = await owner.open()
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
     await page.setContent(`<div style="height:3000px"></div>`)
     await recordScroll(page, false)
     assert.equal(helper.isClosed(), false)
   } finally {
-    await closeRenderer()
+    await owner.dispose()
     await browser.close()
   }
 })

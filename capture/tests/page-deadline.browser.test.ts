@@ -7,7 +7,6 @@ import type { CrawlState, Job, PageUpload } from "../../web/shared/types"
 import { diagnoseCaptureError, PARTIAL_KEPT } from "../../web/shared/capture-errors"
 import { captureJob, loadForTest, screenshotForTest } from "../src/capture"
 import { CaptureRuntime } from "../src/runtime"
-import { closeRenderer } from "../src/sheet"
 
 // A page that finishes no step for the stall window is given up on, closed and counted as failed, and the crawl goes on with the
 // next page; a page that keeps finishing steps is left alone however long it takes. Each stuck case below is a way a real page
@@ -217,7 +216,6 @@ describe("the page deadline", { concurrency: true }, () => {
           await captureJob(browser, api as never, crawl(base, kind === "sheets" ? { features: ["partial"] } : {}), undefined, undefined, { pageStallMs: STALL_MS })
           return { kind, base, started, saved, uploads, pagesOpenAtNextPage }
         } finally {
-          await closeRenderer()
           await browser.close()
         }
       })))
@@ -272,7 +270,6 @@ describe("the page deadline", { concurrency: true }, () => {
           // Each finished step also tells the runtime the capture is moving, so its own watchdog does not take a long page for a hung one.
           assert.ok(reported > 100, `the steps were reported as progress, ${reported} times`)
         } finally {
-          await closeRenderer()
           await browser.close()
         }
       })
@@ -294,7 +291,6 @@ describe("the page deadline", { concurrency: true }, () => {
           assert.match(diagnoseCaptureError(error.message)!.summary, /didn't respond in time/, "the card explains it in its own words")
           assert.deepEqual(saved, [])
         } finally {
-          await closeRenderer()
           await browser.close()
         }
       })
@@ -364,7 +360,6 @@ describe("the page deadline", { concurrency: true }, () => {
           assert.ok(hung.desktop && missing.desktop, "both have a full-page shot")
           assert.ok(hung.desktop.equals(missing.desktop), "and the shot shows the fallback font, as it does when the font is not found")
         } finally {
-          await closeRenderer()
           await browser.close()
         }
       })
@@ -457,7 +452,6 @@ describe("the page deadline", { concurrency: true }, () => {
         try {
           await runtime.run()
         } finally {
-          await closeRenderer()
           await browser?.close()
         }
         assert.deepEqual(saved, ["/ok"], "the page after the stuck one was captured")

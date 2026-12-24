@@ -10,7 +10,6 @@ import * as db from "../../web/worker/db"
 import { STOPPED_EMPTY } from "../../web/shared/capture-errors"
 import { SnipApi, JobGoneError } from "../src/api"
 import { captureJob, LEASE_CHECK_MS } from "../src/capture"
-import { renderer } from "../src/sheet"
 
 // Real HTTP -> Worker/D1 -> lease polling -> Chromium. The fixture site never
 // finishes its response, the separate video helper never finishes opening, or its encoder deliberately never resolves.
@@ -66,14 +65,26 @@ for (const [mode, stall] of [["single", "navigation"], ["crawl", "navigation"], 
   try {
     const unrelated = await browser.newContext()
     if (stall === "encoding") {
-      const helper = await renderer(browser)
-      await helper.exposeFunction("captureEncoding", () => entered.resolve())
-      await helper.evaluate(`window.snipVideo = {
-          supported: async () => true,
-          start: async () => {},
-          add: async () => { await window.captureEncoding(); return new Promise(() => {}) },
-          finish: async () => { throw new Error("The stuck encoder cannot finish") },
-        }`)
+      // Intercept the owner's 800x600 helper context and install a stuck encoder before its document runs.
+      const newContext = browser.newContext.bind(browser)
+      browser.newContext = async (options?: BrowserContextOptions) => {
+        const ctx = await newContext(options)
+        if (options?.viewport?.width !== 800 || options.viewport.height !== 600) return ctx
+        const newPage = ctx.newPage.bind(ctx)
+        ctx.newPage = async () => {
+          const page = await newPage()
+          await page.exposeFunction("captureEncoding", () => entered.resolve())
+          await page.addInitScript(`window.snipVideo = {
+            supported: async () => true,
+            start: async () => {},
+            add: async () => { await window.captureEncoding(); return new Promise(() => {}) },
+            finish: async () => { throw new Error("The stuck encoder cannot finish") },
+            abort: () => {},
+          }`)
+          return page
+        }
+        return ctx
+      }
     }
     if (stall === "helper startup") {
       // The helper is the only 800x600 context; its document is never answered, so it is still opening when Cancel lands.
@@ -149,5 +160,79 @@ test("an in-flight capture upload can be aborted without waiting for the server"
   } finally {
     server.closeAllConnections()
     await new Promise<void>((resolve) => server.close(() => resolve()))
+  }
+})
+
+test("repeated partial captures each get a fresh upload owner distinct from the disposed enrichment helper and leak zero contexts", { timeout: 60_000 }, async () => {
+  const previous = process.env.ALLOW_PRIVATE_URLS
+  process.env.ALLOW_PRIVATE_URLS = "true"
+  const server = http.createServer((req, res) => {
+    res.writeHead(200, { "content-type": "text/html" })
+    if (req.url === "/b") {
+      res.end('<!doctype html><title>Page B</title><style>body{margin:0}section{height:600px;background:#204080}</style><section>B1</section><section>B2</section><script>window.snipStall=true</script>')
+      return
+    }
+    res.end('<!doctype html><title>Page A</title><style>body{margin:0}section{height:600px;background:#804020}</style><a href="/b">B</a><section>A1</section><section>A2</section>')
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.CHROMIUM_PATH || undefined })
+  try {
+    let helperContexts = 0
+    const newContext = browser.newContext.bind(browser)
+    browser.newContext = async (options?: BrowserContextOptions) => {
+      const ctx = await newContext(options)
+      if (options?.viewport?.width === 800 && options.viewport.height === 600) helperContexts++
+      if (options?.viewport?.width === 1440) {
+        const newPage = ctx.newPage.bind(ctx)
+        ctx.newPage = async () => {
+          const page = await newPage()
+          const evalOrig = page.evaluate.bind(page)
+          page.evaluate = (async (fn: unknown, arg?: unknown) => {
+            if (typeof fn === "string" && fn.includes("Serializes per-element computed styles")) {
+              throw new Error("simulated enrich failure")
+            }
+            return evalOrig(fn as never, arg as never)
+          }) as typeof page.evaluate
+          return page
+        }
+      }
+      return ctx
+    }
+    const saved: { url: string; partial?: boolean; animations: number; sections?: number }[] = []
+    const uploads: string[] = []
+    const api = {
+      control: async () => null,
+      progress: async () => {},
+      upload: async (key: string) => { uploads.push(key); return key },
+      addPage: async (_id: string, page: { url: string; partial?: boolean; animations: unknown[]; sections?: unknown[] }) => {
+        saved.push({ url: page.url, partial: page.partial, animations: page.animations.length, sections: page.sections?.length })
+      },
+      complete: async () => {},
+    }
+    await captureJob(browser, api as never, {
+      id: "partials",
+      url: `${base}/`,
+      mode: "crawl",
+      maxPages: 2,
+      attempt: "p".repeat(32),
+      resume: null,
+      options: null,
+      recordingFormats: ["gif", "webm"],
+      features: ["sections", "partial"],
+    })
+    assert.equal(saved.length, 2, "both pages saved")
+    assert.deepEqual(saved.map((p) => p.partial), [true, true], "both pages triggered the partial save path")
+    assert.ok(saved.every((p) => p.animations >= 1), "fresh upload owner built scroll stills/sheets for each partial")
+    assert.ok(uploads.some((k) => k.endsWith("-sheet.jpg")), "contact sheets uploaded via fresh partial upload owners")
+    // Each page opens a scroll helper (released after scroll) and a fresh helper for its partial upload.
+    assert.ok(helperContexts >= 4, `expected separate scroll and partial-upload helper contexts per page, got ${helperContexts}`)
+    assert.equal(browser.contexts().length, 0, "zero leaked contexts after repeated partials")
+  } finally {
+    await browser.close()
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    if (previous === undefined) delete process.env.ALLOW_PRIVATE_URLS
+    else process.env.ALLOW_PRIVATE_URLS = previous
   }
 })

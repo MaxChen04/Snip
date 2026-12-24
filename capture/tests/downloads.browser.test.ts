@@ -5,7 +5,6 @@ import { chromium } from "playwright"
 import type { Job } from "../../web/shared/types"
 import { diagnoseCaptureError } from "../../web/shared/capture-errors"
 import { captureJob } from "../src/capture"
-import { closeRenderer } from "../src/sheet"
 
 // An address that is a file starts a download in the browser, not a page. The capture fails saying what it is, in words the app
 // explains without offering a Retry that could not help, and nothing is saved.
@@ -56,7 +55,6 @@ test("a PDF or other download fails as not a web page, with no Retry", { timeout
       }
     }
   } finally {
-    await closeRenderer()
     await browser.close()
   }
 })

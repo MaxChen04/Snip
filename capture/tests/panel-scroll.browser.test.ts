@@ -4,7 +4,6 @@ import http from "node:http"
 import { chromium } from "playwright"
 import type { Job, PageUpload } from "../../web/shared/types"
 import { captureJob } from "../src/capture"
-import { closeRenderer } from "../src/sheet"
 
 // A page that keeps its content in a panel that scrolls, not in the document (docs.stripe.com, SNIP-64), saves only its first
 // screen: the page says so. A page that scrolls itself and has small scroll areas (code, a sidebar, a chat pane) does not.
@@ -68,7 +67,6 @@ test("a page that scrolls inside a panel is saved with a warning; pages that scr
       assert.deepEqual(await warnings("/dialog"), [], "a dialog left open over a locked page")
       assert.deepEqual(await warnings("/panel", []), [], "a Worker that doesn't show the warning isn't sent it")
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })

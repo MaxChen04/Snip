@@ -5,7 +5,6 @@ import sharp from "sharp"
 import { chromium } from "playwright"
 import type { Job, PageUpload } from "../../web/shared/types"
 import { captureJob, isFlat } from "../src/capture"
-import { closeRenderer } from "../src/sheet"
 
 // A long plain-text document (an RFC as .txt, ~160,000 px tall) is saved like any page: its top 16,000 px, marked cut off. The
 // full-page screenshot of it used to never finish, so the page stalled and the capture failed after 90 s (ietf.org in SNIP-59).
@@ -52,7 +51,6 @@ test("a very long plain-text page is captured, cut off at the shot's limit, in r
     assert.equal(await isFlat(bottom), false, "text is painted all the way down the shot")
     assert.ok(Date.now() - started < 120_000, `took ${Date.now() - started} ms`)
   } finally {
-    await closeRenderer()
     await browser.close()
   }
 })

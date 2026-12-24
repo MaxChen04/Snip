@@ -10,7 +10,6 @@ import sharp from "sharp"
 import type { CrawlState, Job, JobComplete, PageUpload } from "../../web/shared/types"
 import { JobGoneError, SnipUnreachableError } from "../src/api"
 import { captureJob, checkHero } from "../src/capture"
-import { closeRenderer } from "../src/sheet"
 
 // Crawl recovery in capturePages, reached through captureJob with a real browser and a local server.
 
@@ -83,7 +82,6 @@ test("a persistently blank mobile background warns only a Worker that accepts in
       }
       assert.deepEqual(warnings, [undefined, ["incomplete"]])
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -117,7 +115,6 @@ test("a page whose addPage failed does not lend its ord (file prefix) to the nex
       const prefixes = attempted.map((a) => a.desktopKey.replace(/\/desktop\.jpg$/, ""))
       assert.equal(new Set(prefixes).size, prefixes.length, `every attempted page gets a distinct file prefix, got ${JSON.stringify(prefixes)}`)
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -168,7 +165,6 @@ test("complete() waits for a pending icon upload and carries its stored key", { 
       assert.ok(uploads.some((k) => k.endsWith("icon.png")), "the icon was uploaded")
     } finally {
       releaseIcon()
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -200,7 +196,6 @@ test("an icon whose HTTP response never arrives falls back without failing or ho
       assert.equal(completed!.favicon, `${base}hang.ico`, "the Worker receives the unsaved URL, not a nonexistent stored key")
       assert.ok(uploads.every((key) => !/\/icon\.[a-z]+$/.test(key)), "no fake icon artifact was uploaded")
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -251,7 +246,6 @@ test("a live clip uploaded for a page whose addPage failed is not reused by a la
       assert.ok(referenced.length > 0, "the stored page has a live clip")
       for (const key of referenced) assert.ok(keysOfStoredPages.has(key), `live clip ${key} was uploaded for the stored page, not only for a failed one`)
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -299,7 +293,6 @@ test("an aborted crawl pauses at the next page boundary when the server accepts 
       assert.deepEqual(early.pages, ["/"])
       assert.equal(early.completed, 1)
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -325,7 +318,6 @@ test("a resumed crawl does not reuse an ord stored before the pause, when a fail
       await captureJob(browser, api as never, { id: "resumed", url: base, mode: "crawl", maxPages: 3, attempt, resume, options: null, features: [] } as unknown as Job)
       assert.deepEqual(ords, [3])
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -356,7 +348,6 @@ test("a capture whose job another agent took stops at the first refused call: no
         if (refused === "upload") assert.equal(seen.uploads, 0, "nothing more is uploaded")
       }
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -400,7 +391,6 @@ test("a crawl's first page is reported without a total until its links are known
       assert.ok(lines.some((l) => l.endsWith("handed back after 1 page(s)")), `a stopping worker's hand-back says handed back, got ${lines}`)
     } finally {
       console.log = log
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -452,11 +442,9 @@ test("a page cut off by a stop is no failure: it heads the checkpoint, and the r
         assert.deepEqual([...seen.pages, ...resumed.seen.pages].map((p) => p.ord), [0, 2, 3], "ords stay unique across the pause")
         assert.equal(resumed.seen.completed, 1)
       } finally {
-        await closeRenderer()
         await second.close()
       }
     } finally {
-      await closeRenderer()
       await first.close()
     }
   })
@@ -479,7 +467,6 @@ test("a browser lost mid-page is handed back like a stop, or ends the capture, a
         const done = captureJob(browser, api as never, { id: "lost", url: base, mode: "crawl", maxPages: 3, attempt, resume, options: null, features: [] } as unknown as Job).then(() => null, (e: Error) => e)
         return { error: await done, seen }
       } finally {
-        await closeRenderer()
         await browser.close()
       }
     }
@@ -595,7 +582,6 @@ test("a page that came out blank and a page taller than its shot are flagged on 
         "/tall": ["truncated"],
       })
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -619,7 +605,6 @@ test("a crawl whose first page cannot be reached fails with that page's own erro
   } finally {
     if (previous === undefined) delete process.env.ALLOW_PRIVATE_URLS
     else process.env.ALLOW_PRIVATE_URLS = previous
-    await closeRenderer()
     await browser.close()
   }
 })
@@ -650,7 +635,6 @@ test("a page cut off by Snip being briefly unreachable is captured again, not dr
       await captureJob(browser, api as never, { id: "outage", url: base, mode: "crawl", maxPages: 3, attempt, resume: null, options: null, features: [] } as unknown as Job)
       assert.deepEqual(added.sort(), ["/", "/b", "/c"], "every page was saved")
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })
@@ -680,7 +664,6 @@ test("a crawl whose Snip stays unreachable ends instead of retrying forever or c
       assert.equal(completed, false, "a crawl missing pages for want of Snip is not completed")
       assert.ok(attempts <= 4, `the retries are bounded, got ${attempts}`)
     } finally {
-      await closeRenderer()
       await browser.close()
     }
   })

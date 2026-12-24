@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
-import type { Browser, Page } from "playwright"
+import type { Page } from "playwright"
 import { gifWriter, imageSize, type Frame } from "./gif"
-import { renderer } from "./sheet"
+import type { SheetLease, SheetRenderer } from "./sheet"
 import { muxWebm, type ColorSpace } from "./webm"
 
 // Scroll and hover recordings are WebM (VP9), encoded with WebCodecs in the browser the agent already runs:
@@ -53,6 +53,8 @@ export interface RecordingWriter {
   /** Await each add() before the next. `delay` is how long the frame stays on screen. `crop` is WebM only. */
   add(image: Buffer, delay: number, crop?: Crop): Promise<void>
   finish(): Promise<Recording>
+  /** Close any in-progress encoder and release the underlying SheetRenderer lease. Idempotent. */
+  abort(): Promise<void>
 }
 
 declare global {
@@ -62,76 +64,154 @@ declare global {
       start(opts: { config: object; q: number | null }): Promise<void>
       add(opts: { image: string; mime: string; timestamp: number; key: boolean; crop?: Crop }): Promise<void>
       finish(): Promise<{ data: string; chunks: { t: number; k: boolean; n: number }[]; colorSpace: ColorSpace | null }>
+      abort?(): void
     }
   }
 }
 
-async function encoderPage(browser: Browser) {
-  const page = await renderer(browser)
-  // Stills replace the helper page's document between recordings, so install the encoder each time.
+async function ensureEncoder(page: Page) {
+  // Stills replace the helper page's document between recordings, so install the encoder when missing.
   if (!(await page.evaluate(() => "snipVideo" in window))) await page.evaluate(`(${ENCODER_JS})()`)
-  return page
 }
 
 const config = (width: number, height: number) => ({ codec: CODEC, width, height, bitrateMode: "quantizer", latencyMode: "quality" })
 
-const support = new WeakMap<Browser, Promise<boolean>>()
-/** Whether this browser can encode VP9, checked once per browser. */
-function canEncode(browser: Browser) {
-  let ok = support.get(browser)
-  if (!ok) {
-    ok = encoderPage(browser).then((page) => page.evaluate((c) => window.snipVideo.supported(c), config(640, 360))).catch(() => false)
-    support.set(browser, ok)
+// Only settled boolean capability results are cached per owner; failed, aborted, released, or disposed probes
+// are never cached so they can never poison future recordings on this owner or browser.
+const supportByOwner = new WeakMap<SheetRenderer, boolean>()
+
+/** Whether this owner's browser can encode VP9, probing on the owner's helper page. */
+async function canEncode(owner: SheetRenderer): Promise<boolean> {
+  if (owner.signal?.aborted) throw owner.signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError" })
+  if (owner.disposed) throw new Error("SheetRenderer has been disposed")
+  const cached = supportByOwner.get(owner)
+  if (cached !== undefined) return cached
+  const lease = await owner.acquire()
+  let page: Page | null = null
+  let installed = false
+  try {
+    page = await lease.open()
+    await ensureEncoder(page)
+    installed = true
+    const ok = await page.evaluate((c) => window.snipVideo.supported(c), config(640, 360))
+    if (!lease.active()) {
+      if (owner.signal?.aborted) throw owner.signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError" })
+      if (owner.disposed) throw new Error("SheetRenderer has been disposed")
+      throw new Error("SheetRenderer was released while probing video support")
+    }
+    if (typeof ok === "boolean") {
+      supportByOwner.set(owner, ok)
+      return ok
+    }
+    return Boolean(ok)
+  } catch (error) {
+    // Never turn cancellation, disposal, release, browser loss, or a failed helper open into a false probe.
+    if (!installed || !lease.active() || owner.signal?.aborted || owner.disposed || !owner.browser.isConnected() || !page || page.isClosed()) {
+      throw error
+    }
+    return false
+  } finally {
+    lease.release()
   }
-  return ok
 }
 
-function webmWriter(browser: Browser, scale: number, quantizer = resolveVideoQuantizer()): RecordingWriter {
+function webmWriter(owner: SheetRenderer, scale: number, quantizer = resolveVideoQuantizer()): RecordingWriter {
+  let lease: SheetLease | null = null
   let page: Page | null = null
+  let started = false
+  let finished = false
   let width = 0
   let height = 0
   let t = 0 // ms
   let lastKey = -Infinity
+  const abort = async () => {
+    const l = lease
+    const p = page
+    const wasStarted = started
+    finished = true
+    lease = null
+    page = null
+    started = false
+    try {
+      if (wasStarted && p && !p.isClosed() && l?.active()) {
+        await p.evaluate(() => window.snipVideo?.abort?.()).catch(() => {})
+      }
+    } finally {
+      l?.release()
+    }
+  }
   return {
     format: "webm",
     async add(png, delay, crop) {
+      if (finished) throw new Error("Recording writer is closed")
       const size = crop ?? imageSize(png)
       // Even sizes: 4:2:0 video stores colour per 2x2 pixels.
       const w = Math.max(2, Math.floor(size.width / scale / 2) * 2)
       const h = Math.max(2, Math.floor(size.height / scale / 2) * 2)
       if (!page) {
-        page = await encoderPage(browser)
-        width = w
-        height = h
-        await page.evaluate((o) => window.snipVideo.start(o), { config: config(w, h), q: quantizer })
+        try {
+          lease = await owner.acquire()
+          page = await lease.open()
+          await ensureEncoder(page)
+          width = w
+          height = h
+          await page.evaluate((o) => window.snipVideo.start(o), { config: config(w, h), q: quantizer })
+          started = true
+        } catch (error) {
+          await abort()
+          throw error
+        }
       } else if (w !== width || h !== height) return // as with GIFs, a frame of another size is skipped
       const key = t - lastKey >= KEYFRAME_MS
       if (key) lastKey = t
-      await page.evaluate((o) => window.snipVideo.add(o), { image: png.toString("base64"), mime: png[0] === 0xff ? "image/jpeg" : "image/png", timestamp: t * 1000, key, crop })
+      try {
+        await page.evaluate((o) => window.snipVideo.add(o), { image: png.toString("base64"), mime: png[0] === 0xff ? "image/jpeg" : "image/png", timestamp: t * 1000, key, crop })
+      } catch (error) {
+        await abort()
+        throw error
+      }
       t += Math.max(MIN_FRAME_MS, Math.round(delay))
     },
     async finish() {
-      if (!page) throw new Error("No frames were recorded")
-      const out = await page.evaluate(() => window.snipVideo.finish())
-      const data = Buffer.from(out.data, "base64")
-      let at = 0
-      const frames = out.chunks.map((c) => {
-        const frame = { data: data.subarray(at, at + c.n), timestamp: c.t, key: c.k }
-        at += c.n
-        return frame
-      })
-      const bytes = muxWebm({ width, height, frames, durationMs: t, colorSpace: out.colorSpace })
-      return { bytes, width, height, ext: "webm", contentType: "video/webm" }
+      if (finished) throw new Error("Recording writer is closed")
+      if (!page || !started) {
+        await abort()
+        throw new Error("No frames were recorded")
+      }
+      try {
+        const out = await page.evaluate(() => window.snipVideo.finish())
+        const data = Buffer.from(out.data, "base64")
+        let at = 0
+        const frames = out.chunks.map((c) => {
+          const frame = { data: data.subarray(at, at + c.n), timestamp: c.t, key: c.k }
+          at += c.n
+          return frame
+        })
+        const bytes = muxWebm({ width, height, frames, durationMs: t, colorSpace: out.colorSpace })
+        started = false
+        return { bytes, width, height, ext: "webm", contentType: "video/webm" }
+      } finally {
+        await abort()
+      }
     },
+    abort,
   }
 }
 
 function gifRecording(scale: number): RecordingWriter {
   const gif = gifWriter({ scale })
+  let closed = false
   return {
     format: "gif",
-    add: (png, delay) => gif.add(png, delay),
-    finish: async () => ({ ...gif.finish(), ext: "gif", contentType: "image/gif" }),
+    add: (png, delay) => (closed ? Promise.reject(new Error("Recording writer is closed")) : gif.add(png, delay)),
+    finish: async () => {
+      if (closed) throw new Error("Recording writer is closed")
+      closed = true
+      return { ...gif.finish(), ext: "gif", contentType: "image/gif" }
+    },
+    abort: async () => {
+      closed = true
+    },
   }
 }
 
@@ -139,10 +219,10 @@ let warned = false
 /** `quantizer` overrides SNIP_VIDEO_QUANTIZER (or SNIP_SCROLL_QUANTIZER for scroll recordings) for one WebM recording (0 best, 255 smallest). */
 type RecordingOptions = { scale?: number; format?: Recording["ext"]; quantizer?: number }
 /** A writer for one recording. GIF unless the caller requests WebM for a destination that supports it. */
-export async function recordingWriter(browser: Browser, opts: RecordingOptions = {}): Promise<RecordingWriter> {
+export async function recordingWriter(owner: SheetRenderer, opts: RecordingOptions = {}): Promise<RecordingWriter> {
   const scale = Math.max(1, opts.scale ?? 1)
   if (opts.format === "webm") {
-    if (await canEncode(browser)) return webmWriter(browser, scale, opts.quantizer)
+    if (await canEncode(owner)) return webmWriter(owner, scale, opts.quantizer)
     if (!warned) console.log("  this browser can't encode VP9 video; recording GIFs instead")
     warned = true
   }
@@ -150,8 +230,13 @@ export async function recordingWriter(browser: Browser, opts: RecordingOptions =
 }
 
 /** Encode finished PNG frames into one recording. */
-export async function encodeRecording(browser: Browser, frames: Frame[], opts: RecordingOptions = {}) {
-  const writer = await recordingWriter(browser, opts)
-  for (const f of frames) await writer.add(f.png!, f.delay)
-  return writer.finish()
+export async function encodeRecording(owner: SheetRenderer, frames: Frame[], opts: RecordingOptions = {}) {
+  const writer = await recordingWriter(owner, opts)
+  try {
+    for (const f of frames) await writer.add(f.png!, f.delay)
+    return await writer.finish()
+  } catch (error) {
+    await writer.abort().catch(() => {})
+    throw error
+  }
 }

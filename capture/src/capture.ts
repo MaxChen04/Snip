@@ -28,7 +28,7 @@ import type { CaptureBrowserPolicy } from "./browser"
 import { createDocumentBodyBudget, createPopupGuard, PopupGuardError, type ContextPopupGuard, type PopupGuardHooks } from "./popup-guard"
 import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddressError } from "./network-guard"
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
-import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } from "./sheet"
+import { buildStills, createSheetRenderer, cropBands, sampleIndexes, type SheetRenderer } from "./sheet"
 import { redirectChain } from "./redirects"
 import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
@@ -580,8 +580,9 @@ export async function recordScroll(
   tick: Tick = noTick,
   obs?: ObsScope,
   diagnostics?: FrameGeometryDiagnostics,
-  opts: { resizeRepair?: boolean } = {},
+  opts: { resizeRepair?: boolean; renderer?: SheetRenderer } = {},
 ) {
+  if (record && !opts.renderer) throw new Error("recordScroll requires a SheetRenderer when record is true")
   const span = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_scroll" : "desktop_scroll", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: obs.parentId ?? null }) : undefined
   let spanOutcome: SpanOutcome = "error"
   const frames: Frame[] = []
@@ -593,6 +594,8 @@ export async function recordScroll(
   let recordingError: string | undefined
   let actualFormat: Recording["ext"] = recordingFormat
   const castStats: ScreencastStats | undefined = obs && record ? { attempts: 0, received: 0, kept: 0, maxMissStreak: 0, gaveUp: false, perStep: false } : undefined
+  let cdp: CDPSession | null = null
+  let writer: Awaited<ReturnType<typeof recordingWriter>> | null = null
   try {
     const { width: vw, height: vh } = page.viewportSize()!
     const expectedFrame = scrollCastSize({ width: vw, height: vh }, SCROLL_SCALE)
@@ -607,12 +610,12 @@ export async function recordScroll(
     const frameCount = (h: number, y: number) => Math.min(MAX_SCROLL_FRAMES, frames.length + Math.ceil(Math.max(0, Math.min(h, 40_000) - vh - y) / step))
     // Frames come from the screencast, scaled on the GPU. A smaller captureScreenshot re-rasters the whole page every frame,
     // so it is only the fallback when no valid frame arrives in time. Sampled frames keep a full-size JPEG still.
-    const cdp = record ? await page.context().newCDPSession(page) : null
+    cdp = record ? await page.context().newCDPSession(page) : null
     const shot = async (params: object) => {
       const { data } = await cdp!.send("Page.captureScreenshot", params as { format: "png" })
       return Buffer.from(data, "base64")
     }
-    const writer = record ? await recordingWriter(page.context().browser()!, { format: recordingFormat, quantizer: resolveScrollQuantizer() }) : null
+    writer = record ? await recordingWriter(opts.renderer!, { format: recordingFormat, quantizer: resolveScrollQuantizer() }) : null
     if (writer) {
       actualFormat = writer.format
       if (recordingFormat === "webm" && writer.format !== "webm") noWebmSupport = true
@@ -714,6 +717,7 @@ export async function recordScroll(
     } finally {
       await cast?.stop().catch(() => {})
       await cdp?.detach().catch(() => {})
+      cdp = null
     }
     if (fallbacks) log(`  scroll: ${fallbacks}/${frames.length} frames fell back to screenshots`)
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior }))
@@ -733,16 +737,20 @@ export async function recordScroll(
       } finally {
         if (finSpan) finSpan.end(finOutcome, { finish: true })
       }
+    } else if (writer) {
+      await writer.abort().catch(() => {})
     }
-    // The encoder's page would otherwise hold its memory through the rest of the page. Only a recording scroll
-    // opened it: the mobile scroll runs alongside the desktop recording and must not close its encoder.
-    if (writer) await closeRenderer()
     spanOutcome = "ok"
     return { frames, recording }
   } catch (error) {
     spanOutcome = outcomeOf(error)
     throw error
   } finally {
+    await cdp?.detach().catch(() => {})
+    await writer?.abort().catch(() => {})
+    // The encoder's page would otherwise hold its memory through the rest of the page. Only a recording scroll
+    // opened it: release/reset keeps this owner usable for later page stages, while mobile never touches a renderer.
+    if (record && opts.renderer) await opts.renderer.release()
     if (obs) {
       obs.observer.onEvent?.({
         type: "scroll_stats",
@@ -1006,6 +1014,8 @@ export type LiveSectionsOptions = {
   /** Apply CDP Browser.setContentsSize / bounded Emulation.setVisibleSize repair on desktop resize (full/custom/headed capture). */
   resizeRepair?: boolean
   diagnostics?: FrameGeometryDiagnostics
+  /** Required when recording WebM live clips (`format === "webm"`). */
+  renderer?: SheetRenderer
 }
 
 type ValidFrame = { buf: Buffer; size: Size; t: number; scrollOffsetY?: number; pageScaleFactor?: number; offsetTop?: number }
@@ -1089,9 +1099,9 @@ export async function recordLiveSections(
   // Without clips, in-view patches still come from one still per section: no probe, no screencast.
   const patchOnly = !live && !!inView
   if (!cuts.length || (!live && !patchOnly)) return out
+  if (live && !opts.renderer) throw new Error("recordLiveSections requires a SheetRenderer when format is webm")
   const span = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_live" : "desktop_live", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: obs.parentId ?? null }) : undefined
   let spanOutcome: SpanOutcome = "error"
-  const browser = page.context().browser()!
   const { width: vw, height: vh } = page.viewportSize()!
   const dpr = inView?.dpr ?? (await page.evaluate(() => devicePixelRatio || 1).catch(() => 1))
   const expectedStill = screenshotSize({ width: vw, height: vh }, dpr)
@@ -1760,18 +1770,26 @@ export async function recordLiveSections(
         for (let n = 2; n < frames.length; n += 2) if (score(n) > score(start)) start = n
         frames.push(...frames.splice(0, start).map((f) => ({ ...f, t: f.t + durationMs })))
         const encode = async (quantizer: number, step: number, targetCrop: { left: number; top: number; width: number; height: number }) => {
-          const writer = await recordingWriter(browser, { format: "webm", quantizer })
-          if (writer.format !== "webm") return null // no VP9 here: a GIF of a whole section would be far too big
-          const kept = frames.filter((_, n) => n % step === 0)
-          const writerCrop = { x: targetCrop.left, y: targetCrop.top, width: targetCrop.width, height: targetCrop.height }
-          for (let f = 0; f < kept.length; f++) {
-            const next = kept[f + 1]?.t ?? kept[0]!.t + durationMs
-            await writer.add(kept[f]!.buf, next - kept[f]!.t, writerCrop)
-            tick()
+          const writer = await recordingWriter(opts.renderer!, { format: "webm", quantizer })
+          if (writer.format !== "webm") {
+            await writer.abort()
+            return null // no VP9 here: a GIF of a whole section would be far too big
           }
-          const clip = await writer.finish()
-          tick()
-          return clip
+          try {
+            const kept = frames.filter((_, n) => n % step === 0)
+            const writerCrop = { x: targetCrop.left, y: targetCrop.top, width: targetCrop.width, height: targetCrop.height }
+            for (let f = 0; f < kept.length; f++) {
+              const next = kept[f + 1]?.t ?? kept[0]!.t + durationMs
+              await writer.add(kept[f]!.buf, next - kept[f]!.t, writerCrop)
+              tick()
+            }
+            const clip = await writer.finish()
+            tick()
+            return clip
+          } catch (error) {
+            await writer.abort().catch(() => {})
+            throw error
+          }
         }
         let recording = await encode(LIVE_QUANTIZER, 1, crop)
         if (!recording) {
@@ -1817,6 +1835,7 @@ export async function recordLiveSections(
         if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "recorded", bytes: recording.bytes.length })
         tick()
       } catch (e) {
+        if (e instanceof JobGoneError) throw e
         if (e instanceof GeometryError && e.reason === "restore-failed") {
           restoreFailed = e
           throw e
@@ -2071,7 +2090,7 @@ async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick) {
   }
 }
 
-async function recordHovers(page: PwPage, seen: Set<string>, recordingFormat: Recording["ext"], tick: Tick = noTick) {
+async function recordHovers(page: PwPage, renderer: SheetRenderer, seen: Set<string>, recordingFormat: Recording["ext"], tick: Tick = noTick) {
   const found = await run<{ i: number; label: string; selector: string }[]>(page, HOVER_JS, { max: MAX_HOVERS * 2 })
   tick()
   // Shared chrome (nav links, footer buttons) repeats on every page: record each effect once per site.
@@ -2079,6 +2098,7 @@ async function recordHovers(page: PwPage, seen: Set<string>, recordingFormat: Re
   const out: { recording: Recording; label: string; selector: string; frames: Frame[]; observedStyles: Record<string, string> | null; motion: MotionEntry[] }[] = []
   if (!targets.length) return out
   const cdp = await page.context().newCDPSession(page)
+  try {
   for (const t of targets) {
     try {
       const el = page.locator(`[data-rs-hover="${t.i}"]`).first()
@@ -2175,15 +2195,18 @@ async function recordHovers(page: PwPage, seen: Set<string>, recordingFormat: Re
       // Skip effects that changed nothing visible (repeats were merged, so that leaves one frame).
       if (frames.length < 2) continue
       const scale = clip.width > 700 ? 2 : 1
-      const recording = await encodeRecording(page.context().browser()!, frames, { scale, format: recordingFormat })
+      const recording = await encodeRecording(renderer, frames, { scale, format: recordingFormat })
       tick()
       seen.add(`${t.selector}|${t.label}`)
       out.push({ recording, label: t.label, selector: t.selector, frames, observedStyles, motion })
     } catch (e) {
+      if (e instanceof JobGoneError) throw e
       log("  hover capture skipped:", (e as Error).message.split("\n")[0])
     }
   }
-  await cdp.detach().catch(() => {})
+  } finally {
+    await cdp.detach().catch(() => {})
+  }
   return out
 }
 
@@ -2406,7 +2429,22 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
   const polling = new AbortController()
   let checking = false
   let closing: Promise<unknown> | undefined
-  const unfence = fenceRenderer(cancelled.signal)
+  const renderers = new Set<SheetRenderer>()
+  const createOwner = () => {
+    const owner = createSheetRenderer(browser, { signal: cancelled.signal, teardownMs: TEARDOWN_MS })
+    renderers.add(owner)
+    return owner
+  }
+  const disposeOwner = async (owner: SheetRenderer | null | undefined) => {
+    if (!owner) return
+    renderers.delete(owner)
+    await owner.dispose()
+  }
+  const disposeAllRenderers = () => {
+    const active = [...renderers]
+    renderers.clear()
+    return Promise.allSettled(active.map((owner) => owner.dispose()))
+  }
   const onGuardFatal = (error: PopupGuardError) => {
     if (!firstGuardError) firstGuardError = error
     if (!guardAbort.signal.aborted) guardAbort.abort(error)
@@ -2429,10 +2467,9 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
       if (error instanceof JobGoneError && !polling.signal.aborted) {
         cancelled.abort(error)
         clearInterval(timer)
-        // The shared stills/video helper is separate from the site's contexts and
-        // can itself be stuck opening or encoding. Closing it also ends its pending calls,
-        // and the fence keeps a new one from opening for this capture.
-        closing = Promise.allSettled([closeRenderer(), ...contexts.map((context) => context.close())])
+        // Each renderer owner is separate from the site's contexts and can itself be stuck
+        // opening or encoding. Disposing all owners ends their pending calls and fences future opens.
+        closing = Promise.allSettled([disposeAllRenderers(), ...contexts.map((context) => context.close())])
         await closing
       }
       // A transient control outage is not cancellation. Retry on the next tick.
@@ -2581,7 +2618,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
         return api.complete(id, result, apiSignal)
       } },
     })
-    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, jobSignal, progress, pageStallMs, liveCrawlPages, loadMs, account?.provider ?? null, observer, uploadCtx, {
+    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, jobSignal, progress, pageStallMs, liveCrawlPages, loadMs, account?.provider ?? null, createOwner, disposeOwner, observer, uploadCtx, {
       desktop: desktopGuard,
       mobile: mobileGuard,
       assertHealthy: assertGuardHealthy,
@@ -2601,8 +2638,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
     const tdSpan = observer ? observer.startSpan({ phase: "teardown", dispatchId: null, ord: null, viewport: "job", parentId: null }) : undefined
     try {
       await Promise.allSettled([desktopGuard?.close(), mobileGuard?.close()])
-      await Promise.allSettled([closing, ...contexts.map(context => context.close())])
-      unfence()
+      await Promise.allSettled([closing, disposeAllRenderers(), ...contexts.map(context => context.close())])
       await Promise.all([network?.close(), sidecarNetwork?.close()])
     } finally {
       if (tdSpan) tdSpan.end("ok")
@@ -2619,7 +2655,7 @@ type GuardState = {
   diagnostics?: FrameGeometryDiagnostics
 }
 
-async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number, loadMs: number, account: Provider | null, observer?: CaptureObserver, uploadCtx: AsyncLocalStorage<{ dispatchId: number | null; ord: number | null; parentId: number | null }> | null = null, guardState?: GuardState) {
+async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number, loadMs: number, account: Provider | null, createOwner: () => SheetRenderer, disposeOwner: (owner: SheetRenderer | null | undefined) => Promise<void>, observer?: CaptureObserver, uploadCtx: AsyncLocalStorage<{ dispatchId: number | null; ord: number | null; parentId: number | null }> | null = null, guardState?: GuardState) {
   const root = new URL(job.url)
   const prefix = `refs/${job.id}/${job.attempt}`
   // Protocol 3 predates video. Missing capabilities mean the Worker still renders recordings as GIF images.
@@ -2812,6 +2848,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       await Promise.allSettled(open.map((page) => page.close({ runBeforeUnload: false })))
       if (guardReleases.length) await Promise.allSettled(guardReleases.map((release) => release()))
     }
+    const pageRenderer = createOwner()
+    let uploadRenderer: SheetRenderer | null = null
     type MobileShots = { shot: { buf: Buffer; width: number; height: number }; thumb: Buffer; patches: number; incomplete: boolean } | null
     let mobileTask: Promise<MobileShots> | undefined
     let savedMobile: NonNullable<MobileShots>["shot"] | undefined
@@ -3050,7 +3088,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (motSpan) motSpan.end("ok")
         }
         tick()
-        scroll = await recordScroll(dPage, true, recordingFormat, tick, dObs, guardState?.diagnostics, { resizeRepair: guardState?.resizeRepair ?? false })
+        scroll = await recordScroll(dPage, true, recordingFormat, tick, dObs, guardState?.diagnostics, { resizeRepair: guardState?.resizeRepair ?? false, renderer: pageRenderer })
         guardState?.assertHealthy()
         scrollMotion = await takeMotion(dPage)
         tick()
@@ -3125,7 +3163,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
           const liveOn = features.has("live") && (job.mode !== "crawl" || captured < liveCrawlPages)
           const inView: InView = { shot: desktopShot.buf, patches: [] }
-          const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick, dObs, { resizeRepair: guardState?.resizeRepair ?? false, diagnostics: guardState?.diagnostics })
+          const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick, dObs, { resizeRepair: guardState?.resizeRepair ?? false, diagnostics: guardState?.diagnostics, renderer: pageRenderer })
           guardState?.assertHealthy()
           // Sections that look different scrolled into view replace their band in the full-page shot, before it is cut.
           if (inView.patches.length) {
@@ -3186,7 +3224,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           const hoverSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_hovers", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let hovers: Awaited<ReturnType<typeof recordHovers>>
           try {
-            hovers = await recordHovers(dPage, seenHovers, recordingFormat, tick)
+            hovers = await recordHovers(dPage, pageRenderer, seenHovers, recordingFormat, tick)
           } finally {
             if (hoverSpan) hoverSpan.end("ok")
           }
@@ -3229,7 +3267,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         }
       }
       type Details = Awaited<ReturnType<typeof enrich>>
-      const upload = async (details: Details | null, partial: Partial<Details> = {}) => {
+      const upload = async (details: Details | null, partial: Partial<Details> = {}, uploadOwner: SheetRenderer = pageRenderer) => {
         const upSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload", dispatchId, ord, viewport: "desktop", parentId: pageSpan!.id }) : undefined
         let upOutcome: SpanOutcome = "error"
         const runUpload = async () => {
@@ -3262,8 +3300,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             let stOutcome: SpanOutcome = "error"
             try {
               const s = uploadCtx && stSpan
-                ? await uploadCtx.run({ dispatchId, ord, parentId: stSpan.id }, () => buildStills(browser, api, key, frames, timing, observed))
-                : await buildStills(browser, api, key, frames, timing, observed)
+                ? await uploadCtx.run({ dispatchId, ord, parentId: stSpan.id }, () => buildStills(uploadOwner, api, key, frames, timing, observed))
+                : await buildStills(uploadOwner, api, key, frames, timing, observed)
               stOutcome = "ok"
               return { ...s, meta: s.meta && { ...s.meta, motion } }
             } catch (e) {
@@ -3311,7 +3349,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_sections", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
               let crops: Buffer[]
               try {
-                crops = await cropBands(browser, desktopShot.buf, sectionCuts)
+                crops = await cropBands(uploadOwner, desktopShot.buf, sectionCuts)
               } finally {
                 if (cropSpan) cropSpan.end("ok", { sections: sectionCuts.length })
               }
@@ -3361,7 +3399,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_other_scheme", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
               let cropped: Buffer[]
               try {
-                cropped = await cropBands(browser, other.shot.buf, inside)
+                cropped = await cropBands(uploadOwner, other.shot.buf, inside)
               } finally {
                 if (cropSpan) cropSpan.end("ok", { sections: inside.length })
               }
@@ -3546,14 +3584,16 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           })
           deadline.clear()
           page.assetWatch?.stop()
-          await within(TEARDOWN_MS, Promise.allSettled([closePages(), closeRenderer()]))
+          await within(TEARDOWN_MS, Promise.allSettled([closePages(), disposeOwner(pageRenderer)]))
           log(`  ! ${path} saving what was captured as a partial page: ${String(e).split("\n")[0]}`)
         }
       }
       network?.assertAllowed()
       guardState?.assertHealthy()
       if (!details) signal.throwIfAborted()
-      await page.upload(details, partial)
+      // Partial uploads get a fresh owner, never the cancelled/disposed enrichment helper.
+      const uploadOwner = details ? pageRenderer : (uploadRenderer = createOwner())
+      await page.upload(details, partial, uploadOwner)
     } catch (e) {
       network?.assertAllowed()
       if (e instanceof JobGoneError || e instanceof PrivateAddressError) {
@@ -3602,7 +3642,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       // Closing a page ends every call still waiting on it, an unresponsive one included. Nothing here waits on that for long: the next page must not.
       const tdSpan = observer ? observer.startSpan({ phase: "teardown", dispatchId, ord, viewport: "job", parentId: pageSpan!.id }) : undefined
       try {
-        await within(TEARDOWN_MS, Promise.allSettled([closePages(), closeRenderer()]))
+        await within(TEARDOWN_MS, Promise.allSettled([closePages(), disposeOwner(uploadRenderer), disposeOwner(pageRenderer)]))
         // A desktop failure closes the mobile page above, which ends its task.
         await within(TEARDOWN_MS, mobileTask)
       } finally {
