@@ -6,7 +6,8 @@ import sharp from "sharp"
 import type { Job, PageUpload } from "../../web/shared/types"
 import type { SnipApi } from "../src/api"
 import { captureJob, fullPageShotAtForTest, HOLD_RESIZE_FOR_TEST, patchInView } from "../src/capture"
-import { isPngBuffer } from "../src/image-output"
+import { isPngBuffer } from "../src/frame-geometry"
+import type { CaptureObserver, SpanInput } from "../src/observer"
 import { createShotDecodeDiagnostics } from "../src/pixel-source"
 
 const ATTEMPT = "a".repeat(32)
@@ -88,10 +89,49 @@ async function runJob(
   url: string,
   features: Job["features"],
   options: Job["options"] = null,
+  failThumbOn?: "desktop" | "mobile",
 ) {
   const uploads = new Map<string, { bytes: Buffer; contentType: string }>()
   const pages: PageUpload[] = []
+  const spans: SpanInput[] = []
   const diag = createShotDecodeDiagnostics()
+  const observer: CaptureObserver = {
+    startSpan: (input) => {
+      spans.push(input)
+      return { id: spans.length, end() {} }
+    },
+  }
+  const wrappedBrowser = failThumbOn
+    ? new Proxy(browser, {
+        get(target, prop, receiver) {
+          if (prop !== "newContext") return Reflect.get(target, prop, receiver)
+          return async (ctxOpts?: Parameters<typeof browser.newContext>[0]) => {
+            const ctx = await target.newContext(ctxOpts)
+            const kind = ctxOpts?.isMobile ? "mobile" : "desktop"
+            if (kind !== failThumbOn) return ctx
+            return new Proxy(ctx, {
+              get(ctxTarget, ctxProp, ctxReceiver) {
+                if (ctxProp !== "newPage") return Reflect.get(ctxTarget, ctxProp, ctxReceiver)
+                return async () => {
+                  const pwPage = await ctxTarget.newPage()
+                  let sawFullShot = false
+                  const origScreenshot = pwPage.screenshot.bind(pwPage)
+                  pwPage.screenshot = (async (shotOpts?: Parameters<typeof pwPage.screenshot>[0]) => {
+                    if (sawFullShot && !shotOpts?.fullPage) {
+                      throw new Error(`forced ${kind} viewportThumb failure`)
+                    }
+                    const buf = await origScreenshot(shotOpts)
+                    if (shotOpts?.fullPage) sawFullShot = true
+                    return buf
+                  }) as typeof pwPage.screenshot
+                  return pwPage
+                }
+              },
+            })
+          }
+        },
+      })
+    : browser
   const api = {
     control: async () => null,
     progress: async () => {},
@@ -115,8 +155,8 @@ async function runJob(
     features,
     assetBudget: 0,
   }
-  await captureJob(browser, api, job, undefined, undefined, { decodeDiagnostics: diag })
-  return { uploads, page: pages[0]!, diag }
+  await captureJob(wrappedBrowser, api, job, undefined, undefined, { decodeDiagnostics: diag, observer })
+  return { uploads, page: pages[0]!, diag, spans }
 }
 
 test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920, DPR 1.5, tall CDP, patch/cv/holdResize, and partial fallback", { timeout: 240_000 }, async (t) => {
@@ -247,7 +287,7 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
         assert.ok(rgb[1]! > rgb[0]! + 40, `expected green patched reveal in desktop.webp, got ${[...rgb.subarray(0, 3)]}`)
       })
 
-      await t.test("partial fallback uploads desktop, mobile, and shotThumb fallbacks as WebP", async () => {
+      await t.test("partial snapshot failure uploads desktop, mobile, and thumbs as WebP", async () => {
         const { uploads, page } = await runJob(browser, `${base}/partial`, ["partial", "webp"])
         assert.equal(page.partial, true)
         assert.ok(page.warnings?.includes("partial"))
@@ -256,6 +296,52 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
           assert.equal(uploads.get(key)!.contentType, "image/webp", key)
           assert.equal((await sharp(uploads.get(key)!.bytes).metadata()).format, "webp", key)
         }
+      })
+
+      await t.test("desktop viewportThumb failure exercises shotThumb fallback with configured viewport aspect (1280 and 1920)", async () => {
+        for (const [width, expectedHeight] of [[1280, 675], [1920, 450]] as const) {
+          const { uploads, page, spans } = await runJob(browser, `${base}/`, ["partial", "webp"], { desktopWidth: width }, "desktop")
+          assert.equal(page.partial, true)
+          assert.ok(page.warnings?.includes("partial"))
+          assert.ok(
+            spans.some((s) => s.phase === "postprocess_thumbs" && s.viewport === "desktop"),
+            `expected desktop shotThumb fallback span at width ${width}`,
+          )
+          assert.equal(
+            spans.some((s) => s.phase === "postprocess_thumbs" && s.viewport === "mobile"),
+            false,
+            `did not expect mobile shotThumb fallback span at width ${width}`,
+          )
+          const thumbEntry = uploads.get(page.desktopThumbKey!)!
+          assert.match(page.desktopThumbKey!, /\/desktop-thumb\.webp$/)
+          assert.equal(thumbEntry.contentType, "image/webp")
+          const meta = await sharp(thumbEntry.bytes).metadata()
+          assert.equal(meta.format, "webp")
+          assert.equal(meta.width, 960)
+          assert.equal(meta.height, expectedHeight)
+        }
+      })
+
+      await t.test("mobile viewportThumb failure after full shot exercises mobile shotThumb fallback as WebP", async () => {
+        const { uploads, page, spans } = await runJob(browser, `${base}/`, ["partial", "webp"], null, "mobile")
+        assert.ok(
+          spans.some((s) => s.phase === "postprocess_thumbs" && s.viewport === "mobile"),
+          "expected mobile shotThumb fallback span",
+        )
+        assert.equal(
+          spans.some((s) => s.phase === "postprocess_thumbs" && s.viewport === "desktop"),
+          false,
+          "did not expect desktop shotThumb fallback span",
+        )
+        const thumbEntry = uploads.get(page.mobileThumbKey!)!
+        assert.match(page.mobileThumbKey!, /\/mobile-thumb\.webp$/)
+        assert.equal(thumbEntry.contentType, "image/webp")
+        const meta = await sharp(thumbEntry.bytes).metadata()
+        assert.equal(meta.format, "webp")
+        assert.equal(meta.width, 320)
+        assert.equal(meta.height, Math.round(320 * (844 / 390)))
+        assert.match(page.mobileKey!, /\/mobile\.webp$/)
+        assert.equal(uploads.get(page.mobileKey!)!.contentType, "image/webp")
       })
     } finally {
       await browser.close()

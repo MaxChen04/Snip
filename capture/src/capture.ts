@@ -30,7 +30,8 @@ import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddress
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
 import { buildStills, createSheetRenderer, cropBandsWithCanvas, sampleIndexes, type SheetRenderer } from "./sheet"
 import { createShotPixelSource, type ShotDecodeDiagnostics } from "./pixel-source"
-import { encodeTerminalImage, isPngBuffer, uploadTerminalImage, type EncodedTerminalImage } from "./image-output"
+import { isPngBuffer } from "./frame-geometry"
+import { encodeTerminalImage, uploadTerminalImage, type EncodedTerminalImage } from "./image-output"
 import { redirectChain } from "./redirects"
 import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
@@ -2055,11 +2056,12 @@ async function shotPastCap(page: PwPage, width: number, height: number, lossless
   const cdp = await page.context().newCDPSession(page)
   try {
     let timer: ReturnType<typeof setTimeout> | undefined
+    const clip = { x: 0, y: 0, width, height, scale: 1 }
     const params = lossless
-      ? { format: "png", captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } }
-      : { format: "jpeg", quality: 80, captureBeyondViewport: true, clip: { x: 0, y: 0, width, height, scale: 1 } }
+      ? { format: "png" as const, captureBeyondViewport: true, clip }
+      : { format: "jpeg" as const, quality: 80, captureBeyondViewport: true, clip }
     const { data } = await Promise.race([
-      cdp.send("Page.captureScreenshot", params as { format: "jpeg" }),
+      cdp.send("Page.captureScreenshot", params),
       new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error("page.screenshot: Timeout 30000ms exceeded.")), 30_000) }),
     ]).finally(() => clearTimeout(timer))
     return Buffer.from(data, "base64")
@@ -3307,7 +3309,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (!desktopThumb) {
             const ppSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_thumbs", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
             try {
-              desktopThumb = await shotThumb(desktopShot.buf, THUMB.desktop.width, DESKTOP.height / DESKTOP.width, useWebp)
+              desktopThumb = await shotThumb(desktopShot.buf, THUMB.desktop.width, DESKTOP.height / desktopShot.width, useWebp)
             } finally {
               if (ppSpan) ppSpan.end("ok")
             }
@@ -3535,8 +3537,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             }
           }
           const pageAssets = await collectPageAssets()
-          const desktopOut = await encodeTerminalImage(desktopShot.buf, { webp: useWebp, kind: "full", passthroughJpeg: true })
-          const mobileOut = mobileShot ? await encodeTerminalImage(mobileShot.buf, { webp: useWebp, kind: "full", passthroughJpeg: true }) : null
+          const desktopOut = await encodeTerminalImage(desktopShot.buf, { webp: useWebp, kind: "full" })
+          const mobileOut = mobileShot ? await encodeTerminalImage(mobileShot.buf, { webp: useWebp, kind: "full" }) : null
           const upload: PageUpload = {
             url,
             path,

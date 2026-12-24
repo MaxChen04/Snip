@@ -137,7 +137,7 @@ describe("the page deadline", { concurrency: true }, () => {
     })
   })
 
-  test("a snapshot exception with negotiated webp saves partial desktop/mobile and fallback thumbs as WebP", async () => {
+  test("a snapshot exception with negotiated webp saves partial desktop/mobile and thumbs as WebP", async () => {
     await withServer(() => (_req, res) => {
       res.writeHead(200, { "content-type": "text/html" })
       res.end(body(`<script>document.documentElement.cloneNode = () => { throw Error("snapshot failed") }</script>`))

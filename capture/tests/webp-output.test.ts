@@ -43,14 +43,20 @@ test("encodeTerminalImage outputs WebP when negotiated and JPEG when disabled", 
   assert.deepEqual(calls, [{ key: "refs/r1/a1/p0/desktop.webp", contentType: "image/webp", bytes: webp.bytes }])
 })
 
-test("passthroughJpeg preserves exact legacy JPEG Buffer reference without re-encoding", async () => {
+test("unnegotiated full JPEG preserves exact legacy Buffer reference without re-encoding", async () => {
   const jpgInput = await sharp(await makePng(320, 200)).jpeg({ quality: 80 }).toBuffer()
-  const out = await encodeTerminalImage(jpgInput, { webp: false, kind: "full", passthroughJpeg: true })
+  const out = await encodeTerminalImage(jpgInput, { webp: false, kind: "full" })
   assert.equal(out.ext, "jpg")
   assert.equal(out.contentType, "image/jpeg")
   assert.equal(out.bytes, jpgInput)
   assert.equal(out.width, 320)
   assert.equal(out.height, 200)
+
+  const thumb = await encodeTerminalImage(jpgInput, { webp: false, kind: "thumb", resize: { width: 160, fit: "outside", withoutEnlargement: true } })
+  assert.equal(thumb.ext, "jpg")
+  assert.equal(thumb.contentType, "image/jpeg")
+  assert.notEqual(thumb.bytes, jpgInput)
+  assert.equal(thumb.width, 160)
 })
 
 test("encodeTerminalImage enforces <= 16,383 on both axes with JPEG fallback and never resizes", async () => {
@@ -101,7 +107,7 @@ test("encodeTerminalImage thumbnails resize cleanly, flatten RGBA on JPEG fallba
   const rgb = await sharp(jpgFlat.bytes).raw().toBuffer()
   assert.ok(rgb[0]! >= 250 && rgb[1]! >= 250 && rgb[2]! >= 250, `expected white flatten background, got ${[...rgb.subarray(0, 3)]}`)
 
-  await assert.rejects(() => encodeTerminalImage(Buffer.alloc(0), { webp: true }), /Invalid terminal image buffer/)
+  await assert.rejects(() => encodeTerminalImage(Buffer.alloc(0), { webp: true, kind: "full" }), /Invalid terminal image buffer/)
 })
 
 test("classifyUploadKey attributes Family 1 .webp and legacy .jpg keys accurately", () => {
