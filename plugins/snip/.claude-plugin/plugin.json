@@ -1,7 +1,7 @@
 {
   "name": "snip",
   "displayName": "Snip",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Search and pull the websites you saved in Snip: screenshots cut into sections, animations, design tokens and HTML. Connects to Snip running on your Mac.",
   "author": {
     "name": "Max Chen",
