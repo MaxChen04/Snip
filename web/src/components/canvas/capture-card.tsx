@@ -1,12 +1,12 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { toast } from "sonner"
-import { AlertCircleIcon, CheckIcon, ChevronDownIcon, StopIcon, XIcon } from "@/components/icons"
+import { DismissButton, DrawerRow, textAction, Working } from "@/components/drawer-row"
+import { AlertCircleIcon, CheckIcon, Clock, PauseIcon, StopIcon, TriangleAlertIcon } from "@/components/icons"
 import { navigate } from "wouter/use-browser-location"
 import { CaptureControls, captureLabel, isStopped, readyReceipt } from "@/components/capture-controls"
 import { diagnoseCaptureError, RetryCaptureButton } from "@/components/capture-retry"
 import { DeleteSiteDialog } from "@/components/canvas/delete-site-dialog"
 import { SiteIcon } from "@/components/site-icon"
-import { Progress } from "@/components/ui/progress"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Spinner } from "@/components/ui/spinner"
 import { reloadCanvas } from "@/components/canvas/types"
@@ -253,7 +253,7 @@ export function CaptureStatus() {
     window.addEventListener(SIGNED_OUT, close)
     return () => window.removeEventListener(SIGNED_OUT, close)
   }, [])
-  const confirmDelete = deleting && <DeleteSiteDialog r={deleting} open onOpenChange={(open) => { if (!open) setDeleting(null) }} />
+  const confirmDelete = deleting && <DeleteSiteDialog site={{ id: deleting.id, domain: deleting.domain }} open onOpenChange={(open) => { if (!open) setDeleting(null) }} />
   if (!cur) return confirmDelete
   const dismiss = () => {
     if (!r) return
@@ -282,7 +282,7 @@ export function CaptureStatus() {
       />
       {confirmDelete}
       {queueOpen && more > 0 && (
-        <ul id="capture-queue" aria-label="Capture queue" className="mt-1 flex max-h-[min(16rem,40svh)] flex-col gap-0.5 overflow-y-auto border-t-[0.5px] border-border pt-1.5">
+        <ul id="capture-queue" aria-label="Capture queue" className="mt-1.5 flex max-h-[min(16rem,40svh)] w-0 min-w-full flex-col gap-0.5 overflow-y-auto border-t-[0.5px] border-border pt-1.5">
           {rest.map((id) => {
             const ref = details[id]?.reference
             return (
@@ -360,8 +360,8 @@ export function CapturePreview() {
         // Three frames reach past the drawer, so each is wide enough for its name or path.
         tiles.length > 2 ? "w-112" : "w-86",
         shown
-          ? "bottom-[calc(var(--toast-bottom,24px)+min(var(--drawer-height,68px),100svh-var(--toast-bottom,24px)-18rem)-0.75rem)]"
-          : "bottom-[calc(var(--toast-bottom,24px)+var(--drawer-height,52px)+0.5rem)]",
+          ? "bottom-[calc(var(--toast-bottom,24px)+min(var(--drawer-height,40px),100svh-var(--toast-bottom,24px)-18rem)-0.75rem)]"
+          : "bottom-[calc(var(--toast-bottom,24px)+var(--drawer-height,40px)+0.5rem)]",
       )}
     >
       <div className="flex items-center gap-2">
@@ -457,22 +457,26 @@ function Status({
   onDelete: (r: Reference) => void
   onDismiss: () => void
 }) {
-  const moreNote =
-    more > 0 ? (
-      <button type="button" aria-expanded={queueOpen} aria-controls={queueOpen ? "capture-queue" : undefined} onClick={onQueue} title={queueOpen ? "Hide the capture queue" : "Show the whole capture queue"} className="press flex h-7 shrink-0 items-center gap-0.5 rounded-full px-2 text-ink-10 pointer-coarse:min-h-11 hover:bg-ink-3 hover:text-foreground">
-        +{more} more
-        <ChevronDownIcon aria-hidden className={cn("size-3 transition-transform", queueOpen && "rotate-180")} />
-      </button>
-    ) : null
-  if (!r) {
-    return (
-      <div className="flex h-9 items-center gap-2 px-1.5 text-xs text-ink-10">
-        <Spinner aria-hidden className="size-3.5" />
-        Starting…
-      </div>
-    )
-  }
+  // In the words rather than among the actions, so it is never beside Cancel and wraps with the count. A finger's area
+  // reaches past the words: further down over a detail line: the drawer's top edge is near in those rows.
+  const moreNote = more > 0 && (
+    <button
+      type="button"
+      // It counts what waits; the words around it are what is announced.
+      aria-live="off"
+      aria-expanded={queueOpen}
+      aria-controls={queueOpen ? "capture-queue" : undefined}
+      onClick={onQueue}
+      title={queueOpen ? "Hide the capture queue" : "Show the whole capture queue"}
+      className="press relative -mx-1.5 shrink-0 rounded-full px-1.5 text-ink-11 after:absolute after:inset-x-0 after:-inset-y-1 hover:bg-ink-3 hover:text-foreground aria-expanded:bg-ink-3 aria-expanded:text-foreground pointer-coarse:after:-top-3.5 pointer-coarse:after:-bottom-2.5 pointer-coarse:group-has-[>[data-detail]]/row:after:-bottom-3.5"
+    >
+      +{more} more
+    </button>
+  )
+  const words = "flex flex-wrap items-center gap-x-2"
+  if (!r) return <DrawerRow glyph={<Spinner aria-hidden className="text-ink-10" />}>Starting…</DrawerRow>
 
+  const site = <span className="min-w-0 max-w-full truncate text-ink-11" title={r.domain}>{r.domain}</span>
   if (r.status === "ready") {
     const n = r.pageCount || pages.length
     const receipt = readyReceipt(r, n)
@@ -480,58 +484,56 @@ function Status({
     if (receipt.kind !== "done") {
       const failed = receipt.kind === "failed"
       return (
-        <div role={failed ? "alert" : "status"} className="flex flex-wrap items-start gap-x-2 px-1.5 py-1 text-xs">
-          {failed ? (
-            <AlertCircleIcon className="mt-[7px] size-3.5 shrink-0 text-(--red-11)" />
-          ) : (
-            <span className="mt-1 grid size-5 shrink-0 place-items-center rounded-full bg-ink-3 text-ink-11">
-              <StopIcon className="size-3" />
-            </span>
-          )}
-          <div className="min-w-[60%] flex-1 py-1.5 text-ink-12">
-            <p>{receipt.text}</p>
-            {failed && <p className="text-ink-11">{diagnoseCaptureError(r.error)?.fix}</p>}
+        <DrawerRow
+          role={failed ? "alert" : "status"}
+          glyph={failed ? <AlertCircleIcon className="text-(--red-11)" /> : <StopIcon className="text-ink-11 [&_path]:fill-current" />}
+          detail={failed && `${receipt.detail} ${diagnoseCaptureError(r.error)?.fix}`}
+          actions={
+            <>
+              {failed && <RetryCaptureButton plain id={r.id} error={r.error} onRetried={onChange} />}
+              <button type="button" onClick={() => onOpen(r.id)} className={textAction}>
+                View
+              </button>
+              <DismissButton onClick={onDismiss} />
+            </>
+          }
+        >
+          <div className={words}>
+            <span>{receipt.title ?? receipt.text}</span>
+            {!failed && site}
+            {moreNote}
           </div>
-          {moreNote}
-          <span className="ml-auto flex shrink-0 items-center gap-1">
-            {failed && <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} className="h-7 px-3 text-xs pointer-coarse:min-h-11" />}
-            <button type="button" onClick={() => onOpen(r.id)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11">
-              View
-            </button>
-            <button type="button" aria-label="Dismiss" onClick={onDismiss} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92] pointer-coarse:size-11">
-              <XIcon className="size-3.5" />
-            </button>
-          </span>
-        </div>
+        </DrawerRow>
       )
     }
     // What the capture agent noticed about the pages it saved: one page says it in full, several point at the website.
     const flagged = pages.filter(hasWarning)
     const warning = flagged.length > 1 ? `${flagged.length} of ${n} pages have a warning. Open the website to see which.` : flagged[0] ? warningText(flagged[0]) : null
     return (
-      <div role="status" className="flex flex-wrap items-start gap-x-2 px-1.5 py-1 text-xs">
-        <span className="mt-1 grid size-5 shrink-0 place-items-center rounded-full bg-(--green-3) text-(--green-11)">
-          <CheckIcon className="size-3" />
-        </span>
-        <span className="min-w-[45%] flex-1 py-1 text-ink-12 wrap-anywhere">
-          {warning && !r.keptPages ? `Saved ${plural(n, "page")}. ${warning}` : warning ? `${receipt.text}. ${warning}` : receipt.text}
-        </span>
-        {moreNote}
-        <span className="ml-auto flex shrink-0 items-center gap-1">
-          {onShow ? (
-            <button type="button" onClick={onShow} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11">
-              {n === 1 ? "Show page" : "Show newest page"}
-            </button>
-          ) : (
-            <button type="button" onClick={() => onOpen(r.id)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs pointer-coarse:min-h-11">
-              Open website
-            </button>
-          )}
-          <button type="button" aria-label="Dismiss" onClick={onDismiss} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92] pointer-coarse:size-11">
-            <XIcon className="size-3.5" />
-          </button>
-        </span>
-      </div>
+      <DrawerRow
+        role="status"
+        glyph={<CheckIcon className="text-(--green-11)" />}
+        detail={warning && (r.keptPages ? `${receipt.text}. ${warning}` : `Saved ${plural(n, "page")}. ${warning}`)}
+        actions={
+          <>
+            {onShow ? (
+              <button type="button" onClick={onShow} title={n === 1 ? undefined : "Show the newest page"} className={textAction}>
+                Show page
+              </button>
+            ) : (
+              <button type="button" title="Open website" onClick={() => onOpen(r.id)} className={textAction}>
+                Open
+              </button>
+            )}
+            <DismissButton onClick={onDismiss} />
+          </>
+        }
+      >
+        <div className={words}>
+          <span>{warning ? r.domain : receipt.text}</span>
+          {moreNote}
+        </div>
+      </DrawerRow>
     )
   }
 
@@ -539,71 +541,80 @@ function Status({
     const diagnosis = diagnoseCaptureError(r.error)
     const stopped = isStopped(r)
     return (
-      <div role={stopped ? "status" : "alert"} className="flex flex-wrap items-start gap-x-2 px-1.5 py-1 text-xs">
-        {stopped ? (
-          <span className="mt-1 grid size-5 shrink-0 place-items-center rounded-full bg-ink-3 text-ink-11">
-            <StopIcon className="size-3" />
-          </span>
-        ) : (
-          <AlertCircleIcon className="mt-[7px] size-3.5 shrink-0 text-(--red-11)" />
-        )}
-        <div className="min-w-[60%] flex-1 py-1.5 text-ink-12">
-          <p>{stopped && diagnosis ? diagnosis.summary : `Couldn't capture ${r.domain}`}</p>
-          {!stopped && diagnosis && (
-            <div className="text-ink-11">
-              <p>{diagnosis.summary}</p>
-              <p>{diagnosis.fix}</p>
-            </div>
-          )}
+      <DrawerRow
+        role={stopped ? "status" : "alert"}
+        glyph={stopped ? <StopIcon className="text-ink-11 [&_path]:fill-current" /> : <AlertCircleIcon className="text-(--red-11)" />}
+        detail={
+          diagnosis && (
+            <>
+              <span>{diagnosis.summary}</span>
+              {!stopped && <> <span>{diagnosis.fix}</span></>}
+            </>
+          )
+        }
+        actions={
+          <>
+            <RetryCaptureButton plain id={r.id} error={r.error} onRetried={onChange} />
+            {stopped && (
+              <button type="button" onClick={() => onDelete(r)} className={cn(textAction, "text-(--red-11)")}>
+                Delete
+              </button>
+            )}
+            <DismissButton onClick={onDismiss} />
+          </>
+        }
+      >
+        <div className={words}>
+          <span>{stopped ? r.domain : `Couldn't capture ${r.domain}`}</span>
+          {moreNote}
         </div>
-        {moreNote}
-        <span className="ml-auto flex shrink-0 items-center gap-1">
-          <RetryCaptureButton id={r.id} error={r.error} onRetried={onChange} className="h-7 px-3 text-xs pointer-coarse:min-h-11" />
-          {stopped && (
-            <button type="button" onClick={() => onDelete(r)} className="tactile press h-7 shrink-0 rounded-full px-3 text-xs text-(--red-11) pointer-coarse:min-h-11">
-              Delete
-            </button>
-          )}
-          <button type="button" aria-label="Dismiss" onClick={onDismiss} className="press grid size-7 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92] pointer-coarse:size-11">
-            <XIcon className="size-3.5" />
-          </button>
-        </span>
-      </div>
+      </DrawerRow>
     )
   }
 
-  // The agent has gone quiet: no spinner and no bar, which would say it is working.
+  const controls = <CaptureControls r={r} onChange={onChange} />
+  // The agent has gone quiet: no spinner, which would say it is working.
   if (r.quietSince) {
     return (
-      <div className="flex flex-wrap items-start gap-x-2 px-1.5 py-1">
-        <p role="status" className="min-w-[60%] flex-1 py-1 text-xs text-ink-11">
-          {captureLabel(r)} {moreNote}
-        </p>
-        <CaptureControls r={r} onChange={onChange} className="ml-auto gap-1" />
-      </div>
+      <DrawerRow role="status" glyph={<TriangleAlertIcon className="text-ink-11" />} detail={captureLabel(r)} actions={controls}>
+        <div className={words}>
+          <span>{r.domain}</span>
+          {moreNote}
+        </div>
+      </DrawerRow>
     )
   }
 
   const p = parseProgress(r)
   const paused = r.status === "paused"
-  // A queued capture says what the Worker says, as the reference page does.
-  const title = r.status === "queued" ? (r.progress ?? WAITING) : `${r.mode === "crawl" ? "Crawling" : "Capturing"} ${r.domain}`
-  const meta = captureLabel(r, true) ?? (p ? (r.mode !== "crawl" ? p.path : p.total ? `${p.n} of ${p.total} pages` : `Page ${p.n}`) : null)
-  // Share of pages finished, so the last page reads 92%, not 100%, while it is still being captured; null (an
-  // indeterminate bar) for a single page or a crawl that has not found its total.
-  const fraction = paused ? r.pageCount / Math.max(1, r.maxPages) : p?.total && r.mode === "crawl" ? (p.n - 1) / p.total : null
+  const capturing = r.status === "capturing" && !r.control
+  // Only a capture under way has a verb. One that waits, or is pausing or stopping, says so in the Worker's or its own words.
+  const title = capturing ? `${r.mode === "crawl" ? "Crawling" : "Capturing"} ${r.domain}` : r.domain
+  const label = captureLabel(r, paused) ?? (r.status === "queued" ? (r.progress ?? WAITING) : null)
+  const path = !label && p && r.mode !== "crawl" && p.path !== "/" ? p.path : null
+  const meta =
+    label ??
+    path ??
+    (!p || r.mode !== "crawl" ? null : p.total ? <>{p.n} of {p.total}<span className="sr-only"> pages</span></> : `Page ${p.n}`)
+  // Share of pages finished, so the last page reads 92%, not 100%, while it is still being captured; null for a single
+  // page or a crawl that has not found its total.
+  const fraction = p?.total && r.mode === "crawl" ? (p.n - 1) / p.total : null
   return (
-    <div className="flex flex-col gap-2 px-1.5 py-1">
-      <div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-        <p aria-live="polite" className="flex min-w-0 basis-full items-center gap-2">
-          <span className="truncate text-ink-12">{title}</span>
-          {r.status === "queued" && <span className="truncate text-ink-10">{r.domain}</span>}
-          {meta && <span className={cn("min-w-0 truncate text-ink-10 tabular-nums", r.mode === "crawl" && "shrink-0")}>{meta}</span>}
-        </p>
-        {moreNote}
-        <CaptureControls r={r} onChange={onChange} className="ml-auto gap-1" />
-      </div>
-      <div className="h-1">{(fraction !== null || r.status === "capturing") && <Progress value={fraction} paused={paused} label="Capturing" />}</div>
-    </div>
+    <DrawerRow
+      glyph={r.status === "capturing" ? <Working label="Capturing" value={fraction} /> : paused ? <PauseIcon className="text-ink-10" /> : <Clock className="text-ink-10" />}
+      actions={controls}
+    >
+      {/* On one line when they fit; a long name takes the line, and the rest goes under it. */}
+      <p aria-live="polite" className={words}>
+        <span className="min-w-0 max-w-full truncate" title={r.domain}>{title}</span>
+        {(meta || moreNote) && (
+          <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2">
+            {/* Atomic, so a new page is read as the whole count, not its changed digit. */}
+            {meta && <span aria-atomic="true" className={cn("min-w-0 max-w-full text-ink-11 tabular-nums", path && "truncate")}>{meta}</span>}
+            {moreNote}
+          </span>
+        )}
+      </p>
+    </DrawerRow>
   )
 }

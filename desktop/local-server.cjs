@@ -157,6 +157,8 @@ function launchVars(env) {
 }
 
 async function main() {
+  // Disable Miniflare's local trace collector by default; explicit "true" still opts in.
+  process.env.X_LOCAL_OBSERVABILITY ??= 'false';
   const root = path.resolve(process.argv[2] || '');
   const port = Number(process.argv[3]);
   if (!process.argv[2] || !Number.isInteger(port) || port < 0 || port > 65535) {

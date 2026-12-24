@@ -157,6 +157,8 @@ async function waitUntil(predicate, { timeoutMs = 30_000, intervalMs = 200 } = {
  */
 async function localWorker({ root, dataRoot, token, release = false, log = () => {}, retries = 3, retryDelayMs = 500, wrangler = null, persist = null, ownerLinkSecret = null } = {}) {
   if (!token) throw new Error('localWorker requires a token.');
+  // Disable Miniflare's local trace collector by default; explicit "true" still opts in.
+  process.env.X_LOCAL_OBSERVABILITY ??= 'false';
   const api = wrangler || wranglerFromRoot(root);
   const configPath = workerConfigPath(root, dataRoot);
   if (!fs.existsSync(configPath)) {

@@ -1,21 +1,18 @@
 import { useEffect } from "react"
 import { toast } from "sonner"
-import { XIcon } from "@/components/icons"
-import { Progress } from "@/components/ui/progress"
+import { DismissButton, DrawerRow, Working } from "@/components/drawer-row"
 import { downloadNotice, progressText, type ModelsProgress, type ModelsState } from "@/lib/search-models"
 
 const ID = "search-models-download"
 
 function Row({ notice, onHide }: { notice: ModelsProgress; onHide: () => void }) {
   return (
-    <div className="flex min-h-9 flex-wrap items-center gap-x-2.5 px-1.5 text-xs">
-      <span className="whitespace-nowrap">Downloading search models</span>
-      <Progress value={notice.phase === "verifying" ? 1 : notice.total ? notice.received / notice.total : null} label="Downloading search models" className="w-14 shrink-0" />
-      <span className="whitespace-nowrap text-ink-11 tabular-nums">{progressText(notice)}</span>
-      <button type="button" aria-label="Hide" onClick={onHide} className="press ml-auto grid size-7 shrink-0 place-items-center rounded-full text-ink-10 hover:bg-ink-3 hover:text-foreground active:scale-[0.92] pointer-coarse:size-11">
-        <XIcon className="size-3.5" />
-      </button>
-    </div>
+    <DrawerRow
+      glyph={<Working label="Downloading search models" value={notice.phase === "verifying" ? 1 : notice.total ? notice.received / notice.total : null} />}
+      actions={<DismissButton label="Hide" onClick={onHide} />}
+    >
+      Downloading search models <span className="whitespace-nowrap text-ink-11 tabular-nums">{progressText(notice)}</span>
+    </DrawerRow>
   )
 }
 

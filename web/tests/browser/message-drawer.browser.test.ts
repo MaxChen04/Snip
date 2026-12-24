@@ -400,3 +400,178 @@ test("on a phone it fits, above the controls, with full-size targets", async () 
     for (const b of await page.locator("[data-message-drawer] button, [data-capture-preview] button").all()) assert.ok((await b.boundingBox())!.height >= 44, await b.innerText())
   }
 })
+
+test("a running capture is one row, with pause and stop apart from dismiss, and the queue one step away", async () => {
+  const refs = [running({ claimedAt: at(9) }), running({ id: "ref2", domain: "atelier.example", mode: "single", claimedAt: at(2) })]
+  const { page } = await open(refs)
+  await status(page).getByText("+1 more").waitFor()
+  const row = await boxOf(drawer(page))
+  assert.ok(row.height <= 40 && row.width <= 384, JSON.stringify(row))
+  const inks = await status(page).getByRole("button", { name: /Pause|Cancel/ }).evaluateAll((els) => els.map((el) => { const s = getComputedStyle(el); return [s.backgroundColor, s.boxShadow] }))
+  assert.deepEqual(inks, [["rgba(0, 0, 0, 0)", "none"], ["rgba(0, 0, 0, 0)", "none"]], "no filled pills")
+  assert.equal(await status(page).getByRole("button", { name: /Dismiss/ }).count(), 0)
+  for (const name of ["Pause", "Cancel"]) assert.ok(await status(page).getByRole("button", { name, exact: true }).getAttribute("title"), `${name} says what it does on hover`)
+  const more = status(page).getByRole("button", { name: "+1 more" })
+  await more.focus()
+  await page.keyboard.press("Enter")
+  await status(page).getByRole("list", { name: "Capture queue" }).getByText("atelier.example").waitFor()
+  assert.equal((await boxOf(drawer(page))).width, row.width, "the list takes the row's width")
+  assert.equal(await more.getAttribute("aria-expanded"), "true")
+  await page.keyboard.press("Enter")
+  assert.deepEqual(await boxOf(drawer(page)), row)
+})
+
+test("pausing and resuming from the keyboard stays on the one button", async () => {
+  const t = await open([running()])
+  const { page } = t
+  const press = (action: string, next: Partial<Reference>) => t.on("POST", `/api/references/ref1/${action}`, () => ({ json: (t.state.references.ref1 = running(next)) }))
+  press("pause", { status: "paused", pageCount: 3, progress: "Paused" })
+  press("resume", {})
+  const focused = () => page.evaluate(() => document.activeElement?.getAttribute("aria-label"))
+  await status(page).getByRole("button", { name: "Pause" }).focus()
+  await page.keyboard.press("Enter")
+  await status(page).getByText("Paused at 3 of 10").waitFor()
+  await until("on Resume", async () => (await focused()) === "Resume")
+  await page.keyboard.press("Enter")
+  await status(page).getByText("Crawling studio.example").waitFor()
+  await until("on Pause", async () => (await focused()) === "Pause")
+})
+
+test("on a narrow phone a running row's words are never cut off, and each target is a finger's size where it is tapped", async () => {
+  const states: [Partial<Reference>, string][] = [
+    [{}, "2 of 10 pages"],
+    [{ status: "paused", pageCount: 3, progress: "Paused" }, "Paused at 3 of 10"],
+    [{ control: "pause" }, "Pausing after this page"],
+    [{ status: "queued", claimedAt: null, progress: "Waiting for the capture agent" }, "Waiting for the capture agent"],
+  ]
+  for (const [state, text] of states) {
+    const first = running({ domain: "a-very-long-domain.example.com", claimedAt: at(9), createdAt: at(9) })
+    const refs = [first, running({ id: "ref2", domain: "atelier.example", mode: "single", status: "queued", claimedAt: null, progress: null, createdAt: at(1) })]
+    const t = await open(refs, { viewport: { width: 320, height: 760 }, touch: true })
+    const { page } = t
+    await status(page).getByText("2 of 10 pages").waitFor()
+    t.state.references.ref1 = { ...first, ...state }
+    await status(page).getByText(text).waitFor()
+    await boxOf(drawer(page))
+    const seen = await drawer(page).evaluate((el) => {
+      const cut = [...el.querySelectorAll("p span:not(.sr-only)")].slice(1).filter((s) => !s.querySelector("button") && s.scrollWidth > s.clientWidth + 1 && s.clientWidth > 0).map((s) => s.textContent)
+      const targets = [...el.querySelectorAll("[data-capture-status] button")].map((b) => {
+        const r = b.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
+        let w = 0, h = 0
+        for (let i = -60; i <= 60; i++) {
+          if (document.elementFromPoint(x + i, y)?.closest("button") === b) w++
+          if (document.elementFromPoint(x, y + i)?.closest("button") === b) h++
+        }
+        return { name: b.getAttribute("aria-label") ?? b.textContent, w, h }
+      })
+      return { cut, targets, scrolls: el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth }
+    })
+    assert.deepEqual(seen.cut, [], text)
+    assert.equal(seen.scrolls, false, text)
+    assert.deepEqual(seen.targets.map((x) => x.name), ["+1 more", state.control || state.status === "paused" ? "Resume" : "Pause", "Cancel"], text)
+    for (const x of seen.targets) assert.ok(x.w >= 43 && x.h >= 43, `${text}: ${JSON.stringify(x)}`)
+    await page.close()
+  }
+})
+
+test("Retry is heard though its row is replaced, and shown once", async () => {
+  const t = await open([running()], { clock: true })
+  const { page } = t
+  await status(page).getByText("Crawling studio.example").waitFor()
+  t.state.references.ref1 = running({ status: "failed", error: "Timeout 30000ms exceeded", progress: null })
+  await page.clock.fastForward(5000)
+  await page.evaluate(() => {
+    const el = document.querySelector("[data-announcer]")!
+    ;(window as any).heard = []
+    new MutationObserver(() => el.textContent && (window as any).heard.push(el.textContent)).observe(el, { childList: true, characterData: true, subtree: true })
+  })
+  t.on("POST", "/api/references/ref1/recapture", () => {
+    t.state.references.ref1 = running({ captureRun: 2, status: "queued", claimedAt: null, progress: "Waiting for the capture agent" })
+    return { json: { ok: true } }
+  })
+  await status(page).getByRole("button", { name: "Retry" }).click()
+  await status(page).getByText("Waiting for the capture agent").waitFor()
+  await page.clock.fastForward(200)
+  await until("read out", () => page.evaluate(() => (window as any).heard.join() === "Retry queued"))
+  assert.equal(await messages(page).count(), 0)
+})
+
+test("a new page is read as the whole count, not the digit that changed", async () => {
+  const { page } = await open([running()])
+  await status(page).getByText("2 of 10 pages").waitFor()
+  assert.equal(await status(page).locator('[aria-live="polite"] [aria-atomic="true"]').textContent(), "2 of 10 pages")
+})
+
+test("in a website the drawer is not showing, its pill's Pause says so there, with no message", async () => {
+  const refs = [running({ claimedAt: at(1) }), running({ id: "ref2", domain: "atelier.example", mode: "single", claimedAt: at(9) })]
+  const t = await open(refs, { path: "/?site=ref1" })
+  const { page } = t
+  await status(page).getByText("Capturing atelier.example").waitFor()
+  t.on("POST", "/api/references/ref1/pause", () => ({ json: (t.state.references.ref1 = running({ claimedAt: at(1), control: "pause" })) }))
+  await page.getByRole("button", { name: "Pause", exact: true }).click()
+  await page.getByRole("status").filter({ hasText: "Pausing after this page" }).waitFor()
+  assert.equal(await messages(page).count(), 0)
+})
+
+test("a stopped capture on a narrow phone puts its three actions last, whole and in reach", async () => {
+  const t = await open([running({ mode: "single" })], { clock: true, touch: true, viewport: { width: 320, height: 760 } })
+  const { page } = t
+  await status(page).waitFor()
+  t.state.references.ref1 = running({ mode: "single", status: "failed", error: STOPPED_EMPTY, progress: null })
+  await page.clock.fastForward(5000)
+  const reason = status(page).getByText("You stopped this capture before any pages were saved.")
+  await reason.waitFor()
+  // Once the drawer has settled.
+  const card = await boxOf(drawer(page))
+  const why = (await reason.boundingBox())!
+  for (const name of ["Re-capture", "Delete", "Dismiss"]) {
+    const b = (await status(page).getByRole("button", { name }).boundingBox())!
+    assert.ok(b.height >= 44 && b.width >= 44 && b.y >= why.y + why.height && b.x >= card.x && b.x + b.width <= card.x + card.width, `${name} ${JSON.stringify(b)}`)
+  }
+})
+
+test("on a phone +N more in a result's row takes a whole finger and none of its neighbours'", async () => {
+  const ends: [string, Partial<Reference>][] = [
+    ["stopped with nothing saved", { status: "failed", error: STOPPED_EMPTY }],
+    ["failed", { status: "failed", error: "Timeout 30000ms exceeded" }],
+    ["failed again", { status: "ready", error: "Timeout 30000ms exceeded", pageCount: 2, keptPages: 2, captureRun: 2 }],
+    ["stopped", { status: "ready", stopped: true, cancelled: true, pageCount: 2 }],
+    ["saved", { status: "ready", pageCount: 2 }],
+    ["saved one page", { status: "ready", pageCount: 1 }],
+    ["saved with a warning", { status: "ready", pageCount: 1 }],
+  ]
+  // A short name shares its line with +1 more, a longer one sends it to the next.
+  for (const width of [320, 390]) for (const domain of ["a.co", "stripe.com", "github.com", "studio.example", "a-very-long-domain.example.com"]) for (const [name, end] of ends) {
+    const first = running({ domain, claimedAt: at(9), createdAt: at(9) })
+    const waits = running({ id: "ref2", domain: "atelier.example", status: "queued", claimedAt: null, progress: null, createdAt: at(1) })
+    const pages = name.startsWith("saved") ? { ref1: [pageOf("one", "/", "ref1", { warnings: name === "saved with a warning" ? ["blank"] : [] })] } : undefined
+    const t = await open([waits, first], { viewport: { width, height: 760 }, touch: true, clock: true, pages })
+    const { page } = t
+    await status(page).getByText(`Crawling ${domain}`).waitFor()
+    t.state.references.ref1 = { ...first, progress: null, ...end }
+    await page.clock.fastForward(4200)
+    await status(page).getByRole("button", { name: "Dismiss" }).waitFor()
+    await status(page).getByRole("button", { name: "+1 more" }).waitFor()
+    await boxOf(drawer(page))
+    const seen = await drawer(page).evaluate((el) => ({
+      scrolls: el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth,
+      targets: [...el.querySelectorAll("[data-capture-status] button")].map((b) => {
+        const r = b.getBoundingClientRect(), x = r.x + r.width / 2, y = r.y + r.height / 2
+        let w = 0, h = 0
+        for (let i = -120; i <= 120; i++) {
+          if (document.elementFromPoint(x + i, y)?.closest("button") === b) w++
+          if (document.elementFromPoint(x, y + i)?.closest("button") === b) h++
+        }
+        let lost = 0
+        for (let i = r.left + 2; i < r.right - 2; i += 2) for (let j = r.top + 2; j < r.bottom - 2; j += 2) {
+          const over = document.elementFromPoint(i, j)?.closest("button")
+          if (over && over !== b) lost++
+        }
+        return { name: b.getAttribute("aria-label") ?? b.textContent, w, h, lost }
+      }),
+    }))
+    assert.equal(seen.scrolls, false, `${width} ${domain} ${name}`)
+    for (const x of seen.targets) assert.ok(x.w >= 44 && x.h >= 44 && !x.lost, `${width} ${domain} ${name}: ${JSON.stringify(x)}`)
+    await page.close()
+  }
+})

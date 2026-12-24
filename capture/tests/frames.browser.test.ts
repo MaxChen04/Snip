@@ -66,7 +66,7 @@ test("screencast is given up after 3 misses in a row, and invalid or wrong-sized
   const valid = (await solidPng(720, 450, 20, 100, 200)).toString("base64")
   const short = (await solidPng(720, 406, 20, 100, 200)).toString("base64")
   const diag = createGeometryDiagnostics()
-  const cast = await screencast(session as unknown as CDPSession, 720, 450, 100, "png", diag)
+  const cast = await screencast(session as unknown as CDPSession, 720, 450, 100, "png", undefined, diag)
   const step = async (y: number, data: string | null = null) => {
     await cast.scrolled()
     if (data !== null) session.emit("Page.screencastFrame", { data, metadata: { scrollOffsetY: y }, sessionId: 1 })
@@ -94,7 +94,7 @@ test("an expensive scroll takes fewer frames but still visits the bottom and ret
     await page.setContent("<style>body{margin:0;height:4600px;background:linear-gradient(red,blue)}</style>")
     let elapsed = 0
     t.mock.method(performance, "now", () => elapsed)
-    const { frames, recording } = await recordScroll(page, true, "webm", () => { elapsed += 2000 }, undefined, { resizeRepair: policy.guardRequired })
+    const { frames, recording } = await recordScroll(page, true, "webm", () => { elapsed += 2000 }, undefined, undefined, { resizeRepair: policy.guardRequired })
     assert.ok(recording)
     assert.ok(frames.length > 5 && frames.length < 30, `got ${frames.length} frames instead of 101`)
     assert.equal(frames.at(-1)?.scrollY, 4000)
@@ -143,7 +143,7 @@ test("scroll recording streams frames into a half-size video and keeps full-size
   try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
     await page.setContent(`<style>body{margin:0}div{height:${BAND}px}</style>${COLORS.map(([r, g, b]) => `<div style="background:rgb(${r},${g},${b})"></div>`).join("")}`)
-    const { frames, recording } = await recordScroll(page, true, "webm", undefined, undefined, { resizeRepair: policy.guardRequired })
+    const { frames, recording } = await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })
     const travel = COLORS.length * BAND - 900
     assert.equal(frames.length, Math.ceil(travel / 40) + 1)
     assert.deepEqual(frames.flatMap((f, i) => (f.still ? [i] : [])), sampleIndexes(frames.length))

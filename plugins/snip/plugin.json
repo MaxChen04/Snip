@@ -1,0 +1,47 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "snip",
+  "version": "0.3.0",
+  "description": "Search and pull websites saved in Snip: section screenshots, animations, design tokens, computed styles, and HTML snapshots.",
+  "author": {
+    "name": "Max Chen",
+    "url": "https://usesnip.dev"
+  },
+  "homepage": "https://usesnip.dev",
+  "repository": "https://github.com/MaxChen04/Snip",
+  "license": "SEE LICENSE IN LICENSE",
+  "keywords": [
+    "design",
+    "references",
+    "mcp",
+    "screenshots",
+    "design-tokens",
+    "animations"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Snip",
+        "shortDescription": "Your design reference library",
+        "longDescription": "Search and pull websites you saved in Snip: section screenshots, scroll and hover animations, design tokens, computed styles, and HTML snapshots. Connects to Snip running on your Mac at http://localhost:5173/mcp.",
+        "developerName": "Max Chen",
+        "category": "Design",
+        "capabilities": [
+          "Search references",
+          "Read design tokens",
+          "Capture websites",
+          "Organize collections"
+        ],
+        "websiteURL": "https://usesnip.dev",
+        "supportURL": "https://github.com/MaxChen04/Snip/issues",
+        "defaultPrompt": [
+          "Find the pricing pages I saved in Snip.",
+          "Pull the design tokens from the last site I saved.",
+          "Save https://example.com to my Snip library."
+        ],
+        "composerIcon": "./assets/icon.png",
+        "logo": "./assets/icon.png"
+      }
+    }
+  }
+}

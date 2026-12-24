@@ -6,6 +6,8 @@ const { pathToFileURL } = require("node:url")
 const { storageConfig, migrate, launchVars } = require("./local-server.cjs")
 
 async function main() {
+  // Disable Miniflare's local trace collector by default; explicit "true" still opts in.
+  process.env.X_LOCAL_OBSERVABILITY ??= "false"
   const [, , root, portText, dataRoot] = process.argv
   const port = Number(portText)
   if (!root || !dataRoot || !path.isAbsolute(root) || !path.isAbsolute(dataRoot) || root === dataRoot || !Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Expected a runtime root, port and separate test library.")

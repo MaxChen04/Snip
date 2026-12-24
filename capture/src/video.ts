@@ -11,9 +11,29 @@ import { muxWebm, type ColorSpace } from "./webm"
 const ENCODER_JS = readFileSync(new URL("./inpage/video-encoder.js", import.meta.url), "utf8")
 const CODEC = "vp09.00.10.08" // VP9 profile 0, 8-bit 4:2:0
 // Constant quality: 0 is best, 63 smallest. Screen content (text, flat colour) stays sharp well into the 30s.
-const QUANTIZER = Math.min(63, Math.max(0, Number(process.env.SNIP_VIDEO_QUANTIZER ?? 34)))
+export const DEFAULT_VIDEO_QUANTIZER = 34
+export const DEFAULT_SCROLL_QUANTIZER = 38
 const KEYFRAME_MS = 5000 // seek points; every frame of a scroll changes, so keyframes cost little extra
 const MIN_FRAME_MS = 20 // as GIF players do, and as buildStills counts playback time
+
+/** Parse an integer VP9 quantizer in 0..63 (0 best, 63 smallest). Empty or invalid values are ignored. */
+export function parseQuantizer(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined
+  const trimmed = value.trim()
+  if (!/^\d+$/.test(trimmed)) return undefined
+  const n = Number(trimmed)
+  return Number.isInteger(n) && n >= 0 && n <= 63 ? n : undefined
+}
+
+/** Resolve the default WebM quantizer from SNIP_VIDEO_QUANTIZER (falling back to DEFAULT_VIDEO_QUANTIZER). */
+export function resolveVideoQuantizer(env: NodeJS.ProcessEnv = process.env): number {
+  return parseQuantizer(env.SNIP_VIDEO_QUANTIZER) ?? DEFAULT_VIDEO_QUANTIZER
+}
+
+/** Resolve the scroll WebM quantizer: SNIP_SCROLL_QUANTIZER -> SNIP_VIDEO_QUANTIZER -> DEFAULT_SCROLL_QUANTIZER. */
+export function resolveScrollQuantizer(env: NodeJS.ProcessEnv = process.env): number {
+  return parseQuantizer(env.SNIP_SCROLL_QUANTIZER) ?? parseQuantizer(env.SNIP_VIDEO_QUANTIZER) ?? DEFAULT_SCROLL_QUANTIZER
+}
 
 export interface Recording {
   bytes: Buffer
@@ -65,7 +85,7 @@ function canEncode(browser: Browser) {
   return ok
 }
 
-function webmWriter(browser: Browser, scale: number, quantizer = QUANTIZER): RecordingWriter {
+function webmWriter(browser: Browser, scale: number, quantizer = resolveVideoQuantizer()): RecordingWriter {
   let page: Page | null = null
   let width = 0
   let height = 0
@@ -115,7 +135,7 @@ function gifRecording(scale: number): RecordingWriter {
 }
 
 let warned = false
-/** `quantizer` overrides SNIP_VIDEO_QUANTIZER for one WebM recording (0 best, 63 smallest). */
+/** `quantizer` overrides SNIP_VIDEO_QUANTIZER (or SNIP_SCROLL_QUANTIZER for scroll recordings) for one WebM recording (0 best, 63 smallest). */
 type RecordingOptions = { scale?: number; format?: Recording["ext"]; quantizer?: number }
 /** A writer for one recording. GIF unless the caller requests WebM for a destination that supports it. */
 export async function recordingWriter(browser: Browser, opts: RecordingOptions = {}): Promise<RecordingWriter> {

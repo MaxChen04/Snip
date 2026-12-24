@@ -1,5 +1,5 @@
 import { Hono, type Context, type Next } from "hono"
-import { ASSET_LIMITS, ASSETS_STATUSES, PAGE_LANDINGS, PAGE_WARNINGS, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
+import { ASSET_LIMITS, ASSETS_STATUSES, PAGE_LANDINGS, PAGE_WARNINGS, defaultClaimCapabilities, isGzipKey, ungzipKey, type CaptureMode, type CrawlState, type JobComplete, type KeyFrames, type PageUpload, type PageWarning } from "../shared/types"
 import { acceptsGzip, DEFAULT_OBJECT_CONTENT_TYPE, getFile, objectKeyFromPath, objectResponseHeaders } from "./files"
 import {
   type AppEnv,
@@ -384,6 +384,19 @@ api.delete("/references/:id", async (c) => {
   return c.json({ ok: true })
 })
 
+api.delete("/pages/:id", async (c) => {
+  const result = await db.deletePage(c.env.DB, c.req.param("id"))
+  if (result.status === "not_found") return c.json({ error: "not found" }, 404)
+  if (result.status === "busy") return c.json({ error: "This capture is still in progress. Stop it or wait for it to finish, then delete." }, 409)
+  c.executionCtx.waitUntil(db.cleanupRetiredFiles(c.env.DB, c.env.FILES))
+  return c.json({
+    ok: true,
+    referenceId: result.referenceId,
+    deletedReference: result.deletedReference,
+    ...(result.deletedReference ? {} : { remainingPages: result.remainingPages }),
+  })
+})
+
 api.put("/references/:id/collections/:cid", async (c) => {
   const result = await db.setReferenceCollection(c.env.DB, c.req.param("id"), c.req.param("cid"), true)
   return result === "ok" ? c.json({ ok: true }) : c.json({ error: result === "no collection" ? "collection not found" : "not found" }, 404)
@@ -472,9 +485,7 @@ agent.post("/jobs/claim", async (c) => {
   const storage = await assetStorage(c.env.DB)
   return c.json({
     ...job,
-    recordingFormats: ["gif", "webm"],
-    features: ["sections", "live", "schemes", "icon", "gzip", "sectionThumbs", "text", "style-parts", "assets", "incomplete", "partial", "panel"],
-    assetBudget: storage.limitBytes - storage.usedBytes,
+    ...defaultClaimCapabilities({ assetBudget: storage.limitBytes - storage.usedBytes }),
   })
 })
 
