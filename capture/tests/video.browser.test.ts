@@ -144,19 +144,19 @@ async function noisyFrame(shift: number, width: number, height: number) {
 test("SNIP_SCROLL_QUANTIZER overrides scroll encoding including explicit 0 without affecting default or explicit writers", { timeout: 60_000 }, async () => {
   const prevScroll = process.env.SNIP_SCROLL_QUANTIZER
   const prevVideo = process.env.SNIP_VIDEO_QUANTIZER
-  const { browser } = await launchTestBrowser()
+  const { browser, policy } = await launchTestBrowser()
   try {
-    const page = await browser.newPage({ viewport: { width: 320, height: 240 } })
-    await page.setContent(`<style>body{margin:0;height:400px;background:repeating-linear-gradient(45deg,#111 0 4px,#eee 4px 8px)}</style>`)
+    const page = await browser.newPage({ viewport: { width: 640, height: 360 } })
+    await page.setContent(`<style>body{margin:0;height:600px;background:repeating-linear-gradient(45deg,#111 0 4px,#eee 4px 8px)}</style>`)
 
     // Explicit "0" must be preserved (never treated as falsy/unset) even when SNIP_VIDEO_QUANTIZER is coarser.
     process.env.SNIP_VIDEO_QUANTIZER = "63"
     process.env.SNIP_SCROLL_QUANTIZER = "0"
-    const scrollQ0 = (await recordScroll(page, true, "webm")).recording!
+    const scrollQ0 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
     assert.equal(scrollQ0.ext, "webm")
 
     process.env.SNIP_SCROLL_QUANTIZER = "63"
-    const scrollQ63 = (await recordScroll(page, true, "webm")).recording!
+    const scrollQ63 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
     assert.ok(scrollQ0.bytes.length > scrollQ63.bytes.length, `expected Q=0 (${scrollQ0.bytes.length} B) > Q=63 (${scrollQ63.bytes.length} B)`)
 
     // Default writer (used by hovers) ignores SNIP_SCROLL_QUANTIZER and still honours SNIP_VIDEO_QUANTIZER.
