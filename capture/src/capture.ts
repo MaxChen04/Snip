@@ -7,6 +7,25 @@ import { JobGoneError, SnipUnreachableError, uploadStyleParts, uploadText, type 
 import { PAGE_STALL_MS, pageDeadline, within } from "./deadline"
 import type { CapturedStyles } from "../../web/shared/style-parts"
 import { imageSize, type Frame } from "./gif"
+import {
+  clipCssRectToShot,
+  clipPatchSourceBox,
+  createGeometryDiagnostics,
+  cssBandToPixelRows,
+  cssRectToPixelBox,
+  isWithinWarmup,
+  liveClipCssHeight,
+  parseImageSize,
+  recordGeometryEvent,
+  screenshotSize,
+  scrollCastSize,
+  validateFrameBuffer,
+  type FrameGeometryDiagnostics,
+  type GeometryReason,
+  type Size,
+} from "./frame-geometry"
+import type { CaptureBrowserPolicy } from "./browser"
+import { createDocumentBodyBudget, createPopupGuard, PopupGuardError, type ContextPopupGuard, type PopupGuardHooks } from "./popup-guard"
 import { allowPrivateUrls, assertPublicUrl, createCaptureNetwork, PrivateAddressError } from "./network-guard"
 import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./motion-profile"
 import { buildStills, closeRenderer, cropBands, fenceRenderer, sampleIndexes } from "./sheet"
@@ -42,6 +61,8 @@ const LIVE_PROBE_MS = 400
 const LIVE_RECHECK_MS = 900 // further watching of a section that kept repainting but had not changed yet (see recordLiveSections)
 const LIVE_BUSY_FRAMES = 4 // frames in the probe window that count as repainting: a one-off repaint (a transition ending) sends two or three
 const LIVE_FRAME_MS = 33 // ~30 fps; the screencast is asked for every second frame of up to ~60
+const LIVE_WARMUP_MS = 250 // bounded wait to drop unsettled leading frames of wrong geometry
+const RESIZE_CDP_TIMEOUT_MS = 2_000
 const LIVE_SETTLE_MS = 400 // longest wait for one-shot animations (scroll reveals) to finish before probing
 const LIVE_MIN_CHANGED = 0.002 // share of a section's pixels that must change between probe frames (a caret is far less)
 // A moving section up to this many viewports tall is recorded whole, in a viewport grown to fit it; taller ones get a
@@ -429,26 +450,64 @@ const scrollState = (page: PwPage) =>
   page.evaluate(() => ({ y: Math.round(window.scrollY), height: Math.max(document.documentElement.scrollHeight, document.body?.scrollHeight ?? 0) }))
 const docHeight = async (page: PwPage) => (await scrollState(page)).height
 
+/** A frame, crop, resize, or restoration violated the required pixel geometry contract. */
+export class GeometryError extends Error {
+  readonly reason: GeometryReason
+  constructor(reason: GeometryReason, message: string) {
+    super(message)
+    this.name = "GeometryError"
+    this.reason = reason
+  }
+}
+
+type ScreencastFrameMeta = { scrollOffsetY: number; pageScaleFactor?: number; offsetTop?: number }
+type ScreencastEntry = { y: number; data: Buffer; pageScaleFactor?: number; offsetTop?: number }
+
 /**
  * Chromium's screencast, scaled to fit `width` x `height` on the GPU as frames are composited. Call scrolled()
  * after each scroll step; frameAt(y) is then the newest frame painted at scroll offset y, else the next one to
- * arrive, or null if none comes within `waitMs`. After 3 misses in a row it gives up: the screencast stops and
- * frameAt returns null at once, so a browser that never sends frames costs 3 waits, not one per frame.
+ * arrive, or null if none comes within `waitMs`. Invalid or wrong-sized frames count as misses and return null.
+ * After 3 misses in a row it gives up: the screencast stops and frameAt returns null at once, so a browser that
+ * never sends valid frames costs 3 waits, not one per frame.
  */
-export async function screencast(cdp: CDPSession, width: number, height: number, waitMs = 250, format: "png" | "jpeg" = "png", stats?: ScreencastStats) {
-  let latest: { y: number; data: string } | null = null
-  let waiting: { y: number; done: (data: string) => void } | null = null
+export async function screencast(
+  cdp: CDPSession,
+  width: number,
+  height: number,
+  waitMs = 250,
+  format: "png" | "jpeg" = "png",
+  stats?: ScreencastStats,
+  diagnostics?: FrameGeometryDiagnostics,
+) {
+  const expected: Size = { width, height }
+  let latest: ScreencastEntry | null = null
+  let waiting: { y: number; done: (entry: ScreencastEntry) => void; clear: () => void } | null = null
   let running = false
   let perStep = false
   let received = 0
   let kept = 0
   let misses = 0 // in a row
-  const onFrame = ({ data, metadata, sessionId }: { data: string; metadata: { scrollOffsetY: number }; sessionId: number }) => {
-    cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {})
-    received++
-    if (stats) stats.received = received
-    latest = { y: metadata.scrollOffsetY, data }
-    if (waiting && Math.abs(waiting.y - latest.y) < 1) waiting.done(data)
+  const onFrame = ({ data, metadata, sessionId }: { data: string; metadata: ScreencastFrameMeta; sessionId: number }) => {
+    try {
+      cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {})
+      received++
+      if (stats) stats.received = received
+      const entry: ScreencastEntry = {
+        y: metadata?.scrollOffsetY,
+        data: Buffer.from(data, "base64"),
+        ...(metadata?.pageScaleFactor !== undefined ? { pageScaleFactor: metadata.pageScaleFactor } : {}),
+        ...(metadata?.offsetTop !== undefined ? { offsetTop: metadata.offsetTop } : {}),
+      }
+      latest = entry
+      if (waiting && Number.isFinite(entry.y) && Math.abs(waiting.y - entry.y) < 1) {
+        const w = waiting
+        waiting = null
+        w.clear()
+        w.done(entry)
+      }
+    } catch {
+      /* keep the CDP event loop alive even on malformed events */
+    }
   }
   cdp.on("Page.screencastFrame", onFrame)
   const run = async (on: boolean) => {
@@ -462,11 +521,33 @@ export async function screencast(cdp: CDPSession, width: number, height: number,
     frameAt: async (y: number) => {
       if (misses >= 3) return null
       if (stats) stats.attempts++
-      const data = latest && Math.abs(latest.y - y) < 1 ? latest.data : await new Promise<string | null>((resolve) => {
-        const timer = setTimeout(() => { waiting = null; resolve(null) }, waitMs)
-        waiting = { y, done: (d) => { clearTimeout(timer); waiting = null; resolve(d) } }
-      })
-      misses = data == null ? misses + 1 : 0
+      const entry = latest && Number.isFinite(latest.y) && Math.abs(latest.y - y) < 1
+        ? latest
+        : await new Promise<ScreencastEntry | null>((resolve) => {
+          const timer = setTimeout(() => { waiting = null; resolve(null) }, waitMs)
+          waiting = { y, done: (d) => resolve(d), clear: () => clearTimeout(timer) }
+        })
+      let valid: Buffer | null = null
+      if (entry) {
+        const check = validateFrameBuffer(entry.data, expected, {
+          expectedScrollY: y,
+          scrollOffsetY: entry.y,
+          ...(entry.pageScaleFactor !== undefined ? { pageScaleFactor: entry.pageScaleFactor } : {}),
+          ...(entry.offsetTop !== undefined ? { offsetTop: entry.offsetTop } : {}),
+        })
+        if (check.ok) valid = entry.data
+        else if (diagnostics) {
+          diagnostics.scrollInvalidMisses++
+          diagnostics.invalidFrames++
+          recordGeometryEvent(diagnostics, {
+            phase: "scroll",
+            expected: `${width}x${height}`,
+            actual: check.actual ? `${check.actual.width}x${check.actual.height}` : "invalid",
+            reason: check.reason,
+          })
+        }
+      }
+      misses = valid == null ? misses + 1 : 0
       // Left running, the screencast also captures every frame an animation paints between steps. Once those outnumber
       // kept frames 3 to 1, stop it after each step: a restart costs one extra capture, cheaper than a running animation.
       if (++kept >= 5 && received > kept * 3) perStep = true
@@ -477,9 +558,14 @@ export async function screencast(cdp: CDPSession, width: number, height: number,
         if (misses >= 3) stats.gaveUp = true
       }
       if (perStep || misses >= 3) await run(false)
-      return data == null ? null : Buffer.from(data, "base64")
+      return valid
     },
     stop: async () => {
+      if (waiting) {
+        const w = waiting
+        waiting = null
+        w.clear()
+      }
       cdp.off("Page.screencastFrame", onFrame)
       await run(false)
     },
@@ -487,7 +573,15 @@ export async function screencast(cdp: CDPSession, width: number, height: number,
 }
 
 /** Scroll through the page recording a video; also triggers lazy loading and scroll-reveal content. */
-export async function recordScroll(page: PwPage, record: boolean, recordingFormat: Recording["ext"] = "gif", tick: Tick = noTick, obs?: ObsScope) {
+export async function recordScroll(
+  page: PwPage,
+  record: boolean,
+  recordingFormat: Recording["ext"] = "gif",
+  tick: Tick = noTick,
+  obs?: ObsScope,
+  diagnostics?: FrameGeometryDiagnostics,
+  opts: { resizeRepair?: boolean } = {},
+) {
   const span = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_scroll" : "desktop_scroll", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: obs.parentId ?? null }) : undefined
   let spanOutcome: SpanOutcome = "error"
   const frames: Frame[] = []
@@ -501,6 +595,8 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
   const castStats: ScreencastStats | undefined = obs && record ? { attempts: 0, received: 0, kept: 0, maxMissStreak: 0, gaveUp: false, perStep: false } : undefined
   try {
     const { width: vw, height: vh } = page.viewportSize()!
+    const expectedFrame = scrollCastSize({ width: vw, height: vh }, SCROLL_SCALE)
+    const expectedStill = screenshotSize({ width: vw, height: vh }, 1)
     let height = await docHeight(page)
     tick()
     const travel = Math.max(0, height - vh)
@@ -510,7 +606,7 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
     const delay = Math.round(1000 / SCROLL_FPS)
     const frameCount = (h: number, y: number) => Math.min(MAX_SCROLL_FRAMES, frames.length + Math.ceil(Math.max(0, Math.min(h, 40_000) - vh - y) / step))
     // Frames come from the screencast, scaled on the GPU. A smaller captureScreenshot re-rasters the whole page every frame,
-    // so it is only the fallback when no frame arrives in time. Sampled frames keep a full-size JPEG still.
+    // so it is only the fallback when no valid frame arrives in time. Sampled frames keep a full-size JPEG still.
     const cdp = record ? await page.context().newCDPSession(page) : null
     const shot = async (params: object) => {
       const { data } = await cdp!.send("Page.captureScreenshot", params as { format: "png" })
@@ -525,7 +621,8 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
     // Video takes JPEG frames, cheaper than PNG to pass and encode; below quality 97 VP9 spends bits on JPEG noise.
     // A GIF's palette is built best from PNG.
     const format = writer?.format === "webm" ? "jpeg" : "png"
-    const cast = cdp ? await screencast(cdp, Math.round(vw / SCROLL_SCALE), Math.round(vh / SCROLL_SCALE), 250, format, castStats) : null
+    let cast: Awaited<ReturnType<typeof screencast>> | null = null
+    let recording: Recording | null = null
     const encode = async (frame: Frame | undefined, ms: number) => {
       if (!frame?.png) return
       const png = frame.png
@@ -547,44 +644,82 @@ export async function recordScroll(page: PwPage, record: boolean, recordingForma
         encSpan.end(encOutcome)
       }
     }
-    const started = performance.now()
-    for (let y = 0, count = 1; ; y += step, count++) {
-      await page.evaluate((top) => window.scrollTo({ top, behavior: "instant" as ScrollBehavior }), y)
-      await cast?.scrolled()
-      await Promise.all([encode(frames.at(-1), frames.length === 1 ? FIRST_FRAME_MS : delay), sleep(record ? 30 : 60)])
-      const state = await scrollState(page)
-      height = state.height // infinite/lazy pages can grow
-      let frame: Frame | undefined
-      if (record) {
-        let png = await cast!.frameAt(state.y)
-        if (!png) {
-          fallbacks++
-          png = await shot({ format, quality: FRAME_JPEG_QUALITY, optimizeForSpeed: true, clip: { x: 0, y: state.y, width: vw, height: vh, scale: 1 / SCROLL_SCALE } })
+    try {
+      if (cdp && opts.resizeRepair) await syncContentsSize(page, vw, vh, { cdp, diagnostics })
+      cast = cdp ? await screencast(cdp, expectedFrame.width, expectedFrame.height, 250, format, castStats, diagnostics) : null
+      const started = performance.now()
+      for (let y = 0, count = 1; ; y += step, count++) {
+        await page.evaluate((top) => window.scrollTo({ top, behavior: "instant" as ScrollBehavior }), y)
+        await cast?.scrolled()
+        await Promise.all([encode(frames.at(-1), frames.length === 1 ? FIRST_FRAME_MS : delay), sleep(record ? 30 : 60)])
+        const state = await scrollState(page)
+        height = state.height // infinite/lazy pages can grow
+        let frame: Frame | undefined
+        if (record) {
+          let png = await cast!.frameAt(state.y)
+          if (!png) {
+            fallbacks++
+            const candidate = await shot({ format, quality: FRAME_JPEG_QUALITY, optimizeForSpeed: true, clip: { x: 0, y: state.y, width: vw, height: vh, scale: 1 / SCROLL_SCALE } })
+            const check = validateFrameBuffer(candidate, expectedFrame)
+            if (!check.ok) {
+              if (diagnostics) {
+                diagnostics.invalidFrames++
+                recordGeometryEvent(diagnostics, {
+                  phase: "scroll-fallback",
+                  expected: `${expectedFrame.width}x${expectedFrame.height}`,
+                  actual: check.actual ? `${check.actual.width}x${check.actual.height}` : "invalid",
+                  reason: check.reason,
+                })
+              }
+              throw new GeometryError("fallback-failed", `Scroll fallback frame had invalid geometry (${check.reason})`)
+            }
+            png = candidate
+          }
+          frame = { png, delay, scrollY: state.y, phase: "scroll" }
+          frames.push(frame)
         }
-        frame = { png, delay, scrollY: state.y, phase: "scroll" }
-        frames.push(frame)
+        const last = y >= Math.min(height, 40_000) - vh || (record && frames.length >= MAX_SCROLL_FRAMES)
+        // The sample plan follows the page's current height; buildStills uses the nearest still if it grew later.
+        if (frame && (last || sampleIndexes(frameCount(height, y)).includes(frames.length - 1))) {
+          const stillBuf = await shot({ format: "jpeg", quality: 82, optimizeForSpeed: true })
+          const stillCheck = validateFrameBuffer(stillBuf, expectedStill)
+          if (!stillCheck.ok) {
+            if (diagnostics) {
+              diagnostics.invalidFrames++
+              recordGeometryEvent(diagnostics, {
+                phase: "scroll-still",
+                expected: `${expectedStill.width}x${expectedStill.height}`,
+                actual: stillCheck.actual ? `${stillCheck.actual.width}x${stillCheck.actual.height}` : "invalid",
+                reason: stillCheck.reason,
+              })
+            }
+            throw new GeometryError("invalid-image", `Scroll still had invalid geometry (${stillCheck.reason})`)
+          }
+          frame.still = { jpeg: stillBuf, width: stillCheck.size.width, height: stillCheck.size.height }
+        }
+        tick() // one scroll step done, frame and still included
+        if (last) break
+        const elapsed = performance.now() - started
+        if (count >= 5 && (fallbacks >= 3 || elapsed >= SCROLL_BUDGET_MS / 2)) {
+          const remaining = Math.max(1, Math.floor((SCROLL_BUDGET_MS - elapsed) * count / elapsed))
+          step = Math.max(step, Math.ceil((Math.min(height, 40_000) - vh - y) / remaining))
+        }
       }
-      const last = y >= Math.min(height, 40_000) - vh || (record && frames.length >= MAX_SCROLL_FRAMES)
-      // The sample plan follows the page's current height; buildStills uses the nearest still if it grew later.
-      if (frame && (last || sampleIndexes(frameCount(height, y)).includes(frames.length - 1)))
-        frame.still = { jpeg: await shot({ format: "jpeg", quality: 82, optimizeForSpeed: true }), width: vw, height: vh }
-      tick() // one scroll step done, frame and still included
-      if (last) break
-      const elapsed = performance.now() - started
-      if (count >= 5 && (fallbacks >= 3 || elapsed >= SCROLL_BUDGET_MS / 2)) {
-        const remaining = Math.max(1, Math.floor((SCROLL_BUDGET_MS - elapsed) * count / elapsed))
-        step = Math.max(step, Math.ceil((Math.min(height, 40_000) - vh - y) / remaining))
-      }
+      await encode(frames.at(-1), LAST_FRAME_MS)
+    } catch (e) {
+      recordingFailed = true
+      recordingError = (e as Error).message.split("\n")[0]
+      for (const f of frames) delete f.png
+      log("  scroll recording failed:", recordingError)
+    } finally {
+      await cast?.stop().catch(() => {})
+      await cdp?.detach().catch(() => {})
     }
-    await encode(frames.at(-1), LAST_FRAME_MS)
-    await cast?.stop()
-    await cdp?.detach().catch(() => {})
     if (fallbacks) log(`  scroll: ${fallbacks}/${frames.length} frames fell back to screenshots`)
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior }))
     tick()
     await sleep(400)
-    let recording: Recording | null = null
-    if (frames.length > 1) {
+    if (!recordingFailed && frames.length > 1) {
       const finSpan = obs ? obs.observer.startSpan({ phase: "desktop_scroll_encode", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: span!.id }) : undefined
       let finOutcome: SpanOutcome = "error"
       try {
@@ -748,23 +883,32 @@ export const liveSignature = (s: SectionCut) => (!s.fp || /^Section \d+$/.test(s
 
 /** Share of pixels that differ in one band of two same-size frames, compared at quarter size. */
 async function changedShare(a: Buffer, b: Buffer, band: { top: number; height: number }) {
-  const { width } = imageSize(a)
-  const out = { width: Math.max(1, Math.round(width / 4)), height: Math.max(1, Math.round(band.height / 4)) }
-  return pixelShare(...(await Promise.all([bandPixels(a, band, out), bandPixels(b, band, out)])))
-}
-
-/**
- * `height` CSS px from `top` as rows of an image `rows` tall, at `k` image px per CSS px. Both edges are rounded, not
- * the top and the height apart: at a fractional scale those can add up to a row past the image (example.com on a phone).
- */
-const bandRows = (top: number, height: number, k: number, rows: number) => {
-  const first = Math.min(rows - 1, Math.max(0, Math.round(top * k)))
-  return { top: first, height: Math.max(1, Math.min(rows, Math.round((top + height) * k)) - first) }
+  const sizeA = parseImageSize(a)
+  const sizeB = parseImageSize(b)
+  if (!sizeA.ok) throw new GeometryError(sizeA.reason, `Invalid frame A in changedShare (${sizeA.reason})`)
+  if (!sizeB.ok) throw new GeometryError(sizeB.reason, `Invalid frame B in changedShare (${sizeB.reason})`)
+  if (sizeA.size.width !== sizeB.size.width || sizeA.size.height !== sizeB.size.height) {
+    throw new GeometryError("size-mismatch", `Mismatched frame sizes in changedShare (${sizeA.size.width}x${sizeA.size.height} vs ${sizeB.size.width}x${sizeB.size.height})`)
+  }
+  if (!Number.isInteger(band.top) || !Number.isInteger(band.height) || band.top < 0 || band.height <= 0 || band.top + band.height > sizeA.size.height) {
+    throw new GeometryError("out-of-bounds", `Band ${band.top}+${band.height} exceeds ${sizeA.size.height}px image`)
+  }
+  const out = { width: Math.max(1, Math.round(sizeA.size.width / 4)), height: Math.max(1, Math.round(band.height / 4)) }
+  return pixelShare(...(await Promise.all([bandPixels(a, band, out, sizeA.size), bandPixels(b, band, out, sizeB.size)])))
 }
 
 /** A full-width horizontal band of an image, scaled to `out` (RGB, 8 bit), for comparing bands of images of different sizes. */
-const bandPixels = (img: Buffer, band: { top: number; height: number }, out: { width: number; height: number }) =>
-  sharp(img).extract({ left: 0, top: band.top, width: imageSize(img).width, height: band.height }).resize({ ...out, fit: "fill" }).removeAlpha().raw().toBuffer()
+const bandPixels = (img: Buffer, band: { top: number; height: number }, out: { width: number; height: number }, knownSize?: Size) => {
+  const size = knownSize ?? (() => {
+    const parsed = parseImageSize(img)
+    if (!parsed.ok) throw new GeometryError(parsed.reason, `Invalid image in bandPixels (${parsed.reason})`)
+    return parsed.size
+  })()
+  if (!Number.isInteger(band.top) || !Number.isInteger(band.height) || band.top < 0 || band.height <= 0 || band.top + band.height > size.height) {
+    throw new GeometryError("out-of-bounds", `Band ${band.top}+${band.height} exceeds ${size.height}px image`)
+  }
+  return sharp(img).extract({ left: 0, top: band.top, width: size.width, height: band.height }).resize({ ...out, fit: "fill" }).removeAlpha().raw().toBuffer()
+}
 
 /** Share of pixels that differ between two same-size RGB buffers. */
 function pixelShare(x: Buffer, y: Buffer) {
@@ -783,19 +927,41 @@ export type InView = { shot: Buffer; patches: InViewPatch[]; dpr?: number }
 
 /**
  * Paste in-view patches into a full-page screenshot taken at `dpr` image px per CSS px (the desktop shot is at 1,
- * the mobile one at MOBILE_DPR). Returns the shot unchanged when there are none.
+ * the mobile one at MOBILE_DPR). Crops overhanging patches in CSS space before DPR resampling so nothing is squashed.
+ * Returns the shot unchanged when there are none.
  */
 export async function patchInView(shot: Buffer, patches: InViewPatch[], dpr = 1): Promise<Buffer> {
   if (!patches.length) return shot
-  const { width, height } = imageSize(shot)
-  const inputs = await Promise.all(patches.filter((p) => Math.round(p.y * dpr) < height).map(async (p) => {
-    const left = Math.round((p.x ?? 0) * dpr)
-    return {
-      input: await sharp(p.jpeg).resize({ width: p.width === undefined ? width : Math.max(1, Math.min(Math.round(p.width * dpr), width - left)), height: Math.max(1, Math.min(Math.round(p.height * dpr), height - Math.round(p.y * dpr))), fit: "fill" }).toBuffer(),
-      left,
-      top: Math.round(p.y * dpr),
+  const parsedShot = parseImageSize(shot)
+  if (!parsedShot.ok) throw new GeometryError(parsedShot.reason, `Invalid base screenshot in patchInView (${parsedShot.reason})`)
+  const shotSize = parsedShot.size
+  const shotCssWidth = shotSize.width / dpr
+  const shotCssHeight = shotSize.height / dpr
+  const inputs: { input: Buffer; left: number; top: number }[] = []
+  for (const p of patches) {
+    const parsedPatch = parseImageSize(p.jpeg)
+    if (!parsedPatch.ok) throw new GeometryError(parsedPatch.reason, `Invalid patch image in patchInView (${parsedPatch.reason})`)
+    const patchRect = { x: p.x ?? 0, y: p.y, width: p.width ?? shotCssWidth, height: p.height }
+    const clipped = clipCssRectToShot(patchRect, shotCssWidth, shotCssHeight)
+    if (!clipped) continue
+    const dest = cssRectToPixelBox(clipped.dest, dpr, shotSize)
+    if (!dest) throw new GeometryError("out-of-bounds", "Patch destination box falls outside base screenshot")
+    const src = clipPatchSourceBox(
+      parsedPatch.size,
+      { width: patchRect.width, height: patchRect.height },
+      clipped.srcOffsetX,
+      clipped.srcOffsetY,
+      { width: clipped.dest.width, height: clipped.dest.height },
+    )
+    if (!src) throw new GeometryError("out-of-bounds", "Patch source crop falls outside patch image")
+    let pipeline = sharp(p.jpeg)
+    if (src.left !== 0 || src.top !== 0 || src.width !== parsedPatch.size.width || src.height !== parsedPatch.size.height) {
+      pipeline = pipeline.extract(src)
     }
-  }))
+    const input = await pipeline.resize({ width: dest.width, height: dest.height, fit: "fill" }).toBuffer()
+    inputs.push({ input, left: dest.left, top: dest.top })
+  }
+  if (!inputs.length) return shot
   return sharp(shot).composite(inputs).jpeg({ quality: 80 }).toBuffer()
 }
 
@@ -836,6 +1002,78 @@ const likelyInView = (page: PwPage, cuts: Omit<PageSection, "key">[]) =>
  * clips by liveSignature, reused instead of recorded. Returns one entry per section (null where still or not recorded)
  * and leaves the page scrolled to the top with its bars restored.
  */
+export type LiveSectionsOptions = {
+  /** Apply CDP Browser.setContentsSize / bounded Emulation.setVisibleSize repair on desktop resize (full/custom/headed capture). */
+  resizeRepair?: boolean
+  diagnostics?: FrameGeometryDiagnostics
+}
+
+type ValidFrame = { buf: Buffer; size: Size; t: number; scrollOffsetY?: number; pageScaleFactor?: number; offsetTop?: number }
+type CastResult =
+  | { ok: true; frames: ValidFrame[]; from: number; to: number; fallback: boolean; changedCount: number; lastChangedAt: number }
+  | { ok: false; reason: GeometryReason; actual: Size | null; from: number; to: number }
+
+const withCdpTimeout = <T>(ms: number, promise: Promise<T>, label: string): Promise<T> => {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}
+
+const waitRafs = (page: PwPage) =>
+  page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))).catch(() => {})
+
+/**
+ * Align the compositor's content size in DIP with the requested CSS viewport via Browser.setContentsSize
+ * when the window is in normal state (skips non-normal windows, waits 2 rAFs, bounded timeout).
+ */
+async function syncContentsSize(
+  page: PwPage,
+  width: number,
+  height: number,
+  opts: { cdp?: CDPSession; diagnostics?: FrameGeometryDiagnostics } = {},
+): Promise<boolean> {
+  if (opts.diagnostics) opts.diagnostics.contentSizeAttempts++
+  const ownsCdp = !opts.cdp
+  let cdp: CDPSession | null = opts.cdp ?? null
+  try {
+    cdp ??= await page.context().newCDPSession(page)
+    const win = await withCdpTimeout(
+      RESIZE_CDP_TIMEOUT_MS,
+      cdp.send("Browser.getWindowForTarget", {}),
+      "Browser.getWindowForTarget",
+    ) as { windowId?: number; bounds?: { windowState?: string } }
+    if (typeof win.windowId !== "number") throw new Error("Missing windowId")
+    const state = win.bounds?.windowState
+    if (state !== undefined && state !== "normal") return false
+    await withCdpTimeout(
+      RESIZE_CDP_TIMEOUT_MS,
+      (cdp as unknown as { send: (method: string, params: object) => Promise<unknown> }).send("Browser.setContentsSize", { windowId: win.windowId, width, height }),
+      "Browser.setContentsSize",
+    )
+    await waitRafs(page)
+    return true
+  } catch {
+    if (opts.diagnostics) opts.diagnostics.contentSizeFallbacks++
+    return false
+  } finally {
+    if (ownsCdp) await cdp?.detach().catch(() => {})
+  }
+}
+
+/**
+ * Record the parts of the page that move on their own (canvas gradients, marquees, carousels) as short real-time clips.
+ * Each section is probed after one-shot animations finish, comparing its own pixels so motion elsewhere or a caret doesn't
+ * count; one that repaints without changing is watched once more, since a loop can hold still or start late. Touching
+ * moving sections that fit the viewport share one clip, so a shared animation stays in step at their edge. A clip whose
+ * motion stops early is dropped (it wouldn't loop); oversized clips are re-encoded smaller, then dropped if still over budget.
+ * Fixed and sticky bars are hidden below the top, since the full-page shot shows them once. `seen` holds earlier pages'
+ * clips by liveSignature, reused instead of recorded. Returns one entry per section (null where still or not recorded)
+ * and leaves the page scrolled to the top with its bars restored.
+ */
 export async function recordLiveSections(
   page: PwPage,
   cuts: SectionCut[],
@@ -844,6 +1082,7 @@ export async function recordLiveSections(
   inView?: InView,
   tick: Tick = noTick,
   obs?: ObsScope,
+  opts: LiveSectionsOptions = {},
 ): Promise<(LiveClip | null)[]> {
   const out: (LiveClip | null)[] = cuts.map(() => null)
   const live = format === "webm"
@@ -854,7 +1093,16 @@ export async function recordLiveSections(
   let spanOutcome: SpanOutcome = "error"
   const browser = page.context().browser()!
   const { width: vw, height: vh } = page.viewportSize()!
-  const cdp = await page.context().newCDPSession(page)
+  const dpr = inView?.dpr ?? (await page.evaluate(() => devicePixelRatio || 1).catch(() => 1))
+  const expectedStill = screenshotSize({ width: vw, height: vh }, dpr)
+  const resizeRepair = opts.resizeRepair ?? false
+  const diag = opts.diagnostics ?? createGeometryDiagnostics()
+  // Dedicated session for window/visible-size mutations only; every screencast gets its own fresh session.
+  const sizingCdpState: { session: CDPSession | null } = { session: null }
+  const getSizingCdp = async () => (sizingCdpState.session ??= await page.context().newCDPSession(page))
+  const fallbackLatch = new Set<string>()
+  let visibleSizeTriedFor = new Set<number>()
+  let restoreFailed: GeometryError | null = null
   /**
    * Hide the page's bars while it is scrolled away from the top, since the full-page shot shows them once, in the first
    * viewport. A bar is a fixed or currently stuck sticky element under half the viewport tall, in its top or bottom
@@ -901,12 +1149,12 @@ export async function recordLiveSections(
   }, hide)
   /**
    * Scroll so document y `y` is as near the top as the page allows, and let animations it set off finish.
-   * Returns where y landed in the viewport.
+   * Returns where y landed in the viewport and the actual scrollY.
    */
-  const showAt = async (y: number) => {
+  const showAtPos = async (y: number) => {
     await page.evaluate((top) => window.scrollTo({ top, behavior: "instant" as ScrollBehavior }), y)
     // Reveal observers fire on the next frames, and the animations they start begin a frame or two later.
-    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)))).catch(() => {})
+    await waitRafs(page)
     await sleep(60)
     // Wait out what the running one-shot animations on screen have left, never longer than the cap. Waiting for
     // them to finish never ends on sites whose scripts keep starting short animations; ones off screen don't show.
@@ -922,26 +1170,174 @@ export async function recordLiveSections(
     // At the top nothing is hidden: that is what a visitor first sees, and what the full-page shot shows there.
     await bars(scroll > 0 ? "all" : "none")
     tick()
-    return y - scroll
+    return { top: y - scroll, scrollY: scroll }
   }
-  /** Screencast frames (JPEG, viewport size) for `ms`, with when each arrived. */
-  const screencast = async (ms: number, everyNthFrame: number, maxHeight = vh) => {
-    const frames: { data: string; t: number }[] = []
-    const onFrame = ({ data, sessionId }: { data: string; sessionId: number }) => {
-      cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {})
-      const t = Date.now()
-      if (!frames.length || t - frames.at(-1)!.t >= LIVE_FRAME_MS) frames.push({ data, t })
+  const showAt = async (y: number) => (await showAtPos(y)).top
+
+  /**
+   * Run one isolated screencast window on a fresh CDP session. Validates every retained frame against exact
+   * CSS viewport size `vw x view` and settled scroll metadata; drops leading wrong-sized frames only within
+   * LIVE_WARMUP_MS.
+   */
+  const runScreencast = async (
+    ms: number,
+    everyNthFrame: number,
+    view: number,
+    expectedScrollY: number,
+    phase: string,
+  ): Promise<CastResult> => {
+    const expected: Size = { width: vw, height: view }
+    const frames: ValidFrame[] = []
+    const invalidState: { value: { reason: GeometryReason; actual: Size | null } | null } = { value: null }
+    let started = false
+    let stopped = false
+    let stopSignal: (() => void) | null = null
+    const castStart = Date.now()
+    let windowStart = castStart
+    let droppedHere = 0
+    const cdp = await page.context().newCDPSession(page)
+    const onFrame = ({ data, metadata, sessionId }: { data: string; metadata?: ScreencastFrameMeta; sessionId: number }) => {
+      try {
+        cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {})
+        if (stopped || invalidState.value) return
+        const t = Date.now()
+        const buf = Buffer.from(data, "base64")
+        const check = validateFrameBuffer(buf, expected, {
+          expectedScrollY,
+          ...(metadata?.scrollOffsetY !== undefined ? { scrollOffsetY: metadata.scrollOffsetY } : {}),
+          ...(metadata?.pageScaleFactor !== undefined ? { pageScaleFactor: metadata.pageScaleFactor } : {}),
+          ...(metadata?.offsetTop !== undefined ? { offsetTop: metadata.offsetTop } : {}),
+        })
+        if (!check.ok) {
+          if (frames.length === 0 && isWithinWarmup(t, castStart, LIVE_WARMUP_MS)) {
+            droppedHere++
+            diag.warmupDropped++
+            return
+          }
+          diag.invalidFrames++
+          invalidState.value = { reason: check.reason, actual: check.actual }
+          recordGeometryEvent(diag, {
+            phase,
+            expected: `${expected.width}x${expected.height}`,
+            actual: check.actual ? `${check.actual.width}x${check.actual.height}` : "invalid",
+            reason: check.reason,
+          })
+          stopSignal?.()
+          return
+        }
+        if (frames.length === 0) windowStart = t
+        if (!frames.length || t - frames.at(-1)!.t >= LIVE_FRAME_MS) {
+          frames.push({
+            buf,
+            size: check.size,
+            t,
+            ...(metadata?.scrollOffsetY !== undefined ? { scrollOffsetY: metadata.scrollOffsetY } : {}),
+            ...(metadata?.pageScaleFactor !== undefined ? { pageScaleFactor: metadata.pageScaleFactor } : {}),
+            ...(metadata?.offsetTop !== undefined ? { offsetTop: metadata.offsetTop } : {}),
+          })
+        }
+      } catch {
+        if (!stopped && !invalidState.value) {
+          diag.invalidFrames++
+          invalidState.value = { reason: "invalid-image", actual: null }
+          stopSignal?.()
+        }
+      }
     }
-    cdp.on("Page.screencastFrame", onFrame)
-    const from = Date.now()
-    await cdp.send("Page.startScreencast", { format: "jpeg", quality: FRAME_JPEG_QUALITY, maxWidth: vw, maxHeight, everyNthFrame })
-    tick()
-    await sleep(ms)
-    await cdp.send("Page.stopScreencast").catch(() => {})
-    cdp.off("Page.screencastFrame", onFrame)
-    if (frames.length) tick() // the window brought frames: the page is painting, not just waited on
-    return { frames, from, to: Date.now() }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      cdp.on("Page.screencastFrame", onFrame)
+      await withCdpTimeout(
+        RESIZE_CDP_TIMEOUT_MS,
+        cdp.send("Page.startScreencast", { format: "jpeg", quality: FRAME_JPEG_QUALITY, maxWidth: vw, maxHeight: view, everyNthFrame }),
+        "Page.startScreencast",
+      )
+      started = true
+      tick()
+      await new Promise<void>((resolve) => {
+        stopSignal = () => {
+          clearTimeout(timer)
+          resolve()
+        }
+        const poll = () => {
+          if (invalidState.value) return resolve()
+          const now = Date.now()
+          const base = frames.length === 0 && droppedHere > 0 ? Math.min(castStart + LIVE_WARMUP_MS, now) : windowStart
+          const remaining = base + ms - now
+          if (remaining <= 0) return resolve()
+          timer = setTimeout(poll, Math.min(remaining, 50))
+        }
+        timer = setTimeout(poll, Math.min(ms, 50))
+      })
+    } finally {
+      stopped = true
+      clearTimeout(timer)
+      stopSignal = null
+      cdp.off("Page.screencastFrame", onFrame)
+      if (started) await cdp.send("Page.stopScreencast").catch(() => {})
+      await cdp.detach().catch(() => {})
+    }
+    const to = Date.now()
+    if (invalidState.value) return { ok: false, reason: invalidState.value.reason, actual: invalidState.value.actual, from: castStart, to }
+    if (frames.length) tick() // the window brought valid frames: the page is painting, not just waited on
+    return { ok: true, frames, from: castStart, to, fallback: false, changedCount: frames.length, lastChangedAt: frames.at(-1)?.t ?? castStart }
   }
+
+  /**
+   * Whole-window fallback when a screencast persistently fails geometry validation: serial viewport JPEG screenshots
+   * at CSS scale, verified for size and scroll stability before and after every shot. Counts distinct byte changes
+   * rather than timer completions for busy/last-motion semantics.
+   */
+  const captureWindowFallback = async (
+    ms: number,
+    view: number,
+    expectedScrollY: number,
+    phase: string,
+  ): Promise<CastResult> => {
+    diag.windowFallbacks++
+    const expected: Size = { width: vw, height: view }
+    const frames: ValidFrame[] = []
+    let changedCount = 0
+    let lastChangedAt = 0
+    const from = Date.now()
+    let lastShotStart = 0
+    while (Date.now() - from < ms) {
+      const wait = lastShotStart + LIVE_FRAME_MS - Date.now()
+      if (wait > 0) await sleep(wait)
+      if (Date.now() - from >= ms && frames.length >= 2) break
+      lastShotStart = Date.now()
+      const yBefore = await page.evaluate(() => Math.round(window.scrollY))
+      if (Math.abs(yBefore - expectedScrollY) >= 1) {
+        recordGeometryEvent(diag, { phase: `${phase}-fallback`, expected: `y=${expectedScrollY}`, actual: `y=${yBefore}`, reason: "scroll-mismatch" })
+        return { ok: false, reason: "scroll-mismatch", actual: null, from, to: Date.now() }
+      }
+      const buf = await screenshot(page, { type: "jpeg", quality: FRAME_JPEG_QUALITY, scale: "css" })
+      const yAfter = await page.evaluate(() => Math.round(window.scrollY))
+      const check = validateFrameBuffer(buf, expected, { expectedScrollY, scrollOffsetY: yAfter })
+      if (!check.ok) {
+        diag.invalidFrames++
+        recordGeometryEvent(diag, {
+          phase: `${phase}-fallback`,
+          expected: `${expected.width}x${expected.height}`,
+          actual: check.actual ? `${check.actual.width}x${check.actual.height}` : "invalid",
+          reason: check.reason,
+        })
+        return { ok: false, reason: check.reason, actual: check.actual, from, to: Date.now() }
+      }
+      diag.fallbackFrames++
+      const t = Date.now()
+      const prev = frames.at(-1)
+      if (!prev || !prev.buf.equals(buf)) {
+        changedCount++
+        lastChangedAt = t
+      }
+      frames.push({ buf, size: check.size, t, scrollOffsetY: yAfter })
+    }
+    const to = Date.now()
+    if (frames.length) tick()
+    return { ok: true, frames, from, to, fallback: true, changedCount, lastChangedAt }
+  }
+
   const holdResize = (on: boolean) => page.evaluate((on) => new Promise<void>((done) => {
     if (on) (window as unknown as { __snipHoldResize: boolean }).__snipHoldResize = true
     requestAnimationFrame(() => requestAnimationFrame(() => {
@@ -974,6 +1370,36 @@ export async function recordLiveSections(
     log("  page layout not measured:", (e as Error).message.split("\n")[0])
     return null
   })
+  const cssViewport = () => page.evaluate(() => ({ width: innerWidth, height: innerHeight }))
+  const applyContentsSize = async (height: number): Promise<boolean> => {
+    let cdp: CDPSession
+    try {
+      cdp = await getSizingCdp()
+    } catch {
+      diag.contentSizeAttempts++
+      diag.contentSizeFallbacks++
+      return false
+    }
+    return syncContentsSize(page, vw, height, { cdp, diagnostics: diag })
+  }
+  const applyVisibleSizeOnce = async (height: number): Promise<boolean> => {
+    if (visibleSizeTriedFor.has(height)) return false
+    visibleSizeTriedFor.add(height)
+    diag.visibleSizeAttempts++
+    try {
+      const cdp = await getSizingCdp()
+      await withCdpTimeout(
+        RESIZE_CDP_TIMEOUT_MS,
+        cdp.send("Emulation.setVisibleSize", { width: vw, height }),
+        "Emulation.setVisibleSize",
+      )
+      await waitRafs(page)
+      return true
+    } catch {
+      diag.visibleSizeFallbacks++
+      return false
+    }
+  }
   const slack = 2 // px the layout may move when the viewport grows (rounding) and still count as where it was
   /** Whether everything touching document rows `keep` in `after` sits where it did in `before`, give or take `slack`. */
   const placed = (before: Layout, after: Layout, keep: { y: number; height: number }) => {
@@ -987,24 +1413,121 @@ export async function recordLiveSections(
    * Make the viewport `height` tall, with the page's resize events held. Pages size things by the viewport, so it is only
    * kept if the total height stays and nothing touching rows `keep` (default: the whole page) moved or resized; otherwise,
    * or if that can't be measured, the viewport is put back and this returns false.
+   * On full/custom/headed capture, follows Playwright's resize with Browser.setContentsSize (in DIP) and bounded
+   * Emulation.setVisibleSize fallback, and validates restore before returning.
    */
-  const viewport = async (height: number, keep = { y: 0, height: Infinity }) => {
+  const viewport = async (height: number, keep = { y: 0, height: Infinity }, markDirty?: () => void): Promise<{ ok: boolean; baseline: [number, Layout] | null }> => {
     const grow = height !== vh
     const before = grow ? await measure() : null
-    if (grow && !before) return false
+    if (grow && !before) return { ok: false, baseline: null }
+    markDirty?.()
     await holdResize(true)
     await page.setViewportSize({ width: vw, height })
     tick()
+    await waitRafs(page)
+    if (resizeRepair) {
+      await applyContentsSize(height)
+      const css = await cssViewport().catch(() => null)
+      if (!css || css.width !== vw || css.height !== height) {
+        await applyVisibleSizeOnce(height)
+      }
+    }
     await holdResize(grow)
-    if (!grow) return true
+    const css = await cssViewport().catch(() => null)
+    if (!css || css.width !== vw || css.height !== height) {
+      if (!grow) {
+        diag.restoreFailures++
+        recordGeometryEvent(diag, {
+          phase: "restore",
+          expected: `${vw}x${vh}`,
+          actual: css ? `${css.width}x${css.height}` : "unknown",
+          reason: "restore-failed",
+        })
+        throw new GeometryError("restore-failed", `Viewport restore failed: expected ${vw}x${vh}, got ${css ? `${css.width}x${css.height}` : "unknown"}`)
+      }
+      recordGeometryEvent(diag, {
+        phase: "grow",
+        expected: `${vw}x${height}`,
+        actual: css ? `${css.width}x${css.height}` : "unknown",
+        reason: "resize-mismatch",
+      })
+      return { ok: false, baseline: before }
+    }
+    if (!grow) return { ok: true, baseline: null }
     const after = await measure()
-    if (before && after && Math.abs(after[0] - before[0]) <= slack && placed(before[1], after[1], keep)) return true
-    await viewport(vh)
-    return false
+    if (before && after && Math.abs(after[0] - before[0]) <= slack && placed(before[1], after[1], keep)) {
+      return { ok: true, baseline: before }
+    }
+    recordGeometryEvent(diag, {
+      phase: "grow",
+      expected: `${vw}x${height}`,
+      actual: `${css.width}x${css.height}`,
+      reason: "layout-shift",
+    })
+    return { ok: false, baseline: before }
   }
-  const scale = async (frame: string) => imageSize(Buffer.from(frame, "base64")).width / vw // screencast pixels per CSS px
+
+  /**
+   * Acquire a valid window of frames for `ms` at `view` and `expectedScrollY`. Applies at most one bounded
+   * Emulation.setVisibleSize repair + fresh screencast retry, then falls back to serial viewport screenshots.
+   */
+  const acquireWindow = async (
+    ms: number,
+    everyNthFrame: number,
+    view: number,
+    y: number,
+    expectedScrollY: number,
+    phase: string,
+    opts?: { baseline?: [number, Layout] | null; keep?: { y: number; height: number } },
+  ): Promise<{ result: CastResult; top: number; scrollY: number }> => {
+    const latchKey = `${vw}x${view}`
+    let curTop = y - expectedScrollY
+    let curScrollY = expectedScrollY
+    if (fallbackLatch.has(latchKey)) {
+      return { result: await captureWindowFallback(ms, view, curScrollY, phase), top: curTop, scrollY: curScrollY }
+    }
+    let result = await runScreencast(ms, everyNthFrame, view, curScrollY, phase)
+    if (result.ok) return { result, top: curTop, scrollY: curScrollY }
+
+    // One bounded repair/re-acquisition using Emulation.setVisibleSize on full/custom/headed capture.
+    if (resizeRepair && (await applyVisibleSizeOnce(view))) {
+      const css = await cssViewport().catch(() => null)
+      const cssOk = !!css && css.width === vw && css.height === view
+      let layoutOk = true
+      if (opts?.baseline && opts?.keep) {
+        const after = await measure()
+        layoutOk = !!after && Math.abs(after[0] - opts.baseline[0]) <= slack && placed(opts.baseline[1], after[1], opts.keep)
+      }
+      if (cssOk && layoutOk) {
+        const pos = await showAtPos(y)
+        curTop = pos.top
+        curScrollY = pos.scrollY
+        result = await runScreencast(ms, everyNthFrame, view, curScrollY, `${phase}-repaired`)
+        if (result.ok) return { result, top: curTop, scrollY: curScrollY }
+      }
+    }
+
+    fallbackLatch.add(latchKey)
+    const fallback = await captureWindowFallback(ms, view, curScrollY, phase)
+    return { result: fallback, top: curTop, scrollY: curScrollY }
+  }
+
   // A viewport still at the page's DPR: CDP's own captureScreenshot is at DPR 1 under mobile emulation.
-  const still = () => screenshot(page, { type: "jpeg", quality: 90 })
+  const still = async () => {
+    const buf = await screenshot(page, { type: "jpeg", quality: 90 })
+    const check = validateFrameBuffer(buf, expectedStill)
+    if (!check.ok) {
+      diag.invalidFrames++
+      recordGeometryEvent(diag, {
+        phase: "still",
+        expected: `${expectedStill.width}x${expectedStill.height}`,
+        actual: check.actual ? `${check.actual.width}x${check.actual.height}` : "invalid",
+        reason: check.reason,
+      })
+      throw new GeometryError(check.reason, `Viewport still had invalid geometry (${check.reason})`)
+    }
+    return { buf, size: check.size }
+  }
   // Where the page's bars sit in the first viewport, and the patches cut from frames with them hidden (scrolled away from the top).
   let pinned: { x: number; y: number; width: number; height: number }[] = []
   const barless: InViewPatch[] = []
@@ -1023,27 +1546,39 @@ export async function recordLiveSections(
   const collectInView = async (s: Omit<PageSection, "key">, top: number, height: number, k: number, frame: Buffer) => {
     const shot = inView!.shot
     const d = inView!.dpr ?? 1
-    const shotH = Math.floor(imageSize(shot).height / d) // in CSS px
+    const parsedShot = parseImageSize(shot)
+    if (!parsedShot.ok) throw new GeometryError(parsedShot.reason, `Invalid shot in collectInView (${parsedShot.reason})`)
+    const parsedFrame = parseImageSize(frame)
+    if (!parsedFrame.ok) throw new GeometryError(parsedFrame.reason, `Invalid frame in collectInView (${parsedFrame.reason})`)
+    const shotH = Math.floor(parsedShot.size.height / d) // in CSS px
     if (s.y + height > shotH) return
+    const frameRows = cssBandToPixelRows(top, height, k, parsedFrame.size)
+    const shotRows = cssBandToPixelRows(s.y, height, d, parsedShot.size)
+    if (!frameRows || !shotRows) throw new GeometryError("out-of-bounds", "collectInView band falls outside frame or shot")
     const out = { width: 360, height: Math.max(1, Math.round((height * 360) / vw)) }
-    const seen = await bandPixels(frame, bandRows(top, height, k, imageSize(frame).height), out)
-    const shown = await bandPixels(shot, bandRows(s.y, height, d, imageSize(shot).height), out)
+    const seen = await bandPixels(frame, frameRows, out, parsedFrame.size)
+    const shown = await bandPixels(shot, shotRows, out, parsedShot.size)
     if (pixelShare(seen, shown) < IN_VIEW_CHANGED) return
-    const piece = async (img: Buffer, at: number, viewTop: number, h: number) =>
-      addPatch({ y: at, height: h, jpeg: await sharp(img).extract({ left: 0, width: Math.round(vw * k), ...bandRows(viewTop, h, k, imageSize(img).height) }).jpeg({ quality: 90 }).toBuffer() }, at - viewTop)
-    await piece(frame, s.y, top, height)
+    const piece = async (img: Buffer, imgSize: Size, imgK: number, at: number, viewTop: number, h: number) => {
+      const box = cssRectToPixelBox({ x: 0, y: viewTop, width: imgSize.width / imgK, height: h }, imgK, imgSize)
+      if (!box) throw new GeometryError("out-of-bounds", `collectInView piece crop exceeds ${imgSize.width}x${imgSize.height}`)
+      addPatch({ y: at, height: h, jpeg: await sharp(img).extract(box).jpeg({ quality: 90 }).toBuffer() }, at - viewTop)
+    }
+    await piece(frame, parsedFrame.size, k, s.y, top, height)
     // The rest of a tall section, a viewport at a time, up to the shot's bottom.
     for (let off = height, extra = 0; off < s.height && extra < IN_VIEW_EXTRA; extra++) {
       const at = s.y + off
       const viewTop = await showAt(at)
       const h = Math.min(s.height - off, vh - viewTop, shotH - at)
       if (viewTop < 0 || h < 40) break
-      await piece(await still(), at, viewTop, h)
+      const extraStill = await still()
+      await piece(extraStill.buf, extraStill.size, extraStill.size.width / vw, at, viewTop, h)
       off += h
     }
   }
   try {
     await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur?.()).catch(() => {}) // no caret
+    if (resizeRepair) await applyContentsSize(vh)
     if (inView) {
       pinned = await bars("all").catch(() => [])
       await bars("none").catch(() => {})
@@ -1066,7 +1601,7 @@ export async function recordLiveSections(
           if (top < 0 || height < 40) continue
           const frame = await still()
           tick()
-          await collectInView(s, top, height, imageSize(frame).width / vw, frame)
+          await collectInView(s, top, height, frame.size.width / vw, frame.buf)
         } catch (e) {
           log(`  in-view check of "${s.label}" skipped:`, (e as Error).message.split("\n")[0])
           if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "probe_skipped", reason: (e as Error).message.split("\n")[0] })
@@ -1079,27 +1614,34 @@ export async function recordLiveSections(
         continue
       }
       try {
-        const top = await showAt(s.y)
+        const pos = await showAtPos(s.y)
+        const top = pos.top
         const height = Math.min(s.height, vh - top)
         if (top < 0 || height < 40) continue
-        const { frames } = await screencast(LIVE_PROBE_MS, 1)
-        if (!frames.length) continue
-        const k = await scale(frames[0]!.data)
-        const band = { top: Math.round(top * k), height: Math.max(1, Math.round(height * k)) }
-        const last = Buffer.from(frames.at(-1)!.data, "base64")
-        if (inView) await collectInView(s, top, height, k, last)
+        const probe = await acquireWindow(LIVE_PROBE_MS, 1, vh, s.y, pos.scrollY, "probe")
+        if (!probe.result.ok || !probe.result.frames.length) continue
+        const probeFrames = probe.result.frames
+        const k = probeFrames[0]!.size.width / vw
+        const band = cssBandToPixelRows(probe.top, height, k, probeFrames[0]!.size)
+        if (!band) throw new GeometryError("out-of-bounds", "Probe band falls outside frame")
         // A still page sends one frame. Two or more are compared, since a busy machine can slow the screencast to a trickle.
-        if (frames.length < 2) continue
-        // The first frame against the last, and against the middle one: a back-and-forth animation can be at the same point at both ends.
-        const changes = async (fs: { data: string }[]) => {
-          const at = (n: number) => Buffer.from(fs[n]!.data, "base64")
-          return (await changedShare(at(0), at(fs.length - 1), band)) >= LIVE_MIN_CHANGED
-            || (fs.length > 2 && (await changedShare(at(0), at(fs.length >> 1), band)) >= LIVE_MIN_CHANGED)
+        const changes = async (fs: ValidFrame[]) => {
+          return (await changedShare(fs[0]!.buf, fs[fs.length - 1]!.buf, band)) >= LIVE_MIN_CHANGED
+            || (fs.length > 2 && (await changedShare(fs[0]!.buf, fs[fs.length >> 1]!.buf, band)) >= LIVE_MIN_CHANGED)
         }
-        moving[i] = await changes(frames)
-        // Frames kept coming but the section hasn't changed: its motion may hold still (a video on its last frame) or start a beat
-        // after it scrolls in (a demo that loads on view). Watch on before calling it still.
-        if (!moving[i] && frames.length >= LIVE_BUSY_FRAMES) moving[i] = await changes([...frames, ...(await screencast(LIVE_RECHECK_MS, 1)).frames])
+        if (probeFrames.length >= 2) {
+          moving[i] = await changes(probeFrames)
+          // Frames kept coming (distinct changes in fallback mode) but the section hasn't changed: its motion may hold still
+          // or start a beat after it scrolls in. Watch on AT THE SAME OFFSET before scrolling for collectInView extras.
+          if (!moving[i] && probe.result.changedCount >= LIVE_BUSY_FRAMES) {
+            const recheck = await acquireWindow(LIVE_RECHECK_MS, 1, vh, s.y, probe.scrollY, "recheck")
+            if (recheck.result.ok && recheck.result.frames.length) {
+              moving[i] = await changes([...probeFrames, ...recheck.result.frames])
+            }
+          }
+        }
+        // Defer collectInView until after probe + recheck so extra scrolling never mixes scroll offsets.
+        if (inView) await collectInView(s, probe.top, height, k, probeFrames.at(-1)!.buf)
         tick()
       } catch (e) {
         log(`  live probe of "${s.label}" skipped:`, (e as Error).message.split("\n")[0])
@@ -1119,7 +1661,6 @@ export async function recordLiveSections(
     let recOutcome: SpanOutcome = "error"
     let made = 0
     let pageBytes = 0
-    let tall = false // the viewport is grown to fit the section being recorded
     try {
     for (let i = 0; live && i < cuts.length && made < MAX_LIVE; i++) {
       if (!moving[i]) continue
@@ -1127,6 +1668,9 @@ export async function recordLiveSections(
       while (j + 1 < cuts.length && moving[j + 1] && cuts[j + 1]!.y === cuts[j]!.y + cuts[j]!.height && cuts[j + 1]!.y + cuts[j + 1]!.height - cuts[i]!.y <= vh) j++
       const y = cuts[i]!.y
       const sig = i === j ? liveSignature(cuts[i]!) : null
+      let tall = false // the viewport was grown and verified to fit the section being recorded
+      let tallDirty = false // a viewport mutation began and must be restored + validated in finally
+      let baseline: [number, Layout] | null = null
       try {
         const reuse = sig ? seen.get(sig) : undefined
         if (reuse) {
@@ -1135,88 +1679,165 @@ export async function recordLiveSections(
           if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "reused" })
           if (inView && reuse.still) {
             // The viewer shows a reused clip from its top, cut to this section's height: cut the still the same way.
-            const size = imageSize(reuse.still)
+            const parsedReuse = parseImageSize(reuse.still)
+            if (!parsedReuse.ok) throw new GeometryError(parsedReuse.reason, `Invalid reused still (${parsedReuse.reason})`)
             const jpeg = height < reuse.height
-              ? await sharp(reuse.still).extract({ left: 0, top: 0, width: size.width, height: Math.max(1, Math.round((size.height * height) / reuse.height)) }).jpeg({ quality: 90 }).toBuffer()
+              ? await sharp(reuse.still).extract({ left: 0, top: 0, width: parsedReuse.size.width, height: Math.max(1, Math.round((parsedReuse.size.height * height) / reuse.height)) }).jpeg({ quality: 90 }).toBuffer()
               : reuse.still
             addPatch({ y, height, jpeg }, y)
           }
           continue
         }
         const band = cuts[j]!.y + cuts[j]!.height - y
-        if (band > vh && band <= vh * LIVE_TALL) tall = await viewport(Math.ceil(band), { y, height: band })
+        const keep = { y, height: band }
+        if (band > vh && band <= vh * LIVE_TALL) {
+          const grown = await viewport(Math.ceil(band), keep, () => { tallDirty = true })
+          tall = grown.ok
+          baseline = grown.baseline
+          if (!tall && tallDirty) {
+            try {
+              await viewport(vh)
+              tallDirty = false
+            } finally {
+              await holdResize(false)
+              visibleSizeTriedFor = new Set<number>()
+            }
+          }
+        }
         const view = tall ? Math.ceil(band) : vh
-        const top = await showAt(y)
-        const height = Math.floor(Math.min(band, view - top) / 2) * 2
-        if (top < 0 || height < 40) {
+        const pos = await showAtPos(y)
+        const clipHeight0 = liveClipCssHeight(band, view, pos.top)
+        if (clipHeight0 === null) {
           if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_short" })
           continue
         }
-        const { frames, to } = await screencast(LIVE_MS, 2, view)
-        if (frames.length < 2 || to - frames.at(-1)!.t > LIVE_QUIET_MS) {
+        const acquired = await acquireWindow(LIVE_MS, 2, view, y, pos.scrollY, "live", tall ? { baseline, keep } : undefined)
+        if (!acquired.result.ok) {
+          if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_short" })
+          continue
+        }
+        const { frames, to, fallback, lastChangedAt } = acquired.result
+        if (frames.length < 2 || to - lastChangedAt > LIVE_QUIET_MS) {
           if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: frames.length < 2 ? "dropped_short" : "dropped_quiet" })
           continue // still, or the motion stopped: it wouldn't loop
         }
-
-        const k = await scale(frames[0]!.data)
-        const crop = { x: 0, y: Math.round(top * k), width: Math.round(vw * k), height: Math.round(height * k) }
-        let clipHeight = height
+        const top = acquired.top
+        const initialClipHeight = liveClipCssHeight(band, view, top)
+        if (initialClipHeight === null) {
+          if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_short" })
+          continue
+        }
+        const k = frames[0]!.size.width / vw
+        const initialCrop = cssRectToPixelBox({ x: 0, y: top, width: vw, height: initialClipHeight }, k, frames[0]!.size)
+        if (!initialCrop) {
+          diag.invalidFrames++
+          recordGeometryEvent(diag, {
+            phase: "live-crop",
+            expected: `${vw}x${initialClipHeight}`,
+            actual: `${frames[0]!.size.width}x${frames[0]!.size.height}`,
+            reason: "out-of-bounds",
+          })
+          continue
+        }
+        if (fallback) {
+          // Fallback polls on a timer: require genuine in-band pixel motion, not just changed bytes elsewhere.
+          const bandRows = { top: initialCrop.top, height: initialCrop.height }
+          const moved = (await changedShare(frames[0]!.buf, frames.at(-1)!.buf, bandRows)) >= LIVE_MIN_CHANGED
+            || (frames.length > 2 && (await changedShare(frames[0]!.buf, frames[frames.length >> 1]!.buf, bandRows)) >= LIVE_MIN_CHANGED)
+          if (!moved) {
+            if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_quiet" })
+            continue
+          }
+        }
+        let clipHeight = initialClipHeight
+        let crop = initialCrop
         const durationMs = Math.round(Math.min(LIVE_MS, frames.at(-1)!.t - frames[0]!.t + LIVE_FRAME_MS))
         // The clip loops, so it can start anywhere: start it on its fullest frame, which becomes the screenshot.
-        // A frame's JPEG size stands for how much is on screen; one the page rested on (no new frame for a while)
+        // A frame's byte size stands for how much is on screen; one the page rested on (no new frame for a while)
         // counts for more than one passed through. Even indexes only, so the half-rate encode keeps it first.
-        const score = (n: number) => frames[n]!.data.length * Math.min(500, Math.max(100, (frames[n + 1]?.t ?? frames[0]!.t + durationMs) - frames[n]!.t))
+        const score = (n: number) => frames[n]!.buf.length * Math.min(500, Math.max(100, (frames[n + 1]?.t ?? frames[0]!.t + durationMs) - frames[n]!.t))
         let start = 0
         for (let n = 2; n < frames.length; n += 2) if (score(n) > score(start)) start = n
         frames.push(...frames.splice(0, start).map((f) => ({ ...f, t: f.t + durationMs })))
-        const encode = async (quantizer: number, step: number) => {
+        const encode = async (quantizer: number, step: number, targetCrop: { left: number; top: number; width: number; height: number }) => {
           const writer = await recordingWriter(browser, { format: "webm", quantizer })
           if (writer.format !== "webm") return null // no VP9 here: a GIF of a whole section would be far too big
           const kept = frames.filter((_, n) => n % step === 0)
+          const writerCrop = { x: targetCrop.left, y: targetCrop.top, width: targetCrop.width, height: targetCrop.height }
           for (let f = 0; f < kept.length; f++) {
             const next = kept[f + 1]?.t ?? kept[0]!.t + durationMs
-            await writer.add(Buffer.from(kept[f]!.data, "base64"), next - kept[f]!.t, crop)
+            await writer.add(kept[f]!.buf, next - kept[f]!.t, writerCrop)
             tick()
           }
           const clip = await writer.finish()
           tick()
           return clip
         }
-        let recording = await encode(LIVE_QUANTIZER, 1)
+        let recording = await encode(LIVE_QUANTIZER, 1, crop)
         if (!recording) {
           if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "no_webm" })
           break
         }
-        if (recording.bytes.length > LIVE_CLIP_BYTES) recording = (await encode(52, 2)) ?? recording // half the frames, coarser
-        if (recording.bytes.length > LIVE_CLIP_BYTES && height > vh) {
+        if (recording.bytes.length > LIVE_CLIP_BYTES) recording = (await encode(52, 2, crop)) ?? recording // half the frames, coarser
+        if (recording.bytes.length > LIVE_CLIP_BYTES && clipHeight > vh) {
           // A whole tall section is over budget: keep its first viewport rather than nothing.
-          clipHeight = Math.floor(vh / 2) * 2
-          crop.height = Math.round(clipHeight * k)
-          recording = (await encode(LIVE_QUANTIZER, 1)) ?? recording
-          if (recording.bytes.length > LIVE_CLIP_BYTES) recording = (await encode(52, 2)) ?? recording
+          const retryHeight = liveClipCssHeight(vh, view, top)
+          const retryCrop = retryHeight !== null ? cssRectToPixelBox({ x: 0, y: top, width: vw, height: retryHeight }, k, frames[0]!.size) : null
+          if (retryHeight !== null && retryCrop) {
+            let retried = await encode(LIVE_QUANTIZER, 1, retryCrop)
+            if (retried && retried.bytes.length > LIVE_CLIP_BYTES) retried = (await encode(52, 2, retryCrop)) ?? retried
+            if (retried && retried.bytes.length <= LIVE_CLIP_BYTES) {
+              clipHeight = retryHeight
+              crop = retryCrop
+              recording = retried
+            }
+          }
         }
         if (recording.bytes.length > LIVE_CLIP_BYTES || pageBytes + recording.bytes.length > LIVE_PAGE_BYTES) {
           log(`  live clip of "${cuts[i]!.label}" dropped: ${recording.bytes.length} bytes is over budget`)
           if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: recording.bytes.length > LIVE_CLIP_BYTES ? "dropped_clip_budget" : "dropped_page_budget", bytes: recording.bytes.length })
           continue
         }
+        // Build and validate the clip's first-frame still BEFORE charging pageBytes or committing metadata.
+        const stillBuf = await sharp(frames[0]!.buf).extract(crop).jpeg({ quality: 90 }).toBuffer()
+        const stillCheck = validateFrameBuffer(stillBuf, { width: crop.width, height: crop.height })
+        if (!stillCheck.ok) throw new GeometryError(stillCheck.reason, `Invalid live clip still (${stillCheck.reason})`)
         pageBytes += recording.bytes.length
-        // The clip's first frame becomes this band of the full-page shot (after any in-view patch of it, so it
-        // wins): the viewer can then swap screenshot and clip with nothing moving.
-        const still = await sharp(Buffer.from(frames[0]!.data, "base64")).extract({ left: crop.x, top: crop.y, width: crop.width, height: crop.height }).jpeg({ quality: 90 }).toBuffer()
-        if (inView) addPatch({ y, height: clipHeight, jpeg: still }, y - top)
-        const clip: LiveClip = { recording, y, height: clipHeight, durationMs, sig, still }
+        if (inView) addPatch({ y, height: clipHeight, jpeg: stillBuf }, y - top)
+        recordGeometryEvent(diag, {
+          phase: fallback ? "live-accepted-fallback" : "live-accepted",
+          expected: `${vw}x${view}`,
+          actual: `${frames[0]!.size.width}x${frames[0]!.size.height}`,
+          reason: "ok",
+          crop: `${crop.left},${crop.top},${crop.width}x${crop.height}`,
+        })
+        const clip: LiveClip = { recording, y, height: clipHeight, durationMs, sig, still: stillBuf }
         for (let n = i; n <= j; n++) out[n] = clip
         made++
         if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "recorded", bytes: recording.bytes.length })
         tick()
       } catch (e) {
+        if (e instanceof GeometryError && e.reason === "restore-failed") {
+          restoreFailed = e
+          throw e
+        }
         log(`  live clip of "${cuts[i]!.label}" skipped:`, (e as Error).message.split("\n")[0])
         if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "clip_skipped", reason: (e as Error).message.split("\n")[0] })
       } finally {
-        if (tall) await viewport(vh).catch(() => {})
+        if (tallDirty) {
+          try {
+            await viewport(vh)
+          } catch (e) {
+            restoreFailed ??= e instanceof GeometryError ? e : new GeometryError("restore-failed", String(e))
+          } finally {
+            await holdResize(false)
+            visibleSizeTriedFor = new Set<number>()
+          }
+        }
         tall = false
         i = j
+        // Throw inside finally so pending continue/break statements cannot skip a failed viewport restore.
+        if (restoreFailed) throw restoreFailed
       }
     }
     recOutcome = "ok"
@@ -1230,15 +1851,16 @@ export async function recordLiveSections(
     // where one was pasted over a bar (a short header section, then a hero that starts below it), the shot's own pixels come back.
     if (inView) {
       const d = inView.dpr ?? 1
-      const size = imageSize(inView.shot)
+      const parsedShot = parseImageSize(inView.shot)
+      if (!parsedShot.ok) throw new GeometryError(parsedShot.reason, `Invalid shot for pinned bars (${parsedShot.reason})`)
+      const size = parsedShot.size
       for (const bar of pinned) {
         for (const p of barless) {
           const [x0, x1, y0, y1] = [Math.max(0, bar.x), Math.min(vw, bar.x + bar.width), Math.max(bar.y, p.y), Math.min(bar.y + bar.height, p.y + p.height)]
-          const left = Math.round(x0 * d)
-          const top = Math.round(y0 * d)
-          const [width, height] = [Math.min(size.width - left, Math.round(x1 * d) - left), Math.min(size.height - top, Math.round(y1 * d) - top)]
-          if (width < 1 || height < 1) continue
-          inView.patches.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, jpeg: await sharp(inView.shot).extract({ left, top, width, height }).jpeg({ quality: 90 }).toBuffer() })
+          if (x1 <= x0 || y1 <= y0) continue
+          const box = cssRectToPixelBox({ x: x0, y: y0, width: x1 - x0, height: y1 - y0 }, d, size)
+          if (!box) continue
+          inView.patches.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, jpeg: await sharp(inView.shot).extract(box).jpeg({ quality: 90 }).toBuffer() })
         }
       }
     }
@@ -1247,8 +1869,7 @@ export async function recordLiveSections(
     spanOutcome = outcomeOf(error)
     throw error
   } finally {
-    await cdp.send("Page.stopScreencast").catch(() => {})
-    await cdp.detach().catch(() => {})
+    await sizingCdpState.session?.detach().catch(() => {})
     await bars("none").catch(() => {})
     await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" as ScrollBehavior })).catch(() => {})
     await sleep(300)
@@ -1748,24 +2369,53 @@ export function savedSignIn(url: string, dir = process.env.SNIP_ACCOUNTS_DIR, no
  */
 export const LEASE_CHECK_MS = 2000
 
+export type CaptureJobOptions = {
+  pageStallMs?: number
+  leaseCheckMs?: number
+  liveCrawlPages?: number
+  loadMs?: number
+  observer?: CaptureObserver
+  browserPolicy?: CaptureBrowserPolicy
+  /** Override whether site contexts enforce the CDP popup sandbox guard (defaults to browserPolicy.guardRequired). */
+  popupGuard?: boolean
+  geometryDiagnostics?: FrameGeometryDiagnostics
+  popupGuardHooks?: PopupGuardHooks
+}
+
 /**
  * `signal` asks the crawl to wind down at its next page boundary; `progress` tells the runtime the capture is still moving.
  * A page that finishes no step for `pageStallMs` (see PAGE_STALL_MS) is given up on like any page that fails.
  */
-export async function captureJob(browser: Browser, api: SnipApi, job: Job, signal = new AbortController().signal, progress = () => {}, { pageStallMs = PAGE_STALL_MS, leaseCheckMs = LEASE_CHECK_MS, liveCrawlPages = LIVE_CRAWL_PAGES, loadMs = LOAD_MS, observer }: { pageStallMs?: number; leaseCheckMs?: number; liveCrawlPages?: number; loadMs?: number; observer?: CaptureObserver } = {}) {
+export async function captureJob(browser: Browser, api: SnipApi, job: Job, signal = new AbortController().signal, progress = () => {}, { pageStallMs = PAGE_STALL_MS, leaseCheckMs = LEASE_CHECK_MS, liveCrawlPages = LIVE_CRAWL_PAGES, loadMs = LOAD_MS, observer, browserPolicy, popupGuard, geometryDiagnostics, popupGuardHooks }: CaptureJobOptions = {}) {
   await assertPublicUrl(job.url)
   const options = job.options ?? {}
   const colorScheme = options.colorScheme === "dark" ? "dark" : "light"
   const account = options.signedIn ? savedSignIn(job.url) : null
   const storageState = account?.state
   const network = allowPrivateUrls() ? null : await createCaptureNetwork()
+  const guardEnabled = popupGuard ?? browserPolicy?.guardRequired ?? false
+  const resizeRepair = browserPolicy?.guardRequired ?? false
   const contexts: BrowserContext[] = []
+  const siteContexts: BrowserContext[] = []
+  let desktopGuard: ContextPopupGuard | null = null
+  let mobileGuard: ContextPopupGuard | null = null
+  let firstGuardError: PopupGuardError | null = null
   let sidecarNetwork: CaptureNetwork = null
   const cancelled = new AbortController()
+  const guardAbort = new AbortController()
   const polling = new AbortController()
   let checking = false
   let closing: Promise<unknown> | undefined
   const unfence = fenceRenderer(cancelled.signal)
+  const onGuardFatal = (error: PopupGuardError) => {
+    if (!firstGuardError) firstGuardError = error
+    if (!guardAbort.signal.aborted) guardAbort.abort(error)
+    popupGuardHooks?.onFatal?.(error)
+    closing = Promise.allSettled([closing, ...siteContexts.map((context) => context.close().catch(() => {}))])
+  }
+  const assertGuardHealthy = () => {
+    if (firstGuardError) throw firstGuardError
+  }
   const uploadCtx = observer ? new AsyncLocalStorage<{ dispatchId: number | null; ord: number | null; parentId: number | null }>() : null
   const keyAttempts = observer ? new Map<string, number>() : null
   // A hung navigation cannot reach a page boundary. Check the lease independently
@@ -1805,9 +2455,20 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
       const common: BrowserContextOptions = { colorScheme, storageState, locale: "en-US", proxy: network?.proxy, serviceWorkers: "block" as const }
       desktop = await newContext({ ...common, viewport: { ...DESKTOP, width: options.desktopWidth ?? DESKTOP.width }, deviceScaleFactor: 1 })
       mobile = await newContext({ ...common, viewport: MOBILE, deviceScaleFactor: MOBILE_DPR, isMobile: true, hasTouch: true, userAgent: MOBILE_UA })
-      await Promise.all(contexts.flatMap((context) => [context.addInitScript(HOLD_RESIZE_JS), context.addInitScript(OBSERVED_JS)]))
+      siteContexts.push(desktop, mobile)
+      await Promise.all(siteContexts.flatMap((context) => [context.addInitScript(HOLD_RESIZE_JS), context.addInitScript(OBSERVED_JS)]))
       // Motion is logged on desktop only, from before the page's scripts run, so entrance animations are seen.
       await desktop.addInitScript(`(${MOTION_JS})({ "op": "install" })`)
+      if (guardEnabled) {
+        const bodyBudget = popupGuardHooks?.bodyBudget ?? createDocumentBodyBudget()
+        // Exclude the outer graceful-stop signal so an in-flight page can finish loading before crawl hand-back.
+        const guardSignal = popupGuardHooks?.signal
+          ? AbortSignal.any([cancelled.signal, guardAbort.signal, popupGuardHooks.signal])
+          : AbortSignal.any([cancelled.signal, guardAbort.signal])
+        const hooks: PopupGuardHooks = { ...popupGuardHooks, bodyBudget, signal: guardSignal, onFatal: onGuardFatal }
+        desktopGuard = createPopupGuard(desktop, hooks)
+        mobileGuard = createPopupGuard(mobile, hooks)
+      }
       // The sitemap, icon and fonts are fetched through a proxy of their own: a private address there loses that file.
       // On the pages' proxy only a page itself at a private address fails the job; a script or image there is left out.
       sidecar = desktop
@@ -1822,11 +2483,15 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
     } finally {
       if (setupSpan) setupSpan.end(setupOutcome)
     }
+    const apiSignal = AbortSignal.any([cancelled.signal, guardAbort.signal])
+    const jobSignal = AbortSignal.any([signal, cancelled.signal, guardAbort.signal])
     // Every upload and page save counts as progress, at its start and again when it ends, so a slow connection is not taken for a hung step.
     const reporting: SnipApi = Object.create(api, {
       upload: {
         value: observer
           ? async (key: string, body: Buffer | string, type: string) => {
+              cancelled.signal.throwIfAborted()
+              assertGuardHealthy()
               const family = classifyUploadKey(key)
               const ctx = family === "icon" ? undefined : uploadCtx!.getStore()
               const dispatchId = ctx?.dispatchId ?? null
@@ -1842,7 +2507,7 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
               let errText: string | undefined
               progress()
               try {
-                returnedKey = await api.upload(key, body, type, cancelled.signal)
+                returnedKey = await api.upload(key, body, type, apiSignal)
                 status = "ok"
                 return returnedKey
               } catch (error) {
@@ -1866,17 +2531,24 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
                 span.end(status === "ok" ? "ok" : status === "gone" ? "cancelled" : "error", { attemptedBytes, attempt })
               }
             }
-          : (key: string, body: Buffer | string, type: string) => { progress(); return api.upload(key, body, type, cancelled.signal).finally(progress) },
+          : (key: string, body: Buffer | string, type: string) => {
+              cancelled.signal.throwIfAborted()
+              assertGuardHealthy()
+              progress()
+              return api.upload(key, body, type, apiSignal).finally(progress)
+            },
       },
       addPage: {
         value: observer
           ? async (id: string, page: PageUpload) => {
+              cancelled.signal.throwIfAborted()
+              assertGuardHealthy()
               const ctx = uploadCtx!.getStore()
               const span = observer.startSpan({ phase: "add_page", dispatchId: ctx?.dispatchId ?? null, ord: page.ord, viewport: "desktop", parentId: ctx?.parentId ?? null })
               let outcome: SpanOutcome = "error"
               progress()
               try {
-                const res = await api.addPage(id, page, cancelled.signal)
+                const res = await api.addPage(id, page, apiSignal)
                 outcome = res?.kept ? "partial" : "ok"
                 return res
               } catch (error) {
@@ -1887,30 +2559,48 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
                 span.end(outcome)
               }
             }
-          : (id: string, page: PageUpload) => { progress(); return api.addPage(id, page, cancelled.signal).finally(progress) },
+          : (id: string, page: PageUpload) => {
+              cancelled.signal.throwIfAborted()
+              assertGuardHealthy()
+              progress()
+              return api.addPage(id, page, apiSignal).finally(progress)
+            },
       },
-      progress: { value: (id: string, message: string) => api.progress(id, message, cancelled.signal) },
-      control: { value: (id: string) => api.control(id, cancelled.signal) },
+      progress: { value: (id: string, message: string) => api.progress(id, message, apiSignal) },
+      control: { value: (id: string) => api.control(id, apiSignal) },
       pause: { value: (id: string, state: CrawlState, release = false) => {
         cancelled.signal.throwIfAborted()
-        return api.pause(id, state, release, cancelled.signal)
+        assertGuardHealthy()
+        return api.pause(id, state, release, apiSignal)
       } },
       complete: { value: (id: string, result: JobComplete) => {
+        cancelled.signal.throwIfAborted()
+        assertGuardHealthy()
         clearInterval(timer)
         polling.abort()
-        return api.complete(id, result, cancelled.signal)
+        return api.complete(id, result, apiSignal)
       } },
     })
-    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, AbortSignal.any([signal, cancelled.signal]), progress, pageStallMs, liveCrawlPages, loadMs, account?.provider ?? null, observer, uploadCtx)
+    await capturePages(browser, reporting, job, desktop, mobile, sidecar, network, jobSignal, progress, pageStallMs, liveCrawlPages, loadMs, account?.provider ?? null, observer, uploadCtx, {
+      desktop: desktopGuard,
+      mobile: mobileGuard,
+      assertHealthy: assertGuardHealthy,
+      fatal: () => firstGuardError,
+      resizeRepair,
+      diagnostics: geometryDiagnostics,
+    })
     cancelled.signal.throwIfAborted()
+    assertGuardHealthy()
   } catch (error) {
     cancelled.signal.throwIfAborted()
+    if (firstGuardError) throw firstGuardError
     throw error
   } finally {
     clearInterval(timer)
     polling.abort()
     const tdSpan = observer ? observer.startSpan({ phase: "teardown", dispatchId: null, ord: null, viewport: "job", parentId: null }) : undefined
     try {
+      await Promise.allSettled([desktopGuard?.close(), mobileGuard?.close()])
       await Promise.allSettled([closing, ...contexts.map(context => context.close())])
       unfence()
       await Promise.all([network?.close(), sidecarNetwork?.close()])
@@ -1920,7 +2610,16 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
   }
 }
 
-async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number, loadMs: number, account: Provider | null, observer?: CaptureObserver, uploadCtx: AsyncLocalStorage<{ dispatchId: number | null; ord: number | null; parentId: number | null }> | null = null) {
+type GuardState = {
+  desktop: ContextPopupGuard | null
+  mobile: ContextPopupGuard | null
+  assertHealthy: () => void
+  fatal: () => PopupGuardError | null
+  resizeRepair: boolean
+  diagnostics?: FrameGeometryDiagnostics
+}
+
+async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: BrowserContext, mobile: BrowserContext, sidecar: BrowserContext, network: CaptureNetwork, signal: AbortSignal, progress: () => void, pageStallMs: number, liveCrawlPages: number, loadMs: number, account: Provider | null, observer?: CaptureObserver, uploadCtx: AsyncLocalStorage<{ dispatchId: number | null; ord: number | null; parentId: number | null }> | null = null, guardState?: GuardState) {
   const root = new URL(job.url)
   const prefix = `refs/${job.id}/${job.attempt}`
   // Protocol 3 predates video. Missing capabilities mean the Worker still renders recordings as GIF images.
@@ -2010,6 +2709,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   let unreachable = 0
   let nextDispatchId = 0
   while (queue.length && captured < job.maxPages) {
+    guardState?.assertHealthy()
     progress()
     const next = await windDown()
     progress() // a Worker call that answered, however slowly
@@ -2071,13 +2771,32 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     // the desktop page records, so at most two of the site's renderers are alive at once.
     // The contexts live for the whole job and keep cookies (dismissed banners stay dismissed).
     const open: PwPage[] = []
+    const guardReleases: (() => Promise<void>)[] = []
     // The page's one deadline (see PAGE_STALL_MS) covers everything the site can slow down, up to the screenshots, recordings and
     // snapshot being in hand. It runs out when a step stalls or the page reaches its ceiling. Each finished
     // step is a tick, and also tells the runtime the capture is moving. The uploads are not part of it: they depend on the
     // connection to the Worker, and every one reports progress.
     const deadline = pageDeadline(pageStallMs)
     const tick = () => { if (deadline.tick()) progress() }
-    const newPage = async (context: BrowserContext) => {
+    const newPage = async (context: BrowserContext): Promise<{ page: PwPage; release: (() => Promise<void>) | null }> => {
+      const guard = context === desktop ? guardState?.desktop : context === mobile ? guardState?.mobile : null
+      if (guard) {
+        const owned = await guard.createOwnedPage({
+          onRegistered: (page) => {
+            open.push(page)
+            network?.watch(page)
+          },
+          shouldAbort: () => {
+            const fatal = guardState?.fatal()
+            if (fatal) return fatal
+            if (deadline.expired) return deadline.error
+            return null
+          },
+        })
+        guardReleases.push(owned.release)
+        tick()
+        return owned
+      }
       const page = await context.newPage()
       open.push(page)
       network?.watch(page)
@@ -2087,9 +2806,12 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         throw deadline.error
       }
       tick()
-      return page
+      return { page, release: null }
     }
-    const closePages = () => Promise.allSettled(open.map((page) => page.close()))
+    const closePages = async () => {
+      await Promise.allSettled(open.map((page) => page.close({ runBeforeUnload: false })))
+      if (guardReleases.length) await Promise.allSettled(guardReleases.map((release) => release()))
+    }
     type MobileShots = { shot: { buf: Buffer; width: number; height: number }; thumb: Buffer; patches: number; incomplete: boolean } | null
     let mobileTask: Promise<MobileShots> | undefined
     let savedMobile: NonNullable<MobileShots>["shot"] | undefined
@@ -2099,6 +2821,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       const dObs: ObsScope | undefined = desktopObs && desktopSpan ? { ...desktopObs, parentId: desktopSpan.id } : undefined
       let desktopOutcome: SpanOutcome = "error"
       let dPage: PwPage
+      let dRelease: (() => Promise<void>) | null = null
       let assetWatch: ReturnType<typeof watchAssets> | null = null
       let failedLoads = 0
       let status: number | null
@@ -2113,12 +2836,16 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       let desktopShot: Awaited<ReturnType<typeof fullPageShot>>
       let inPanel: boolean
       try {
-        dPage = await newPage(desktop)
+        guardState?.assertHealthy()
+        const ownedDesktop = await newPage(desktop)
+        dPage = ownedDesktop.page
+        dRelease = ownedDesktop.release
         assetWatch = collectAssets && assetBudget.remaining > 0 ? watchAssets(dPage) : null
         // Files the page itself (not an embed) could not load: with a flat shot they say the page came out blank for lack of them.
         dPage.on("requestfailed", (r) => { if (!r.isNavigationRequest() && r.failure()?.errorText !== "net::ERR_ABORTED" && r.frame() === dPage.mainFrame()) failedLoads++ })
         dPage.on("response", (r) => { if (r.status() >= 400 && !r.request().isNavigationRequest() && r.frame() === dPage.mainFrame()) failedLoads++ })
         ;({ status, response, settledUrl } = await load(dPage, url, network, tick, loadMs, dObs))
+        guardState?.assertHealthy()
         // An error document is not a successful capture of the requested site. Child links can be skipped, but the
         // starting page fails the whole job instead of silently saving an error page or completing from sitemap links.
         if (status !== null && status >= 400 && (job.mode === "single" || url === start)) throw new InitialPageHttpError(status)
@@ -2225,16 +2952,21 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           const mObs: ObsScope | undefined = mobileObs && mSpan ? { ...mobileObs, parentId: mSpan.id } : undefined
           let mOutcome: SpanOutcome = "error"
           let mPage: PwPage | undefined
+          let mRelease: (() => Promise<void>) | null = null
           try {
-            mPage = await newPage(mobile)
+            guardState?.assertHealthy()
+            const ownedMobile = await newPage(mobile)
+            mPage = ownedMobile.page
+            mRelease = ownedMobile.release
             await load(mPage, url, network, tick, loadMs, mObs)
+            guardState?.assertHealthy()
             // The mobile page loads on its own: one that came out signed out is left out rather than saved beside a signed-in desktop shot.
             if (account && (providerFor(mPage.url()) !== account || !signedIn(await mobile.cookies(), account) || (await landingFor(mPage, url, mPage.url()).catch(() => null)) === "sign-in")) {
               log("  mobile page was signed out, skipped")
               mOutcome = "skipped"
               return null
             }
-            await recordScroll(mPage, false, "gif", tick, mObs)
+            await recordScroll(mPage, false, "gif", tick, mObs, guardState?.diagnostics)
             const mShotSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_full_shot", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             let shot: Awaited<ReturnType<typeof fullPageShot>>
             try {
@@ -2253,7 +2985,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             }
             tick()
             const inView: InView = { shot: shot.buf, patches: [], dpr: MOBILE_DPR }
-            await recordLiveSections(mPage, cuts, "gif", undefined, inView, tick, mObs)
+            await recordLiveSections(mPage, cuts, "gif", undefined, inView, tick, mObs, { resizeRepair: false, diagnostics: guardState?.diagnostics })
             if (inView.patches.length) {
               const mPatchSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_patches", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
               try {
@@ -2284,24 +3016,32 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               if (mThumbSpan) mThumbSpan.end("ok")
             }
             tick()
+            guardState?.assertHealthy()
             mOutcome = "ok"
             return { shot, thumb, patches: inView.patches.length, incomplete }
           } catch (e) {
             mOutcome = outcomeOf(e)
+            if (e instanceof PopupGuardError || guardState?.fatal()) throw guardState?.fatal() ?? e
             log("  mobile capture failed:", (e as Error).message.split("\n")[0])
             return null
           } finally {
             // Free its renderer now, also after a failure, rather than when the desktop page is done.
             const mCloseSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_close", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             try {
-              await mPage?.close().catch(() => {})
+              await mPage?.close({ runBeforeUnload: false }).catch(() => {})
+              await mRelease?.().catch(() => {})
             } finally {
               if (mCloseSpan) mCloseSpan.end("ok")
             }
             if (mSpan) mSpan.end(mOutcome)
           }
         })()
+        void mobileTask.catch(() => {})
 
+        if (guardState?.resizeRepair) {
+          const vp = dPage.viewportSize()
+          if (vp) await syncContentsSize(dPage, vp.width, vp.height, { diagnostics: guardState.diagnostics })
+        }
         const motSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_motion_load", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
         try {
           await run(dPage, MOTION_JS, { op: "install" }).then(() => tick(), () => {})
@@ -2310,7 +3050,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (motSpan) motSpan.end("ok")
         }
         tick()
-        scroll = await recordScroll(dPage, true, recordingFormat, tick, dObs)
+        scroll = await recordScroll(dPage, true, recordingFormat, tick, dObs, guardState?.diagnostics, { resizeRepair: guardState?.resizeRepair ?? false })
+        guardState?.assertHealthy()
         scrollMotion = await takeMotion(dPage)
         tick()
         const postDismissSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_post_scroll_dismiss", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
@@ -2325,6 +3066,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         } finally {
           if (shotSpan) shotSpan.end("ok")
         }
+        guardState?.assertHealthy()
         const panelSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_panel_check", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
         try {
           inPanel = features.has("panel") && await scrollsInPanel(dPage).catch(() => false)
@@ -2383,7 +3125,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
           const liveOn = features.has("live") && (job.mode !== "crawl" || captured < liveCrawlPages)
           const inView: InView = { shot: desktopShot.buf, patches: [] }
-          const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick, dObs)
+          const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick, dObs, { resizeRepair: guardState?.resizeRepair ?? false, diagnostics: guardState?.diagnostics })
+          guardState?.assertHealthy()
           // Sections that look different scrolled into view replace their band in the full-page shot, before it is cut.
           if (inView.patches.length) {
             const patchSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_patches", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
@@ -2468,13 +3211,15 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           assetWatch?.stop()
           const closeSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_close", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           try {
-            await dPage.close()
+            await dPage.close({ runBeforeUnload: false })
+            await dRelease?.().catch(() => {})
           } finally {
             if (closeSpan) closeSpan.end("ok")
           }
           tick()
           enrichOutcome = "ok"
           const mobileShots = await mobileTask
+          guardState?.assertHealthy()
           return { mobileShots, sectionCuts, text, domAssets, liveClips, inView, incomplete, desktopThumb, other, styles, html, hovers, empty }
         } catch (error) {
           enrichOutcome = outcomeOf(error)
@@ -2742,6 +3487,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             coveragePartial = !details
           }
           network?.assertAllowed()
+          guardState?.assertHealthy()
           if (!details) signal.throwIfAborted()
           if ((await api.addPage(job.id, upload))?.kept) {
             keptPage = true
@@ -2789,12 +3535,15 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         // Expired just as the page finished: everything is in hand, so it is saved whole.
         if (details) deadline.clear()
         else {
-          if (!features.has("partial") || account || interrupted() || e instanceof JobGoneError || e instanceof PrivateAddressError || e instanceof SignInAgainError || e instanceof SnipUnreachableError) throw e
+          if (!features.has("partial") || account || interrupted() || e instanceof JobGoneError || e instanceof PrivateAddressError || e instanceof PopupGuardError || Boolean(guardState?.fatal()) || e instanceof SignInAgainError || e instanceof SnipUnreachableError) throw e
           // Taken now: work that was cut off may still be running, and nothing it finishes later is saved.
           partial = { ...page.got }
           if (observer) observer.onEvent?.({ type: "page_error", dispatchId, ord, stage: "enrich", outcome: outcomeOf(e, "partial"), reason: String(e).split("\n")[0] ?? String(e) })
           // A stage that failed on its own leaves the mobile page running: it is waited for, within what the deadline still allows.
-          if (!deadline.expired) partial.mobileShots = await Promise.race([deadline.expiry, mobileTask]).catch(() => null)
+          if (!deadline.expired) partial.mobileShots = await Promise.race([deadline.expiry, mobileTask]).catch((me) => {
+            if (me instanceof PopupGuardError || guardState?.fatal()) throw guardState?.fatal() ?? me
+            return null
+          })
           deadline.clear()
           page.assetWatch?.stop()
           await within(TEARDOWN_MS, Promise.allSettled([closePages(), closeRenderer()]))
@@ -2802,6 +3551,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         }
       }
       network?.assertAllowed()
+      guardState?.assertHealthy()
       if (!details) signal.throwIfAborted()
       await page.upload(details, partial)
     } catch (e) {
@@ -2810,6 +3560,11 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         pageOutcome = e instanceof JobGoneError ? "cancelled" : "error"
         pageStatus = e instanceof JobGoneError ? "interrupted" : "failed"
         throw e
+      }
+      if (e instanceof PopupGuardError || guardState?.fatal()) {
+        pageOutcome = "error"
+        pageStatus = "failed"
+        throw guardState?.fatal() ?? e
       }
       if (interrupted()) {
         // Cut off by a stop or a lost browser: not a failure. The page goes back to the front of the queue for the resume. Its ord
@@ -2900,6 +3655,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
   }
 
   network?.assertAllowed()
+  guardState?.assertHealthy()
   if (!captured) throw stopped ? new Error(STOPPED_EMPTY) : startError ?? new Error("No pages could be captured")
   const drainSpan = observer ? observer.startSpan({ phase: "final_drain", dispatchId: null, ord: null, viewport: "job", parentId: null }) : undefined
   let drainOutcome: SpanOutcome = "error"

@@ -23,7 +23,7 @@
 import { execFileSync } from "node:child_process"
 import { mkdirSync, writeFileSync } from "node:fs"
 import { basename, dirname, join } from "node:path"
-import { chromium } from "playwright"
+import { chromium, type Browser } from "playwright"
 import {
   DEFAULT_ASSET_LIMIT_BYTES,
   defaultClaimCapabilities,
@@ -33,7 +33,8 @@ import {
   type PageUpload,
 } from "../../web/shared/types"
 import type { SnipApi } from "../src/api"
-import { CAPTURE_ARGS } from "../src/browser"
+import { resolveCaptureBrowser } from "../src/browser"
+import { createGeometryDiagnostics } from "../src/frame-geometry"
 import { startFixture, type FixtureKind } from "./fixtures"
 import { createBenchObserver, reconcileUploads } from "./observer"
 import { KINDS, Sampler } from "./sampler"
@@ -197,19 +198,13 @@ const fixture = liveUrl
       ...(fontDelayFlag !== undefined ? { fontDelayMs: Number(fontDelayFlag) } : {}),
     })
 const url = liveUrl ?? `${fixture!.base}/`
-const { captureJob } = await import("../src/capture")
+const browserPolicy = resolveCaptureBrowser({ env: process.env, purpose: "bench", extraArgs })
+const launchArgs = browserPolicy.launchOptions.args ?? []
 
-const launchArgs = [...CAPTURE_ARGS, ...extraArgs]
-const launchStart = performance.now()
-const browser = await chromium.launch({
-  headless: true,
-  args: launchArgs,
-  executablePath: process.env.CHROMIUM_PATH || undefined,
-})
-const coldStartupMs = Math.round((performance.now() - launchStart) * 100) / 100
-const chromiumVersion = browser.version()
-
+let browser: Browser | null = null
 let workerd: WorkerdHarness | null = null
+let coldStartupMs = 0
+let chromiumVersion = "unknown"
 const pages: PageUpload[] = []
 const uploads = new Map<string, { bytes: number; type: string }>()
 const uploadSizes = new Map<string, number>()
@@ -240,66 +235,86 @@ const makeStubApi = (persist: boolean): SnipApi =>
     fail: async () => {},
   }) as unknown as SnipApi
 
-let job: Job
-let api: SnipApi
+let job!: Job
+let api!: SnipApi
 let workerdDrainMs = 0
-
-if (warm) {
-  const warmJob = buildStubJob(url)
-  await captureJob(browser, makeStubApi(false), warmJob).catch(() => {})
-}
-
-if (backend === "workerd") {
-  workerd = await startWorkerdHarness({
-    url,
-    mode,
-    maxPages: pageCount,
-    options: jobOptions,
-    assetLimitBytes: assetBudgetOverride,
-  })
-  job = workerd.job
-  const realApi = workerd.api
-  api = Object.create(realApi, {
-    upload: {
-      value: async (key: string, body: Buffer | string, type: string, signal?: AbortSignal) => {
-        const returned = await realApi.upload(key, body, type, signal)
-        const size = Buffer.byteLength(body)
-        uploads.set(returned, { bytes: size, type })
-        uploadSizes.set(returned, size)
-        if (saveDir) {
-          mkdirSync(dirname(join(saveDir, returned)), { recursive: true })
-          writeFileSync(join(saveDir, returned), body)
-        }
-        return returned
-      },
-    },
-    addPage: {
-      value: async (id: string, page: PageUpload, signal?: AbortSignal) => {
-        const res = await realApi.addPage(id, page, signal)
-        pages.push(page)
-        return res
-      },
-    },
-  }) as SnipApi
-} else {
-  job = buildStubJob(url)
-  api = makeStubApi(true)
-}
-
 const benchObserver = observerEnabled ? createBenchObserver() : null
-const sampler = new Sampler({ footprint: footprintEnabled, externalRoots })
-await sampler.start(200)
+const geometryDiagnostics = createGeometryDiagnostics()
+let workerdSnap: Awaited<ReturnType<WorkerdHarness["snapshot"]>> | null = null
 let failure: unknown
+let m!: Awaited<ReturnType<Sampler["stop"]>>
+const sampler = new Sampler({ footprint: footprintEnabled, externalRoots })
+
 try {
-  await captureJob(browser, api, job, new AbortController().signal, () => {}, benchObserver ? { observer: benchObserver.observer } : undefined)
-} catch (error) {
-  failure = error
+  const { captureJob } = await import("../src/capture")
+  const launchStart = performance.now()
+  browser = await chromium.launch({ ...browserPolicy.launchOptions, headless: true })
+  coldStartupMs = Math.round((performance.now() - launchStart) * 100) / 100
+  chromiumVersion = browser.version()
+
+  if (warm) {
+    const warmJob = buildStubJob(url)
+    await captureJob(browser, makeStubApi(false), warmJob, undefined, undefined, {
+      browserPolicy,
+      geometryDiagnostics: createGeometryDiagnostics(),
+    }).catch(() => {})
+  }
+
+  if (backend === "workerd") {
+    workerd = await startWorkerdHarness({
+      url,
+      mode,
+      maxPages: pageCount,
+      options: jobOptions,
+      assetLimitBytes: assetBudgetOverride,
+    })
+    job = workerd.job
+    const realApi = workerd.api
+    api = Object.create(realApi, {
+      upload: {
+        value: async (key: string, body: Buffer | string, type: string, signal?: AbortSignal) => {
+          const returned = await realApi.upload(key, body, type, signal)
+          const size = Buffer.byteLength(body)
+          uploads.set(returned, { bytes: size, type })
+          uploadSizes.set(returned, size)
+          if (saveDir) {
+            mkdirSync(dirname(join(saveDir, returned)), { recursive: true })
+            writeFileSync(join(saveDir, returned), body)
+          }
+          return returned
+        },
+      },
+      addPage: {
+        value: async (id: string, page: PageUpload, signal?: AbortSignal) => {
+          const res = await realApi.addPage(id, page, signal)
+          pages.push(page)
+          return res
+        },
+      },
+    }) as SnipApi
+  } else {
+    job = buildStubJob(url)
+    api = makeStubApi(true)
+  }
+
+  await sampler.start(200)
+  try {
+    await captureJob(browser, api, job, new AbortController().signal, () => {}, {
+      browserPolicy,
+      geometryDiagnostics,
+      ...(benchObserver ? { observer: benchObserver.observer } : {}),
+    })
+  } catch (error) {
+    failure = error
+  } finally {
+    if (workerd) workerdSnap = await workerd.snapshot().catch(() => null)
+    m = await sampler.stop()
+  }
+} finally {
+  await browser?.close().catch(() => {})
+  if (workerd) workerdDrainMs = await workerd.close().catch(() => 0)
+  await fixture?.close().catch(() => {})
 }
-const workerdSnap = workerd ? await workerd.snapshot().catch(() => null) : null
-const m = await sampler.stop()
-await browser.close()
-if (workerd) workerdDrainMs = await workerd.close()
-await fixture?.close()
 
 const obsSummary = benchObserver ? benchObserver.summarize() : null
 const reconciliation = obsSummary ? reconcileUploads(obsSummary.bytes, workerdSnap?.r2Keys ?? uploadSizes) : null
@@ -315,9 +330,11 @@ const output = pages.map((p) => ({
   animations: p.animations.map((a) => `${a.kind}:${a.meta?.frameCount ?? "?"}f:${a.width}x${a.height}:${Math.round((uploads.get(a.gifKey)?.bytes ?? 0) / 1024)}KB:${a.meta?.frames.length ?? 0}stills`),
 }))
 
+const uniqueLiveKeys = [...new Set(pages.flatMap((p) => (p.sections ?? []).flatMap((s) => (s.live ? [s.live.key] : []))))]
 const result = {
   // Legacy top-level fields preserved verbatim for existing tooling/scripts.
   url,
+  browser: { kind: browserPolicy.kind, reason: browserPolicy.reason, guardRequired: browserPolicy.guardRequired, version: chromiumVersion },
   startedAt: Date.now() - Math.round(m.wall * 1000),
   pages: pages.length,
   failed: failure ? String((failure as Error).message ?? failure) : null,
@@ -340,6 +357,9 @@ const result = {
   },
   scrollFrames: animations.filter((a) => a.kind === "scroll").reduce((s, a) => s + (a.meta?.frameCount ?? 0), 0),
   hoverRecordings: animations.filter((a) => a.kind === "hover").length,
+  sectionsTotal: pages.reduce((s, p) => s + (p.sections?.length ?? 0), 0),
+  uniqueLiveClips: uniqueLiveKeys.length,
+  geometryDiagnostics,
   output,
   timeline: sampler.timeline,
   // New PR 2 production-parity fields.
@@ -349,6 +369,9 @@ const result = {
     nodeVersion: process.version,
     platform: process.platform,
     arch: process.arch,
+    browserKind: browserPolicy.kind,
+    browserReason: browserPolicy.reason,
+    guardRequired: browserPolicy.guardRequired,
     chromiumBinary: process.env.CHROMIUM_PATH ? basename(process.env.CHROMIUM_PATH) : "playwright-default",
     chromiumVersion,
     args: safeArgs(launchArgs),
@@ -391,8 +414,9 @@ const result = {
     : {}),
 }
 
-console.log(`\n${url} · profile=${profile} backend=${backend} fixture=${result.metadata.fixture} state=${result.metadata.state} · ${pages.length} page(s)${failure ? ` · FAILED: ${result.failed}` : ""}`)
+console.log(`\n${url} · profile=${profile} backend=${backend} fixture=${result.metadata.fixture} state=${result.metadata.state} browser=${browserPolicy.kind}(${browserPolicy.reason}) guard=${browserPolicy.guardRequired ? "sandbox" : "shell"} · ${pages.length} page(s)${failure ? ` · FAILED: ${result.failed}` : ""}`)
 console.log(`startup ${coldStartupMs}ms · wall ${result.wallS}s · cpu ${result.cpuS}s (${result.avgCpuPct}% of 1 core, ${result.cpuSPerPage}s/page) · summed RSS avg ${mb(m.rssAvg)} p95 ${mb(m.rssP95)} peak ${mb(m.rssPeak)}`)
+console.log(`geometry: invalidFrames=${geometryDiagnostics.invalidFrames} scrollInvalidMisses=${geometryDiagnostics.scrollInvalidMisses} warmupDropped=${geometryDiagnostics.warmupDropped} contentSizeFallbacks=${geometryDiagnostics.contentSizeFallbacks} visibleSizeFallbacks=${geometryDiagnostics.visibleSizeFallbacks} restoreFailures=${geometryDiagnostics.restoreFailures} fallbackFrames=${geometryDiagnostics.fallbackFrames} events=${geometryDiagnostics.events.length}`)
 if (m.summary.footprint.enabled) {
   const fp = m.summary.footprint
   console.log(fp.available ? `footprint sampled max ${fp.sampledMaxMiB}MiB at t=${fp.sampledMaxAtT}s (${fp.validSamples} valid, ${fp.unavailableSamples} unavailable)` : `footprint unavailable: ${fp.reason}`)

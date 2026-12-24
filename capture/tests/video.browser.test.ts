@@ -1,11 +1,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { chromium } from "playwright"
 import sharp from "sharp"
 import { closeRenderer, renderer } from "../src/sheet"
 import { recordScroll } from "../src/capture"
 import { encodeRecording, recordingWriter } from "../src/video"
 import { demuxWebm } from "../src/webm"
+import { launchTestBrowser } from "./browser-launcher"
 
 const COLORS = [[230, 30, 30], [30, 160, 60], [40, 70, 220]] as const
 const frame = ([r, g, b]: readonly number[], width: number, height: number) =>
@@ -13,8 +13,7 @@ const frame = ([r, g, b]: readonly number[], width: number, height: number) =>
 
 /** Play a recording in the browser: its duration, and the top-left colour at each time. */
 async function play(bytes: Buffer, times: number[]) {
-  const browser = chromium.launch()
-  const b = await browser
+  const { browser: b } = await launchTestBrowser()
   try {
     const page = await renderer(b)
     return await page.evaluate(async ({ data, times }) => {
@@ -47,7 +46,7 @@ async function play(bytes: Buffer, times: number[]) {
 const near = (a: number[], b: readonly number[]) => a.every((v, i) => Math.abs(v - b[i]!) < 24)
 
 test("encodeRecording writes a WebM that plays each frame for its delay and holds the last one", async () => {
-  const browser = await chromium.launch()
+  const { browser } = await launchTestBrowser()
   let rec
   try {
     const frames = await Promise.all(COLORS.map(async (c) => ({ png: await frame(c, 161, 91), delay: 300 })))
@@ -69,7 +68,7 @@ test("encodeRecording writes a WebM that plays each frame for its delay and hold
 })
 
 test("recordingWriter scales frames and skips frames of another size", async () => {
-  const browser = await chromium.launch()
+  const { browser } = await launchTestBrowser()
   try {
     const writer = await recordingWriter(browser, { scale: 2, format: "webm" })
     await writer.add(await frame(COLORS[0], 200, 100), 100)
@@ -145,19 +144,19 @@ async function noisyFrame(shift: number, width: number, height: number) {
 test("SNIP_SCROLL_QUANTIZER overrides scroll encoding including explicit 0 without affecting default or explicit writers", { timeout: 60_000 }, async () => {
   const prevScroll = process.env.SNIP_SCROLL_QUANTIZER
   const prevVideo = process.env.SNIP_VIDEO_QUANTIZER
-  const browser = await chromium.launch()
+  const { browser, policy } = await launchTestBrowser()
   try {
-    const page = await browser.newPage({ viewport: { width: 320, height: 240 } })
-    await page.setContent(`<style>body{margin:0;height:400px;background:repeating-linear-gradient(45deg,#111 0 4px,#eee 4px 8px)}</style>`)
+    const page = await browser.newPage({ viewport: { width: 640, height: 360 } })
+    await page.setContent(`<style>body{margin:0;height:600px;background:repeating-linear-gradient(45deg,#111 0 4px,#eee 4px 8px)}</style>`)
 
     // Explicit "0" must be preserved (never treated as falsy/unset) even when SNIP_VIDEO_QUANTIZER is coarser.
     process.env.SNIP_VIDEO_QUANTIZER = "63"
     process.env.SNIP_SCROLL_QUANTIZER = "0"
-    const scrollQ0 = (await recordScroll(page, true, "webm")).recording!
+    const scrollQ0 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
     assert.equal(scrollQ0.ext, "webm")
 
     process.env.SNIP_SCROLL_QUANTIZER = "63"
-    const scrollQ63 = (await recordScroll(page, true, "webm")).recording!
+    const scrollQ63 = (await recordScroll(page, true, "webm", undefined, undefined, undefined, { resizeRepair: policy.guardRequired })).recording!
     assert.ok(scrollQ0.bytes.length > scrollQ63.bytes.length, `expected Q=0 (${scrollQ0.bytes.length} B) > Q=63 (${scrollQ63.bytes.length} B)`)
 
     // Default writer (used by hovers) ignores SNIP_SCROLL_QUANTIZER and still honours SNIP_VIDEO_QUANTIZER.
@@ -187,7 +186,7 @@ test("SNIP_SCROLL_QUANTIZER overrides scroll encoding including explicit 0 witho
 })
 
 test("multi-keyframe long WebM preserves increasing timestamps, 5 s keyframe intervals, cues, colour, duration and seek", { timeout: 60_000 }, async () => {
-  const browser = await chromium.launch()
+  const { browser } = await launchTestBrowser()
   try {
     // 25 frames x 500 ms = 12.5 s (keyframes requested at 0, 5000, 10000 ms).
     const frameCount = 25

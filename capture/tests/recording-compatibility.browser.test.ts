@@ -1,11 +1,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import http from "node:http"
-import { chromium } from "playwright"
 import sharp from "sharp"
 import type { Job, PageUpload } from "../../web/shared/types"
 import type { SnipApi } from "../src/api"
 import { captureJob } from "../src/capture"
+import { launchTestBrowser } from "./browser-launcher"
 
 test("scroll and hover uploads use only formats the destination Worker advertises", { timeout: 90_000 }, async (t) => {
   const previous = process.env.ALLOW_PRIVATE_URLS
@@ -19,7 +19,7 @@ test("scroll and hover uploads use only formats the destination Worker advertise
   })
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
   const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`
-  const browser = await chromium.launch()
+  const { browser } = await launchTestBrowser()
   try {
     // Reuse the browser while capabilities change between jobs: support belongs to the destination, not Chromium.
     for (const { name, formats, ext } of [
