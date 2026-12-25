@@ -2,10 +2,12 @@ import { after, before, describe, test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import http from "node:http"
-import { chromium, type Browser } from "playwright"
+import { chromium, type Browser, type BrowserContextOptions } from "playwright"
+import sharp from "sharp"
 import type { CrawlState, Job, PageUpload } from "../../web/shared/types"
 import { diagnoseCaptureError, PARTIAL_KEPT } from "../../web/shared/capture-errors"
 import { captureJob, loadForTest, screenshotForTest } from "../src/capture"
+import type { CaptureEvent, CaptureObserver, SpanInput } from "../src/observer"
 import { CaptureRuntime } from "../src/runtime"
 
 // A page that finishes no step for the stall window is given up on, closed and counted as failed, and the crawl goes on with the
@@ -501,6 +503,330 @@ describe("the page deadline", { concurrency: true }, () => {
         assert.equal(beats.length, last, "no beats after the job ended")
       })
     })
+  })
+
+  test("completed mobile result (patched shot and thumb) is preserved when desktop enrichment hits the deadline", { timeout: 90_000 }, async () => {
+    const revealHtml = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Mobile Complete</title>
+<style>
+  body { margin: 0; font: 16px/1.5 sans-serif; }
+  header, section, footer { display: block; box-sizing: border-box; }
+</style></head>
+<body>
+  <header style="height:100px;background:#111;color:#fff;padding:16px">Header</header>
+  <section style="height:900px;background:#e2e8f0;padding:24px"><h1>Top</h1><p>Initial section.</p></section>
+  <section id="reveal" style="height:700px;background:#dc2626;color:#fff;padding:24px"><h2>Reveal</h2><p>In-view section.</p></section>
+  <footer style="height:200px;background:#111;color:#fff;padding:16px">Footer</footer>
+  <script>
+    new IntersectionObserver(() => {}).observe(document.getElementById("reveal"));
+  </script>
+</body></html>`
+    await quietly(async () => {
+      await withServer(() => (_req, res) => {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        res.end(revealHtml)
+      }, async (base) => {
+        const browser = await launch()
+        try {
+          const mobileClosed = Promise.withResolvers<void>()
+          const newContext = browser.newContext.bind(browser)
+          const wrappedBrowser = new Proxy(browser, {
+            get(target, prop, receiver) {
+              if (prop !== "newContext") return Reflect.get(target, prop, receiver)
+              return async (opts?: BrowserContextOptions) => {
+                const ctx = await newContext(opts)
+                const isMobile = Boolean(opts?.isMobile)
+                const isDesktop = opts?.viewport?.width === 1440
+                if (!isMobile && !isDesktop) return ctx
+                const origNewPage = ctx.newPage.bind(ctx)
+                ctx.newPage = async () => {
+                  const pwPage = await origNewPage()
+                  if (isMobile) {
+                    const origShot = pwPage.screenshot.bind(pwPage)
+                    pwPage.screenshot = (async (shotOpts?: Parameters<typeof pwPage.screenshot>[0]) => {
+                      const buf = await origShot(shotOpts)
+                      // Mutate the lower section right after mobile's fullPageShot so recordLiveSections is guaranteed to produce an in-view patch.
+                      if (shotOpts?.fullPage) {
+                        await pwPage.evaluate(() => {
+                          const el = document.getElementById("reveal")
+                          if (el) el.style.background = "#16a34a"
+                        })
+                      }
+                      return buf
+                    }) as typeof pwPage.screenshot
+                    const origClose = pwPage.close.bind(pwPage)
+                    pwPage.close = async (closeOpts) => {
+                      mobileClosed.resolve()
+                      return origClose(closeOpts)
+                    }
+                  }
+                  if (isDesktop) {
+                    const origEval = pwPage.evaluate.bind(pwPage)
+                    pwPage.evaluate = (async (fn: unknown, arg?: unknown) => {
+                      if (typeof fn === "string" && fn.includes("Serializes per-element computed styles")) {
+                        await mobileClosed.promise
+                        return new Promise(() => {})
+                      }
+                      return origEval(fn as never, arg as never)
+                    }) as typeof pwPage.evaluate
+                  }
+                  return pwPage
+                }
+                return ctx
+              }
+            },
+          })
+
+          const uploads = new Map<string, Buffer>()
+          const saved: PageUpload[] = []
+          const spans: (SpanInput & { meta?: Record<string, unknown> })[] = []
+          const events: CaptureEvent[] = []
+          const observer: CaptureObserver = {
+            startSpan: (input) => {
+              const entry: SpanInput & { meta?: Record<string, unknown> } = { ...input }
+              spans.push(entry)
+              return { id: spans.length, end: (_outcome, meta) => { entry.meta = meta } }
+            },
+            onEvent: (event) => { events.push(event) },
+          }
+          const api = {
+            control: async () => null,
+            progress: async () => {},
+            upload: async (key: string, body: Buffer | string) => {
+              uploads.set(key, Buffer.isBuffer(body) ? body : Buffer.from(body))
+              return key
+            },
+            addPage: async (_id: string, page: PageUpload) => { saved.push(page) },
+            complete: async () => {},
+          }
+          await captureJob(
+            wrappedBrowser,
+            api as never,
+            { id: "mobile-complete", url: base, mode: "single", maxPages: 1, attempt, resume: null, options: null, features: ["sections", "partial", "incomplete"] } as unknown as Job,
+            undefined,
+            undefined,
+            { pageStallMs: 4_000, observer },
+          )
+
+          assert.equal(saved.length, 1)
+          const page = saved[0]!
+          assert.equal(page.partial, true)
+          assert.deepEqual(page.warnings, ["partial"])
+          const patchSpan = spans.find((s) => s.phase === "mobile_patches")
+          assert.ok(patchSpan && Number(patchSpan.meta?.patches ?? 0) >= 1, "mobile patched at least one revealed section before desktop expired")
+          assert.ok(spans.some((s) => s.phase === "mobile_thumb"), "mobile captured its own thumbnail before desktop expired")
+          assert.equal(
+            spans.some((s) => s.phase === "postprocess_thumbs" && s.viewport === "mobile"),
+            false,
+            "completed mobile thumbnail was preserved instead of falling back to shotThumb",
+          )
+          const coverage = events.find((e) => e.type === "page_coverage")
+          assert.ok(coverage && coverage.type === "page_coverage" && coverage.mobileInViewPatches >= 1, "coverage preserved mobile patch count")
+          const mobileBytes = uploads.get(page.mobileKey!)!
+          const rgb = await sharp(mobileBytes).extract({ left: 280, top: 1950, width: 4, height: 4 }).raw().toBuffer()
+          assert.ok(rgb[1]! > rgb[0]! + 40, `expected green patched reveal band in mobile shot, got ${[...rgb.subarray(0, 3)]}`)
+        } finally {
+          await browser.close()
+        }
+      })
+    })
+  })
+
+  test("late enrichment motion result after partial snapshot cannot mutate styles.tokens selected for upload", { timeout: 90_000 }, async () => {
+    await quietly(async () => {
+      await withServer(() => (_req, res) => {
+        res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+        res.end(body("", 2))
+      }, async (base) => {
+        const browser = await launch()
+        try {
+          const allowTech = Promise.withResolvers<{ libraries: string[]; canvases: []; contexts: Record<string, number>; viewTransitions: boolean; scrollDriven: boolean }>()
+          const techDelivered = Promise.withResolvers<void>()
+          const newContext = browser.newContext.bind(browser)
+          const wrappedBrowser = new Proxy(browser, {
+            get(target, prop, receiver) {
+              if (prop !== "newContext") return Reflect.get(target, prop, receiver)
+              return async (opts?: BrowserContextOptions) => {
+                const ctx = await newContext(opts)
+                if (opts?.viewport?.width !== 1440) return ctx
+                const origNewPage = ctx.newPage.bind(ctx)
+                ctx.newPage = async () => {
+                  const pwPage = await origNewPage()
+                  const origEval = pwPage.evaluate.bind(pwPage)
+                  pwPage.evaluate = (async (fn: unknown, arg?: unknown) => {
+                    if (typeof fn === "string" && fn.includes('({"op":"tech"})')) {
+                      const result = await allowTech.promise
+                      techDelivered.resolve()
+                      return result
+                    }
+                    return origEval(fn as never, arg as never)
+                  }) as typeof pwPage.evaluate
+                  return pwPage
+                }
+                return ctx
+              }
+            },
+          })
+
+          const uploads = new Map<string, Buffer>()
+          const saved: PageUpload[] = []
+          const api = {
+            control: async () => null,
+            progress: async () => {},
+            upload: async (key: string, payload: Buffer | string) => {
+              uploads.set(key, Buffer.isBuffer(payload) ? payload : Buffer.from(payload))
+              if (key.endsWith("/styles.json")) {
+                allowTech.resolve({ libraries: ["GSAP"], canvases: [], contexts: {}, viewTransitions: true, scrollDriven: false })
+                await techDelivered.promise
+                await new Promise((resolve) => setTimeout(resolve, 100))
+              }
+              return key
+            },
+            addPage: async (_id: string, page: PageUpload) => { saved.push(page) },
+            complete: async () => {},
+          }
+          await captureJob(
+            wrappedBrowser,
+            api as never,
+            { id: "styles-immutable", url: base, mode: "single", maxPages: 1, attempt, resume: null, options: null, features: ["partial", "incomplete"] } as unknown as Job,
+            undefined,
+            undefined,
+            { pageStallMs: 2_500 },
+          )
+
+          assert.equal(saved.length, 1)
+          const page = saved[0]!
+          assert.equal(page.partial, true)
+          assert.ok(page.stylesKey, "styles captured before deadline were uploaded")
+          const parsedStyles = JSON.parse(uploads.get(page.stylesKey!)!.toString("utf8")) as { tokens: { motion?: unknown } }
+          assert.equal(parsedStyles.tokens.motion, undefined, "uploaded styles.json kept pre-expiry tokens without late motion")
+          assert.equal(page.tokens?.motion, undefined, "saved page tokens were not mutated by late motion enrichment")
+          assert.equal(page.state?.tokens?.motion, undefined, "checkpoint tokens were not mutated by late motion enrichment")
+        } finally {
+          await browser.close()
+        }
+      })
+    })
+  })
+
+  test("non-deadline desktop failure closes a late-resolving mobile newPage immediately without contaminating the next crawl page", { timeout: 180_000 }, async (t) => {
+    for (const popupGuard of [false, true]) {
+      await t.test(popupGuard ? "guarded" : "unguarded", async () => {
+        await quietly(async () => {
+          await withServer(() => (req, res) => {
+            res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+            res.end(plain(req.url === "/ok" ? "Page OK" : "Page Fail"))
+          }, async (base) => {
+            const browser = await launch()
+            try {
+              const releaseMobileOpen = Promise.withResolvers<void>()
+              const mobileOpenStarted = Promise.withResolvers<void>()
+              const lateClosed = Promise.withResolvers<void>()
+              let lateGotoCalled = false
+              let latePageIsClosed = false
+              let mobileOpenCount = 0
+              let desktopFailPending = true
+
+              const newContext = browser.newContext.bind(browser)
+              const wrappedBrowser = new Proxy(browser, {
+                get(target, prop, receiver) {
+                  if (prop !== "newContext") return Reflect.get(target, prop, receiver)
+                  return async (opts?: BrowserContextOptions) => {
+                    const ctx = await newContext(opts)
+                    const isMobile = Boolean(opts?.isMobile)
+                    const isDesktop = opts?.viewport?.width === 1440
+                    if (!isMobile && !isDesktop) return ctx
+                    const origNewPage = ctx.newPage.bind(ctx)
+                    ctx.newPage = async () => {
+                      if (isMobile && mobileOpenCount++ === 0) {
+                        mobileOpenStarted.resolve()
+                        await releaseMobileOpen.promise
+                        const latePage = await origNewPage()
+                        const origGoto = latePage.goto.bind(latePage)
+                        latePage.goto = (async (...args: Parameters<typeof latePage.goto>) => {
+                          lateGotoCalled = true
+                          return origGoto(...args)
+                        }) as typeof latePage.goto
+                        const origClose = latePage.close.bind(latePage)
+                        latePage.close = async (closeOpts) => {
+                          const res = await origClose(closeOpts)
+                          latePageIsClosed = true
+                          lateClosed.resolve()
+                          return res
+                        }
+                        return latePage
+                      }
+                      const pwPage = await origNewPage()
+                      if (isDesktop && desktopFailPending) {
+                        const origEval = pwPage.evaluate.bind(pwPage)
+                        pwPage.evaluate = (async (fn: unknown, arg?: unknown) => {
+                          if (typeof fn === "string" && fn.includes('({"op":"install"})') && desktopFailPending) {
+                            desktopFailPending = false
+                            await mobileOpenStarted.promise
+                            throw new Error("simulated non-deadline desktop failure")
+                          }
+                          return origEval(fn as never, arg as never)
+                        }) as typeof pwPage.evaluate
+                      }
+                      return pwPage
+                    }
+                    return ctx
+                  }
+                },
+              })
+
+              const saved: PageUpload[] = []
+              let released = false
+              const releaseLate = () => {
+                if (released) return
+                released = true
+                releaseMobileOpen.resolve()
+              }
+              const observer: CaptureObserver = {
+                startSpan: (input) => {
+                  // On the guarded lane, wait until teardown has closed pageScope admission before releasing the pending createOwnedPage.
+                  if (popupGuard && input.phase === "teardown" && input.ord === 0) releaseLate()
+                  return { id: 1, end() {} }
+                },
+              }
+              const api = {
+                control: async () => null,
+                progress: async (_id: string, message: string) => {
+                  // On the unguarded lane, release after the next crawl page has already started.
+                  if (!popupGuard && message.endsWith(": /ok")) releaseLate()
+                },
+                upload: async (key: string) => key,
+                addPage: async (_id: string, page: PageUpload) => { saved.push(page) },
+                pause: async () => false,
+                complete: async () => {},
+              }
+              const job = {
+                id: `sm3-${popupGuard ? "guarded" : "unguarded"}`,
+                url: base,
+                mode: "crawl",
+                maxPages: 5,
+                attempt,
+                resume: { version: 1, queue: [`${base}fail`, `${base}ok`], visited: [], captured: 0, failures: 0, navLinksQueued: true, hoverSeen: [], meta: null, tokens: null },
+                options: null,
+                features: [],
+              } as unknown as Job
+              await captureJob(wrappedBrowser, api as never, job, undefined, undefined, { popupGuard, observer, pageStallMs: 30_000 })
+
+              releaseLate()
+              await Promise.race([
+                lateClosed.promise,
+                new Promise((_, reject) => setTimeout(() => reject(new Error("late-resolving mobile page was not closed")), 5_000)),
+              ])
+              assert.equal(lateGotoCalled, false, "late-resolving mobile page must never navigate")
+              assert.equal(latePageIsClosed, true, "late-resolving mobile page was closed immediately")
+              assert.deepEqual(saved.map((p) => p.path), ["/ok"], "next crawl page completed cleanly")
+              assert.equal(browser.contexts().flatMap((c) => c.pages()).length, 0, "no leaked pages remain")
+            } finally {
+              await browser.close()
+            }
+          })
+        })
+      })
+    }
   })
 
 })

@@ -2829,60 +2829,164 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     // Each viewport gets a fresh page that closes once captured. The mobile page loads and screenshots while
     // the desktop page records, so at most two of the site's renderers are alive at once.
     // The contexts live for the whole job and keep cookies (dismissed banners stay dismissed).
-    const open: PwPage[] = []
-    const guardReleases: (() => Promise<void>)[] = []
     // The page's one deadline (see PAGE_STALL_MS) covers everything the site can slow down, up to the screenshots, recordings and
     // snapshot being in hand. It runs out when a step stalls or the page reaches its ceiling. Each finished
     // step is a tick, and also tells the runtime the capture is moving. The uploads are not part of it: they depend on the
     // connection to the Worker, and every one reports progress.
     const deadline = pageDeadline(pageStallMs)
     const tick = () => { if (deadline.tick()) progress() }
-    const newPage = async (context: BrowserContext): Promise<{ page: PwPage; release: (() => Promise<void>) | null }> => {
-      const guard = context === desktop ? guardState?.desktop : context === mobile ? guardState?.mobile : null
-      if (guard) {
-        const owned = await guard.createOwnedPage({
-          onRegistered: (page) => {
-            open.push(page)
-            network?.watch(page)
-          },
-          shouldAbort: () => {
-            const fatal = guardState?.fatal()
-            if (fatal) return fatal
-            if (deadline.expired) return deadline.error
-            return null
-          },
-        })
-        guardReleases.push(owned.release)
+    type OwnedPage = {
+      readonly page: PwPage
+      close(): Promise<void>
+    }
+    type Shot = Readonly<Awaited<ReturnType<typeof fullPageShot>>>
+    type MobileResult =
+      | { readonly kind: "absent" }
+      | { readonly kind: "shot"; readonly shot: Shot }
+      | { readonly kind: "complete"; readonly shot: Shot; readonly thumb: EncodedTerminalImage; readonly patches: number; readonly incomplete: boolean }
+    type PageStyles = Readonly<{ tokens: Readonly<DesignTokens> } & CapturedStyles>
+    type SavedStages = Readonly<{
+      desktopShot: Shot
+      mobile: MobileResult
+      sectionCuts?: SectionCut[]
+      text?: ReturnType<typeof pageText>
+      domAssets?: Awaited<ReturnType<typeof readDomAssets>> | null
+      liveClips?: (LiveClip | null)[]
+      inView?: InView
+      incomplete?: boolean
+      desktopThumb?: EncodedTerminalImage
+      other?: Awaited<ReturnType<typeof captureOtherScheme>>
+      styles?: PageStyles
+      html?: string
+      hovers?: Awaited<ReturnType<typeof recordHovers>>
+      empty?: boolean
+    }>
+    type Details = Readonly<{
+      desktopShot: Shot
+      mobile: MobileResult
+      sectionCuts: SectionCut[]
+      text: ReturnType<typeof pageText> | undefined
+      domAssets: Awaited<ReturnType<typeof readDomAssets>> | null
+      liveClips: (LiveClip | null)[]
+      inView: InView
+      incomplete: boolean
+      desktopThumb: EncodedTerminalImage
+      other: Awaited<ReturnType<typeof captureOtherScheme>>
+      styles: PageStyles
+      html: string
+      hovers: Awaited<ReturnType<typeof recordHovers>>
+      empty: boolean
+    }>
+    type SaveInput =
+      | { readonly kind: "complete"; readonly data: Details }
+      | { readonly kind: "partial"; readonly data: SavedStages }
+    const pageScope = (() => {
+      type Entry = OwnedPage & { attachRelease(release: () => Promise<void>): Promise<void> }
+      const entries = new Set<Entry>()
+      let ended = false
+      let endError: Error | null = null
+      let closing: Promise<void> | null = null
+      const closedError = () => guardState?.fatal() ?? (deadline.expired ? deadline.error : endError ?? new Error("Page scope closed"))
+      const makeEntry = (page: PwPage, initialRelease: (() => Promise<void>) | null): Entry => {
+        let releaseFn = initialRelease
+        let pageClose: Promise<void> | null = null
+        let guardRelease: Promise<void> | null = null
+        const closePageOnly = () => (pageClose ??= page.close({ runBeforeUnload: false }).catch(() => {}))
+        const runRelease = () => {
+          if (guardRelease) return guardRelease
+          if (!releaseFn) return Promise.resolve()
+          const fn = releaseFn
+          releaseFn = null
+          return (guardRelease = fn().catch(() => {}))
+        }
+        const close = async () => {
+          await closePageOnly()
+          await runRelease()
+        }
+        const attachRelease = async (release: () => Promise<void>) => {
+          if (!guardRelease) releaseFn = release
+          if (ended || pageClose) await close()
+        }
+        return { page, close, attachRelease }
+      }
+      const register = (page: PwPage, release: (() => Promise<void>) | null = null): Entry | null => {
+        const entry = makeEntry(page, release)
+        if (ended || deadline.expired) return null
+        entries.add(entry)
+        network?.watch(page)
+        return entry
+      }
+      const open = async (context: BrowserContext): Promise<OwnedPage> => {
+        if (ended || deadline.expired) throw closedError()
+        const guard = context === desktop ? guardState?.desktop : context === mobile ? guardState?.mobile : null
+        if (guard) {
+          let registered: Entry | null = null
+          const created = await guard.createOwnedPage({
+            onRegistered: (page) => {
+              registered = register(page)
+              if (!registered) void page.close({ runBeforeUnload: false }).catch(() => {})
+            },
+            shouldAbort: () => {
+              const fatal = guardState?.fatal()
+              if (fatal) return fatal
+              if (deadline.expired) return deadline.error
+              if (ended) return closedError()
+              return null
+            },
+          })
+          if (!registered) {
+            await created.page.close({ runBeforeUnload: false }).catch(() => {})
+            await created.release().catch(() => {})
+            throw closedError()
+          }
+          const entry: Entry = registered
+          await entry.attachRelease(created.release)
+          if (ended || deadline.expired) {
+            await entry.close()
+            throw closedError()
+          }
+          tick()
+          return entry
+        }
+        const page = await context.newPage()
+        const entry = register(page)
+        if (!entry) {
+          await page.close({ runBeforeUnload: false }).catch(() => {})
+          throw closedError()
+        }
         tick()
-        return owned
+        return entry
       }
-      const page = await context.newPage()
-      open.push(page)
-      network?.watch(page)
-      // A page opened after the deadline gave up on this one (the mobile page, still starting) is closed here: nothing else would.
-      if (deadline.expired) {
-        await page.close().catch(() => {})
-        throw deadline.error
+      const closeAll = (reason?: Error) => {
+        if (!ended) {
+          ended = true
+          endError = reason ?? (deadline.expired ? deadline.error : null)
+        }
+        return (closing ??= Promise.allSettled([...entries].map((entry) => entry.close())).then(() => {}))
       }
-      tick()
-      return { page, release: null }
-    }
-    const closePages = async () => {
-      await Promise.allSettled(open.map((page) => page.close({ runBeforeUnload: false })))
-      if (guardReleases.length) await Promise.allSettled(guardReleases.map((release) => release()))
-    }
+      return {
+        get ended() { return ended },
+        open,
+        closeAll,
+      }
+    })()
     const pageRenderer = createOwner()
     let uploadRenderer: SheetRenderer | null = null
-    type MobileShots = { shot: { buf: Buffer; width: number; height: number }; thumb: EncodedTerminalImage; patches: number; incomplete: boolean } | null
-    let mobileTask: Promise<MobileShots> | undefined
-    let savedMobile: NonNullable<MobileShots>["shot"] | undefined
+    let mobileTask: Promise<MobileResult> | undefined
+    let mobileResult: MobileResult = { kind: "absent" }
+    const publishMobile = (next: MobileResult) => {
+      if (deadline.expired || pageScope.ended) return
+      mobileResult = next
+    }
+    const resolveMobile = (outcome: MobileResult): MobileResult =>
+      outcome.kind !== "absent" ? outcome : (account ? { kind: "absent" } : mobileResult)
     const prepare = async () => {
       // ---- Desktop ----
       const desktopSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "desktop", dispatchId, ord, viewport: "desktop", parentId: pageSpan!.id }) : undefined
       const dObs: ObsScope | undefined = desktopObs && desktopSpan ? { ...desktopObs, parentId: desktopSpan.id } : undefined
       let desktopOutcome: SpanOutcome = "error"
+      let ownedDesktop: OwnedPage
       let dPage: PwPage
-      let dRelease: (() => Promise<void>) | null = null
       let assetWatch: ReturnType<typeof watchAssets> | null = null
       let failedLoads = 0
       let status: number | null
@@ -2894,13 +2998,13 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       let loadMotion: MotionEntry[]
       let scroll: Awaited<ReturnType<typeof recordScroll>>
       let scrollMotion: MotionEntry[]
-      let desktopShot: Awaited<ReturnType<typeof fullPageShot>>
+      let initialDesktopShot: Shot
       let inPanel: boolean
+      let pageMobileTask: Promise<MobileResult>
       try {
         guardState?.assertHealthy()
-        const ownedDesktop = await newPage(desktop)
+        ownedDesktop = await pageScope.open(desktop)
         dPage = ownedDesktop.page
-        dRelease = ownedDesktop.release
         assetWatch = collectAssets && assetBudget.remaining > 0 ? watchAssets(dPage) : null
         // Files the page itself (not an embed) could not load: with a flat shot they say the page came out blank for lack of them.
         dPage.on("requestfailed", (r) => { if (!r.isNavigationRequest() && r.failure()?.errorText !== "net::ERR_ABORTED" && r.frame() === dPage.mainFrame()) failedLoads++ })
@@ -3008,34 +3112,32 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         }
 
         // ---- Mobile, alongside the desktop recordings ----
-        mobileTask = (async (): Promise<MobileShots> => {
+        pageMobileTask = (async (): Promise<MobileResult> => {
           const mSpan = mobileObs ? mobileObs.observer.startSpan({ phase: "mobile", dispatchId, ord, viewport: "mobile", parentId: pageSpan!.id }) : undefined
           const mObs: ObsScope | undefined = mobileObs && mSpan ? { ...mobileObs, parentId: mSpan.id } : undefined
           let mOutcome: SpanOutcome = "error"
-          let mPage: PwPage | undefined
-          let mRelease: (() => Promise<void>) | null = null
+          let ownedMobile: OwnedPage | undefined
           try {
             guardState?.assertHealthy()
-            const ownedMobile = await newPage(mobile)
-            mPage = ownedMobile.page
-            mRelease = ownedMobile.release
+            ownedMobile = await pageScope.open(mobile)
+            const mPage = ownedMobile.page
             await load(mPage, url, network, tick, loadMs, mObs)
             guardState?.assertHealthy()
             // The mobile page loads on its own: one that came out signed out is left out rather than saved beside a signed-in desktop shot.
             if (account && (providerFor(mPage.url()) !== account || !signedIn(await mobile.cookies(), account) || (await landingFor(mPage, url, mPage.url()).catch(() => null)) === "sign-in")) {
               log("  mobile page was signed out, skipped")
               mOutcome = "skipped"
-              return null
+              return { kind: "absent" }
             }
             await recordScroll(mPage, false, "gif", tick, mObs, guardState?.diagnostics)
             const mShotSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_full_shot", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
-            let shot: Awaited<ReturnType<typeof fullPageShot>>
+            let currentShot: Shot
             try {
-              shot = await fullPageShot(mPage, MOBILE_DPR, tick, useWebp)
+              currentShot = Object.freeze({ ...(await fullPageShot(mPage, MOBILE_DPR, tick, useWebp)) })
             } finally {
               if (mShotSpan) mShotSpan.end("ok")
             }
-            savedMobile = { ...shot }
+            publishMobile(Object.freeze({ kind: "shot", shot: currentShot }))
             // Sections that look different in view are patched into the shot; mobile sections are not stored.
             const mSecSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_sections", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             let cuts: SectionCut[]
@@ -3045,27 +3147,37 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               if (mSecSpan) mSecSpan.end("ok")
             }
             tick()
-            const inView: InView = { shot: shot.buf, patches: [], dpr: MOBILE_DPR }
+            const inView: InView = { shot: currentShot.buf, patches: [], dpr: MOBILE_DPR }
             await recordLiveSections(mPage, cuts, "gif", undefined, inView, tick, mObs, { resizeRepair: false, diagnostics: guardState?.diagnostics })
             if (inView.patches.length) {
               const mPatchSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_patches", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
+              let patchedBuf: Buffer
               try {
-                shot.buf = await patchInView(shot.buf, inView.patches, MOBILE_DPR).catch((e) => {
+                patchedBuf = await patchInView(currentShot.buf, inView.patches, MOBILE_DPR).catch((e) => {
                   log("  mobile in-view patches skipped:", (e as Error).message.split("\n")[0])
-                  return shot.buf
+                  return currentShot.buf
                 })
               } finally {
                 if (mPatchSpan) mPatchSpan.end("ok", { patches: inView.patches.length })
+              }
+              if (patchedBuf !== currentShot.buf) {
+                currentShot = Object.freeze({ ...currentShot, buf: patchedBuf })
+                publishMobile(Object.freeze({ kind: "shot", shot: currentShot }))
               }
               tick()
             }
             const mHeroSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_hero", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             let incomplete = false
             try {
-              incomplete = await checkHero(mPage, shot, MOBILE_DPR).catch((e) => {
+              const hero = { buf: currentShot.buf }
+              incomplete = await checkHero(mPage, hero, MOBILE_DPR).catch((e) => {
                 log("  hero check skipped:", (e as Error).message.split("\n")[0])
                 return false
               })
+              if (hero.buf !== currentShot.buf) {
+                currentShot = Object.freeze({ ...currentShot, buf: hero.buf })
+                publishMobile(Object.freeze({ kind: "shot", shot: currentShot }))
+              }
             } finally {
               if (mHeroSpan) mHeroSpan.end("ok", { incomplete })
             }
@@ -3079,25 +3191,27 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             tick()
             guardState?.assertHealthy()
             mOutcome = "ok"
-            return { shot, thumb, patches: inView.patches.length, incomplete }
+            const completed: MobileResult = Object.freeze({ kind: "complete", shot: currentShot, thumb, patches: inView.patches.length, incomplete })
+            publishMobile(completed)
+            return completed
           } catch (e) {
             mOutcome = outcomeOf(e)
             if (e instanceof PopupGuardError || guardState?.fatal()) throw guardState?.fatal() ?? e
             log("  mobile capture failed:", (e as Error).message.split("\n")[0])
-            return null
+            return { kind: "absent" }
           } finally {
             // Free its renderer now, also after a failure, rather than when the desktop page is done.
             const mCloseSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_close", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             try {
-              await mPage?.close({ runBeforeUnload: false }).catch(() => {})
-              await mRelease?.().catch(() => {})
+              await ownedMobile?.close()
             } finally {
               if (mCloseSpan) mCloseSpan.end("ok")
             }
             if (mSpan) mSpan.end(mOutcome)
           }
         })()
-        void mobileTask.catch(() => {})
+        mobileTask = pageMobileTask
+        void pageMobileTask.catch(() => {})
 
         if (guardState?.resizeRepair) {
           const vp = dPage.viewportSize()
@@ -3123,7 +3237,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         }
         const shotSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_full_shot", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
         try {
-          desktopShot = await fullPageShot(dPage, 1, tick, useWebp)
+          initialDesktopShot = Object.freeze({ ...(await fullPageShot(dPage, 1, tick, useWebp)) })
         } finally {
           if (shotSpan) shotSpan.end("ok")
         }
@@ -3142,15 +3256,21 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         if (desktopSpan && desktopOutcome !== "skipped" && desktopOutcome !== "ok") desktopSpan.end(desktopOutcome)
       }
       const seenHovers = new Set(hoverSeen)
-      // What the late stages finished, kept when a later one fails: a page cut off at its hovers still saves its snapshot and styles.
-      const got: Partial<Details> = {}
-      const enrich = async () => {
+      // What the late stages finished, published as immutable replacements so cut-off work cannot mutate a saved page.
+      let currentDesktopShot: Shot = initialDesktopShot
+      let stages: SavedStages = Object.freeze({ desktopShot: initialDesktopShot, mobile: mobileResult })
+      const publishStages = (patch: Partial<Omit<SavedStages, "mobile">>) => {
+        if (deadline.expired || pageScope.ended) return
+        stages = Object.freeze({ ...stages, ...patch })
+      }
+      const snapshotStages = (): SavedStages => Object.freeze({ ...stages, mobile: mobileResult })
+      const enrich = async (): Promise<Details> => {
         let enrichOutcome: SpanOutcome = "error"
         try {
           const secSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_sections", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let sectionCuts: SectionCut[]
           try {
-            sectionCuts = features.has("sections") ? (await findSections(dPage)).filter((s) => s.y < desktopShot.height) : []
+            sectionCuts = features.has("sections") ? (await findSections(dPage)).filter((s) => s.y < currentDesktopShot.height) : []
           } finally {
             if (secSpan) secSpan.end("ok")
           }
@@ -3168,7 +3288,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           } finally {
             if (textSpan) textSpan.end(text || !features.has("text") ? "ok" : "error")
           }
-          Object.assign(got, { sectionCuts, text })
+          const sectionCutsSnapshot = [...sectionCuts]
+          publishStages({ sectionCuts: sectionCutsSnapshot, text })
           // Every element that shows an image, icon or video, at the top like the shot its boxes are matched to. Losing it loses only the assets.
           const domAssetSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_dom_assets", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let domAssets: Awaited<ReturnType<typeof readDomAssets>> | null = null
@@ -3182,10 +3303,10 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           } finally {
             if (domAssetSpan) domAssetSpan.end(domAssets || !assetWatch ? "ok" : "error")
           }
-          got.domAssets = domAssets
+          publishStages({ domAssets })
           // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
           const liveOn = features.has("live") && (job.mode !== "crawl" || captured < liveCrawlPages)
-          const inView: InView = { shot: desktopShot.buf, patches: [] }
+          const inView: InView = { shot: currentDesktopShot.buf, patches: [] }
           const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick, dObs, { resizeRepair: guardState?.resizeRepair ?? false, diagnostics: guardState?.diagnostics, renderer: pageRenderer })
           guardState?.assertHealthy()
           // Sections that look different scrolled into view replace their band in the full-page shot, before it is cut.
@@ -3193,18 +3314,22 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             const patchSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_patches", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
             let patched: Buffer
             try {
-              patched = await patchInView(desktopShot.buf, inView.patches).catch((e) => {
+              patched = await patchInView(currentDesktopShot.buf, inView.patches).catch((e) => {
                 log("  in-view patches skipped:", (e as Error).message.split("\n")[0])
-                return desktopShot.buf
+                return currentDesktopShot.buf
               })
             } finally {
               if (patchSpan) patchSpan.end("ok", { patches: inView.patches.length })
             }
-            if (!deadline.expired) desktopShot.buf = patched
+            if (patched !== currentDesktopShot.buf && !deadline.expired && !pageScope.ended) {
+              currentDesktopShot = Object.freeze({ ...currentDesktopShot, buf: patched })
+            }
             tick()
           }
-          if (!deadline.expired) Object.assign(got, { liveClips, inView })
-          const hero = { buf: desktopShot.buf }
+          const inViewSnapshot: InView = Object.freeze({ shot: inView.shot, patches: [...inView.patches] })
+          const liveClipsSnapshot = [...liveClips]
+          publishStages({ desktopShot: currentDesktopShot, liveClips: liveClipsSnapshot, inView: inViewSnapshot })
+          const hero = { buf: currentDesktopShot.buf }
           const heroSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_hero", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let incomplete = false
           try {
@@ -3215,8 +3340,10 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           } finally {
             if (heroSpan) heroSpan.end("ok", { incomplete })
           }
-          if (!deadline.expired) desktopShot.buf = hero.buf
-          got.incomplete = incomplete
+          if (hero.buf !== currentDesktopShot.buf && !deadline.expired && !pageScope.ended) {
+            currentDesktopShot = Object.freeze({ ...currentDesktopShot, buf: hero.buf })
+          }
+          publishStages({ desktopShot: currentDesktopShot, incomplete })
           const thumbSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_thumb", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let desktopThumb: EncodedTerminalImage
           try {
@@ -3232,18 +3359,19 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           } finally {
             if (schemeSpan) schemeSpan.end("ok", { found: !!other })
           }
-          Object.assign(got, { desktopThumb, other })
+          publishStages({ desktopThumb, other })
           const stylesSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_styles", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
-          let styles: { tokens: DesignTokens } & CapturedStyles
+          let baseStyles: PageStyles
           try {
-            styles = await run<{ tokens: DesignTokens } & CapturedStyles>(dPage, STYLES_JS, { maxElements: 3000 })
+            const rawStyles = await run<{ tokens: DesignTokens } & CapturedStyles>(dPage, STYLES_JS, { maxElements: 3000 })
+            baseStyles = Object.freeze({ ...rawStyles, tokens: Object.freeze({ ...rawStyles.tokens }) })
           } finally {
             if (stylesSpan) stylesSpan.end("ok")
           }
           tick()
-          got.styles = styles
+          publishStages({ styles: baseStyles })
           const html = await buildSnapshot(dPage, desktop, sidecar, tick, dObs, snapStats)
-          got.html = html
+          publishStages({ html })
           const hoverSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_hovers", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let hovers: Awaited<ReturnType<typeof recordHovers>>
           try {
@@ -3251,15 +3379,17 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           } finally {
             if (hoverSpan) hoverSpan.end("ok")
           }
-          got.hovers = hovers
+          publishStages({ hovers })
           const empty = await dPage.evaluate(() => !document.body?.innerText.trim() && !document.querySelector("img, picture, video, canvas, svg, iframe, object, embed")).catch(() => false)
           tick()
           const tech = await run<MotionTech | []>(dPage, MOTION_JS, { op: "tech" }).catch(() => null)
-          styles.tokens.motion = buildMotionProfile(styles.tokens, [
+          const motion = buildMotionProfile(baseStyles.tokens, [
             { phase: "load", entries: loadMotion },
             { phase: "scroll", entries: scrollMotion },
             ...hovers.map((h) => ({ phase: "hover" as const, entries: h.motion, label: h.label })),
           ], tech && !Array.isArray(tech) ? tech : null)
+          const styles: PageStyles = Object.freeze({ ...baseStyles, tokens: Object.freeze({ ...baseStyles.tokens, motion }) })
+          publishStages({ styles })
           // Bodies are read from the browser while the page is open; a few seconds at most for the last ones.
           if (assetWatch) {
             const settleSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_asset_settle", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
@@ -3272,16 +3402,30 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           assetWatch?.stop()
           const closeSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_close", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           try {
-            await dPage.close({ runBeforeUnload: false })
-            await dRelease?.().catch(() => {})
+            await ownedDesktop.close()
           } finally {
             if (closeSpan) closeSpan.end("ok")
           }
           tick()
           enrichOutcome = "ok"
-          const mobileShots = await mobileTask
+          const mobile = resolveMobile(await pageMobileTask)
           guardState?.assertHealthy()
-          return { mobileShots, sectionCuts, text, domAssets, liveClips, inView, incomplete, desktopThumb, other, styles, html, hovers, empty }
+          return Object.freeze({
+            desktopShot: currentDesktopShot,
+            mobile,
+            sectionCuts: sectionCutsSnapshot,
+            text,
+            domAssets,
+            liveClips: liveClipsSnapshot,
+            inView: inViewSnapshot,
+            incomplete,
+            desktopThumb,
+            other,
+            styles,
+            html,
+            hovers,
+            empty,
+          })
         } catch (error) {
           enrichOutcome = outcomeOf(error)
           throw error
@@ -3289,14 +3433,16 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (desktopSpan) desktopSpan.end(enrichOutcome)
         }
       }
-      type Details = Awaited<ReturnType<typeof enrich>>
-      const upload = async (details: Details | null, partial: Partial<Details> = {}, uploadOwner: SheetRenderer = pageRenderer) => {
+      const upload = async (input: SaveInput, uploadOwner: SheetRenderer = pageRenderer) => {
         const upSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload", dispatchId, ord, viewport: "desktop", parentId: pageSpan!.id }) : undefined
         let upOutcome: SpanOutcome = "error"
         const runUpload = async () => {
-          const { mobileShots, sectionCuts = [], text, domAssets, liveClips = [], inView, incomplete, other, styles, html, hovers = [], empty } = details ?? partial
-          const mobileShot = mobileShots?.shot ?? (account ? null : savedMobile)
-          let mobileThumb = mobileShots?.thumb ?? null
+          const isComplete = input.kind === "complete"
+          const { desktopShot, mobile, sectionCuts = [], text, domAssets, liveClips = [], inView, incomplete, desktopThumb: capturedDesktopThumb, other, styles, html, hovers = [], empty } = input.data
+          const mobileShot = mobile.kind === "absent" ? null : mobile.shot
+          let mobileThumb: EncodedTerminalImage | null = mobile.kind === "complete" ? mobile.thumb : null
+          const mobileIncomplete = mobile.kind === "complete" ? mobile.incomplete : false
+          const mobilePatches = mobile.kind === "complete" ? mobile.patches : 0
           if (!mobileThumb && mobileShot) {
             const ppSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_thumbs", dispatchId, ord, viewport: "mobile", parentId: upSpan!.id }) : undefined
             try {
@@ -3305,7 +3451,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               if (ppSpan) ppSpan.end("ok")
             }
           }
-          let desktopThumb = (details ?? partial).desktopThumb
+          let desktopThumb = capturedDesktopThumb
           if (!desktopThumb) {
             const ppSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_thumbs", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
             try {
@@ -3314,7 +3460,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               if (ppSpan) ppSpan.end("ok")
             }
           }
-          if ((details ?? partial).hovers) for (const selector of seenHovers) hoverSeen.add(selector)
+          if (input.data.hovers) for (const selector of seenHovers) hoverSeen.add(selector)
           // ---- Upload ----
           const animations: PageUpload["animations"] = []
           const stills = async (key: string, frames: Frame[], timing: "synthetic" | "measured", observed: Record<string, string> | null, motion: MotionEntry[]) => {
@@ -3509,8 +3655,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if ((failedLoads > 0 || empty) && await isFlat(desktopShot.buf)) warnings.push("blank")
           if (desktopShot.truncated) warnings.push("truncated")
           if (inPanel) warnings.push("panel")
-          if (!details) warnings.push("partial")
-          if (features.has("incomplete") && (incomplete || mobileShots?.incomplete) && !warnings.includes("blank")) warnings.push("incomplete")
+          if (!isComplete) warnings.push("partial")
+          if (features.has("incomplete") && (incomplete || mobileIncomplete) && !warnings.includes("blank")) warnings.push("incomplete")
           const stylesKey = styles ? await uploadText(api, `${p}/styles.json`, JSON.stringify(styles), "application/json", features.has("gzip")) : null
           const collectPageAssets = async (): Promise<Pick<PageUpload, "assets" | "assetsStatus">> => {
             if (!features.has("assets")) return {}
@@ -3559,7 +3705,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             sections: await uploadSections(),
             altScheme: await uploadOtherScheme(),
             ...(warnings.length ? { warnings } : {}),
-            ...(details ? {} : { partial: true as const }),
+            ...(isComplete ? {} : { partial: true as const }),
             ...(chain ? { finalUrl: chain.finalUrl, ...(chain.redirects.length ? { redirects: chain.redirects } : {}) } : {}),
             ...(landing ? { landing } : {}),
             ...(text ? { text: { ...text, headings: pageMeta.headings ?? [], siteName: landing && landing !== "locale" ? null : pageMeta.siteName ?? null, orgName: landing && landing !== "locale" ? null : pageMeta.orgName ?? null, description: pageMeta.description ?? null } } : {}),
@@ -3589,12 +3735,12 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             coverageHasSnapshot = !!upload.snapshotKey
             coverageHasText = !!upload.text
             coverageInViewPatches = inView?.patches.length ?? 0
-            coverageMobileInViewPatches = mobileShots?.patches ?? 0
-            coveragePartial = !details
+            coverageMobileInViewPatches = mobilePatches
+            coveragePartial = !isComplete
           }
           network?.assertAllowed()
           guardState?.assertHealthy()
-          if (!details) signal.throwIfAborted()
+          if (!isComplete) signal.throwIfAborted()
           if ((await api.addPage(job.id, upload))?.kept) {
             keptPage = true
             pageStatus = "kept"
@@ -3610,9 +3756,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           const landed = chain ? normalize(chain.finalUrl, root) : null
           if (landed && landed !== url && !titles.has(landed)) titles.set(landed, pageMeta.title)
           pageStatus = "saved"
-          pageOutcome = details ? "ok" : "partial"
-          upOutcome = details ? "ok" : "partial"
-          log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView?.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobileShots?.patches ? `, ${mobileShots.patches} mobile in-view patches` : ""}${pageAssets.assets ? `, ${pageAssets.assets.length} assets${pageAssets.assetsStatus === "limit" ? " (asset storage full)" : ""}` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
+          pageOutcome = isComplete ? "ok" : "partial"
+          upOutcome = isComplete ? "ok" : "partial"
+          log(`  ✓ ${path} (${animations.length} recordings, ${upload.sections?.length ?? 0} sections, ${new Set(liveClips.filter(Boolean)).size} live clips${other ? `, ${other.scheme} scheme` : ""}${inView?.patches.length ? `, ${inView.patches.length} in-view patches` : ""}${mobilePatches ? `, ${mobilePatches} mobile in-view patches` : ""}${pageAssets.assets ? `, ${pageAssets.assets.length} assets${pageAssets.assetsStatus === "limit" ? " (asset storage full)" : ""}` : ""}${warnings.length ? `, ${warnings.join(" and ")}` : ""})`)
         }
         try {
           if (uploadCtx && upSpan) {
@@ -3627,41 +3773,49 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (upSpan) upSpan.end(upOutcome)
         }
       }
-      return { enrich, upload, assetWatch, got }
+      return { enrich, upload, assetWatch, snapshotStages }
     }
     try {
       const page = await Promise.race([deadline.expiry, prepare()])
       if (!page) continue
-      let details: Awaited<ReturnType<typeof page.enrich>> | null = null
-      let partial: typeof page.got = {}
+      let details: Details | null = null
+      let saveInput: SaveInput
       try {
         details = await Promise.race([deadline.expiry, page.enrich()])
         deadline.finish()
+        saveInput = { kind: "complete", data: details }
       } catch (e) {
         // Expired just as the page finished: everything is in hand, so it is saved whole.
-        if (details) deadline.clear()
-        else {
+        if (details) {
+          deadline.clear()
+          saveInput = { kind: "complete", data: details }
+        } else {
           if (!features.has("partial") || account || interrupted() || e instanceof JobGoneError || e instanceof PrivateAddressError || e instanceof PopupGuardError || Boolean(guardState?.fatal()) || e instanceof SignInAgainError || e instanceof SnipUnreachableError) throw e
           // Taken now: work that was cut off may still be running, and nothing it finishes later is saved.
-          partial = { ...page.got }
+          let partialStages = page.snapshotStages()
           if (observer) observer.onEvent?.({ type: "page_error", dispatchId, ord, stage: "enrich", outcome: outcomeOf(e, "partial"), reason: String(e).split("\n")[0] ?? String(e) })
           // A stage that failed on its own leaves the mobile page running: it is waited for, within what the deadline still allows.
-          if (!deadline.expired) partial.mobileShots = await Promise.race([deadline.expiry, mobileTask]).catch((me) => {
-            if (me instanceof PopupGuardError || guardState?.fatal()) throw guardState?.fatal() ?? me
-            return null
-          })
+          if (!deadline.expired && mobileTask) {
+            const settledMobile = await Promise.race([deadline.expiry, mobileTask]).catch((me) => {
+              if (me instanceof PopupGuardError || guardState?.fatal()) throw guardState?.fatal() ?? me
+              return null
+            })
+            const mobile = settledMobile ? resolveMobile(settledMobile) : page.snapshotStages().mobile
+            partialStages = Object.freeze({ ...partialStages, mobile })
+          }
           deadline.clear()
           page.assetWatch?.stop()
-          await within(TEARDOWN_MS, Promise.allSettled([closePages(), disposeOwner(pageRenderer)]))
+          await within(TEARDOWN_MS, Promise.allSettled([pageScope.closeAll(e instanceof Error ? e : undefined), disposeOwner(pageRenderer)]))
           log(`  ! ${path} saving what was captured as a partial page: ${String(e).split("\n")[0]}`)
+          saveInput = { kind: "partial", data: partialStages }
         }
       }
       network?.assertAllowed()
       guardState?.assertHealthy()
-      if (!details) signal.throwIfAborted()
+      if (saveInput.kind === "partial") signal.throwIfAborted()
       // Partial uploads get a fresh owner, never the cancelled/disposed enrichment helper.
-      const uploadOwner = details ? pageRenderer : (uploadRenderer = createOwner())
-      await page.upload(details, partial, uploadOwner)
+      const uploadOwner = saveInput.kind === "complete" ? pageRenderer : (uploadRenderer = createOwner())
+      await page.upload(saveInput, uploadOwner)
     } catch (e) {
       network?.assertAllowed()
       if (e instanceof JobGoneError || e instanceof PrivateAddressError) {
@@ -3706,11 +3860,12 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       if (captured === 0 && job.mode === "single") throw e
       if (failures > Math.max(5, job.maxPages)) throw e
     } finally {
+      const closeScope = pageScope.closeAll()
       deadline.clear()
       // Closing a page ends every call still waiting on it, an unresponsive one included. Nothing here waits on that for long: the next page must not.
       const tdSpan = observer ? observer.startSpan({ phase: "teardown", dispatchId, ord, viewport: "job", parentId: pageSpan!.id }) : undefined
       try {
-        await within(TEARDOWN_MS, Promise.allSettled([closePages(), disposeOwner(uploadRenderer), disposeOwner(pageRenderer)]))
+        await within(TEARDOWN_MS, Promise.allSettled([closeScope, disposeOwner(uploadRenderer), disposeOwner(pageRenderer)]))
         // A desktop failure closes the mobile page above, which ends its task.
         await within(TEARDOWN_MS, mobileTask)
       } finally {
