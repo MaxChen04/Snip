@@ -144,75 +144,167 @@ interface Logged {
   tooBig?: boolean
 }
 
+export interface AssetSnapshot {
+  readonly log: ReadonlyMap<string, Readonly<Logged>>
+}
+
 /**
  * Starts keeping the page's image, video and animation responses, before it loads. Bodies are read as they arrive, up to the caps;
- * a video is noted by URL only. `settle` waits a short while for bodies still being read.
+ * a video is noted by URL only. `finish(ms)` stops admission immediately, waits at most `ms` for admitted reads, and returns a frozen snapshot.
  */
 export function watchAssets(page: PwPage) {
   const log = new Map<string, Logged>()
-  const pending: Promise<unknown>[] = []
+  const queue: { entry: Logged; run: () => Promise<void> }[] = []
   let held = 0
   let active = 0
-  const waiting: (() => void)[] = []
-  const reading = async (read: () => Promise<void>) => {
-    if (active >= BODY_READS_AT_ONCE) await new Promise<void>((resolve) => waiting.push(resolve))
-    active++
-    try {
-      await read()
-    } finally {
-      active--
-      waiting.shift()?.()
+  let admissionClosed = false
+  let frozen = false
+  let snapshot: AssetSnapshot | null = null
+  let finished: Promise<AssetSnapshot> | null = null
+  let resolveFinished: ((snap: AssetSnapshot) => void) | null = null
+  let timer: ReturnType<typeof setTimeout> | null = null
+  let deadlineAt: number | null = null
+
+  const isCurrent = (entry: Logged) => !frozen && log.get(entry.url) === entry
+
+  const freeze = (): AssetSnapshot => {
+    if (frozen) return snapshot!
+    frozen = true
+    if (timer) {
+      clearTimeout(timer)
+      timer = null
+    }
+    queue.length = 0
+    const entries = new Map<string, Readonly<Logged>>()
+    for (const [url, entry] of log) entries.set(url, Object.freeze({ ...entry }))
+    snapshot = Object.freeze({ log: entries })
+    const resolve = resolveFinished
+    resolveFinished = null
+    resolve?.(snapshot)
+    return snapshot
+  }
+
+  const checkIdle = () => {
+    if (admissionClosed && !frozen && active === 0 && queue.length === 0) freeze()
+  }
+
+  // Transfer each freed worker slot synchronously so queued reads never race past BODY_READS_AT_ONCE.
+  const pump = () => {
+    while (!frozen && active < BODY_READS_AT_ONCE && queue.length > 0) {
+      const task = queue.shift()!
+      if (!isCurrent(task.entry)) continue
+      active++
+      void (async () => {
+        try {
+          await task.run()
+        } catch {
+          // A response dropped while it was being read.
+        } finally {
+          active--
+          pump()
+          checkIdle()
+        }
+      })()
     }
   }
+
   const onResponse = (res: PwResponse) => {
+    if (admissionClosed) return
     try {
       if (res.frame() !== page.mainFrame()) return
       const url = res.url()
       if (!/^https?:/i.test(url)) return
       const kind = res.request().resourceType()
-      const type = (res.headers()["content-type"] ?? "").split(";")[0]!.trim().toLowerCase()
+      const headers = res.headers()
+      const type = (headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase()
       const image = kind === "image" || type.startsWith("image/")
       const video = !image && (kind === "media" || type.startsWith("video/") || /mpegurl|dash\+xml/.test(type) || /\.(mp4|webm|mov|m3u8|mpd)(?:[?#]|$)/i.test(url))
       const animation = /\.(json|lottie|riv)(?:[?#]|$)/i.test(url) && ["fetch", "xhr", "other"].includes(kind)
       if (!image && !video && !animation) return
-      const entry: Logged = { url, status: res.status(), type, video }
+      const status = res.status()
+      const prev = log.get(url)
+      if (prev?.body) {
+        held -= prev.body.length
+        prev.body = undefined
+      }
+      const entry: Logged = { url, status, type, video }
       log.set(url, entry)
-      if (video || res.status() !== 200) return
-      const declared = Number(res.headers()["content-length"])
+      if (video || status !== 200) return
+      const declared = Number(headers["content-length"])
       if (declared > ASSET_LIMITS.fileBytes || held >= MEMORY_BYTES) {
         entry.tooBig = true
         return
       }
-      pending.push(reading(async () => {
-        // Without a declared length (chunked or compressed), the size the network saw decides before the body crosses CDP.
-        // A response that never finishes (a streamed feed) would hold its slot for the life of the page: past a few seconds it is let go.
-        const size = Number.isFinite(declared) ? declared
-          : await Promise.race([res.request().sizes().then((s) => s.responseBodySize), new Promise<number>((resolve) => setTimeout(resolve, SIZE_WAIT_MS, Infinity))])
-        const reserve = Math.max(size, 0) || ASSET_LIMITS.fileBytes
-        if (size > ASSET_LIMITS.fileBytes || held + reserve > MEMORY_BYTES) {
-          entry.tooBig = true
-          return
-        }
-        held += reserve
-        const body = await res.body().catch(() => null)
-        held -= reserve
-        if (!body) return
-        if (body.length > ASSET_LIMITS.fileBytes || held + body.length > MEMORY_BYTES) entry.tooBig = true
-        else {
-          held += body.length
-          entry.body = body
-        }
-      }).catch(() => {}))
+      queue.push({
+        entry,
+        run: async () => {
+          if (!isCurrent(entry)) return
+          // Without a declared length (chunked or compressed), the size the network saw decides before the body crosses CDP.
+          // A response that never finishes (a streamed feed) would hold its slot for the life of the page: past a few seconds it is let go.
+          let sizeTimer: ReturnType<typeof setTimeout> | undefined
+          const size = Number.isFinite(declared)
+            ? declared
+            : await Promise.race([
+                res.request().sizes().then((s) => s.responseBodySize),
+                new Promise<number>((resolve) => { sizeTimer = setTimeout(resolve, SIZE_WAIT_MS, Infinity) }),
+              ]).finally(() => { if (sizeTimer) clearTimeout(sizeTimer) })
+          if (!isCurrent(entry)) return
+          const reserve = Math.max(size, 0) || ASSET_LIMITS.fileBytes
+          if (size > ASSET_LIMITS.fileBytes || held + reserve > MEMORY_BYTES) {
+            entry.tooBig = true
+            return
+          }
+          held += reserve
+          let body: Buffer | null = null
+          try {
+            body = await res.body().catch(() => null)
+          } finally {
+            held -= reserve
+          }
+          if (!body || !isCurrent(entry)) return
+          if (body.length > ASSET_LIMITS.fileBytes || held + body.length > MEMORY_BYTES) entry.tooBig = true
+          else {
+            held += body.length
+            entry.body = body
+          }
+        },
+      })
+      pump()
     } catch {
       // A response the page dropped as it was read.
     }
   }
-  page.on("response", onResponse)
-  return {
-    log,
-    settle: (ms: number) => Promise.race([Promise.allSettled(pending), new Promise((resolve) => setTimeout(resolve, ms))]),
-    stop: () => page.off("response", onResponse),
+
+  const finish = (ms: number): Promise<AssetSnapshot> => {
+    if (!admissionClosed) {
+      admissionClosed = true
+      page.off("response", onResponse)
+    }
+    if (frozen) return finished!
+    const bound = Number.isFinite(ms) ? Math.max(0, ms) : 0
+    if (bound === 0) {
+      const snap = freeze()
+      return (finished ??= Promise.resolve(snap))
+    }
+    if (!finished) {
+      finished = new Promise<AssetSnapshot>((resolve) => { resolveFinished = resolve })
+      pump()
+      if (active === 0 && queue.length === 0) {
+        freeze()
+        return finished
+      }
+    }
+    const nextDeadline = Date.now() + bound
+    if (deadlineAt === null || nextDeadline < deadlineAt) {
+      deadlineAt = nextDeadline
+      if (timer) clearTimeout(timer)
+      timer = setTimeout(freeze, bound)
+    }
+    return finished
   }
+
+  page.on("response", onResponse)
+  return { finish }
 }
 export type AssetWatch = ReturnType<typeof watchAssets>
 
@@ -399,7 +491,7 @@ const httpUrl = (url: string | null | undefined) => (url && /^https?:\/\//i.test
  * other srcset candidates of an image dropped in favour of the one it showed, within the per-file and per-page caps.
  */
 export async function buildPageAssets(
-  watch: Pick<AssetWatch, "log">,
+  watch: AssetSnapshot,
   found: { dom: DomAssets; blobs: Map<string, Buffer> },
   shot: AssetShotInput,
   step = () => {},

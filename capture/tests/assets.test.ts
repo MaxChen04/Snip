@@ -1,7 +1,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { EventEmitter } from "node:events"
+import type { Page as PwPage, Response as PwResponse } from "playwright"
 import sharp from "sharp"
-import { ASSET_LIMITS, UNSAFE_SVG, buildPageAssets, parseDataUrl, roleOf, sanitizeSvg, sniffAsset, uploadPageAssets, type DomAssets, type DomUse } from "../src/assets"
+import { ASSET_LIMITS, UNSAFE_SVG, buildPageAssets, parseDataUrl, roleOf, sanitizeSvg, sniffAsset, uploadPageAssets, watchAssets, type DomAssets, type DomUse } from "../src/assets"
 import { JobGoneError } from "../src/api"
 import { validAssets } from "../../web/worker/assets"
 
@@ -207,3 +209,233 @@ test("whatever values a site hands the collector, the Worker accepts every asset
   assert.ok(validAssets(assets, "refs/r/a/"), "the page as a whole")
   assert.deepEqual([assets[0]!.width, assets[1]!.rect, assets[2]!.uses, assets[3]!.url, assets[5]!.mime], [null, null, 100_000, null, "video/mp4"])
 })
+
+function makeFakePage() {
+  const emitter = new EventEmitter()
+  const mainFrame = {}
+  const page = {
+    mainFrame: () => mainFrame,
+    on: (event: string, listener: (...args: unknown[]) => void) => emitter.on(event, listener),
+    off: (event: string, listener: (...args: unknown[]) => void) => emitter.off(event, listener),
+  } as unknown as PwPage
+  return {
+    page,
+    emitResponse: (res: PwResponse) => emitter.emit("response", res),
+    listenerCount: () => emitter.listenerCount("response"),
+    mainFrame,
+  }
+}
+
+function makeAssetResponse(
+  mainFrame: unknown,
+  url: string,
+  opts: { status?: number; headers?: Record<string, string>; body?: () => Promise<Buffer> } = {},
+) {
+  return {
+    frame: () => mainFrame,
+    url: () => url,
+    status: () => opts.status ?? 200,
+    headers: () => opts.headers ?? { "content-type": "image/png" },
+    request: () => ({ resourceType: () => "image", sizes: async () => ({ responseBodySize: 0 }) }),
+    body: opts.body ?? (async () => Buffer.alloc(16)),
+  } as unknown as PwResponse
+}
+
+function deferred<T>() {
+  let resolve!: (value: T) => void
+  const promise = new Promise<T>((r) => { resolve = r })
+  return { promise, resolve }
+}
+
+const flush = () => new Promise<void>((resolve) => setTimeout(resolve, 10))
+
+test("watchAssets.finish stops admission first, settles admitted work within bound, and freezes the snapshot", async () => {
+  const fake = makeFakePage()
+  const watch = watchAssets(fake.page)
+  assert.equal("log" in watch, false)
+  assert.equal("settle" in watch, false)
+  assert.equal("stop" in watch, false)
+  assert.equal(fake.listenerCount(), 1)
+
+  const admitted = deferred<Buffer>()
+  const late = deferred<Buffer>()
+  const bufAdmitted = Buffer.from("admitted")
+  fake.emitResponse(makeAssetResponse(fake.mainFrame, "https://cdn.test/admitted.png", {
+    headers: { "content-type": "image/png", "content-length": String(bufAdmitted.length) },
+    body: () => admitted.promise,
+  }))
+  fake.emitResponse(makeAssetResponse(fake.mainFrame, "https://cdn.test/slow.png", {
+    headers: { "content-type": "image/png", "content-length": "4" },
+    body: () => late.promise,
+  }))
+
+  const finishing = watch.finish(80)
+  assert.equal(fake.listenerCount(), 0, "listener removed immediately before awaiting reads")
+  fake.emitResponse(makeAssetResponse(fake.mainFrame, "https://cdn.test/after-finish.png", {
+    headers: { "content-type": "image/png", "content-length": "4" },
+  }))
+  admitted.resolve(bufAdmitted)
+
+  const snap = await finishing
+  assert.equal(snap.log.has("https://cdn.test/after-finish.png"), false, "responses after finish are ignored")
+  assert.deepEqual(snap.log.get("https://cdn.test/admitted.png")?.body, bufAdmitted)
+  assert.equal(snap.log.get("https://cdn.test/slow.png")?.body, undefined)
+
+  // A read resolving after timeout cannot mutate the frozen snapshot.
+  late.resolve(Buffer.from("late"))
+  await flush()
+  assert.equal(snap.log.get("https://cdn.test/slow.png")?.body, undefined)
+  assert.equal(await watch.finish(500), snap, "finish is idempotent and returns the same snapshot")
+
+  // finish(0) shortens an in-flight finish(5000) wait and resolves immediately to the same snapshot.
+  const fake2 = makeFakePage()
+  const watch2 = watchAssets(fake2.page)
+  const stuck = deferred<Buffer>()
+  fake2.emitResponse(makeAssetResponse(fake2.mainFrame, "https://cdn.test/stuck.png", {
+    headers: { "content-type": "image/png", "content-length": "4" },
+    body: () => stuck.promise,
+  }))
+  const startedAt = Date.now()
+  const slowFinish = watch2.finish(5000)
+  const immediateFinish = watch2.finish(0)
+  const [s1, s2] = await Promise.all([slowFinish, immediateFinish])
+  assert.ok(Date.now() - startedAt < 500, "finish(0) cancels the remaining settle timer")
+  assert.equal(s1, s2)
+  assert.equal(s1.log.get("https://cdn.test/stuck.png")?.body, undefined)
+  stuck.resolve(Buffer.from("done"))
+  await flush()
+  assert.equal(s1.log.get("https://cdn.test/stuck.png")?.body, undefined)
+})
+
+test("watchAssets reclaims replaced entry bytes and ignores superseded pending reads", async () => {
+  const fourMb = Buffer.alloc(ASSET_LIMITS.fileBytes, 1)
+  const fake = makeFakePage()
+  const watch = watchAssets(fake.page)
+
+  // Fill 24 * 4 MiB = 96 MiB (MEMORY_BYTES).
+  for (let i = 0; i < 24; i++) {
+    fake.emitResponse(makeAssetResponse(fake.mainFrame, `https://cdn.test/f${i}.png`, {
+      headers: { "content-type": "image/png", "content-length": String(fourMb.length) },
+      body: async () => fourMb,
+    }))
+    if ((i + 1) % 4 === 0) await flush()
+  }
+  await flush()
+
+  // Replace f0 (4 MiB) with 100 bytes; held must drop to 92 MiB + 100 B.
+  const small = Buffer.alloc(100, 2)
+  fake.emitResponse(makeAssetResponse(fake.mainFrame, "https://cdn.test/f0.png", {
+    headers: { "content-type": "image/png", "content-length": String(small.length) },
+    body: async () => small,
+  }))
+  await flush()
+
+  const fit = fourMb.subarray(0, fourMb.length - small.length)
+  fake.emitResponse(makeAssetResponse(fake.mainFrame, "https://cdn.test/fit.png", {
+    headers: { "content-type": "image/png", "content-length": String(fit.length) },
+    body: async () => fit,
+  }))
+  await flush()
+
+  // Exact cap reached (96 MiB): a 1-byte response is now rejected as tooBig.
+  fake.emitResponse(makeAssetResponse(fake.mainFrame, "https://cdn.test/over.png", {
+    headers: { "content-type": "image/png", "content-length": "1" },
+  }))
+
+  const snap = await watch.finish(1000)
+  assert.equal(snap.log.get("https://cdn.test/f0.png")?.body?.length, small.length)
+  assert.equal(snap.log.get("https://cdn.test/fit.png")?.body?.length, fit.length)
+  assert.equal(snap.log.get("https://cdn.test/over.png")?.tooBig, true)
+
+  // Superseded pending read must not publish into its replaced URL entry or leak its reservation.
+  const fake2 = makeFakePage()
+  const watch2 = watchAssets(fake2.page)
+  for (let i = 0; i < 23; i++) {
+    fake2.emitResponse(makeAssetResponse(fake2.mainFrame, `https://cdn.test/p${i}.png`, {
+      headers: { "content-type": "image/png", "content-length": String(fourMb.length) },
+      body: async () => fourMb,
+    }))
+    if ((i + 1) % 4 === 0) await flush()
+  }
+  await flush()
+
+  const staleStarted = deferred<void>()
+  const staleBody = deferred<Buffer>()
+  fake2.emitResponse(makeAssetResponse(fake2.mainFrame, "https://cdn.test/replaced.png", {
+    headers: { "content-type": "image/png", "content-length": String(fourMb.length) },
+    body: () => {
+      staleStarted.resolve()
+      return staleBody.promise
+    },
+  }))
+  await staleStarted.promise
+
+  // Replace the in-flight entry with a 404, then resolve the stale read.
+  fake2.emitResponse(makeAssetResponse(fake2.mainFrame, "https://cdn.test/replaced.png", { status: 404 }))
+  staleBody.resolve(fourMb)
+  await flush()
+
+  // Because the stale read released its 4 MiB reservation and did not charge held, a new 4 MiB entry fits.
+  fake2.emitResponse(makeAssetResponse(fake2.mainFrame, "https://cdn.test/after.png", {
+    headers: { "content-type": "image/png", "content-length": String(fourMb.length) },
+    body: async () => fourMb,
+  }))
+  const snap2 = await watch2.finish(1000)
+  assert.equal(snap2.log.get("https://cdn.test/replaced.png")?.status, 404)
+  assert.equal(snap2.log.get("https://cdn.test/replaced.png")?.body, undefined)
+  assert.equal(snap2.log.get("https://cdn.test/after.png")?.body?.length, fourMb.length)
+})
+
+test("watchAssets transfers worker slots synchronously and never exceeds 4 concurrent body reads", async () => {
+  const fake = makeFakePage()
+  const watch = watchAssets(fake.page)
+  const gates = Array.from({ length: 10 }, () => deferred<Buffer>())
+  let inFlight = 0
+  let maxInFlight = 0
+  let completed = 0
+
+  for (let i = 0; i < 6; i++) {
+    fake.emitResponse(makeAssetResponse(fake.mainFrame, `https://cdn.test/c${i}.png`, {
+      headers: { "content-type": "image/png", "content-length": "4" },
+      body: async () => {
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        try {
+          return await gates[i]!.promise
+        } finally {
+          inFlight--
+          completed++
+        }
+      },
+    }))
+  }
+  await flush()
+  assert.equal(maxInFlight, 4)
+
+  // Resolve one active read and synchronously emit more responses before yielding microtasks.
+  gates[0]!.resolve(Buffer.alloc(4))
+  for (let i = 6; i < 10; i++) {
+    fake.emitResponse(makeAssetResponse(fake.mainFrame, `https://cdn.test/c${i}.png`, {
+      headers: { "content-type": "image/png", "content-length": "4" },
+      body: async () => {
+        inFlight++
+        maxInFlight = Math.max(maxInFlight, inFlight)
+        try {
+          return await gates[i]!.promise
+        } finally {
+          inFlight--
+          completed++
+        }
+      },
+    }))
+  }
+  await flush()
+  assert.equal(maxInFlight, 4, "no caller can steal a freed slot past the 4-reader limit")
+
+  for (let i = 1; i < 10; i++) gates[i]!.resolve(Buffer.alloc(4))
+  const snap = await watch.finish(2000)
+  assert.equal(completed, 10)
+  assert.equal(maxInFlight, 4)
+  assert.equal(snap.log.size, 10)
+})
+
