@@ -892,3 +892,36 @@ test("graceful stop signal does not abort in-flight document interception on gua
     await new Promise<void>((r) => server.close(() => r()))
   }
 })
+
+test("popup guard keeps armPage and reconcile private while preserving owned-page containment", { timeout: 60_000 }, async () => {
+  let popupHits = 0
+  const server = http.createServer((req, res) => {
+    if (req.url === "/popup") {
+      popupHits++
+      return html(res, "<title>Popup</title><p>popup</p>")
+    }
+    html(res, `<title>Guarded</title><script>window.__open = String(window.open("/popup"));</script><p>ok</p>`)
+  })
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r))
+  const browser = await chromium.launch({ headless: true, args: CAPTURE_ARGS, ignoreDefaultArgs: FULL_CAPTURE_IGNORED_ARGS })
+  try {
+    const ctx = await browser.newContext({ serviceWorkers: "block" })
+    const guard = createPopupGuard(ctx)
+    assert.equal("armPage" in guard, false)
+    assert.equal("reconcile" in guard, false)
+    assert.deepEqual(Object.keys(guard).sort(), ["assertHealthy", "bodyBudget", "close", "createOwnedPage", "diagnostics", "fatalError"])
+    const { page, release } = await guard.createOwnedPage()
+    await page.goto(`http://127.0.0.1:${(server.address() as { port: number }).port}/`, { waitUntil: "load" })
+    assert.equal(await page.evaluate(() => (window as unknown as { __open: string }).__open), "null")
+    assert.equal(popupHits, 0)
+    assert.equal(guard.fatalError, null)
+    await page.close()
+    await release()
+    await guard.close()
+    await ctx.close()
+  } finally {
+    await browser.close()
+    server.closeAllConnections()
+    await new Promise<void>((r) => server.close(() => r()))
+  }
+})

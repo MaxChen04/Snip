@@ -252,7 +252,7 @@ export type PopupGuardHooks = {
   closeTimeoutMs?: number
 }
 
-export type ArmedPageHandle = {
+type ArmedPageHandle = {
   /** Release expected teardown state and detach the interceptor session (call after closing the page). */
   release(): Promise<void>
   /** Wait for all in-flight pause decisions to settle. */
@@ -272,10 +272,6 @@ export type ContextPopupGuard = {
     onRegistered?: (page: Page) => void
     shouldAbort?: () => Error | null
   }): Promise<{ page: Page; release: () => Promise<void> }>
-  /** Arm an already-created empty trusted page (used by focused fixtures). */
-  armPage(page: Page): Promise<ArmedPageHandle>
-  /** Reconcile current pages in the context and close any non-owner pages promptly. */
-  reconcile(): Promise<void>
   /** Drain in-flight work and close any tracked extra pages without throwing on expected teardown. */
   close(): Promise<void>
 }
@@ -739,8 +735,6 @@ export function createPopupGuard(context: BrowserContext, hooks: PopupGuardHooks
     bodyBudget,
     assertHealthy() { if (fatal) throw fatal },
     createOwnedPage,
-    armPage,
-    reconcile,
     close,
   }
 }
