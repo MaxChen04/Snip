@@ -286,3 +286,50 @@ test("acquire() reserves ownership during waiter handoff and skips cancelled wai
     await owner.dispose()
   }
 })
+
+test("a released lease cannot open another lease's helper on the same generation, before or after async open", { timeout: 15_000 }, async () => {
+  const owner = createSheetRenderer(browser)
+  try {
+    const leaseA = await owner.acquire()
+    leaseA.release()
+    const leaseB = await owner.acquire()
+    assert.equal(leaseA.generation, leaseB.generation)
+    const pageB = await leaseB.open()
+    assert.equal(leaseA.active(), false)
+    assert.equal(leaseB.active(), true)
+    await assert.rejects(leaseA.open(), /released/)
+    assert.equal(pageB.isClosed(), false)
+    leaseB.release()
+  } finally {
+    await owner.dispose()
+  }
+
+  const entered = Promise.withResolvers<void>()
+  const releaseContext = Promise.withResolvers<void>()
+  const fake = Object.create(browser, {
+    newContext: { value: async (options: BrowserContextOptions) => {
+      entered.resolve()
+      await releaseContext.promise
+      return browser.newContext(options)
+    } },
+  }) as Browser
+  const asyncOwner = createSheetRenderer(fake)
+  try {
+    const leaseA = await asyncOwner.acquire()
+    const openA = leaseA.open().then(() => "opened", (error: unknown) => error)
+    await entered.promise
+    leaseA.release()
+    const leaseB = await asyncOwner.acquire()
+    assert.equal(leaseA.generation, leaseB.generation)
+    const openB = leaseB.open()
+    releaseContext.resolve()
+    const resultA = await within(3000, openA, "released leaseA.open() hung")
+    assert.ok(resultA instanceof Error && /released/.test(resultA.message), `expected released error, got ${String(resultA)}`)
+    const pageB = await within(3000, openB, "active leaseB.open() hung")
+    assert.equal(pageB.isClosed(), false)
+    leaseB.release()
+  } finally {
+    await asyncOwner.dispose()
+  }
+  assert.equal(browser.contexts().length, 0)
+})

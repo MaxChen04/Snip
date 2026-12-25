@@ -390,3 +390,125 @@ test("two recordings sharing one owner serialize from start through finish witho
     await browser.close()
   }
 })
+
+test("a writer aborted or finished while queued in acquire() never encodes or leaks a lease, and simultaneous add() rejects", { timeout: 60_000 }, async () => {
+  const { browser } = await launchTestBrowser()
+  const owner = createSheetRenderer(browser)
+  try {
+    const wA = await recordingWriter(owner, { format: "webm" })
+    const wB = await recordingWriter(owner, { format: "webm" })
+    const wC = await recordingWriter(owner, { format: "webm" })
+    const wD = await recordingWriter(owner, { format: "webm" })
+
+    const f0 = await frame(COLORS[0], 160, 96)
+    const f1 = await frame(COLORS[1], 160, 96)
+    const f2 = await frame(COLORS[2], 160, 96)
+
+    await wA.add(f0, 300)
+    // wB queues behind wA while waiting in owner.acquire().
+    const bAdd = wB.add(f1, 300)
+    await assert.rejects(wB.add(f2, 300), /busy/)
+    // wC queues behind wB and calls finish() while still waiting in owner.acquire().
+    const cAdd = wC.add(f2, 300)
+    await assert.rejects(wC.finish(), /No frames/)
+    await assert.rejects(cAdd)
+    // Abort wB while still queued behind wA.
+    await wB.abort()
+    await wB.abort() // idempotent
+    await assert.rejects(bAdd, /closed/)
+    await assert.rejects(wB.finish(), /closed/)
+
+    // wD queues cleanly and receives ownership as soon as wA finishes.
+    const dAdd = wD.add(f2, 300)
+    await wA.add(f0, 400)
+    const recA = await wA.finish()
+    await dAdd
+    await wD.add(f1, 400)
+    const recD = await wD.finish()
+
+    assert.deepEqual(demuxWebm(recA.bytes).frames.map((f) => f.ms), [0, 300])
+    assert.deepEqual(demuxWebm(recD.bytes).frames.map((f) => f.ms), [0, 300])
+    const pD = await playWithOwner(owner, recD.bytes, [0.1, 0.5])
+    assert.ok(near(pD.colors[0]!, COLORS[2]) && near(pD.colors[1]!, COLORS[1]))
+  } finally {
+    await owner.dispose()
+    assert.equal(browser.contexts().length, 0)
+    await browser.close()
+  }
+})
+
+test("a transient VideoEncoder.isConfigSupported() rejection falls back without poisoning supportByOwner, while settled answers cache", { timeout: 60_000 }, async () => {
+  const { browser } = await launchTestBrowser()
+  let transientProbes = 0
+  const transientBrowser = Object.create(browser, {
+    newContext: { value: async (options: Parameters<typeof browser.newContext>[0]) => {
+      const ctx = await browser.newContext(options)
+      const newPage = ctx.newPage.bind(ctx)
+      ctx.newPage = async () => {
+        const page = await newPage()
+        await page.exposeFunction("recordProbeCall", () => ++transientProbes)
+        await page.addInitScript(() => {
+          const orig = VideoEncoder.isConfigSupported.bind(VideoEncoder)
+          VideoEncoder.isConfigSupported = async (cfg) => {
+            const call = await (window as unknown as { recordProbeCall(): Promise<number> }).recordProbeCall()
+            if (call === 1) throw new Error("transient codec probe failure")
+            return orig(cfg)
+          }
+        })
+        return page
+      }
+      return ctx
+    } },
+  }) as typeof browser
+  const healthyOwner = createSheetRenderer(transientBrowser)
+
+  let unsupportedProbes = 0
+  const unsupportedBrowser = Object.create(browser, {
+    newContext: { value: async (options: Parameters<typeof browser.newContext>[0]) => {
+      const ctx = await browser.newContext(options)
+      const newPage = ctx.newPage.bind(ctx)
+      ctx.newPage = async () => {
+        const page = await newPage()
+        await page.exposeFunction("recordUnsupportedProbe", () => ++unsupportedProbes)
+        await page.addInitScript(() => {
+          VideoEncoder.isConfigSupported = async () => {
+            await (window as unknown as { recordUnsupportedProbe(): Promise<number> }).recordUnsupportedProbe()
+            return { supported: false }
+          }
+        })
+        return page
+      }
+      return ctx
+    } },
+  }) as typeof browser
+  const unsupportedOwner = createSheetRenderer(unsupportedBrowser)
+
+  try {
+    const first = await recordingWriter(healthyOwner, { format: "webm" })
+    assert.equal(first.format, "gif", "transient browser API rejection falls back to GIF")
+    assert.equal(transientProbes, 1)
+    assert.equal(healthyOwner.disposed, false)
+
+    const second = await recordingWriter(healthyOwner, { format: "webm" })
+    assert.equal(second.format, "webm", "transient rejection must not poison supportByOwner")
+    assert.equal(transientProbes, 2)
+    await second.add(await frame(COLORS[0], 160, 96), 200)
+    const rec = await second.finish()
+    assert.equal(rec.ext, "webm")
+
+    const third = await recordingWriter(healthyOwner, { format: "webm" })
+    assert.equal(third.format, "webm")
+    assert.equal(transientProbes, 2, "settled true result is cached on the owner")
+    await third.abort()
+
+    const u1 = await recordingWriter(unsupportedOwner, { format: "webm" })
+    const u2 = await recordingWriter(unsupportedOwner, { format: "webm" })
+    assert.equal(u1.format, "gif")
+    assert.equal(u2.format, "gif")
+    assert.equal(unsupportedProbes, 1, "settled false result is cached on the owner")
+  } finally {
+    await Promise.allSettled([healthyOwner.dispose(), unsupportedOwner.dispose()])
+    assert.equal(browser.contexts().length, 0)
+    await browser.close()
+  }
+})

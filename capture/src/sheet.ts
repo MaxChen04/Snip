@@ -40,9 +40,9 @@ export interface SheetRendererOptions {
 export interface SheetLease {
   readonly generation: number
   readonly owner: SheetRenderer
-  /** Open or reuse this owner's helper page for this lease's generation. */
+  /** Open or reuse this owner's helper page while this lease remains the active lease. */
   open(): Promise<Page>
-  /** True while this lease's generation is current and the owner is not disposed or aborted. */
+  /** True while this lease is the active lease for the current generation and the owner is not disposed or aborted. */
   active(): boolean
   /** Release exclusive access to the helper page. Idempotent and safe if superseded by release/dispose. */
   release(): void
@@ -55,7 +55,7 @@ export interface SheetRenderer {
   readonly generation: number
   /** Acquire exclusive sequential access to this owner's helper page (e.g. a full recording or document render). */
   acquire(signal?: AbortSignal): Promise<SheetLease>
-  /** Open or reuse this owner's helper page (single-flight, generation-fenced). */
+  /** Test-only unleased helper inspection. Production callers must use acquire() and lease.open(). */
   open(): Promise<Page>
   /**
    * Release/reset the helper context so later work on this owner opens a fresh page.
@@ -85,22 +85,23 @@ class SheetRendererReleasedError extends Error {
 
 const abortReason = (signal: AbortSignal) => signal.reason ?? Object.assign(new Error("The operation was aborted"), { name: "AbortError" })
 
+type HelperState =
+  | { kind: "empty" }
+  | { kind: "opening"; promise: Promise<Page>; context?: BrowserContext }
+  | { kind: "ready"; page: Page; context: BrowserContext }
+  | { kind: "disposed"; done: Promise<void> }
+
 /** Create an isolated helper-page owner bound to one browser and optional cancellation signal. */
 export function createSheetRenderer(browser: Browser, options: SheetRendererOptions = {}): SheetRenderer {
   const signal = options.signal
   const teardownMs = options.teardownMs ?? DEFAULT_TEARDOWN_MS
-  let disposed = false
   let generation = 0
-  let activePage: Page | null = null
-  let activeContext: BrowserContext | null = null
-  let opening: { gen: number; promise: Promise<Page> } | null = null
-  let pendingContext: { gen: number; ctx: BrowserContext | null } | null = null
+  let helper: HelperState = { kind: "empty" }
   let abortClose: Promise<void> | null = null
-  let disposing: Promise<void> | null = null
 
   // Lease queue serializes multi-step stages (such as a recording from first add() through finish()/abort())
   // on one owner while keeping separate owners completely concurrent.
-  type LeaseState = { gen: number; released: boolean }
+  type LeaseState = { readonly gen: number; released: boolean }
   let activeLease: LeaseState | null = null
   const waiters: Array<{
     signal?: AbortSignal
@@ -122,8 +123,13 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
 
   const throwIfUnavailable = (expectedGen?: number) => {
     if (signal?.aborted) throw abortReason(signal)
-    if (disposed) throw new SheetRendererDisposedError()
+    if (helper.kind === "disposed") throw new SheetRendererDisposedError()
     if (expectedGen !== undefined && expectedGen !== generation) throw new SheetRendererReleasedError()
+  }
+
+  const assertLeaseActive = (leaseState: LeaseState) => {
+    throwIfUnavailable(leaseState.gen)
+    if (leaseState.released || activeLease !== leaseState) throw new SheetRendererReleasedError()
   }
 
   const cancelWaiters = (error: unknown) => {
@@ -137,8 +143,18 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
     return {
       generation: leaseState.gen,
       owner,
-      active: () => !leaseState.released && !disposed && !signal?.aborted && leaseState.gen === generation,
-      open: () => openForGeneration(leaseState.gen),
+      active: () =>
+        !leaseState.released
+        && activeLease === leaseState
+        && helper.kind !== "disposed"
+        && !signal?.aborted
+        && leaseState.gen === generation,
+      open: async () => {
+        assertLeaseActive(leaseState)
+        const page = await openForGeneration()
+        assertLeaseActive(leaseState)
+        return page
+      },
       release: () => {
         if (leaseState.released) return
         leaseState.released = true
@@ -157,7 +173,7 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
         next.cancel(abortReason(next.signal))
         continue
       }
-      if (signal?.aborted || disposed) {
+      if (signal?.aborted || helper.kind === "disposed") {
         const error = signal?.aborted ? abortReason(signal) : new SheetRendererDisposedError()
         next.cancel(error)
         cancelWaiters(error)
@@ -170,31 +186,26 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
     }
   }
 
-  const resetCurrentGeneration = (terminal: boolean): Promise<void> => {
+  const resetHelper = (terminal: boolean, waitFirst?: Promise<void> | null): Promise<void> => {
     generation++
-    if (terminal) disposed = true
-    const page = activePage
-    const ctx = activeContext
-    const pendingCtx = pendingContext?.ctx ?? null
-    activePage = null
-    activeContext = null
-    opening = null
-    pendingContext = null
+    const prev = helper
+    const closes: Promise<void>[] = []
+    if (prev.kind === "ready") closes.push(closeContextOnce(prev.context))
+    else if (prev.kind === "opening" && prev.context) closes.push(closeContextOnce(prev.context))
+    const ownClose = closes.length ? within(teardownMs, Promise.allSettled(closes)) : Promise.resolve()
+    const done = waitFirst ? Promise.allSettled([waitFirst, ownClose]).then(() => {}) : ownClose
+    helper = terminal ? { kind: "disposed", done } : { kind: "empty" }
     if (activeLease) {
       activeLease.released = true
       activeLease = null
     }
-    const closes: Promise<void>[] = []
-    if (page && ctx) closes.push(closeContextOnce(ctx))
-    else if (ctx) closes.push(closeContextOnce(ctx))
-    if (pendingCtx && pendingCtx !== ctx) closes.push(closeContextOnce(pendingCtx))
     if (terminal) cancelWaiters(signal?.aborted ? abortReason(signal) : new SheetRendererDisposedError())
     else wakeNextWaiter()
-    return closes.length ? within(teardownMs, Promise.allSettled(closes)) : Promise.resolve()
+    return done
   }
 
   const onAbort = () => {
-    abortClose = resetCurrentGeneration(false)
+    abortClose = resetHelper(false)
     cancelWaiters(abortReason(signal!))
   }
   if (signal) {
@@ -202,61 +213,59 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
     else signal.addEventListener("abort", onAbort, { once: true })
   }
 
-  const openForGeneration = async (expectedGen?: number): Promise<Page> => {
-    throwIfUnavailable(expectedGen)
-    if (activePage && !activePage.isClosed() && activeContext && activePage.context().browser() === browser && browser.isConnected()) {
-      return activePage
-    }
-    // Discard a dead page/context before opening a replacement.
-    if (activePage || activeContext) {
-      const staleCtx = activeContext
-      activePage = null
-      activeContext = null
-      if (staleCtx) void closeContextBounded(staleCtx)
+  const openForGeneration = async (): Promise<Page> => {
+    throwIfUnavailable()
+    const current = helper
+    if (current.kind === "ready") {
+      if (!current.page.isClosed() && current.page.context().browser() === browser && browser.isConnected()) {
+        return current.page
+      }
+      // Discard a dead page/context before opening a replacement.
+      const staleCtx = current.context
+      helper = { kind: "empty" }
+      void closeContextBounded(staleCtx)
+    } else if (current.kind === "opening") {
+      return current.promise
     }
     if (!browser.isConnected()) throw new Error("The capture browser closed")
+
     const gen = generation
-    if (opening && opening.gen === gen) return opening.promise
-
-    const pending = { gen, ctx: null as BrowserContext | null }
-    pendingContext = pending
-
+    let currentOpening!: Extract<HelperState, { kind: "opening" }>
+    const assertCurrent = () => {
+      throwIfUnavailable(gen)
+      if (helper !== currentOpening) throw new SheetRendererReleasedError()
+    }
     const promise = (async () => {
       let ctx: BrowserContext | null = null
       try {
-        throwIfUnavailable(gen)
         ctx = await browser.newContext({ viewport: { width: 800, height: 600 }, deviceScaleFactor: 1 })
-        if (gen !== generation || disposed || signal?.aborted) {
-          await closeContextBounded(ctx)
-          throwIfUnavailable(gen)
-        }
-        pending.ctx = ctx
+        assertCurrent()
+        currentOpening.context = ctx
         const page = await ctx.newPage()
-        throwIfUnavailable(gen)
+        assertCurrent()
         await page.route(HELPER_URL, (route) => {
           void route.fulfill({ contentType: "text/html", body: "<!doctype html><title>snip</title>" }).catch(() => {})
         })
-        throwIfUnavailable(gen)
+        assertCurrent()
         await page.goto(HELPER_URL)
-        throwIfUnavailable(gen)
-        activeContext = ctx
-        activePage = page
+        assertCurrent()
+        helper = { kind: "ready", page, context: ctx }
         return page
       } catch (error) {
         if (ctx) await closeContextBounded(ctx)
         throw error
       } finally {
-        if (opening?.gen === gen) opening = null
-        if (pendingContext?.gen === gen) pendingContext = null
+        if (helper === currentOpening) helper = { kind: "empty" }
       }
     })()
-    opening = { gen, promise }
+    currentOpening = { kind: "opening", promise }
+    helper = currentOpening
     return promise
   }
 
   owner = {
     browser,
-    get disposed() { return disposed },
+    get disposed() { return helper.kind === "disposed" },
     signal,
     get generation() { return generation },
 
@@ -295,7 +304,7 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
           lease.release()
           throw abortReason(waitSignal)
         }
-        if (signal?.aborted || disposed || lease.generation !== generation) {
+        if (signal?.aborted || helper.kind === "disposed" || lease.generation !== generation) {
           lease.release()
           throwIfUnavailable(lease.generation)
         }
@@ -309,20 +318,17 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
     open: () => openForGeneration(),
 
     release: async () => {
-      if (disposed) {
-        await disposing
+      if (helper.kind === "disposed") {
+        await helper.done
         return
       }
-      const pending = abortClose
-      await Promise.allSettled([pending, resetCurrentGeneration(false)])
+      await resetHelper(false, abortClose)
     },
 
-    dispose: async () => {
-      if (disposing) return disposing
+    dispose: (): Promise<void> => {
+      if (helper.kind === "disposed") return helper.done
       if (signal) signal.removeEventListener("abort", onAbort)
-      const pending = abortClose
-      disposing = Promise.allSettled([pending, resetCurrentGeneration(true)]).then(() => {})
-      return disposing
+      return resetHelper(true, abortClose)
     },
   }
   return owner
