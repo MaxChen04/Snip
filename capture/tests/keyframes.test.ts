@@ -3,10 +3,10 @@ import assert from "node:assert/strict"
 import type { AnimationFrame, MotionEntry } from "../../web/shared/types"
 import { analyzeHover, analyzeScroll, entryTags, entryText, pageOffsets, type GrayFrames } from "../src/keyframes"
 import { demuxWebm, muxWebm } from "../src/webm"
-import { keyFramesWorker } from "../src/keyframes-agent"
+import { decodeGifForTest, keyFramesWorker } from "../src/keyframes-agent"
 import sharp from "sharp"
 import type { Browser } from "playwright"
-import type { PendingKeyFrames } from "../src/api"
+import { SnipApi, type PendingKeyFrames } from "../src/api"
 
 const entry = (o: Partial<MotionEntry>): MotionEntry => ({
   type: "transition", target: "div.card", property: "opacity", durationMs: 400, delayMs: 0, easing: "ease-out", iterations: 1,
@@ -153,7 +153,7 @@ test("the idle worker stores key frames as unavailable only when the recording i
   const saved = new Map<string, string | undefined>()
   const logged: string[] = []
   const worker = keyFramesWorker({
-    keyFramesPending: async () => Object.keys(files).filter((id) => !saved.has(id)).map(item),
+    keyFramesPending: async () => ({ items: Object.keys(files).filter((id) => !saved.has(id)).map(item), nextCursor: null }),
     recording: async (id) => files[id] ?? null,
     saveKeyFrames: async (id, body) => { saved.set(id, body.keyFrames.unavailable); return true },
   }, (m) => logged.push(m))
@@ -179,7 +179,7 @@ test("the idle worker's time limit leaves out a slow browser launch, and a helpe
   const logged: string[] = []
   const files: Record<string, Buffer> = { garbage: Buffer.from("not a video") }
   const worker = keyFramesWorker({
-    keyFramesPending: async () => Object.keys(files).filter((id) => !saved.includes(id)).map(item),
+    keyFramesPending: async () => ({ items: Object.keys(files).filter((id) => !saved.includes(id)).map(item), nextCursor: null }),
     recording: async (id) => files[id] ?? null,
     saveKeyFrames: async (id) => { saved.push(id); return true },
   }, (m) => logged.push(m))
@@ -207,4 +207,180 @@ test("the idle worker's time limit leaves out a slow browser launch, and a helpe
   assert.equal(closed, 1, "the context that opened late is closed")
   assert.ok(!saved.includes("late"))
   assert.ok(logged.some((m) => /not saved for late: it took longer than/.test(m)), logged.join("\n"))
+})
+
+test("SM-10: idle worker pages past 20+ transiently failing newest recordings, retries after expiry, and respects identity and bounds", async () => {
+  const webm = muxWebm({ width: 64, height: 48, frames: [0, 33_000].map((timestamp, i) => ({ data: Buffer.from([i]), timestamp, key: i === 0 })), durationMs: 66 })
+  const makeItem = (i: number, run = 1): PendingKeyFrames => ({
+    id: `rec-${String(i).padStart(2, "0")}`,
+    kind: "hover",
+    recordingKey: `refs/r/${run}/p0/rec-${String(i).padStart(2, "0")}.webm`,
+    width: 64,
+    height: 48,
+    frames: [],
+    motion: [],
+  })
+  const rows = Array.from({ length: 26 }, (_, i) => makeItem(i))
+  const saved: { id: string; unavailable?: string }[] = []
+  const downloaded: string[] = []
+  const logged: string[] = []
+  const retryMs = 10_000
+  let clock = 1_000
+  let failHealthy = false
+  const crashed = { newContext: async () => { throw new Error("browser crashed") }, isConnected: () => true } as unknown as Browser
+
+  const worker = keyFramesWorker({
+    // Enforce the Worker's 20-row cap and cursor paging.
+    keyFramesPending: async (_version, limit, cursor) => {
+      const capped = Math.min(20, limit)
+      const remaining = rows.filter((r) => !saved.some((s) => s.id === r.id))
+      const start = cursor ? Number(cursor) : 0
+      const items = remaining.slice(start, start + capped)
+      const nextCursor = start + capped < remaining.length ? String(start + capped) : null
+      return { items, nextCursor }
+    },
+    recording: async (id) => {
+      downloaded.push(id)
+      // Item 25 is readable garbage so saveKeyFrames stores unavailable without needing WebCodecs; items 0..24 hit transient browser crash.
+      return id === "rec-25" && !failHealthy ? Buffer.from("not a video") : webm
+    },
+    saveKeyFrames: async (id, body) => {
+      saved.push({ id, unavailable: body.keyFrames.unavailable })
+      return true
+    },
+  }, (m) => logged.push(m), { retryMs, quietMs: retryMs, now: () => clock })
+
+  const signal = new AbortController().signal
+  // Turns 1..25 each try exactly one failing newest recording.
+  for (let turn = 0; turn < 25; turn++) {
+    const before = downloaded.length
+    assert.equal(await worker.run(async () => crashed, signal), true)
+    assert.equal(downloaded.length - before, 1, "one recording per idle turn")
+  }
+  assert.equal(saved.length, 0, "transient browser crashes never mark recordings unavailable")
+
+  // Turn 26 pages past the 20-row Worker cap and reaches the healthy older recording.
+  assert.equal(await worker.run(async () => crashed, signal), true)
+  assert.deepEqual(saved.map((s) => s.id), ["rec-25"])
+
+  // All remaining 25 items are suppressed until retryMs expires.
+  assert.equal(await worker.run(async () => crashed, signal), false)
+  assert.equal(downloaded.length, 26)
+
+  // Recapturing rec-00 gives it a new recordingKey, so it is eligible immediately even before expiry.
+  rows[0] = makeItem(0, 2)
+  worker.nudge()
+  assert.equal(await worker.run(async () => crashed, signal), true)
+  assert.equal(downloaded.at(-1), "rec-00")
+
+  // Advancing past retryMs makes previously suppressed recordings retryable again.
+  clock += retryMs
+  assert.equal(await worker.run(async () => crashed, signal), true)
+  assert.equal(downloaded.at(-1), "rec-00")
+
+  // Bounded suppression evicts earliest-expiring entries when full.
+  let boundClock = 0
+  const boundRows = [0, 1, 2, 3].map((i) => makeItem(i))
+  const boundDownloads: string[] = []
+  const bounded = keyFramesWorker({
+    keyFramesPending: async () => ({ items: boundRows, nextCursor: null }),
+    recording: async (id) => { boundDownloads.push(id); return webm },
+    saveKeyFrames: async () => true,
+  }, () => {}, { maxSuppressed: 2, retryMs: 60_000, now: () => boundClock })
+  for (let i = 0; i < 3; i++) {
+    boundClock += 10
+    assert.equal(await bounded.run(async () => crashed, signal), true)
+  }
+  // rec-00 was evicted when rec-02 was added (maxSuppressed = 2), so rec-00 is retried before rec-01.
+  await bounded.run(async () => crashed, signal)
+  assert.deepEqual(boundDownloads, ["rec-00", "rec-01", "rec-02", "rec-00"])
+  failHealthy = true
+  assert.ok(logged.length >= 26)
+})
+
+test("AB-7: timing out a recording download aborts the underlying fetch signal", async () => {
+  const realFetch = globalThis.fetch
+  let capturedSignal: AbortSignal | undefined
+  let fetchAborted = false
+  globalThis.fetch = (async (_input: string | URL | Request, init?: RequestInit) => {
+    capturedSignal = init?.signal ?? undefined
+    return new Promise<Response>((_resolve, reject) => {
+      if (capturedSignal?.aborted) {
+        fetchAborted = true
+        reject(capturedSignal.reason)
+        return
+      }
+      capturedSignal?.addEventListener("abort", () => {
+        fetchAborted = true
+        reject(capturedSignal?.reason)
+      }, { once: true })
+    })
+  }) as typeof fetch
+
+  try {
+    const api = new SnipApi("http://localhost", "tok")
+    const saved: string[] = []
+    const logged: string[] = []
+    const item: PendingKeyFrames = { id: "slow-dl", kind: "hover", recordingKey: "refs/r/1/p0/slow.webm", width: 64, height: 48, frames: [], motion: [] }
+    const worker = keyFramesWorker({
+      keyFramesPending: async () => ({ items: [item], nextCursor: null }),
+      recording: (id, signal) => api.recording(id, signal),
+      saveKeyFrames: async (id) => { saved.push(id); return true },
+    }, (m) => logged.push(m))
+    assert.equal(await worker.run(async () => ({} as Browser), new AbortController().signal, 30), true)
+    assert.ok(capturedSignal, "fetch received an AbortSignal")
+    assert.equal(fetchAborted, true, "download timeout aborted the underlying fetch")
+    assert.equal(saved.length, 0, "timed-out download is not marked unavailable")
+    assert.ok(logged.some((m) => /not saved for slow-dl: it took longer than/.test(m)), logged.join("\n"))
+  } finally {
+    globalThis.fetch = realFetch
+  }
+})
+
+test("AB-11: decodeGif skips grayscale conversion on image-only pass and produces identical extracted JPEGs", async () => {
+  const W = 16, H = 16, FRAMES = 4
+  const colors: [number, number, number][] = [
+    [220, 40, 40],
+    [40, 200, 40],
+    [40, 40, 220],
+    [240, 220, 40],
+  ]
+  const stacked = Buffer.alloc(W * H * FRAMES * 3)
+  for (let i = 0; i < FRAMES; i++) {
+    const [r, g, b] = colors[i]!
+    for (let p = 0; p < W * H; p++) {
+      const off = (i * W * H + p) * 3
+      stacked[off] = r
+      stacked[off + 1] = g
+      stacked[off + 2] = b
+    }
+  }
+  const gif = await sharp(stacked, { raw: { width: W, height: H * FRAMES, channels: 3, pageHeight: H } }).gif({ delay: [40, 80, 120, 60] }).toBuffer()
+
+  const analysis = await decodeGifForTest(gif, "hover", { kind: "analysis" })
+  assert.equal(analysis.frames, FRAMES)
+  assert.equal(analysis.gray.frames.length, FRAMES)
+  assert.equal(analysis.gray.width, W)
+  assert.equal(analysis.gray.height, H)
+  assert.equal(analysis.images.size, 0)
+  assert.equal(analysis.durationMs, 300)
+
+  const indexes = [0, 2]
+  const imagesOnly = await decodeGifForTest(gif, "hover", { kind: "images", indexes })
+  assert.equal(imagesOnly.gray.frames.length, 0, "image-only pass skips grayscale conversion")
+  assert.equal(imagesOnly.gray.width, 0)
+  assert.equal(imagesOnly.gray.height, 0)
+  assert.deepEqual([...imagesOnly.images.keys()], indexes)
+
+  // Compare against independent direct sharp extraction of the same GIF frames.
+  const raw = await sharp(gif, { animated: true }).removeAlpha().raw().toBuffer()
+  for (const i of indexes) {
+    const expected = await sharp(raw.subarray(i * W * H * 3, (i + 1) * W * H * 3), { raw: { width: W, height: H, channels: 3 } }).jpeg({ quality: 85 }).toBuffer()
+    assert.deepEqual(imagesOnly.images.get(i), expected, `frame ${i} JPEG matches direct extraction`)
+  }
+
+  // Out-of-bounds or negative indexes return no images without throwing.
+  const empty = await decodeGifForTest(gif, "hover", { kind: "images", indexes: [-1, 99] })
+  assert.equal(empty.gray.frames.length, 0)
+  assert.equal(empty.images.size, 0)
 })

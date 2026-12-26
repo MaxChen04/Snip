@@ -1,6 +1,10 @@
+import type { PageUpload } from "../../web/shared/types"
+
 export type SpanOutcome = "ok" | "skipped" | "partial" | "cancelled" | "error" | "timeout"
 
 export type CaptureViewport = "job" | "desktop" | "mobile"
+
+export type UploadPhase = `upload_${Exclude<UploadFamily, "other">}`
 
 export type CapturePhase =
   | "setup"
@@ -63,23 +67,7 @@ export type CapturePhase =
   | "postprocess_other_scheme"
   | "postprocess_assets"
   | "upload"
-  | "upload_scroll_recording"
-  | "upload_scroll_stills"
-  | "upload_hover_recording"
-  | "upload_hover_stills"
-  | "upload_desktop"
-  | "upload_desktop_thumb"
-  | "upload_mobile"
-  | "upload_mobile_thumb"
-  | "upload_snapshot"
-  | "upload_styles"
-  | "upload_style_parts"
-  | "upload_sections"
-  | "upload_section_thumbs"
-  | "upload_live_clips"
-  | "upload_other_scheme"
-  | "upload_assets"
-  | "upload_icon"
+  | UploadPhase
   | "add_page"
   | "teardown"
   | "final_drain"
@@ -227,6 +215,7 @@ export type CaptureEvent =
       sections: number
       sectionThumbs: number
       liveClips: number
+      liveClipsAttempted?: number
       liveReused: number
       stills: number
       scrollFrames: number
@@ -259,6 +248,85 @@ export type CaptureEvent =
 export interface CaptureObserver {
   startSpan(input: SpanInput): SpanHandle
   onEvent?(event: CaptureEvent): void
+}
+
+export function viewportForUploadFamily(family: UploadFamily): CaptureViewport {
+  if (family === "icon") return "job"
+  if (family === "mobile" || family === "mobile_thumb") return "mobile"
+  return "desktop"
+}
+
+export interface PageCoverageInput {
+  dispatchId: number
+  ord: number
+  url: string
+  path: string
+  status: "saved" | "kept" | "skipped" | "failed" | "interrupted"
+  skipReason: string | null
+  finalUrl: string | null
+  redirectCount: number
+  landing: string | null
+  upload: PageUpload | null
+  liveClipsAttempted: number
+  reusedLiveKeys: ReadonlySet<string> | null
+  stats: SnapshotStats
+  inViewPatches: number
+  mobileInViewPatches: number
+}
+
+export function buildPageCoverage(input: PageCoverageInput): Extract<CaptureEvent, { type: "page_coverage" }> {
+  const { upload } = input
+  const storedLiveKeys = new Set<string>()
+  for (const section of upload?.sections ?? []) {
+    if (section.live?.key) storedLiveKeys.add(section.live.key)
+  }
+  let liveReused = 0
+  if (storedLiveKeys.size && input.reusedLiveKeys) {
+    for (const key of storedLiveKeys) {
+      if (input.reusedLiveKeys.has(key)) liveReused++
+    }
+  }
+  return {
+    type: "page_coverage",
+    dispatchId: input.dispatchId,
+    ord: input.ord,
+    url: input.url,
+    path: input.path,
+    status: input.status,
+    skipReason: input.skipReason,
+    warnings: upload?.warnings ? [...upload.warnings] : [],
+    finalUrl: input.finalUrl,
+    redirectCount: input.redirectCount,
+    landing: input.landing,
+    desktopSize: upload && upload.desktopWidth != null && upload.desktopHeight != null ? [upload.desktopWidth, upload.desktopHeight] : null,
+    mobileSize: upload && upload.mobileWidth != null && upload.mobileHeight != null ? [upload.mobileWidth, upload.mobileHeight] : null,
+    sections: upload?.sections?.length ?? 0,
+    sectionThumbs: upload?.sections?.filter((s) => !!s.thumbKey).length ?? 0,
+    liveClips: storedLiveKeys.size,
+    liveClipsAttempted: input.liveClipsAttempted,
+    liveReused,
+    stills: upload ? upload.animations.reduce((n, a) => n + (a.meta?.frames.length ?? 0), 0) : 0,
+    scrollFrames: upload ? upload.animations.filter((a) => a.kind === "scroll").reduce((n, a) => n + (a.meta?.frameCount ?? 0), 0) : 0,
+    hoverCount: upload ? upload.animations.filter((a) => a.kind === "hover").length : 0,
+    assetsCount: upload?.assets?.length ?? 0,
+    assetsStatus: upload?.assetsStatus ?? null,
+    hasAltScheme: !!upload?.altScheme,
+    altScheme: upload?.altScheme?.scheme ?? null,
+    fontRequests: input.stats.fontRequests,
+    fontInlined: input.stats.fontInlined,
+    fontFailed: input.stats.fontFailed,
+    fontBytes: input.stats.fontBytes,
+    fontBudgetSkipped: input.stats.fontBudgetSkipped,
+    cssRequests: input.stats.cssRequests,
+    cssFailed: input.stats.cssFailed,
+    hasStyles: !!upload?.stylesKey,
+    hasStyleParts: !!upload?.stylesSummary,
+    hasSnapshot: !!upload?.snapshotKey,
+    hasText: !!upload?.text,
+    inViewPatches: input.inViewPatches,
+    mobileInViewPatches: input.mobileInViewPatches,
+    partial: !!upload?.partial,
+  }
 }
 
 export function classifyUploadKey(key: string): UploadFamily {

@@ -69,7 +69,7 @@ test("the idle worker saves key frames for what is pending, an unreadable record
     await owner.dispose()
     const pending = [item({ id: "good" }), item({ id: "broken" }), item({ id: "gone" })]
     const api = {
-      keyFramesPending: async () => pending.filter((p) => !saved.some((s) => s.id === p.id)),
+      keyFramesPending: async () => ({ items: pending.filter((p) => !saved.some((s) => s.id === p.id)), nextCursor: null }),
       recording: async (id: string) => (id === "good" ? recording.bytes : id === "broken" ? Buffer.from("not a video") : null),
       saveKeyFrames: async (id: string, body: { keyFrames: { unavailable?: string; frames: unknown[] }; sheet: Buffer | null }) => {
         if (id === "gone") return false // deleted while it was being worked on
@@ -103,7 +103,7 @@ test("a recording whose frames the browser can't decode is unreadable, so it is 
     await assert.rejects(keyFramesFor(owner, item(), junk), UnreadableRecordingError)
     const saved: { id: string; unavailable?: string }[] = []
     const worker = keyFramesWorker({
-      keyFramesPending: async () => (saved.length ? [] : [item({ id: "junk" })]),
+      keyFramesPending: async () => ({ items: saved.length ? [] : [item({ id: "junk" })], nextCursor: null }),
       recording: async () => junk,
       saveKeyFrames: async (id, body) => { saved.push({ id, unavailable: body.keyFrames.unavailable }); return true },
     }, () => {})
@@ -128,7 +128,7 @@ test("scroll owner can reopen after release while idle keyframe analysis runs on
     assert.equal(scrollOwner.disposed, false, "scroll released without disposing")
     const saved: string[] = []
     const worker = keyFramesWorker({
-      keyFramesPending: async () => (saved.length ? [] : [item({ id: "idle" })]),
+      keyFramesPending: async () => ({ items: saved.length ? [] : [item({ id: "idle" })], nextCursor: null }),
       recording: async () => hover.bytes,
       saveKeyFrames: async (id) => { saved.push(id); return true },
     }, () => {})

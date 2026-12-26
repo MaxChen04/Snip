@@ -236,3 +236,29 @@ test("key frames from an older analysis never replace newer ones, and leave thei
     await w.dispose()
   }
 })
+
+test("pending key frames endpoint pages past the 20-row cap with cursor and stays backward compatible", async () => {
+  const w = await localWorker()
+  try {
+    const labels = Array.from({ length: 25 }, (_, i) => `rec-${String(i).padStart(2, "0")}`)
+    await labelledRecordings(w, labels)
+
+    // Older agents omit cursor and still receive items capped at 20.
+    const first = (await (await w.agent("/key-frames/pending?version=1&limit=25")).json()) as { items: { id: string }[]; nextCursor: string | null }
+    assert.equal(first.items.length, 20)
+    assert.equal(typeof first.nextCursor, "string")
+
+    const second = (await (await w.agent(`/key-frames/pending?version=1&limit=20&cursor=${encodeURIComponent(first.nextCursor!)}`)).json()) as { items: { id: string }[]; nextCursor: string | null }
+    assert.equal(second.items.length, 5)
+    assert.equal(second.nextCursor, null)
+
+    const allIds = [...first.items, ...second.items].map((i) => i.id)
+    assert.equal(new Set(allIds).size, 25, "all 25 pending recordings returned without duplicates")
+
+    // Malformed cursor without separator falls back to the first page instead of skipping rows.
+    const malformed = (await (await w.agent(`/key-frames/pending?version=1&limit=5&cursor=${encodeURIComponent(btoa("no-separator"))}`)).json()) as { items: { id: string }[]; nextCursor: string | null }
+    assert.deepEqual(malformed.items.map((i) => i.id), first.items.slice(0, 5).map((i) => i.id))
+  } finally {
+    await w.dispose()
+  }
+})
