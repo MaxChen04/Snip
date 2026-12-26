@@ -276,7 +276,7 @@ test("SM-10: idle worker pages past 20+ transiently failing newest recordings, r
   // Advancing past retryMs makes previously suppressed recordings retryable again.
   clock += retryMs
   assert.equal(await worker.run(async () => crashed, signal), true)
-  assert.equal(downloaded.at(-1), "rec-00")
+  assert.equal(downloaded.at(-1), "rec-01")
 
   // Bounded suppression evicts earliest-expiring entries when full.
   let boundClock = 0
@@ -296,6 +296,55 @@ test("SM-10: idle worker pages past 20+ transiently failing newest recordings, r
   assert.deepEqual(boundDownloads, ["rec-00", "rec-01", "rec-02", "rec-00"])
   failHealthy = true
   assert.ok(logged.length >= 26)
+})
+
+test("SM-10: slow failures whose suppression expires mid-sweep do not starve older pending recordings", async () => {
+  const makeItem = (i: number): PendingKeyFrames => ({
+    id: `slow-${i}`,
+    kind: "hover",
+    recordingKey: `refs/r/1/p0/slow-${i}.webm`,
+    width: 64,
+    height: 48,
+    frames: [],
+    motion: [],
+  })
+  const rows = Array.from({ length: 7 }, (_, i) => makeItem(i + 1))
+  const saved: string[] = []
+  const attempted: string[] = []
+  let clock = 0
+  const worker = keyFramesWorker({
+    keyFramesPending: async (_version, limit, cursor) => {
+      const capped = Math.min(20, limit)
+      const remaining = rows.filter((r) => !saved.includes(r.id))
+      const start = cursor ? Number(cursor) : 0
+      const items = remaining.slice(start, start + capped)
+      return { items, nextCursor: start + capped < remaining.length ? String(start + capped) : null }
+    },
+    recording: async (id) => {
+      attempted.push(id)
+      // Simulate the 60-second download timeout on the six newest recordings.
+      if (id !== "slow-7") {
+        clock += 60_000
+        throw new Error("it took longer than 60 s")
+      }
+      return Buffer.from("not a video")
+    },
+    saveKeyFrames: async (id) => { saved.push(id); return true },
+  }, () => {}, { retryMs: 5 * 60_000, quietMs: 5 * 60_000, now: () => clock })
+
+  const signal = new AbortController().signal
+  // Turns 1..6 hit 60s timeouts; by t=360s slow-1's 5-minute suppression has already expired.
+  for (let i = 0; i < 6; i++) assert.equal(await worker.run(async () => ({} as Browser), signal), true)
+  assert.equal(clock, 360_000)
+
+  // Turn 7 must finish the sweep and process slow-7 instead of restarting at slow-1.
+  assert.equal(await worker.run(async () => ({} as Browser), signal), true)
+  assert.deepEqual(saved, ["slow-7"])
+  assert.deepEqual(attempted, ["slow-1", "slow-2", "slow-3", "slow-4", "slow-5", "slow-6", "slow-7"])
+
+  // Once the sweep completes, the expired slow-1 becomes retryable again immediately.
+  assert.equal(await worker.run(async () => ({} as Browser), signal), true)
+  assert.equal(attempted.at(-1), "slow-1")
 })
 
 test("AB-7: timing out a recording download aborts the underlying fetch signal", async () => {

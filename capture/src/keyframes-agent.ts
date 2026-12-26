@@ -223,17 +223,13 @@ export function keyFramesWorker(
   const now = options.now ?? Date.now
   const keyOf = (item: Pick<PendingKeyFrames, "id" | "recordingKey">) => `${item.id}\0${item.recordingKey}`
   const suppressed = new Map<string, number>() // recording identity -> timestamp when retry is allowed again
+  const failedThisSweep = new Set<string>() // identities failed in the current backlog sweep so expired slow failures cannot starve older items
   let scanCursor: string | null = null
   let nextCheck = 0
   const pruneSuppressed = (at: number) => {
-    let pruned = false
     for (const [key, until] of suppressed) {
-      if (until <= at) {
-        suppressed.delete(key)
-        pruned = true
-      }
+      if (until <= at) suppressed.delete(key)
     }
-    return pruned
   }
   const earliestExpiry = () => {
     let min = Infinity
@@ -244,6 +240,7 @@ export function keyFramesWorker(
     pruneSuppressed(at)
     const key = keyOf(item)
     suppressed.delete(key)
+    failedThisSweep.delete(key)
     while (suppressed.size >= maxSuppressed) {
       let dropKey: string | undefined
       let dropUntil = Infinity
@@ -252,33 +249,53 @@ export function keyFramesWorker(
       }
       if (!dropKey) break
       suppressed.delete(dropKey)
+      failedThisSweep.delete(dropKey)
     }
     suppressed.set(key, at + retryMs)
+    failedThisSweep.add(key)
+    while (failedThisSweep.size > maxSuppressed) {
+      const oldest = failedThisSweep.values().next().value
+      if (oldest === undefined) break
+      failedThisSweep.delete(oldest)
+    }
   }
+  const skipInSweep = (key: string) => suppressed.has(key) || failedThisSweep.has(key)
   return {
     nudge() { nextCheck = 0; scanCursor = null },
     /** True when it did some work, so the caller can look for more without waiting. */
     async run(browser: () => Promise<Browser>, signal: AbortSignal, itemMs = ITEM_MS): Promise<boolean> {
       const startNow = now()
       if (startNow < nextCheck || signal.aborted) return false
-      if (pruneSuppressed(startNow)) scanCursor = null
+      pruneSuppressed(startNow)
       let item: PendingKeyFrames | undefined
       let cursor = scanCursor
       const seenCursors = new Set<string>(cursor ? [cursor] : [])
       let hitScanLimit = false
+      let wrapped = false
       for (let pages = 0; ; pages++) {
         if (pages >= maxScanPages) { hitScanLimit = true; break }
         const page = await api.keyFramesPending(KEY_FRAMES_VERSION, pageLimit, cursor).catch(() => undefined)
         if (page === undefined) { nextCheck = now() + quietMs; return false }
         if (page === null) { nextCheck = now() + UNSUPPORTED_MS; return false }
-        const found = page.items.find((p) => !suppressed.has(keyOf(p)))
+        const found = page.items.find((p) => !skipInSweep(keyOf(p)))
         if (found) {
           item = found
           scanCursor = cursor
           break
         }
         if (!page.nextCursor || seenCursors.has(page.nextCursor)) {
+          let hasExpiredSweepFailure = false
+          for (const key of failedThisSweep) {
+            if (!suppressed.has(key)) { hasExpiredSweepFailure = true; break }
+          }
+          failedThisSweep.clear()
           scanCursor = null
+          cursor = null
+          seenCursors.clear()
+          if (!wrapped && hasExpiredSweepFailure) {
+            wrapped = true
+            continue
+          }
           break
         }
         seenCursors.add(page.nextCursor)
