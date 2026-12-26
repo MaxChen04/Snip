@@ -36,7 +36,7 @@ import { redirectChain } from "./redirects"
 import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, resolveScrollQuantizer, type Recording } from "./video"
-import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget, type BuiltAsset } from "./assets"
+import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget, type AssetWatch, type BuiltAsset } from "./assets"
 import { providerFor, readAccount, signedIn, type Provider, type StorageState } from "./accounts"
 import { classifyUploadKey, type CaptureObserver, type CapturePhase, type ScreencastStats, type SnapshotStats, type SpanOutcome } from "./observer"
 
@@ -292,12 +292,24 @@ export function duplicateOf(
   return null
 }
 
+async function disposeResponse(res: { dispose(): Promise<void> }) {
+  try {
+    await res.dispose()
+  } catch {
+    // Best-effort cleanup so disposal errors never mask the request outcome.
+  }
+}
+
 async function sitemapUrls(context: BrowserContext, root: URL): Promise<string[]> {
   try {
     const res = await context.request.get(new URL("/sitemap.xml", root).href, { timeout: 10_000 })
-    if (!res.ok()) return []
-    const xml = await res.text()
-    return [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1]!).filter((u) => !u.endsWith(".xml")).slice(0, 500)
+    try {
+      if (!res.ok()) return []
+      const xml = await res.text()
+      return [...xml.matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)].map((m) => m[1]!).filter((u) => !u.endsWith(".xml")).slice(0, 500)
+    } finally {
+      await disposeResponse(res)
+    }
   } catch {
     return []
   }
@@ -842,8 +854,13 @@ export function iconType(b: Buffer): { ext: string; type: string } | null {
 async function storeIcon(context: BrowserContext, api: SnipApi, url: string, prefix: string): Promise<string | null> {
   try {
     const res = await context.request.get(url, { timeout: 10_000 })
-    if (!res.ok() || Number(res.headers()["content-length"]) > ICON_MAX_BYTES) return null
-    const body = await res.body()
+    let body: Buffer
+    try {
+      if (!res.ok() || Number(res.headers()["content-length"]) > ICON_MAX_BYTES) return null
+      body = await res.body()
+    } finally {
+      await disposeResponse(res)
+    }
     const icon = body.length <= ICON_MAX_BYTES ? iconType(body) : null
     return icon ? await api.upload(`${prefix}/icon.${icon.ext}`, body, icon.type) : null
   } catch {
@@ -2269,27 +2286,47 @@ async function buildSnapshot(page: PwPage, context: BrowserContext, sidecar: Bro
           if (u.startsWith("data:")) continue
           if (hasWoff2 && !/woff2/i.test(u)) continue
           let data = fontCache.get(u)
-          if (!data && fontBytes < FONT_BUDGET) {
+          if (!data) {
+            const remaining = FONT_BUDGET - fontBytes
+            if (remaining <= 0) {
+              if (stats) stats.fontBudgetSkipped++
+              continue
+            }
             const fontSpan = obs ? obs.observer.startSpan({ phase: "desktop_snapshot_fonts", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: snapSpan!.id }) : undefined
             let fontOutcome: SpanOutcome = "error"
             if (stats) stats.fontRequests++
             try {
               const res = await sidecar.request.get(u, { timeout: 10_000 })
-              tick() // answered; a request that times out is not progress, or a page of slow-dying requests would never run out
-              if (res.ok()) {
-                const body = await res.body()
-                fontBytes += body.length
-                if (stats) {
-                  stats.fontInlined++
-                  stats.fontBytes += body.length
+              try {
+                tick() // answered; a request that times out is not progress, or a page of slow-dying requests would never run out
+                if (res.ok()) {
+                  const declared = Number(res.headers()["content-length"])
+                  if (Number.isFinite(declared) && declared > remaining) {
+                    if (stats) stats.fontBudgetSkipped++
+                    fontOutcome = "skipped"
+                  } else {
+                    const body = await res.body()
+                    if (body.length > remaining) {
+                      if (stats) stats.fontBudgetSkipped++
+                      fontOutcome = "skipped"
+                    } else {
+                      fontBytes += body.length
+                      if (stats) {
+                        stats.fontInlined++
+                        stats.fontBytes += body.length
+                      }
+                      const mime = /woff2/i.test(u) ? "font/woff2" : /woff/i.test(u) ? "font/woff" : /otf/i.test(u) ? "font/otf" : "font/ttf"
+                      data = `data:${mime};base64,${body.toString("base64")}`
+                      fontCache.set(u, data)
+                      fontOutcome = "ok"
+                    }
+                  }
+                } else {
+                  if (stats) stats.fontFailed++
+                  fontOutcome = "error"
                 }
-                const mime = /woff2/i.test(u) ? "font/woff2" : /woff/i.test(u) ? "font/woff" : /otf/i.test(u) ? "font/otf" : "font/ttf"
-                data = `data:${mime};base64,${body.toString("base64")}`
-                fontCache.set(u, data)
-                fontOutcome = "ok"
-              } else {
-                if (stats) stats.fontFailed++
-                fontOutcome = "error"
+              } finally {
+                await disposeResponse(res)
               }
             } catch {
               if (stats) stats.fontFailed++
@@ -2298,8 +2335,6 @@ async function buildSnapshot(page: PwPage, context: BrowserContext, sidecar: Bro
             } finally {
               if (fontSpan) fontSpan.end(fontOutcome)
             }
-          } else if (!data && stats) {
-            stats.fontBudgetSkipped++
           }
           if (data) next = next.split(`url("${u}")`).join(`url("${data}")`)
         }
@@ -2319,13 +2354,17 @@ async function buildSnapshot(page: PwPage, context: BrowserContext, sidecar: Bro
         if (stats) stats.cssRequests++
         try {
           const res = await context.request.get(s.href, { timeout: 15_000 })
-          tick()
-          if (res.ok()) {
-            css = await res.text()
-            cssOutcome = "ok"
-          } else {
-            if (stats) stats.cssFailed++
-            css = `/* failed to fetch ${s.href} */`
+          try {
+            tick()
+            if (res.ok()) {
+              css = await res.text()
+              cssOutcome = "ok"
+            } else {
+              if (stats) stats.cssFailed++
+              css = `/* failed to fetch ${s.href} */`
+            }
+          } finally {
+            await disposeResponse(res)
           }
         } catch {
           if (stats) stats.cssFailed++
@@ -2338,9 +2377,20 @@ async function buildSnapshot(page: PwPage, context: BrowserContext, sidecar: Bro
       html = html.replace(`${snap.token}${i}__`, () => css!.replace(/<\/style/gi, "<\\/style"))
     }
     // Inline <style> blocks resolve against <base href>, but fonts still need inlining for CORS.
-    html = await replaceAsync(html, /<style([^>]*)>([\s\S]*?)<\/style>/g, async (m, attrs: string, body: string) =>
-      /@font-face/.test(body) && !/data-rs-href/.test(attrs) ? `<style${attrs}>${await inlineFonts(absolutize(body, page.url()))}</style>` : m,
-    )
+    // Process sequentially in document order so font caching and budget admission stay atomic.
+    const styleRe = /<style([^>]*)>([\s\S]*?)<\/style>/g
+    let out = ""
+    let cursor = 0
+    for (const match of html.matchAll(styleRe)) {
+      const index = match.index!
+      const [full, attrs = "", body = ""] = match
+      out += html.slice(cursor, index)
+      out += /@font-face/.test(body) && !/data-rs-href/.test(attrs)
+        ? `<style${attrs}>${await inlineFonts(absolutize(body, page.url()))}</style>`
+        : full
+      cursor = index + full.length
+    }
+    html = out + html.slice(cursor)
     snapOutcome = "ok"
     return html
   } catch (error) {
@@ -2349,17 +2399,6 @@ async function buildSnapshot(page: PwPage, context: BrowserContext, sidecar: Bro
   } finally {
     if (snapSpan) snapSpan.end(snapOutcome, stats ? { ...stats } : undefined)
   }
-}
-
-async function replaceAsync(s: string, re: RegExp, fn: (...m: string[]) => Promise<string>) {
-  const parts: Promise<string>[] = []
-  s.replace(re, (...m) => {
-    parts.push(fn(...(m.slice(0, -2) as string[])))
-    return ""
-  })
-  const done = await Promise.all(parts)
-  let i = 0
-  return s.replace(re, () => done[i++]!)
 }
 
 function mergeTokens(list: DesignTokens[]): DesignTokens | null {
@@ -2972,6 +3011,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     })()
     const pageRenderer = createOwner()
     let uploadRenderer: SheetRenderer | null = null
+    const pageAssetWatch: { current: AssetWatch | null } = { current: null }
     let mobileTask: Promise<MobileResult> | undefined
     let mobileResult: MobileResult = { kind: "absent" }
     const publishMobile = (next: MobileResult) => {
@@ -3006,6 +3046,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         ownedDesktop = await pageScope.open(desktop)
         dPage = ownedDesktop.page
         assetWatch = collectAssets && assetBudget.remaining > 0 ? watchAssets(dPage) : null
+        pageAssetWatch.current = assetWatch
         // Files the page itself (not an embed) could not load: with a flat shot they say the page came out blank for lack of them.
         dPage.on("requestfailed", (r) => { if (!r.isNavigationRequest() && r.failure()?.errorText !== "net::ERR_ABORTED" && r.frame() === dPage.mainFrame()) failedLoads++ })
         dPage.on("response", (r) => { if (r.status() >= 400 && !r.request().isNavigationRequest() && r.frame() === dPage.mainFrame()) failedLoads++ })
@@ -3394,12 +3435,11 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (assetWatch) {
             const settleSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_asset_settle", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
             try {
-              await assetWatch.settle(3000)
+              await assetWatch.finish(3000)
             } finally {
               if (settleSpan) settleSpan.end("ok")
             }
           }
-          assetWatch?.stop()
           const closeSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_close", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           try {
             await ownedDesktop.close()
@@ -3514,7 +3554,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           const decodeDiagnostics = guardState?.decodeDiagnostics
           let builtAssets: BuiltAsset[] | null = null
           let desktopCrops: Buffer[] | null = null
-          const needsBaseAssets = features.has("assets") && !!assetWatch && !!domAssets
+          const frozenAssets = assetWatch ? await assetWatch.finish(0) : null
+          const needsBaseAssets = features.has("assets") && !!frozenAssets && !!domAssets
           const needsBaseSections = features.has("sections")
           if (needsBaseAssets || needsBaseSections) {
             const desktopPixels = createShotPixelSource(desktopShot.buf, {
@@ -3526,7 +3567,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               if (needsBaseAssets) {
                 const ppAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_assets", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
                 try {
-                  builtAssets = await buildPageAssets(assetWatch!, domAssets!, desktopPixels, tick)
+                  builtAssets = await buildPageAssets(frozenAssets!, domAssets!, desktopPixels, tick)
                 } catch (e) {
                   if (e instanceof JobGoneError) throw e
                   const reason = (e as Error).message.split("\n")[0] ?? String(e)
@@ -3804,7 +3845,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             partialStages = Object.freeze({ ...partialStages, mobile })
           }
           deadline.clear()
-          page.assetWatch?.stop()
+          await page.assetWatch?.finish(0)
           await within(TEARDOWN_MS, Promise.allSettled([pageScope.closeAll(e instanceof Error ? e : undefined), disposeOwner(pageRenderer)]))
           log(`  ! ${path} saving what was captured as a partial page: ${String(e).split("\n")[0]}`)
           saveInput = { kind: "partial", data: partialStages }
@@ -3860,6 +3901,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       if (captured === 0 && job.mode === "single") throw e
       if (failures > Math.max(5, job.maxPages)) throw e
     } finally {
+      void pageAssetWatch.current?.finish(0)
       const closeScope = pageScope.closeAll()
       deadline.clear()
       // Closing a page ends every call still waiting on it, an unresponsive one included. Nothing here waits on that for long: the next page must not.
@@ -3962,3 +4004,7 @@ export const likelyInViewForTest = likelyInView
 export const fullPageShotAtForTest = fullPageShot
 export const loadForTest = load
 export const screenshotForTest = screenshot
+export const sitemapUrlsForTest = sitemapUrls
+export const storeIconForTest = storeIcon
+export const buildSnapshotForTest = buildSnapshot
+export const FONT_BUDGET_FOR_TEST = FONT_BUDGET
