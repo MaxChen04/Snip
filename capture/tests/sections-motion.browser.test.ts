@@ -1053,3 +1053,281 @@ test("recordLiveSections fallback rejects a clip whose motion stops before the q
     await browser.close()
   }
 })
+
+test("recordLiveSections restores the ordinary viewport before falling back after a failed tall growth", { timeout: 60_000 }, async () => {
+  const { recordLiveSections } = await import("../src/capture")
+  const { createGeometryDiagnostics } = await import("../src/frame-geometry")
+  const { createSheetRenderer } = await import("../src/sheet")
+  const sharp = (await import("sharp")).default
+  const { browser, policy } = await (await import("./browser-launcher")).launchTestBrowser()
+  const owner = createSheetRenderer(browser)
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    // A 100vh block makes docHeight jump when the viewport grows from 900 to 1200, forcing layout-shift rejection.
+    await page.setContent(`<style>body{margin:0}.s{height:1200px;background:#2040ff}.vh{height:100vh}</style><section class="s"></section><div class="vh"></div>`)
+    const probeA = (await sharp({ create: { width: 1440, height: 900, channels: 3, background: { r: 32, g: 64, b: 255 } } }).jpeg().toBuffer()).toString("base64")
+    const probeB = (await sharp({ create: { width: 1440, height: 900, channels: 3, background: { r: 255, g: 80, b: 32 } } }).jpeg().toBuffer()).toString("base64")
+    const trace: string[] = []
+    const origSetViewportSize = page.setViewportSize.bind(page)
+    page.setViewportSize = async (size) => {
+      trace.push(`viewport:${size.height}`)
+      return origSetViewportSize(size)
+    }
+    const origNewCdp = page.context().newCDPSession.bind(page.context())
+    let castCount = 0
+    ;(page.context() as unknown as { newCDPSession: typeof origNewCdp }).newCDPSession = async (p) => {
+      const real = await origNewCdp(p)
+      const listeners = new Set<(ev: unknown) => void>()
+      let timers: ReturnType<typeof setTimeout>[] = []
+      return {
+        on: (ev: string, fn: (e: unknown) => void) => { if (ev === "Page.screencastFrame") listeners.add(fn); else real.on(ev as never, fn as never) },
+        off: (ev: string, fn: (e: unknown) => void) => { if (ev === "Page.screencastFrame") listeners.delete(fn); else real.off(ev as never, fn as never) },
+        send: async (method: string, params?: { maxHeight?: number }) => {
+          if (method === "Page.screencastFrameAck") return {}
+          if (method === "Page.startScreencast") {
+            const h = params?.maxHeight ?? 0
+            trace.push(`cast:${h}`)
+            const idx = ++castCount
+            if (idx === 1 && h === 900) {
+              timers.push(setTimeout(() => { for (const fn of listeners) fn({ data: probeA, metadata: { scrollOffsetY: 0, pageScaleFactor: 1, offsetTop: 0 }, sessionId: 1 }) }, 20))
+              timers.push(setTimeout(() => { for (const fn of listeners) fn({ data: probeB, metadata: { scrollOffsetY: 0, pageScaleFactor: 1, offsetTop: 0 }, sessionId: 2 }) }, 80))
+            }
+            return {}
+          }
+          if (method === "Page.stopScreencast") { timers.forEach(clearTimeout); timers = []; return {} }
+          return real.send(method as never, params as never)
+        },
+        detach: async () => { timers.forEach(clearTimeout); timers = []; return real.detach() },
+      } as unknown as typeof real
+    }
+    const diag = createGeometryDiagnostics()
+    await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag, renderer: owner })
+    const growIdx = trace.indexOf("viewport:1200")
+    const restoreIdx = trace.indexOf("viewport:900", growIdx + 1)
+    const ordinaryCastIdx = trace.indexOf("cast:900", growIdx + 1)
+    assert.ok(growIdx >= 0 && restoreIdx > growIdx && ordinaryCastIdx > restoreIdx, `expected grow -> restore -> ordinary cast, got ${JSON.stringify(trace)}`)
+    assert.equal(diag.restoreFailures, 0)
+    assert.ok(diag.events.some((e) => e.phase === "grow" && e.reason === "layout-shift"))
+    assert.equal(await page.evaluate(() => (window as unknown as { __snipHoldResize: boolean }).__snipHoldResize), false)
+  } finally {
+    await owner.dispose()
+    await browser.close()
+  }
+})
+
+test("recordLiveSections blocks screenshot fallback when post-repair layout revalidation fails", { timeout: 60_000 }, async () => {
+  const { recordLiveSections } = await import("../src/capture")
+  const { createGeometryDiagnostics } = await import("../src/frame-geometry")
+  const { createSheetRenderer } = await import("../src/sheet")
+  const sharp = (await import("sharp")).default
+  const { browser } = await (await import("./browser-launcher")).launchTestBrowser()
+  const owner = createSheetRenderer(browser)
+  try {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } })
+    await page.setContent(`<style>body{margin:0}.s{height:1200px;background:#2040ff}</style><section class="s"></section>`)
+    const probeA = (await sharp({ create: { width: 1440, height: 900, channels: 3, background: { r: 32, g: 64, b: 255 } } }).jpeg().toBuffer()).toString("base64")
+    const probeB = (await sharp({ create: { width: 1440, height: 900, channels: 3, background: { r: 255, g: 80, b: 32 } } }).jpeg().toBuffer()).toString("base64")
+    const shortTall = (await sharp({ create: { width: 1440, height: 1113, channels: 3, background: { r: 32, g: 64, b: 255 } } }).jpeg().toBuffer()).toString("base64")
+    const origNewCdp = page.context().newCDPSession.bind(page.context())
+    ;(page.context() as unknown as { newCDPSession: typeof origNewCdp }).newCDPSession = async (p) => {
+      const real = await origNewCdp(p)
+      const listeners = new Set<(ev: unknown) => void>()
+      let timers: ReturnType<typeof setTimeout>[] = []
+      let iv: ReturnType<typeof setInterval> | undefined
+      return {
+        on: (ev: string, fn: (e: unknown) => void) => { if (ev === "Page.screencastFrame") listeners.add(fn); else real.on(ev as never, fn as never) },
+        off: (ev: string, fn: (e: unknown) => void) => { if (ev === "Page.screencastFrame") listeners.delete(fn); else real.off(ev as never, fn as never) },
+        send: async (method: string, params?: { maxHeight?: number }) => {
+          if (method === "Page.screencastFrameAck") return {}
+          if (method === "Emulation.setVisibleSize") {
+            // Mutate document layout when repair runs so post-repair layoutOk fails.
+            await page.evaluate(() => {
+              const s = document.querySelector(".s") as HTMLElement
+              s.style.height = "1600px"
+            })
+            return {}
+          }
+          if (method === "Page.startScreencast") {
+            if (params?.maxHeight === 900) {
+              timers.push(setTimeout(() => { for (const fn of listeners) fn({ data: probeA, metadata: { scrollOffsetY: 0, pageScaleFactor: 1, offsetTop: 0 }, sessionId: 1 }) }, 20))
+              timers.push(setTimeout(() => { for (const fn of listeners) fn({ data: probeB, metadata: { scrollOffsetY: 0, pageScaleFactor: 1, offsetTop: 0 }, sessionId: 2 }) }, 80))
+            } else {
+              iv = setInterval(() => {
+                for (const fn of listeners) fn({ data: shortTall, metadata: { scrollOffsetY: 0, pageScaleFactor: 1, offsetTop: 0 }, sessionId: 3 })
+              }, 30)
+            }
+            return {}
+          }
+          if (method === "Page.stopScreencast") { timers.forEach(clearTimeout); timers = []; clearInterval(iv); return {} }
+          return real.send(method as never, params as never)
+        },
+        detach: async () => { timers.forEach(clearTimeout); timers = []; clearInterval(iv); return real.detach() },
+      } as unknown as typeof real
+    }
+    const diag = createGeometryDiagnostics()
+    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: true, diagnostics: diag, renderer: owner })
+    assert.equal(clips[0], null)
+    assert.ok(diag.visibleSizeAttempts >= 1, "repair was attempted")
+    assert.equal(diag.windowFallbacks, 0, "screenshot fallback must be blocked when layoutOk is false")
+    assert.ok(diag.events.some((e) => e.phase === "live-repair" && e.reason === "layout-shift"), `expected live-repair layout-shift event, got ${JSON.stringify(diag.events)}`)
+    assert.equal(page.viewportSize()?.height, 900, "viewport restored after rejected repair")
+    assert.equal(await page.evaluate(() => (window as unknown as { __snipHoldResize: boolean }).__snipHoldResize), false)
+  } finally {
+    await owner.dispose()
+    await browser.close()
+  }
+})
+
+test("fullPageShot preserves inline content-visibility !important and ignores pre-existing data-snip-cv attributes", async () => {
+  const { fullPageShotForTest, HOLD_RESIZE_FOR_TEST } = await import("../src/capture")
+  const browser = await launch()
+  try {
+    const context = await browser.newContext({ viewport: { width: 800, height: 600 } })
+    await context.addInitScript(HOLD_RESIZE_FOR_TEST)
+    const page = await context.newPage()
+    const html = `
+      <style>body { margin: 0 } .sheet-auto { content-visibility: auto; contain-intrinsic-size: auto 300px; height: 300px; background: rgb(0, 160, 0) }</style>
+      <div style="height: 1200px"></div>
+      <div id="inline-imp" data-snip-cv="keep-auto" style="content-visibility: auto !important; contain-intrinsic-size: auto 300px; height: 300px; background: rgb(0, 160, 0)"></div>
+      <div id="inline-plain" style="content-visibility: auto; contain-intrinsic-size: auto 300px; height: 300px; background: rgb(0, 160, 0)"></div>
+      <div id="sheet-only" class="sheet-auto"></div>
+      <div id="hidden-owned" data-snip-cv="keep-hidden" style="content-visibility: hidden !important; height: 200px"></div>
+      <div id="plain-attr" data-snip-cv="keep-plain" style="color: red"></div>
+    `
+    await context.route("http://snip.test/", (route) => route.fulfill({ contentType: "text/html", body: html }))
+    await page.goto("http://snip.test/")
+    await fullPageShotForTest(page)
+    const state = await page.evaluate(() =>
+      Object.fromEntries(
+        ["inline-imp", "inline-plain", "sheet-only", "hidden-owned", "plain-attr"].map((id) => {
+          const el = document.getElementById(id) as HTMLElement
+          return [id, {
+            cv: el.style.getPropertyValue("content-visibility"),
+            prio: el.style.getPropertyPriority("content-visibility"),
+            attr: el.getAttribute("data-snip-cv"),
+          }]
+        }),
+      ),
+    )
+    assert.deepEqual(state["inline-imp"], { cv: "auto", prio: "important", attr: "keep-auto" })
+    assert.deepEqual(state["inline-plain"], { cv: "auto", prio: "", attr: null })
+    assert.deepEqual(state["sheet-only"], { cv: "", prio: "", attr: null })
+    assert.deepEqual(state["hidden-owned"], { cv: "hidden", prio: "important", attr: "keep-hidden" })
+    assert.deepEqual(state["plain-attr"], { cv: "", prio: "", attr: "keep-plain" })
+  } finally {
+    await browser.close()
+  }
+})
+
+test("captureOtherScheme separates optional capture errors from base-theme restore failures and stops downstream extraction", { timeout: 60_000 }, async () => {
+  const http = await import("node:http")
+  const { captureJob, captureOtherScheme } = await import("../src/capture")
+  const browser = await launch()
+  const prevAllow = process.env.ALLOW_PRIVATE_URLS
+  process.env.ALLOW_PRIVATE_URLS = "true"
+  const server = http.createServer((_req, res) => {
+    res.writeHead(200, { "content-type": "text/html" })
+    res.end(`<style>body { margin: 0; background: #fff; color: #111 } @media (prefers-color-scheme: dark) { body { background: #111; color: #eee } }</style><h1>Themed</h1>`)
+  })
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const origin = `http://127.0.0.1:${(server.address() as { port: number }).port}/`
+  try {
+    // 1. Optional failure to switch to alternate scheme skips cleanly without trying to restore base.
+    const page1 = await browser.newPage({ viewport: { width: 800, height: 600 }, colorScheme: "light" })
+    await page1.goto(origin)
+    const calls1: string[] = []
+    page1.emulateMedia = async (opts) => {
+      calls1.push(String(opts?.colorScheme))
+      throw new Error("alt switch failed")
+    }
+    assert.equal(await captureOtherScheme(page1, "light"), null)
+    assert.deepEqual(calls1, ["dark"])
+    await page1.close()
+
+    // 2. Failure to capture alternate scheme after switching still restores base and returns null.
+    const page2 = await browser.newPage({ viewport: { width: 800, height: 600 }, colorScheme: "light" })
+    await page2.goto(origin)
+    const origEmulate2 = page2.emulateMedia.bind(page2)
+    const origShot2 = page2.screenshot.bind(page2)
+    const calls2: string[] = []
+    let shots2 = 0
+    page2.emulateMedia = async (opts) => { calls2.push(String(opts?.colorScheme)); return origEmulate2(opts) }
+    page2.screenshot = async (opts) => {
+      if (++shots2 === 2) throw new Error("alt shot failed")
+      return origShot2(opts)
+    }
+    assert.equal(await captureOtherScheme(page2, "light"), null)
+    assert.deepEqual(calls2, ["dark", "light"])
+    await page2.close()
+
+    // 3. Base-theme restore rejection propagates instead of being swallowed.
+    const page3 = await browser.newPage({ viewport: { width: 800, height: 600 }, colorScheme: "light" })
+    await page3.goto(origin)
+    const origEmulate3 = page3.emulateMedia.bind(page3)
+    page3.emulateMedia = async (opts) => {
+      if (opts?.colorScheme === "light") throw new Error("base restore failed")
+      return origEmulate3(opts)
+    }
+    await assert.rejects(captureOtherScheme(page3, "light"), /base restore failed/)
+    await page3.close()
+
+    // 4. Inside captureJob, base-theme restore failure prevents desktop_styles and desktop_snapshot from running.
+    const phases: string[] = []
+    const origNewContext = browser.newContext.bind(browser)
+    const wrappedBrowser = new Proxy(browser, {
+      get(target, prop, receiver) {
+        if (prop === "newContext") {
+          return async (...args: Parameters<typeof origNewContext>) => {
+            const ctx = await origNewContext(...args)
+            const origNewPage = ctx.newPage.bind(ctx)
+            ctx.newPage = async () => {
+              const p = await origNewPage()
+              const origEmulate = p.emulateMedia.bind(p)
+              let switchedDark = false
+              p.emulateMedia = async (opts) => {
+                if (opts?.colorScheme === "dark") {
+                  switchedDark = true
+                  return origEmulate(opts)
+                }
+                if (switchedDark && opts?.colorScheme === "light") {
+                  throw new Error("base restore failed in job")
+                }
+                return origEmulate(opts)
+              }
+              return p
+            }
+            return ctx
+          }
+        }
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    const api = {
+      upload: async (key: string) => key,
+      addPage: async () => ({ kept: false }),
+      complete: async () => {},
+      fail: async () => {},
+      heartbeat: async () => {},
+      progress: async () => {},
+      control: async () => null,
+      pause: async () => false,
+    }
+    const observer = {
+      startSpan: ({ phase }: { phase: string }) => {
+        phases.push(phase)
+        return { id: phases.length, end: () => {} }
+      },
+    }
+    const job = { id: "scheme-restore", url: origin, mode: "single", maxPages: 1, attempt: "a".repeat(32), resume: null, options: { colorScheme: "light" }, features: ["schemes", "partial"] }
+    await captureJob(wrappedBrowser, api as never, job as never, undefined, undefined, { observer: observer as never, pageStallMs: 30_000 })
+    assert.ok(phases.includes("desktop_other_scheme"), `expected desktop_other_scheme in ${JSON.stringify(phases)}`)
+    assert.equal(phases.includes("desktop_styles"), false, `desktop_styles must not run after base restore failure: ${JSON.stringify(phases)}`)
+    assert.equal(phases.includes("desktop_snapshot"), false, `desktop_snapshot must not run after base restore failure: ${JSON.stringify(phases)}`)
+  } finally {
+    server.closeAllConnections()
+    await new Promise<void>((resolve) => server.close(() => resolve()))
+    if (prevAllow === undefined) delete process.env.ALLOW_PRIVATE_URLS
+    else process.env.ALLOW_PRIVATE_URLS = prevAllow
+    await browser.close()
+  }
+})

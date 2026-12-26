@@ -1,4 +1,5 @@
 import type { BrowserContext, CDPSession, Page } from "playwright"
+import { withTimeout } from "./deadline"
 
 /**
  * Enforcing document sandbox injected into committing HTTP(S) Document responses on guarded capture pages before commit.
@@ -171,16 +172,6 @@ export function prepareFulfillHeaders(headers: HeaderEntry[]): { ok: true; heade
   }
   out.push({ name: "Content-Security-Policy", value: POPUP_SANDBOX_CSP })
   return { ok: true, headers: out }
-}
-
-function withTimeout<T>(ms: number, promise: Promise<T>, label: string): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
-    }),
-  ]).finally(() => clearTimeout(timer))
 }
 
 export type GuardedDecision =

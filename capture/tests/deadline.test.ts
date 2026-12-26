@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { diagnoseCaptureError } from "../../web/shared/capture-errors"
-import { PAGE_STALL_MS, PageDeadlineError, pageDeadline, within } from "../src/deadline"
+import { PAGE_STALL_MS, PageDeadlineError, pageDeadline, within, withTimeout } from "../src/deadline"
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 const never = () => new Promise<never>(() => {})
@@ -117,4 +117,18 @@ test("within() waits for its work but never longer than the limit, and never fai
 
   await within(1_000, Promise.reject(new Error("closing failed")))
   await within(1_000, undefined)
+})
+
+test("withTimeout() resolves, rejects on timeout with its label, and clears its timer", async (t) => {
+  const clearSpy = t.mock.method(globalThis, "clearTimeout")
+  assert.equal(await withTimeout(5_000, delay(10).then(() => "ok"), "fast"), "ok")
+  assert.equal(clearSpy.mock.calls.length, 1, "timer cleared on resolve")
+
+  await assert.rejects(withTimeout(5_000, Promise.reject(new Error("boom")), "failing"), /boom/)
+  assert.equal(clearSpy.mock.calls.length, 2, "timer cleared on inner rejection")
+
+  await assert.rejects(withTimeout(30, never(), "Emulation.setVisibleSize"), {
+    message: "Emulation.setVisibleSize timed out after 30ms",
+  })
+  assert.equal(clearSpy.mock.calls.length, 3, "timer cleared on timeout")
 })
