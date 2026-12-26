@@ -212,6 +212,33 @@ test("scroll recording streams frames into a half-size video and keeps full-size
   }
 })
 
+test("screencast stop settles pending reads, rejects overlapping reads, and excludes misses from kept count", async () => {
+  const session = Object.assign(new EventEmitter(), { send: async () => ({}) })
+  const stats = { attempts: 0, received: 0, kept: 0, maxMissStreak: 0, gaveUp: false, perStep: false }
+  const valid = (await solidPng(720, 450, 20, 100, 200)).toString("base64")
+  const cast = await screencast(session as unknown as CDPSession, 720, 450, 500, "png", stats)
+
+  // Misses increment attempts, never kept.
+  await cast.scrolled()
+  const timedOut = await cast.frameAt(0)
+  assert.equal(timedOut, null)
+  assert.deepEqual([stats.attempts, stats.kept, stats.maxMissStreak, stats.gaveUp], [1, 0, 1, false])
+
+  // Overlapping frameAt() rejects explicitly without displacing the active waiter.
+  const waiting = cast.frameAt(40)
+  await assert.rejects(cast.frameAt(80), /Overlapping/)
+  session.emit("Page.screencastFrame", { data: valid, metadata: { scrollOffsetY: 40 }, sessionId: 1 })
+  assert.ok(await waiting)
+  assert.deepEqual([stats.attempts, stats.kept, stats.maxMissStreak], [2, 1, 1])
+
+  // stop() settles an in-flight frameAt() read to null instead of hanging or counting a miss.
+  const pending = cast.frameAt(120)
+  await cast.stop()
+  assert.equal(await pending, null)
+  assert.deepEqual([stats.attempts, stats.kept, stats.maxMissStreak, stats.gaveUp], [3, 1, 1, false])
+  assert.equal(await cast.frameAt(160), null, "reads after stop return null immediately")
+})
+
 test("recordScroll requires an explicit SheetRenderer when recording", async () => {
   const { browser } = await launchTestBrowser()
   try {

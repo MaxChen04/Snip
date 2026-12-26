@@ -100,3 +100,14 @@ export async function within(ms: number, work: PromiseLike<unknown> | undefined)
     clearTimeout(timer)
   }
 }
+
+/** Wait for `promise`, rejecting with a labelled timeout error if it does not settle within `ms`. */
+export function withTimeout<T>(ms: number, promise: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  return Promise.race([
+    promise,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
+    }),
+  ]).finally(() => clearTimeout(timer))
+}

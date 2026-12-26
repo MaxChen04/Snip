@@ -4,7 +4,7 @@ import sharp from "sharp"
 import type { Browser, BrowserContext, BrowserContextOptions, CDPSession, Download as PwDownload, Frame as PwFrame, Page as PwPage, Response as PwResponse } from "playwright"
 import type { CrawlState, DesignTokens, Job, JobComplete, MotionEntry, PageSection, PageUpload, PageWarning } from "../../web/shared/types"
 import { JobGoneError, SnipUnreachableError, uploadStyleParts, uploadText, type SnipApi } from "./api"
-import { PAGE_STALL_MS, pageDeadline, within } from "./deadline"
+import { PAGE_STALL_MS, pageDeadline, within, withTimeout } from "./deadline"
 import type { CapturedStyles } from "../../web/shared/style-parts"
 import { imageSize, type Frame } from "./gif"
 import {
@@ -498,11 +498,14 @@ export async function screencast(
   diagnostics?: FrameGeometryDiagnostics,
 ) {
   const expected: Size = { width, height }
+  type PendingRead = { y: number; settle: (entry: ScreencastEntry | null) => void }
   let latest: ScreencastEntry | null = null
-  let waiting: { y: number; done: (entry: ScreencastEntry) => void; clear: () => void } | null = null
+  let pending: PendingRead | null = null
+  let stopped = false
   let running = false
   let perStep = false
   let received = 0
+  let attempts = 0
   let kept = 0
   let misses = 0 // in a row
   const onFrame = ({ data, metadata, sessionId }: { data: string; metadata: ScreencastFrameMeta; sessionId: number }) => {
@@ -517,11 +520,8 @@ export async function screencast(
         ...(metadata?.offsetTop !== undefined ? { offsetTop: metadata.offsetTop } : {}),
       }
       latest = entry
-      if (waiting && Number.isFinite(entry.y) && Math.abs(waiting.y - entry.y) < 1) {
-        const w = waiting
-        waiting = null
-        w.clear()
-        w.done(entry)
+      if (pending && Number.isFinite(entry.y) && Math.abs(pending.y - entry.y) < 1) {
+        pending.settle(entry)
       }
     } catch {
       /* keep the CDP event loop alive even on malformed events */
@@ -535,16 +535,28 @@ export async function screencast(
     else await cdp.send("Page.stopScreencast").catch(() => {})
   }
   return {
-    scrolled: async () => { if (misses < 3) await run(true) },
+    scrolled: async () => { if (!stopped && misses < 3) await run(true) },
     frameAt: async (y: number) => {
-      if (misses >= 3) return null
-      if (stats) stats.attempts++
+      if (pending) throw new Error("Overlapping screencast frameAt() read")
+      if (stopped || misses >= 3) return null
+      attempts++
+      if (stats) stats.attempts = attempts
       const entry = latest && Number.isFinite(latest.y) && Math.abs(latest.y - y) < 1
         ? latest
         : await new Promise<ScreencastEntry | null>((resolve) => {
-          const timer = setTimeout(() => { waiting = null; resolve(null) }, waitMs)
-          waiting = { y, done: (d) => resolve(d), clear: () => clearTimeout(timer) }
+          let settled = false
+          const settle = (value: ScreencastEntry | null) => {
+            if (settled) return
+            settled = true
+            clearTimeout(timer)
+            if (pending === read) pending = null
+            resolve(value)
+          }
+          const timer = setTimeout(() => settle(null), waitMs)
+          const read: PendingRead = { y, settle }
+          pending = read
         })
+      if (stopped) return null
       let valid: Buffer | null = null
       if (entry) {
         const check = validateFrameBuffer(entry.data, expected, {
@@ -566,9 +578,10 @@ export async function screencast(
         }
       }
       misses = valid == null ? misses + 1 : 0
+      if (valid != null) kept++
       // Left running, the screencast also captures every frame an animation paints between steps. Once those outnumber
       // kept frames 3 to 1, stop it after each step: a restart costs one extra capture, cheaper than a running animation.
-      if (++kept >= 5 && received > kept * 3) perStep = true
+      if (attempts >= 5 && received > kept * 3) perStep = true
       if (stats) {
         stats.kept = kept
         stats.perStep = perStep
@@ -579,11 +592,8 @@ export async function screencast(
       return valid
     },
     stop: async () => {
-      if (waiting) {
-        const w = waiting
-        waiting = null
-        w.clear()
-      }
+      stopped = true
+      pending?.settle(null)
       cdp.off("Page.screencastFrame", onFrame)
       await run(false)
     },
@@ -929,12 +939,7 @@ async function changedShare(a: Buffer, b: Buffer, band: { top: number; height: n
 }
 
 /** A full-width horizontal band of an image, scaled to `out` (RGB, 8 bit), for comparing bands of images of different sizes. */
-const bandPixels = (img: Buffer, band: { top: number; height: number }, out: { width: number; height: number }, knownSize?: Size) => {
-  const size = knownSize ?? (() => {
-    const parsed = parseImageSize(img)
-    if (!parsed.ok) throw new GeometryError(parsed.reason, `Invalid image in bandPixels (${parsed.reason})`)
-    return parsed.size
-  })()
+const bandPixels = (img: Buffer, band: { top: number; height: number }, out: { width: number; height: number }, size: Size) => {
   if (!Number.isInteger(band.top) || !Number.isInteger(band.height) || band.top < 0 || band.height <= 0 || band.top + band.height > size.height) {
     throw new GeometryError("out-of-bounds", `Band ${band.top}+${band.height} exceeds ${size.height}px image`)
   }
@@ -1042,20 +1047,10 @@ export type LiveSectionsOptions = {
   renderer?: SheetRenderer
 }
 
-type ValidFrame = { buf: Buffer; size: Size; t: number; scrollOffsetY?: number; pageScaleFactor?: number; offsetTop?: number }
+type ValidFrame = { buf: Buffer; size: Size; t: number }
 type CastResult =
-  | { ok: true; frames: ValidFrame[]; from: number; to: number; fallback: boolean; changedCount: number; lastChangedAt: number }
-  | { ok: false; reason: GeometryReason; actual: Size | null; from: number; to: number }
-
-const withCdpTimeout = <T>(ms: number, promise: Promise<T>, label: string): Promise<T> => {
-  let timer: ReturnType<typeof setTimeout> | undefined
-  return Promise.race([
-    promise,
-    new Promise<never>((_, reject) => {
-      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms)
-    }),
-  ]).finally(() => clearTimeout(timer))
-}
+  | { ok: true; frames: ValidFrame[]; to: number; fallback: boolean; changedCount: number; lastChangedAt: number }
+  | { ok: false }
 
 const waitRafs = (page: PwPage) =>
   page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done())))).catch(() => {})
@@ -1075,7 +1070,7 @@ async function syncContentsSize(
   let cdp: CDPSession | null = opts.cdp ?? null
   try {
     cdp ??= await page.context().newCDPSession(page)
-    const win = await withCdpTimeout(
+    const win = await withTimeout(
       RESIZE_CDP_TIMEOUT_MS,
       cdp.send("Browser.getWindowForTarget", {}),
       "Browser.getWindowForTarget",
@@ -1083,7 +1078,7 @@ async function syncContentsSize(
     if (typeof win.windowId !== "number") throw new Error("Missing windowId")
     const state = win.bounds?.windowState
     if (state !== undefined && state !== "normal") return false
-    await withCdpTimeout(
+    await withTimeout(
       RESIZE_CDP_TIMEOUT_MS,
       (cdp as unknown as { send: (method: string, params: object) => Promise<unknown> }).send("Browser.setContentsSize", { windowId: win.windowId, width, height }),
       "Browser.setContentsSize",
@@ -1136,7 +1131,6 @@ export async function recordLiveSections(
   const getSizingCdp = async () => (sizingCdpState.session ??= await page.context().newCDPSession(page))
   const fallbackLatch = new Set<string>()
   let visibleSizeTriedFor = new Set<number>()
-  let restoreFailed: GeometryError | null = null
   /**
    * Hide the page's bars while it is scrolled away from the top, since the full-page shot shows them once, in the first
    * viewport. A bar is a fixed or currently stuck sticky element under half the viewport tall, in its top or bottom
@@ -1222,7 +1216,7 @@ export async function recordLiveSections(
   ): Promise<CastResult> => {
     const expected: Size = { width: vw, height: view }
     const frames: ValidFrame[] = []
-    const invalidState: { value: { reason: GeometryReason; actual: Size | null } | null } = { value: null }
+    let failed = false
     let started = false
     let stopped = false
     let stopSignal: (() => void) | null = null
@@ -1233,7 +1227,7 @@ export async function recordLiveSections(
     const onFrame = ({ data, metadata, sessionId }: { data: string; metadata?: ScreencastFrameMeta; sessionId: number }) => {
       try {
         cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {})
-        if (stopped || invalidState.value) return
+        if (stopped || failed) return
         const t = Date.now()
         const buf = Buffer.from(data, "base64")
         const check = validateFrameBuffer(buf, expected, {
@@ -1249,7 +1243,7 @@ export async function recordLiveSections(
             return
           }
           diag.invalidFrames++
-          invalidState.value = { reason: check.reason, actual: check.actual }
+          failed = true
           recordGeometryEvent(diag, {
             phase,
             expected: `${expected.width}x${expected.height}`,
@@ -1261,19 +1255,12 @@ export async function recordLiveSections(
         }
         if (frames.length === 0) windowStart = t
         if (!frames.length || t - frames.at(-1)!.t >= LIVE_FRAME_MS) {
-          frames.push({
-            buf,
-            size: check.size,
-            t,
-            ...(metadata?.scrollOffsetY !== undefined ? { scrollOffsetY: metadata.scrollOffsetY } : {}),
-            ...(metadata?.pageScaleFactor !== undefined ? { pageScaleFactor: metadata.pageScaleFactor } : {}),
-            ...(metadata?.offsetTop !== undefined ? { offsetTop: metadata.offsetTop } : {}),
-          })
+          frames.push({ buf, size: check.size, t })
         }
       } catch {
-        if (!stopped && !invalidState.value) {
+        if (!stopped && !failed) {
           diag.invalidFrames++
-          invalidState.value = { reason: "invalid-image", actual: null }
+          failed = true
           stopSignal?.()
         }
       }
@@ -1281,7 +1268,7 @@ export async function recordLiveSections(
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       cdp.on("Page.screencastFrame", onFrame)
-      await withCdpTimeout(
+      await withTimeout(
         RESIZE_CDP_TIMEOUT_MS,
         cdp.send("Page.startScreencast", { format: "jpeg", quality: FRAME_JPEG_QUALITY, maxWidth: vw, maxHeight: view, everyNthFrame }),
         "Page.startScreencast",
@@ -1294,7 +1281,7 @@ export async function recordLiveSections(
           resolve()
         }
         const poll = () => {
-          if (invalidState.value) return resolve()
+          if (failed) return resolve()
           const now = Date.now()
           const base = frames.length === 0 && droppedHere > 0 ? Math.min(castStart + LIVE_WARMUP_MS, now) : windowStart
           const remaining = base + ms - now
@@ -1311,10 +1298,10 @@ export async function recordLiveSections(
       if (started) await cdp.send("Page.stopScreencast").catch(() => {})
       await cdp.detach().catch(() => {})
     }
+    if (failed) return { ok: false }
     const to = Date.now()
-    if (invalidState.value) return { ok: false, reason: invalidState.value.reason, actual: invalidState.value.actual, from: castStart, to }
     if (frames.length) tick() // the window brought valid frames: the page is painting, not just waited on
-    return { ok: true, frames, from: castStart, to, fallback: false, changedCount: frames.length, lastChangedAt: frames.at(-1)?.t ?? castStart }
+    return { ok: true, frames, to, fallback: false, changedCount: frames.length, lastChangedAt: frames.at(-1)?.t ?? castStart }
   }
 
   /**
@@ -1343,7 +1330,7 @@ export async function recordLiveSections(
       const yBefore = await page.evaluate(() => Math.round(window.scrollY))
       if (Math.abs(yBefore - expectedScrollY) >= 1) {
         recordGeometryEvent(diag, { phase: `${phase}-fallback`, expected: `y=${expectedScrollY}`, actual: `y=${yBefore}`, reason: "scroll-mismatch" })
-        return { ok: false, reason: "scroll-mismatch", actual: null, from, to: Date.now() }
+        return { ok: false }
       }
       const buf = await screenshot(page, { type: "jpeg", quality: FRAME_JPEG_QUALITY, scale: "css" })
       const yAfter = await page.evaluate(() => Math.round(window.scrollY))
@@ -1356,7 +1343,7 @@ export async function recordLiveSections(
           actual: check.actual ? `${check.actual.width}x${check.actual.height}` : "invalid",
           reason: check.reason,
         })
-        return { ok: false, reason: check.reason, actual: check.actual, from, to: Date.now() }
+        return { ok: false }
       }
       diag.fallbackFrames++
       const t = Date.now()
@@ -1365,11 +1352,11 @@ export async function recordLiveSections(
         changedCount++
         lastChangedAt = t
       }
-      frames.push({ buf, size: check.size, t, scrollOffsetY: yAfter })
+      frames.push({ buf, size: check.size, t })
     }
     const to = Date.now()
     if (frames.length) tick()
-    return { ok: true, frames, from, to, fallback: true, changedCount, lastChangedAt }
+    return { ok: true, frames, to, fallback: true, changedCount, lastChangedAt }
   }
 
   const holdResize = (on: boolean) => page.evaluate((on) => new Promise<void>((done) => {
@@ -1422,7 +1409,7 @@ export async function recordLiveSections(
     diag.visibleSizeAttempts++
     try {
       const cdp = await getSizingCdp()
-      await withCdpTimeout(
+      await withTimeout(
         RESIZE_CDP_TIMEOUT_MS,
         cdp.send("Emulation.setVisibleSize", { width: vw, height }),
         "Emulation.setVisibleSize",
@@ -1443,19 +1430,7 @@ export async function recordLiveSections(
       return (!touches(then) && !touches(now)) || (!!then && !!now && Math.abs(then[0] - now[0]) <= slack && Math.abs(then[1] - now[1]) <= slack)
     })
   }
-  /**
-   * Make the viewport `height` tall, with the page's resize events held. Pages size things by the viewport, so it is only
-   * kept if the total height stays and nothing touching rows `keep` (default: the whole page) moved or resized; otherwise,
-   * or if that can't be measured, the viewport is put back and this returns false.
-   * On full/custom/headed capture, follows Playwright's resize with Browser.setContentsSize (in DIP) and bounded
-   * Emulation.setVisibleSize fallback, and validates restore before returning.
-   */
-  const viewport = async (height: number, keep = { y: 0, height: Infinity }, markDirty?: () => void): Promise<{ ok: boolean; baseline: [number, Layout] | null }> => {
-    const grow = height !== vh
-    const before = grow ? await measure() : null
-    if (grow && !before) return { ok: false, baseline: null }
-    markDirty?.()
-    await holdResize(true)
+  const applyViewportSize = async (height: number) => {
     await page.setViewportSize({ width: vw, height })
     tick()
     await waitRafs(page)
@@ -1466,10 +1441,19 @@ export async function recordLiveSections(
         await applyVisibleSizeOnce(height)
       }
     }
-    await holdResize(grow)
-    const css = await cssViewport().catch(() => null)
-    if (!css || css.width !== vw || css.height !== height) {
-      if (!grow) {
+  }
+  const restoreViewport = async () => {
+    let holdCleared = false
+    const clearHold = async () => {
+      if (holdCleared) return
+      holdCleared = true
+      await holdResize(false)
+    }
+    try {
+      await applyViewportSize(vh)
+      await clearHold()
+      const css = await cssViewport().catch(() => null)
+      if (!css || css.width !== vw || css.height !== vh) {
         diag.restoreFailures++
         recordGeometryEvent(diag, {
           phase: "restore",
@@ -1479,31 +1463,80 @@ export async function recordLiveSections(
         })
         throw new GeometryError("restore-failed", `Viewport restore failed: expected ${vw}x${vh}, got ${css ? `${css.width}x${css.height}` : "unknown"}`)
       }
+    } catch (e) {
+      if (e instanceof GeometryError && e.reason === "restore-failed") throw e
+      diag.restoreFailures++
       recordGeometryEvent(diag, {
-        phase: "grow",
-        expected: `${vw}x${height}`,
-        actual: css ? `${css.width}x${css.height}` : "unknown",
-        reason: "resize-mismatch",
+        phase: "restore",
+        expected: `${vw}x${vh}`,
+        actual: "unknown",
+        reason: "restore-failed",
       })
-      return { ok: false, baseline: before }
+      throw new GeometryError("restore-failed", `Viewport restore failed: ${(e as Error).message}`)
+    } finally {
+      await clearHold()
+      visibleSizeTriedFor = new Set<number>()
     }
-    if (!grow) return { ok: true, baseline: null }
-    const after = await measure()
-    if (before && after && Math.abs(after[0] - before[0]) <= slack && placed(before[1], after[1], keep)) {
-      return { ok: true, baseline: before }
+  }
+  /**
+   * Run `fn` inside a viewport sized to `keep` when `keep.height` fits within `vh * LIVE_TALL`. Pages size things by
+   * the viewport, so the grown height is only kept if the total height stays and nothing touching rows `keep` moved or
+   * resized; otherwise the viewport is restored before offering the ordinary viewport. Any restore failure propagates hard.
+   */
+  const withSectionViewport = async <T>(
+    keep: { y: number; height: number },
+    fn: (vp: { height: number; baseline: [number, Layout] | null; keep: { y: number; height: number } }) => Promise<T>,
+  ): Promise<T> => {
+    const target = Math.ceil(keep.height)
+    if (!(keep.height > vh && keep.height <= vh * LIVE_TALL)) {
+      return fn({ height: vh, baseline: null, keep })
     }
-    recordGeometryEvent(diag, {
-      phase: "grow",
-      expected: `${vw}x${height}`,
-      actual: `${css.width}x${css.height}`,
-      reason: "layout-shift",
-    })
-    return { ok: false, baseline: before }
+    const before = await measure()
+    if (!before) return fn({ height: vh, baseline: null, keep })
+    let dirty = true
+    let grown = false
+    try {
+      await holdResize(true)
+      await applyViewportSize(target)
+      const css = await cssViewport().catch(() => null)
+      if (!css || css.width !== vw || css.height !== target) {
+        recordGeometryEvent(diag, {
+          phase: "grow",
+          expected: `${vw}x${target}`,
+          actual: css ? `${css.width}x${css.height}` : "unknown",
+          reason: "resize-mismatch",
+        })
+      } else {
+        const after = await measure()
+        if (after && Math.abs(after[0] - before[0]) <= slack && placed(before[1], after[1], keep)) {
+          grown = true
+        } else {
+          recordGeometryEvent(diag, {
+            phase: "grow",
+            expected: `${vw}x${target}`,
+            actual: `${css.width}x${css.height}`,
+            reason: "layout-shift",
+          })
+        }
+      }
+      if (!grown) {
+        dirty = false
+        await restoreViewport()
+        return await fn({ height: vh, baseline: null, keep })
+      }
+      return await fn({ height: target, baseline: before, keep })
+    } finally {
+      if (dirty) {
+        dirty = false
+        await restoreViewport()
+      }
+    }
   }
 
   /**
    * Acquire a valid window of frames for `ms` at `view` and `expectedScrollY`. Applies at most one bounded
-   * Emulation.setVisibleSize repair + fresh screencast retry, then falls back to serial viewport screenshots.
+   * Emulation.setVisibleSize repair + fresh screencast retry, then falls back to serial viewport screenshots
+   * unless post-repair layout revalidation failed.
    */
   const acquireWindow = async (
     ms: number,
@@ -1532,7 +1565,16 @@ export async function recordLiveSections(
         const after = await measure()
         layoutOk = !!after && Math.abs(after[0] - opts.baseline[0]) <= slack && placed(opts.baseline[1], after[1], opts.keep)
       }
-      if (cssOk && layoutOk) {
+      if (!layoutOk) {
+        recordGeometryEvent(diag, {
+          phase: `${phase}-repair`,
+          expected: `${vw}x${view}`,
+          actual: css ? `${css.width}x${css.height}` : "unknown",
+          reason: "layout-shift",
+        })
+        return { result: { ok: false }, top: curTop, scrollY: curScrollY }
+      }
+      if (cssOk) {
         const pos = await showAtPos(y)
         curTop = pos.top
         curScrollY = pos.scrollY
@@ -1702,9 +1744,6 @@ export async function recordLiveSections(
       while (j + 1 < cuts.length && moving[j + 1] && cuts[j + 1]!.y === cuts[j]!.y + cuts[j]!.height && cuts[j + 1]!.y + cuts[j + 1]!.height - cuts[i]!.y <= vh) j++
       const y = cuts[i]!.y
       const sig = i === j ? liveSignature(cuts[i]!) : null
-      let tall = false // the viewport was grown and verified to fit the section being recorded
-      let tallDirty = false // a viewport mutation began and must be restored + validated in finally
-      let baseline: [number, Layout] | null = null
       try {
         const reuse = sig ? seen.get(sig) : undefined
         if (reuse) {
@@ -1723,164 +1762,136 @@ export async function recordLiveSections(
           continue
         }
         const band = cuts[j]!.y + cuts[j]!.height - y
-        const keep = { y, height: band }
-        if (band > vh && band <= vh * LIVE_TALL) {
-          const grown = await viewport(Math.ceil(band), keep, () => { tallDirty = true })
-          tall = grown.ok
-          baseline = grown.baseline
-          if (!tall && tallDirty) {
+        const stop = await withSectionViewport({ y, height: band }, async ({ height: view, baseline, keep }) => {
+          const pos = await showAtPos(y)
+          const clipHeight0 = liveClipCssHeight(band, view, pos.top)
+          if (clipHeight0 === null) {
+            if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_short" })
+            return false
+          }
+          const acquired = await acquireWindow(LIVE_MS, 2, view, y, pos.scrollY, "live", baseline ? { baseline, keep } : undefined)
+          if (!acquired.result.ok) {
+            if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_short" })
+            return false
+          }
+          const { frames, to, fallback, lastChangedAt } = acquired.result
+          if (frames.length < 2 || to - lastChangedAt > LIVE_QUIET_MS) {
+            if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: frames.length < 2 ? "dropped_short" : "dropped_quiet" })
+            return false // still, or the motion stopped: it wouldn't loop
+          }
+          const top = acquired.top
+          const initialClipHeight = liveClipCssHeight(band, view, top)
+          if (initialClipHeight === null) {
+            if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_short" })
+            return false
+          }
+          const k = frames[0]!.size.width / vw
+          const initialCrop = cssRectToPixelBox({ x: 0, y: top, width: vw, height: initialClipHeight }, k, frames[0]!.size)
+          if (!initialCrop) {
+            diag.invalidFrames++
+            recordGeometryEvent(diag, {
+              phase: "live-crop",
+              expected: `${vw}x${initialClipHeight}`,
+              actual: `${frames[0]!.size.width}x${frames[0]!.size.height}`,
+              reason: "out-of-bounds",
+            })
+            return false
+          }
+          if (fallback) {
+            // Fallback polls on a timer: require genuine in-band pixel motion, not just changed bytes elsewhere.
+            const bandRows = { top: initialCrop.top, height: initialCrop.height }
+            const moved = (await changedShare(frames[0]!.buf, frames.at(-1)!.buf, bandRows)) >= LIVE_MIN_CHANGED
+              || (frames.length > 2 && (await changedShare(frames[0]!.buf, frames[frames.length >> 1]!.buf, bandRows)) >= LIVE_MIN_CHANGED)
+            if (!moved) {
+              if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_quiet" })
+              return false
+            }
+          }
+          let clipHeight = initialClipHeight
+          let crop = initialCrop
+          const durationMs = Math.round(Math.min(LIVE_MS, frames.at(-1)!.t - frames[0]!.t + LIVE_FRAME_MS))
+          // The clip loops, so it can start anywhere: start it on its fullest frame, which becomes the screenshot.
+          // A frame's byte size stands for how much is on screen; one the page rested on (no new frame for a while)
+          // counts for more than one passed through. Even indexes only, so the half-rate encode keeps it first.
+          const score = (n: number) => frames[n]!.buf.length * Math.min(500, Math.max(100, (frames[n + 1]?.t ?? frames[0]!.t + durationMs) - frames[n]!.t))
+          let start = 0
+          for (let n = 2; n < frames.length; n += 2) if (score(n) > score(start)) start = n
+          frames.push(...frames.splice(0, start).map((f) => ({ ...f, t: f.t + durationMs })))
+          const encode = async (quantizer: number, step: number, targetCrop: { left: number; top: number; width: number; height: number }) => {
+            const writer = await recordingWriter(opts.renderer!, { format: "webm", quantizer })
+            if (writer.format !== "webm") {
+              await writer.abort()
+              return null // no VP9 here: a GIF of a whole section would be far too big
+            }
             try {
-              await viewport(vh)
-              tallDirty = false
-            } finally {
-              await holdResize(false)
-              visibleSizeTriedFor = new Set<number>()
-            }
-          }
-        }
-        const view = tall ? Math.ceil(band) : vh
-        const pos = await showAtPos(y)
-        const clipHeight0 = liveClipCssHeight(band, view, pos.top)
-        if (clipHeight0 === null) {
-          if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_short" })
-          continue
-        }
-        const acquired = await acquireWindow(LIVE_MS, 2, view, y, pos.scrollY, "live", tall ? { baseline, keep } : undefined)
-        if (!acquired.result.ok) {
-          if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_short" })
-          continue
-        }
-        const { frames, to, fallback, lastChangedAt } = acquired.result
-        if (frames.length < 2 || to - lastChangedAt > LIVE_QUIET_MS) {
-          if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: frames.length < 2 ? "dropped_short" : "dropped_quiet" })
-          continue // still, or the motion stopped: it wouldn't loop
-        }
-        const top = acquired.top
-        const initialClipHeight = liveClipCssHeight(band, view, top)
-        if (initialClipHeight === null) {
-          if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_short" })
-          continue
-        }
-        const k = frames[0]!.size.width / vw
-        const initialCrop = cssRectToPixelBox({ x: 0, y: top, width: vw, height: initialClipHeight }, k, frames[0]!.size)
-        if (!initialCrop) {
-          diag.invalidFrames++
-          recordGeometryEvent(diag, {
-            phase: "live-crop",
-            expected: `${vw}x${initialClipHeight}`,
-            actual: `${frames[0]!.size.width}x${frames[0]!.size.height}`,
-            reason: "out-of-bounds",
-          })
-          continue
-        }
-        if (fallback) {
-          // Fallback polls on a timer: require genuine in-band pixel motion, not just changed bytes elsewhere.
-          const bandRows = { top: initialCrop.top, height: initialCrop.height }
-          const moved = (await changedShare(frames[0]!.buf, frames.at(-1)!.buf, bandRows)) >= LIVE_MIN_CHANGED
-            || (frames.length > 2 && (await changedShare(frames[0]!.buf, frames[frames.length >> 1]!.buf, bandRows)) >= LIVE_MIN_CHANGED)
-          if (!moved) {
-            if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "dropped_quiet" })
-            continue
-          }
-        }
-        let clipHeight = initialClipHeight
-        let crop = initialCrop
-        const durationMs = Math.round(Math.min(LIVE_MS, frames.at(-1)!.t - frames[0]!.t + LIVE_FRAME_MS))
-        // The clip loops, so it can start anywhere: start it on its fullest frame, which becomes the screenshot.
-        // A frame's byte size stands for how much is on screen; one the page rested on (no new frame for a while)
-        // counts for more than one passed through. Even indexes only, so the half-rate encode keeps it first.
-        const score = (n: number) => frames[n]!.buf.length * Math.min(500, Math.max(100, (frames[n + 1]?.t ?? frames[0]!.t + durationMs) - frames[n]!.t))
-        let start = 0
-        for (let n = 2; n < frames.length; n += 2) if (score(n) > score(start)) start = n
-        frames.push(...frames.splice(0, start).map((f) => ({ ...f, t: f.t + durationMs })))
-        const encode = async (quantizer: number, step: number, targetCrop: { left: number; top: number; width: number; height: number }) => {
-          const writer = await recordingWriter(opts.renderer!, { format: "webm", quantizer })
-          if (writer.format !== "webm") {
-            await writer.abort()
-            return null // no VP9 here: a GIF of a whole section would be far too big
-          }
-          try {
-            const kept = frames.filter((_, n) => n % step === 0)
-            const writerCrop = { x: targetCrop.left, y: targetCrop.top, width: targetCrop.width, height: targetCrop.height }
-            for (let f = 0; f < kept.length; f++) {
-              const next = kept[f + 1]?.t ?? kept[0]!.t + durationMs
-              await writer.add(kept[f]!.buf, next - kept[f]!.t, writerCrop)
+              const kept = frames.filter((_, n) => n % step === 0)
+              const writerCrop = { x: targetCrop.left, y: targetCrop.top, width: targetCrop.width, height: targetCrop.height }
+              for (let f = 0; f < kept.length; f++) {
+                const next = kept[f + 1]?.t ?? kept[0]!.t + durationMs
+                await writer.add(kept[f]!.buf, next - kept[f]!.t, writerCrop)
+                tick()
+              }
+              const clip = await writer.finish()
               tick()
-            }
-            const clip = await writer.finish()
-            tick()
-            return clip
-          } catch (error) {
-            await writer.abort().catch(() => {})
-            throw error
-          }
-        }
-        let recording = await encode(LIVE_QUANTIZER, 1, crop)
-        if (!recording) {
-          if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "no_webm" })
-          break
-        }
-        if (recording.bytes.length > LIVE_CLIP_BYTES) recording = (await encode(52, 2, crop)) ?? recording // half the frames, coarser
-        if (recording.bytes.length > LIVE_CLIP_BYTES && clipHeight > vh) {
-          // A whole tall section is over budget: keep its first viewport rather than nothing.
-          const retryHeight = liveClipCssHeight(vh, view, top)
-          const retryCrop = retryHeight !== null ? cssRectToPixelBox({ x: 0, y: top, width: vw, height: retryHeight }, k, frames[0]!.size) : null
-          if (retryHeight !== null && retryCrop) {
-            let retried = await encode(LIVE_QUANTIZER, 1, retryCrop)
-            if (retried && retried.bytes.length > LIVE_CLIP_BYTES) retried = (await encode(52, 2, retryCrop)) ?? retried
-            if (retried && retried.bytes.length <= LIVE_CLIP_BYTES) {
-              clipHeight = retryHeight
-              crop = retryCrop
-              recording = retried
+              return clip
+            } catch (error) {
+              await writer.abort().catch(() => {})
+              throw error
             }
           }
-        }
-        if (recording.bytes.length > LIVE_CLIP_BYTES || pageBytes + recording.bytes.length > LIVE_PAGE_BYTES) {
-          log(`  live clip of "${cuts[i]!.label}" dropped: ${recording.bytes.length} bytes is over budget`)
-          if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: recording.bytes.length > LIVE_CLIP_BYTES ? "dropped_clip_budget" : "dropped_page_budget", bytes: recording.bytes.length })
-          continue
-        }
-        // Build and validate the clip's first-frame still BEFORE charging pageBytes or committing metadata.
-        const stillBuf = await sharp(frames[0]!.buf).extract(crop).jpeg({ quality: 90 }).toBuffer()
-        const stillCheck = validateFrameBuffer(stillBuf, { width: crop.width, height: crop.height })
-        if (!stillCheck.ok) throw new GeometryError(stillCheck.reason, `Invalid live clip still (${stillCheck.reason})`)
-        pageBytes += recording.bytes.length
-        if (inView) addPatch({ y, height: clipHeight, jpeg: stillBuf }, y - top)
-        recordGeometryEvent(diag, {
-          phase: fallback ? "live-accepted-fallback" : "live-accepted",
-          expected: `${vw}x${view}`,
-          actual: `${frames[0]!.size.width}x${frames[0]!.size.height}`,
-          reason: "ok",
-          crop: `${crop.left},${crop.top},${crop.width}x${crop.height}`,
+          let recording = await encode(LIVE_QUANTIZER, 1, crop)
+          if (!recording) {
+            if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "no_webm" })
+            return true
+          }
+          if (recording.bytes.length > LIVE_CLIP_BYTES) recording = (await encode(52, 2, crop)) ?? recording // half the frames, coarser
+          if (recording.bytes.length > LIVE_CLIP_BYTES && clipHeight > vh) {
+            // A whole tall section is over budget: keep its first viewport rather than nothing.
+            const retryHeight = liveClipCssHeight(vh, view, top)
+            const retryCrop = retryHeight !== null ? cssRectToPixelBox({ x: 0, y: top, width: vw, height: retryHeight }, k, frames[0]!.size) : null
+            if (retryHeight !== null && retryCrop) {
+              let retried = await encode(LIVE_QUANTIZER, 1, retryCrop)
+              if (retried && retried.bytes.length > LIVE_CLIP_BYTES) retried = (await encode(52, 2, retryCrop)) ?? retried
+              if (retried && retried.bytes.length <= LIVE_CLIP_BYTES) {
+                clipHeight = retryHeight
+                crop = retryCrop
+                recording = retried
+              }
+            }
+          }
+          if (recording.bytes.length > LIVE_CLIP_BYTES || pageBytes + recording.bytes.length > LIVE_PAGE_BYTES) {
+            log(`  live clip of "${cuts[i]!.label}" dropped: ${recording.bytes.length} bytes is over budget`)
+            if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: recording.bytes.length > LIVE_CLIP_BYTES ? "dropped_clip_budget" : "dropped_page_budget", bytes: recording.bytes.length })
+            return false
+          }
+          // Build and validate the clip's first-frame still BEFORE charging pageBytes or committing metadata.
+          const stillBuf = await sharp(frames[0]!.buf).extract(crop).jpeg({ quality: 90 }).toBuffer()
+          const stillCheck = validateFrameBuffer(stillBuf, { width: crop.width, height: crop.height })
+          if (!stillCheck.ok) throw new GeometryError(stillCheck.reason, `Invalid live clip still (${stillCheck.reason})`)
+          pageBytes += recording.bytes.length
+          if (inView) addPatch({ y, height: clipHeight, jpeg: stillBuf }, y - top)
+          recordGeometryEvent(diag, {
+            phase: fallback ? "live-accepted-fallback" : "live-accepted",
+            expected: `${vw}x${view}`,
+            actual: `${frames[0]!.size.width}x${frames[0]!.size.height}`,
+            reason: "ok",
+            crop: `${crop.left},${crop.top},${crop.width}x${crop.height}`,
+          })
+          const clip: LiveClip = { recording, y, height: clipHeight, durationMs, sig, still: stillBuf }
+          for (let n = i; n <= j; n++) out[n] = clip
+          made++
+          if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "recorded", bytes: recording.bytes.length })
+          tick()
+          return false
         })
-        const clip: LiveClip = { recording, y, height: clipHeight, durationMs, sig, still: stillBuf }
-        for (let n = i; n <= j; n++) out[n] = clip
-        made++
-        if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "recorded", bytes: recording.bytes.length })
-        tick()
+        if (stop) break
       } catch (e) {
         if (e instanceof JobGoneError) throw e
-        if (e instanceof GeometryError && e.reason === "restore-failed") {
-          restoreFailed = e
-          throw e
-        }
+        if (e instanceof GeometryError && e.reason === "restore-failed") throw e
         log(`  live clip of "${cuts[i]!.label}" skipped:`, (e as Error).message.split("\n")[0])
         if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "clip_skipped", reason: (e as Error).message.split("\n")[0] })
       } finally {
-        if (tallDirty) {
-          try {
-            await viewport(vh)
-          } catch (e) {
-            restoreFailed ??= e instanceof GeometryError ? e : new GeometryError("restore-failed", String(e))
-          } finally {
-            await holdResize(false)
-            visibleSizeTriedFor = new Set<number>()
-          }
-        }
-        tall = false
         i = j
-        // Throw inside finally so pending continue/break statements cannot skip a failed viewport restore.
-        if (restoreFailed) throw restoreFailed
       }
     }
     recOutcome = "ok"
@@ -1931,26 +1942,34 @@ export async function recordLiveSections(
  */
 export async function captureOtherScheme(page: PwPage, base: "light" | "dark", tick: Tick = noTick) {
   const scheme = base === "dark" ? ("light" as const) : ("dark" as const)
+  let mutated = false
+  let result: { scheme: "light" | "dark"; shot: Awaited<ReturnType<typeof fullPageShot>>; thumb: Buffer } | null = null
   try {
     const before = await screenshot(page, { type: "jpeg", quality: 70 })
     tick()
     await page.emulateMedia({ colorScheme: scheme })
+    mutated = true
     tick()
     await sleep(400)
     const after = await screenshot(page, { type: "jpeg", quality: 70 })
     tick()
-    if ((await changedShare(before, after, { top: 0, height: imageSize(before).height })) < OTHER_SCHEME_CHANGED) return null
-    const shot = await fullPageShot(page, 1, tick)
-    const thumb = (await viewportThumb(page, THUMB.desktop)).bytes
-    tick()
-    return { scheme, shot, thumb }
+    if ((await changedShare(before, after, { top: 0, height: imageSize(before).height })) >= OTHER_SCHEME_CHANGED) {
+      const shot = await fullPageShot(page, 1, tick)
+      const thumb = (await viewportThumb(page, THUMB.desktop)).bytes
+      tick()
+      result = { scheme, shot, thumb }
+    }
   } catch (e) {
     log(`  ${scheme} scheme skipped:`, (e as Error).message.split("\n")[0])
-    return null
+    result = null
   } finally {
-    await page.emulateMedia({ colorScheme: base }).then(() => tick(), () => {})
-    await sleep(300)
+    if (mutated) {
+      await page.emulateMedia({ colorScheme: base })
+      tick()
+      await sleep(300)
+    }
   }
+  return result
 }
 
 /**
@@ -2087,6 +2106,55 @@ async function shotPastCap(page: PwPage, width: number, height: number, lossless
   }
 }
 
+async function withContentVisibilityVisible<T>(page: PwPage, fn: () => Promise<T>): Promise<T> {
+  const saved = await page.evaluateHandle(() => {
+    const win = window as unknown as { __snipHoldResize: boolean }
+    const changed: { el: HTMLElement; value: string; priority: string }[] = []
+    win.__snipHoldResize = true
+    try {
+      for (const el of document.querySelectorAll<HTMLElement>("body *")) {
+        if (getComputedStyle(el).getPropertyValue("content-visibility") !== "auto") continue
+        changed.push({
+          el,
+          value: el.style.getPropertyValue("content-visibility"),
+          priority: el.style.getPropertyPriority("content-visibility"),
+        })
+        el.style.setProperty("content-visibility", "visible", "important")
+      }
+      return changed
+    } catch (error) {
+      for (const { el, value, priority } of changed) {
+        el.style.removeProperty("content-visibility")
+        if (value) el.style.setProperty("content-visibility", value, priority)
+      }
+      win.__snipHoldResize = false
+      throw error
+    }
+  }).catch(() => null)
+  try {
+    return await fn()
+  } finally {
+    if (saved) {
+      try {
+        // Late resize events from restoring the viewport are held too: wait two frames before letting them through.
+        await page.evaluate(
+          (changed) => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => {
+            ;(window as unknown as { __snipHoldResize: boolean }).__snipHoldResize = false
+            for (const { el, value, priority } of changed) {
+              el.style.removeProperty("content-visibility")
+              if (value) el.style.setProperty("content-visibility", value, priority)
+            }
+            done()
+          }))),
+          saved,
+        ).catch(() => {})
+      } finally {
+        await saved.dispose().catch(() => {})
+      }
+    }
+  }
+}
+
 async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick, lossless = false) {
   const height = await docHeight(page)
   tick()
@@ -2096,15 +2164,7 @@ async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick, loss
   // sections on vercel.com); show them for the shot. Only `auto`: `hidden` is content the site keeps unpainted on
   // purpose (inactive panels). contain-intrinsic-size keeps their measured size, so the layout doesn't move. The
   // flag and inline styles are undone afterwards, so the HTML snapshot never sees them.
-  await page.evaluate(() => {
-    ;(window as unknown as { __snipHoldResize: boolean }).__snipHoldResize = true
-    for (const el of document.querySelectorAll<HTMLElement>("body *")) {
-      if (getComputedStyle(el).getPropertyValue("content-visibility") !== "auto") continue
-      el.dataset.snipCv = el.style.getPropertyValue("content-visibility")
-      el.style.setProperty("content-visibility", "visible", "important")
-    }
-  }).catch(() => {})
-  try {
+  return withContentVisibilityVisible(page, async () => {
     const buf = height > clipH && dpr === 1
       ? await shotPastCap(page, width, clipH, lossless)
       : await screenshot(page, lossless
@@ -2112,18 +2172,34 @@ async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick, loss
           : { type: "jpeg", quality: 80, fullPage: true, clip: { x: 0, y: 0, width, height: clipH } })
     tick()
     return { buf, width: Math.round(width * dpr), height: Math.round(clipH * dpr), truncated: height > clipH }
-  } finally {
-    // Late resize events from restoring the viewport are held too: wait two frames before letting them through.
-    await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => {
-      ;(window as unknown as { __snipHoldResize: boolean }).__snipHoldResize = false
-      document.querySelectorAll<HTMLElement>("[data-snip-cv]").forEach((el) => {
-        el.style.removeProperty("content-visibility")
-        if (el.dataset.snipCv) el.style.setProperty("content-visibility", el.dataset.snipCv)
-        delete el.dataset.snipCv
-      })
-      done()
-    })))).catch(() => {})
+  })
+}
+
+type HoverSample = { png: Buffer; at: number; phase: Frame["phase"] }
+
+/**
+ * Convert phase-grouped hover samples into playback frames, finalizing delays once at phase boundaries so the
+ * first changed leave frame cannot overwrite the 700 ms hold at the end of enter/hold.
+ */
+export function finalizeHoverFrames(
+  preLeave: HoverSample[],
+  leave: HoverSample[],
+  t0: number,
+  enterHoldMs = 700,
+  endHoldMs = 900,
+): Frame[] {
+  const out: Frame[] = []
+  const pushPhase = (samples: HoverSample[], tailDelay: number) => {
+    for (let i = 0; i < samples.length; i++) {
+      const cur = samples[i]!
+      const next = samples[i + 1]
+      out.push({ png: cur.png, delay: next ? next.at - cur.at : tailDelay, offsetMs: cur.at - t0, phase: cur.phase })
+    }
   }
+  pushPhase(preLeave, enterHoldMs)
+  pushPhase(leave, endHoldMs)
+  if (out.length) out[out.length - 1]!.delay = endHoldMs
+  return out
 }
 
 async function recordHovers(page: PwPage, renderer: SheetRenderer, seen: Set<string>, recordingFormat: Recording["ext"], tick: Tick = noTick) {
@@ -2179,12 +2255,13 @@ async function recordHovers(page: PwPage, renderer: SheetRenderer, seen: Set<str
       // clip in document coordinates; whole-pixel sizes match what page.screenshot produced.
       const scroll = await page.evaluate(() => ({ x: window.scrollX, y: window.scrollY }))
       const shotClip = { x: clip.x + scroll.x, y: clip.y + scroll.y, width: Math.floor(clip.width + 1e-3), height: Math.floor(clip.height + 1e-3), scale: 1 }
-      const frames: Frame[] = []
+      const preLeave: HoverSample[] = []
+      const leaveFrames: HoverSample[] = []
+      let lastPng: Buffer | null = null
       const t0 = Date.now()
       let last = t0
       let started = 0
-      let phase: Frame["phase"] = "rest"
-      const grab = async () => {
+      const grab = async (target: HoverSample[], phase: Frame["phase"]) => {
         // Hold the ~30 fps page.screenshot managed: faster shots would only add frames and CPU.
         const wait = started + HOVER_FRAME_MS - Date.now()
         if (wait > 0) await sleep(wait)
@@ -2193,39 +2270,41 @@ async function recordHovers(page: PwPage, renderer: SheetRenderer, seen: Set<str
         tick()
         const png = Buffer.from(data, "base64")
         const now = Date.now()
-        const prev = frames.at(-1)
         // An unchanged shot just keeps the previous frame on screen longer, so the recording and stills skip repeats.
-        if (prev?.png?.equals(png)) return
-        if (prev) prev.delay = now - last
-        frames.push({ png, delay: 80, offsetMs: now - t0, phase })
+        if (lastPng?.equals(png)) return
+        target.push({ png, at: now, phase })
+        lastPng = png
         last = now
       }
       /** Record one phase: at least the CSS duration, then until frames stop changing, never past the cap. */
       // The timing can arrive while recording: until it does, the phase runs to its cap.
-      const recordPhase = async ({ min, max }: { min: number; max: number }, timing: Promise<number>, onTick?: (elapsed: number, least: number) => void) => {
+      const recordPhase = async (
+        target: HoverSample[],
+        { min, max }: { min: number; max: number },
+        timing: Promise<number>,
+        phaseFor: (elapsed: number, least: number) => Frame["phase"],
+      ) => {
         const from = Date.now()
         let least = max
         // No timing at all means the effect is instant or driven by script (which may start late): keep the full window.
         void timing.then((ms) => { least = ms > 0 ? Math.min(max, Math.max(min, ms + HOVER_CSS_PAD_MS)) : max }, () => {})
+        let phase = phaseFor(0, least)
         for (let elapsed = 0; elapsed < max; elapsed = Date.now() - from) {
           if (elapsed >= least && Date.now() - Math.max(last, from) >= HOVER_QUIET_MS) break
-          await grab()
-          onTick?.(Date.now() - from, least)
+          await grab(target, phase)
+          phase = phaseFor(Date.now() - from, least)
         }
       }
-      await grab()
+      await grab(preLeave, "rest")
       await takeMotion(page) // the resting state's; the clock restarts as the pointer arrives
-      phase = "enter"
       await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 4 })
       tick()
       const hoverMs = cssTiming()
-      await recordPhase(HOVER_ENTER, hoverMs, (elapsed, least) => { if (elapsed > least / 2) phase = "hold" })
-      frames[frames.length - 1]!.delay = 700
-      phase = "leave"
+      await recordPhase(preLeave, HOVER_ENTER, hoverMs, (elapsed, least) => (elapsed > least / 2 ? "hold" : "enter"))
       await page.mouse.move(2, 2, { steps: 4 })
       tick()
-      await recordPhase(HOVER_LEAVE, Promise.resolve(restMs))
-      frames[frames.length - 1]!.delay = 900
+      await recordPhase(leaveFrames, HOVER_LEAVE, Promise.resolve(restMs), () => "leave")
+      const frames = finalizeHoverFrames(preLeave, leaveFrames, t0)
       const motion = await takeMotion(page)
 
       // Skip effects that changed nothing visible (repeats were merged, so that leaves one frame).
@@ -4007,4 +4086,5 @@ export const screenshotForTest = screenshot
 export const sitemapUrlsForTest = sitemapUrls
 export const storeIconForTest = storeIcon
 export const buildSnapshotForTest = buildSnapshot
+export const recordHoversForTest = recordHovers
 export const FONT_BUDGET_FOR_TEST = FONT_BUDGET
