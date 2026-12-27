@@ -128,6 +128,10 @@ test("mixed legacy JPEG and new WebP pages round-trip through upload, /files, MC
     await putFile(job.lease, `${p2}/desktop-dark.webp`, WEBP_1X1, "image/webp")
     await putFile(job.lease, `${p2}/desktop-dark-thumb.webp`, WEBP_1X1, "image/webp")
     await putFile(job.lease, `${p2}/section-0-dark.webp`, WEBP_1X1, "image/webp")
+    await putFile(job.lease, `${p2}/scroll-f0.webp`, WEBP_1X1, "image/webp")
+    await putFile(job.lease, `${p2}/scroll-sheet.webp`, WEBP_1X1, "image/webp")
+    await putFile(job.lease, `${p2}/scroll-f0.webp`, WEBP_1X1, "image/webp")
+    await putFile(job.lease, `${p2}/scroll-sheet.webp`, WEBP_1X1, "image/webp")
 
     const meta: AnimationMeta = {
       version: 1,
@@ -236,7 +240,26 @@ test("mixed legacy JPEG and new WebP pages round-trip through upload, /files, MC
           desktopHeight: 900,
           sectionKeys: [`${p2}/section-0-dark.webp`],
         },
-        animations: [],
+        animations: [{
+          kind: "scroll",
+          label: "Home WebP",
+          selector: null,
+          viewport: "desktop",
+          gifKey: `${p2}/scroll.webm`,
+          width: 720,
+          height: 450,
+          sheetKey: `${p2}/scroll-sheet.webp`,
+          meta: {
+            version: 1,
+            frameCount: 1,
+            playbackMs: 500,
+            timing: "synthetic",
+            frames: [{ key: `${p2}/scroll-f0.webp`, width: 1440, height: 900, delayMs: 500, offsetMs: 0, phase: "scroll" }],
+            sheet: { key: `${p2}/scroll-sheet.webp`, width: 1440, height: 900, columns: 1 },
+            observedStyles: null,
+            motion: [],
+          },
+        }],
       })).status,
       200,
     )
@@ -326,6 +349,17 @@ test("mixed legacy JPEG and new WebP pages round-trip through upload, /files, MC
     assert.equal(animFrame.content[1]?.mimeType, "image/jpeg")
     const animSheet = await rpc("get_animation", { animation_id: animId, representation: "contact_sheet" })
     assert.equal(animSheet.content[1]?.mimeType, "image/jpeg")
+
+    const webpAnimId = detail.animations.find((a) => a.pageId === edgePage!.id)!.id
+    const webpAnimFrame = await rpc("get_animation", { animation_id: webpAnimId, representation: "frame", frame: 0 })
+    assert.equal(webpAnimFrame.content[1]?.mimeType, "image/webp")
+    assert.match(webpAnimFrame.structuredContent.frameUrl, /scroll-f0\.webp\?/)
+    const webpAnimSheet = await rpc("get_animation", { animation_id: webpAnimId, representation: "contact_sheet" })
+    assert.equal(webpAnimSheet.content[1]?.mimeType, "image/webp")
+    assert.match(webpAnimSheet.structuredContent.contactSheetUrl, /scroll-sheet\.webp\?/)
+    const signedSheetRes = await call(new URL(webpAnimSheet.structuredContent.contactSheetUrl).pathname + new URL(webpAnimSheet.structuredContent.contactSheetUrl).search)
+    assert.equal(signedSheetRes.status, 200)
+    assert.equal(signedSheetRes.headers.get("content-type"), "image/webp")
 
     // Raw transfer preserves exact .webp key, bytes, and image/webp MIME alongside legacy JPEG.
     const transferClient = provision.createTransfer({

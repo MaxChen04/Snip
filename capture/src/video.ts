@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs"
 import type { Page } from "playwright"
-import { gifWriter, imageSize, type Frame } from "./gif"
+import { gifWriter, imageSize, type ImageFrame } from "./gif"
 import type { SheetLease, SheetRenderer } from "./sheet"
 import { muxWebm, type ColorSpace } from "./webm"
 
@@ -279,11 +279,11 @@ export async function recordingWriter(owner: SheetRenderer, opts: RecordingOptio
   return gifRecording(scale)
 }
 
-/** Encode finished PNG frames into one recording. */
-export async function encodeRecording(owner: SheetRenderer, frames: Frame[], opts: RecordingOptions = {}) {
+/** Encode finished PNG/JPEG frames into one recording. */
+export async function encodeRecording(owner: SheetRenderer, frames: readonly ImageFrame[], opts: RecordingOptions = {}) {
   const writer = await recordingWriter(owner, opts)
   try {
-    for (const f of frames) await writer.add(f.png!, f.delay)
+    for (const f of frames) await writer.add(f.image, f.delay)
     return await writer.finish()
   } catch (error) {
     await writer.abort().catch(() => {})

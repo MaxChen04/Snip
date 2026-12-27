@@ -18,7 +18,7 @@ async function hoverFrames() {
     const label = await sharp({ create: { width: 100, height: 20, channels: 3, background: { r: 30, g: 30, b: 30 } } }).png().toBuffer()
     const layers = [{ input: label, left: 30, top: 50 }]
     if (w) layers.push({ input: await sharp({ create: { width: w, height: 16, channels: 3, background: { r: 20, g: 20, b: 120 } } }).png().toBuffer(), left: 0, top: 0 })
-    return { png: await base.composite(layers).png().toBuffer(), delay: delays[i]! }
+    return { image: await base.composite(layers).png().toBuffer(), delay: delays[i]! }
   }))
 }
 
@@ -123,7 +123,7 @@ test("scroll owner can reopen after release while idle keyframe analysis runs on
     const hover = await encodeRecording(scrollOwner, await hoverFrames(), { format: "webm" })
     const page = await browser.newPage({ viewport: { width: 800, height: 600 } })
     await page.setContent("<style>body{margin:0;height:1800px;background:linear-gradient(red,blue)}</style>")
-    const scrolled = await recordScroll(page, true, "webm", undefined, undefined, undefined, { renderer: scrollOwner })
+    const scrolled = await recordScroll(page, { kind: "record", format: "webm", renderer: scrollOwner })
     assert.ok(scrolled.recording)
     assert.equal(scrollOwner.disposed, false, "scroll released without disposing")
     const saved: string[] = []

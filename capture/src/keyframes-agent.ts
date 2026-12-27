@@ -156,7 +156,7 @@ export async function keyFrameSheet(owner: SheetRenderer, kind: PendingKeyFrames
   const html = `<style>*{margin:0;box-sizing:border-box}body{display:grid;grid-template-columns:repeat(${columns},${cellW}px);background:#fff}
     figcaption{height:${labelH}px;font:11px/${labelH}px ui-monospace,Menlo,monospace;padding:0 5px;color:#111;background:#fafafa;white-space:nowrap;overflow:hidden}
     div{position:relative;height:${cellH}px}img{display:block}i{position:absolute;border:2px solid #ff2d2d;box-shadow:0 0 0 1px #fff}</style>${cells}`
-  const buf = await renderJpegDocument(owner, { width, height, html, quality: 80 })
+  const buf = await renderJpegDocument(owner, { width, height, html })
   return { buf, width, height, columns }
 }
 

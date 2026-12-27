@@ -163,7 +163,7 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
   await withServer(async (base) => {
     const browser = await chromium.launch({ headless: true })
     try {
-      await t.test("negotiated webp writes Family 1 and Family 2 as WebP with exact decoded dims and keeps Family 3 JPEG", async () => {
+      await t.test("negotiated webp writes Family 1, Family 2, and Family 3 as WebP with exact decoded dims", async () => {
         const { uploads, page, diag } = await runJob(browser, `${base}/`, ["sections", "schemes", "sectionThumbs", "webp"])
         assert.match(page.desktopKey!, /\/desktop\.webp$/)
         assert.match(page.desktopThumbKey!, /\/desktop-thumb\.webp$/)
@@ -232,19 +232,28 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
           }
         }
 
-        // Family 3 (stills, sheets) remain JPEG in PR 3c-2.
+        // Family 3 (stills, sheets) are WebP when negotiated with exact decoded dimensions.
+        assert.ok(page.animations.length > 0, "expected at least scroll recording with Family 3 stills and sheet")
         for (const a of page.animations) {
           if (a.sheetKey) {
-            assert.match(a.sheetKey, /\.jpg$/)
-            assert.equal(uploads.get(a.sheetKey)!.contentType, "image/jpeg")
+            assert.match(a.sheetKey, /\.webp$/, a.sheetKey)
+            const entry = uploads.get(a.sheetKey)!
+            assert.equal(entry.contentType, "image/webp", a.sheetKey)
+            const meta = await sharp(entry.bytes).metadata()
+            assert.equal(meta.format, "webp", a.sheetKey)
+            assert.deepEqual([meta.width, meta.height], [a.meta!.sheet!.width, a.meta!.sheet!.height])
           }
           for (const f of a.meta?.frames ?? []) {
-            assert.match(f.key, /\.jpg$/)
-            assert.equal(uploads.get(f.key)!.contentType, "image/jpeg")
+            assert.match(f.key, /\.webp$/, f.key)
+            const entry = uploads.get(f.key)!
+            assert.equal(entry.contentType, "image/webp", f.key)
+            const meta = await sharp(entry.bytes).metadata()
+            assert.equal(meta.format, "webp", f.key)
+            assert.deepEqual([meta.width, meta.height], [f.width, f.height])
           }
         }
 
-        // Compare matched Family 2 bytes against legacy JPEG capture of the same page.
+        // Compare matched Family 2 + Family 3 bytes against legacy JPEG capture of the same page.
         const legacy = await runJob(browser, `${base}/`, ["sections", "schemes", "sectionThumbs"])
         const family2Bytes = (res: Awaited<ReturnType<typeof runJob>>) => {
           const p = res.page
@@ -254,10 +263,15 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
           ]
           return keys.reduce((sum, k) => sum + res.uploads.get(k)!.bytes.length, 0)
         }
+        const family3Bytes = (res: Awaited<ReturnType<typeof runJob>>) =>
+          res.page.animations
+            .flatMap((a) => [...(a.sheetKey ? [a.sheetKey] : []), ...(a.meta?.frames ?? []).map((f) => f.key)])
+            .reduce((sum, k) => sum + res.uploads.get(k)!.bytes.length, 0)
         assert.ok(family2Bytes({ uploads, page, diag, spans: [] }) < family2Bytes(legacy), "WebP Family 2 total bytes should be smaller than matched JPEG")
+        assert.ok(family3Bytes({ uploads, page, diag, spans: [] }) < family3Bytes(legacy), "WebP Family 3 total bytes should be smaller than matched JPEG")
       })
 
-      await t.test("unnegotiated legacy job keeps all Family 1 and Family 2 outputs as JPEG", async () => {
+      await t.test("unnegotiated legacy job keeps all Family 1, Family 2, and Family 3 outputs as JPEG", async () => {
         const { uploads, page } = await runJob(browser, `${base}/`, ["sections", "schemes", "sectionThumbs"])
         for (const key of [page.desktopKey!, page.desktopThumbKey!, page.mobileKey!, page.mobileThumbKey!]) {
           assert.match(key, /\.jpg$/, key)
@@ -281,6 +295,18 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
           if (k) {
             assert.match(k, /\.jpg$/, k)
             assert.equal(uploads.get(k)!.contentType, "image/jpeg", k)
+          }
+        }
+        for (const a of page.animations) {
+          if (a.sheetKey) {
+            assert.match(a.sheetKey, /\.jpg$/, a.sheetKey)
+            assert.equal(uploads.get(a.sheetKey)!.contentType, "image/jpeg", a.sheetKey)
+            assert.equal((await sharp(uploads.get(a.sheetKey)!.bytes).metadata()).format, "jpeg", a.sheetKey)
+          }
+          for (const f of a.meta?.frames ?? []) {
+            assert.match(f.key, /\.jpg$/, f.key)
+            assert.equal(uploads.get(f.key)!.contentType, "image/jpeg", f.key)
+            assert.equal((await sharp(uploads.get(f.key)!.bytes).metadata()).format, "jpeg", f.key)
           }
         }
       })

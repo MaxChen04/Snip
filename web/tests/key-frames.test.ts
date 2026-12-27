@@ -71,8 +71,11 @@ test("the capture agent fetches pending recordings and stores key frames, which 
     assert.equal((await agent(`/animations/${hover.id}/recording`)).status, 404, "a recording missing from storage")
 
     const sheet = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString("base64")
+    const webpSheet = Buffer.from("UklGRiQAAABXRUJQVlA4IBgAAAAwAQCdASoBAAEAAwA0JaQAA3AA/vuUAAA=", "base64").toString("base64")
     const save = (id: string, body: unknown) => agent(`/animations/${id}/key-frames`, { method: "POST", body: JSON.stringify(body) })
     assert.equal((await save(scroll.id, { recordingKey: scroll.recordingKey, keyFrames: { ...keyFrames(), tags: "fade" } })).status, 400)
+    // Key-frame sheets stay strictly JPEG-only; WebP magic is rejected even after Family 3 WebP rollout.
+    assert.equal((await save(scroll.id, { recordingKey: scroll.recordingKey, keyFrames: keyFrames(), sheet: webpSheet })).status, 400)
     // A recording recaptured meanwhile (its key changed) is refused, and its sheet isn't left behind.
     const stale = await save(scroll.id, { recordingKey: `${p}/old.webm`, keyFrames: keyFrames(), sheet })
     assert.equal(stale.status, 404)

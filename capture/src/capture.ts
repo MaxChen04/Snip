@@ -6,7 +6,7 @@ import type { CrawlState, DesignTokens, Job, JobComplete, MotionEntry, PageSecti
 import { JobGoneError, SnipUnreachableError, uploadStyleParts, uploadText, type SnipApi } from "./api"
 import { PAGE_STALL_MS, pageDeadline, within, withTimeout } from "./deadline"
 import type { CapturedStyles } from "../../web/shared/style-parts"
-import { imageSize, type Frame } from "./gif"
+import { imageSize, type ImageFrame, type ScrollFrame, type TimedFrame } from "./gif"
 import {
   clipCssRectToShot,
   clipPatchSourceBox,
@@ -599,20 +599,27 @@ export async function screencast(
   }
 }
 
+export type ScrollMode =
+  | { kind: "visit" }
+  | { kind: "record"; format: Recording["ext"]; renderer: SheetRenderer; stillFormat?: "jpeg" | "png" }
+
 /** Scroll through the page recording a video; also triggers lazy loading and scroll-reveal content. */
 export async function recordScroll(
   page: PwPage,
-  record: boolean,
-  recordingFormat: Recording["ext"] = "gif",
+  mode: ScrollMode,
   tick: Tick = noTick,
   obs?: ObsScope,
   diagnostics?: FrameGeometryDiagnostics,
-  opts: { resizeRepair?: boolean; renderer?: SheetRenderer } = {},
+  opts: { resizeRepair?: boolean } = {},
 ) {
-  if (record && !opts.renderer) throw new Error("recordScroll requires a SheetRenderer when record is true")
+  const recMode = mode.kind === "record" ? mode : null
+  const record = recMode !== null
+  const recordingFormat: Recording["ext"] = recMode?.format ?? "gif"
+  const stillFormat = recMode?.stillFormat ?? "jpeg"
   const span = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_scroll" : "desktop_scroll", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: obs.parentId ?? null }) : undefined
   let spanOutcome: SpanOutcome = "error"
-  const frames: Frame[] = []
+  const frames: ScrollFrame[] = []
+  let pendingFrame: { bytes: Buffer; record: ScrollFrame } | null = null
   let fallbacks = 0
   let initialStep = 0
   let step = 0
@@ -636,13 +643,13 @@ export async function recordScroll(
     const delay = Math.round(1000 / SCROLL_FPS)
     const frameCount = (h: number, y: number) => Math.min(MAX_SCROLL_FRAMES, frames.length + Math.ceil(Math.max(0, Math.min(h, 40_000) - vh - y) / step))
     // Frames come from the screencast, scaled on the GPU. A smaller captureScreenshot re-rasters the whole page every frame,
-    // so it is only the fallback when no valid frame arrives in time. Sampled frames keep a full-size JPEG still.
+    // so it is only the fallback when no valid frame arrives in time. Sampled frames keep a full-size still (PNG for WebP, JPEG otherwise).
     cdp = record ? await page.context().newCDPSession(page) : null
     const shot = async (params: object) => {
       const { data } = await cdp!.send("Page.captureScreenshot", params as { format: "png" })
       return Buffer.from(data, "base64")
     }
-    writer = record ? await recordingWriter(opts.renderer!, { format: recordingFormat, quantizer: resolveScrollQuantizer() }) : null
+    writer = recMode ? await recordingWriter(recMode.renderer, { format: recMode.format, quantizer: resolveScrollQuantizer() }) : null
     if (writer) {
       actualFormat = writer.format
       if (recordingFormat === "webm" && writer.format !== "webm") noWebmSupport = true
@@ -653,19 +660,18 @@ export async function recordScroll(
     const format = writer?.format === "webm" ? "jpeg" : "png"
     let cast: Awaited<ReturnType<typeof screencast>> | null = null
     let recording: Recording | null = null
-    const encode = async (frame: Frame | undefined, ms: number) => {
-      if (!frame?.png) return
-      const png = frame.png
-      delete frame.png
-      frame.delay = ms
+    const encode = async (pending: { bytes: Buffer; record: ScrollFrame } | null, ms: number) => {
+      if (!pending) return
+      const { bytes, record: rec } = pending
+      rec.delay = ms
       if (!obs) {
-        await writer!.add(png, ms)
+        await writer!.add(bytes, ms)
         return
       }
       const encSpan = obs.observer.startSpan({ phase: "desktop_scroll_encode", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: span!.id })
       let encOutcome: SpanOutcome = "error"
       try {
-        await writer!.add(png, ms)
+        await writer!.add(bytes, ms)
         encOutcome = "ok"
       } catch (error) {
         encOutcome = outcomeOf(error)
@@ -681,13 +687,15 @@ export async function recordScroll(
       for (let y = 0, count = 1; ; y += step, count++) {
         await page.evaluate((top) => window.scrollTo({ top, behavior: "instant" as ScrollBehavior }), y)
         await cast?.scrolled()
-        await Promise.all([encode(frames.at(-1), frames.length === 1 ? FIRST_FRAME_MS : delay), sleep(record ? 30 : 60)])
+        const prev = pendingFrame
+        pendingFrame = null
+        await Promise.all([encode(prev, frames.length === 1 ? FIRST_FRAME_MS : delay), sleep(record ? 30 : 60)])
         const state = await scrollState(page)
         height = state.height // infinite/lazy pages can grow
-        let frame: Frame | undefined
+        let frame: ScrollFrame | undefined
         if (record) {
-          let png = await cast!.frameAt(state.y)
-          if (!png) {
+          let frameBytes = await cast!.frameAt(state.y)
+          if (!frameBytes) {
             fallbacks++
             const candidate = await shot({ format, quality: FRAME_JPEG_QUALITY, optimizeForSpeed: true, clip: { x: 0, y: state.y, width: vw, height: vh, scale: 1 / SCROLL_SCALE } })
             const check = validateFrameBuffer(candidate, expectedFrame)
@@ -703,15 +711,20 @@ export async function recordScroll(
               }
               throw new GeometryError("fallback-failed", `Scroll fallback frame had invalid geometry (${check.reason})`)
             }
-            png = candidate
+            frameBytes = candidate
           }
-          frame = { png, delay, scrollY: state.y, phase: "scroll" }
+          frame = { delay, scrollY: state.y, phase: "scroll" }
           frames.push(frame)
+          pendingFrame = { bytes: frameBytes, record: frame }
         }
         const last = y >= Math.min(height, 40_000) - vh || (record && frames.length >= MAX_SCROLL_FRAMES)
         // The sample plan follows the page's current height; buildStills uses the nearest still if it grew later.
         if (frame && (last || sampleIndexes(frameCount(height, y)).includes(frames.length - 1))) {
-          const stillBuf = await shot({ format: "jpeg", quality: 82, optimizeForSpeed: true })
+          const stillBuf = await shot(
+            stillFormat === "png"
+              ? { format: "png", optimizeForSpeed: true }
+              : { format: "jpeg", quality: 82, optimizeForSpeed: true },
+          )
           const stillCheck = validateFrameBuffer(stillBuf, expectedStill)
           if (!stillCheck.ok) {
             if (diagnostics) {
@@ -725,7 +738,7 @@ export async function recordScroll(
             }
             throw new GeometryError("invalid-image", `Scroll still had invalid geometry (${stillCheck.reason})`)
           }
-          frame.still = { jpeg: stillBuf, width: stillCheck.size.width, height: stillCheck.size.height }
+          frame.still = { image: stillBuf, width: stillCheck.size.width, height: stillCheck.size.height }
         }
         tick() // one scroll step done, frame and still included
         if (last) break
@@ -735,11 +748,13 @@ export async function recordScroll(
           step = Math.max(step, Math.ceil((Math.min(height, 40_000) - vh - y) / remaining))
         }
       }
-      await encode(frames.at(-1), LAST_FRAME_MS)
+      const lastPending = pendingFrame
+      pendingFrame = null
+      await encode(lastPending, LAST_FRAME_MS)
     } catch (e) {
       recordingFailed = true
       recordingError = (e as Error).message.split("\n")[0]
-      for (const f of frames) delete f.png
+      pendingFrame = null
       log("  scroll recording failed:", recordingError)
     } finally {
       await cast?.stop().catch(() => {})
@@ -777,7 +792,7 @@ export async function recordScroll(
     await writer?.abort().catch(() => {})
     // The encoder's page would otherwise hold its memory through the rest of the page. Only a recording scroll
     // opened it: release/reset keeps this owner usable for later page stages, while mobile never touches a renderer.
-    if (record && opts.renderer) await opts.renderer.release()
+    if (recMode) await recMode.renderer.release()
     if (obs) {
       obs.observer.onEvent?.({
         type: "scroll_stats",
@@ -899,11 +914,13 @@ export type LiveReuse = { key: string; height: number; durationMs: number; still
 
 /**
  * One clip. Touching sections that move are recorded together, so several sections can share one clip.
- * `reuse` points at a clip already uploaded for this section on an earlier page; `recording` is then null.
- * `sig` names a single-section clip so later pages can reuse it. `still` is the clip's first frame (JPEG, the
- * clip's own band): it is pasted into the full-page shot, so the screenshot is the frame the clip starts on.
+ * Reused clips reference a clip already uploaded for an earlier page; new clips hold freshly recorded bytes,
+ * optional `sig` for reuse on later pages, and the clip's first frame `still` (pasted into the full-page shot).
  */
-type LiveClip = { recording: Recording | null; reuse?: LiveReuse; y: number; height: number; durationMs: number; sig: string | null; still?: Buffer }
+type LiveClip = { y: number; height: number } & (
+  | { kind: "new"; recording: Recording; durationMs: number; sig: string | null; still: Buffer }
+  | { kind: "reused"; source: LiveReuse }
+)
 
 /** A section as sections.js finds it: `fp` fingerprints its text and media, and is not stored. */
 type SectionCut = Omit<PageSection, "key"> & { fp?: string }
@@ -1032,12 +1049,14 @@ const likelyInView = (page: PwPage, cuts: Omit<PageSection, "key">[]) =>
  * clips by liveSignature, reused instead of recorded. Returns one entry per section (null where still or not recorded)
  * and leaves the page scrolled to the top with its bars restored.
  */
+export type LiveMode =
+  | { kind: "patch" }
+  | { kind: "record"; renderer: SheetRenderer; seen: ReadonlyMap<string, LiveReuse> }
+
 export type LiveSectionsOptions = {
   /** Apply CDP Browser.setContentsSize / bounded Emulation.setVisibleSize repair on desktop resize (full/custom/headed capture). */
   resizeRepair?: boolean
   diagnostics?: FrameGeometryDiagnostics
-  /** Required when recording WebM live clips (`format === "webm"`). */
-  renderer?: SheetRenderer
 }
 
 type ValidFrame = { buf: Buffer; size: Size; t: number }
@@ -1092,26 +1111,25 @@ async function syncContentsSize(
  * count; one that repaints without changing is watched once more, since a loop can hold still or start late. Touching
  * moving sections that fit the viewport share one clip, so a shared animation stays in step at their edge. A clip whose
  * motion stops early is dropped (it wouldn't loop); oversized clips are re-encoded smaller, then dropped if still over budget.
- * Fixed and sticky bars are hidden below the top, since the full-page shot shows them once. `seen` holds earlier pages'
- * clips by liveSignature, reused instead of recorded. Returns one entry per section (null where still or not recorded)
- * and leaves the page scrolled to the top with its bars restored.
+ * Fixed and sticky bars are hidden below the top, since the full-page shot shows them once. In `record` mode, `mode.seen`
+ * holds earlier pages' clips by liveSignature, reused instead of recorded. Returns one entry per section (null where
+ * still or not recorded) and leaves the page scrolled to the top with its bars restored.
  */
 export async function recordLiveSections(
   page: PwPage,
   cuts: SectionCut[],
-  format: Recording["ext"],
-  seen: ReadonlyMap<string, LiveReuse> = new Map(),
+  mode: LiveMode,
   inView?: InView,
   tick: Tick = noTick,
   obs?: ObsScope,
   opts: LiveSectionsOptions = {},
 ): Promise<(LiveClip | null)[]> {
   const out: (LiveClip | null)[] = cuts.map(() => null)
-  const live = format === "webm"
+  const recMode = mode.kind === "record" ? mode : null
+  const live = recMode !== null
   // Without clips, in-view patches still come from one still per section: no probe, no screencast.
   const patchOnly = !live && !!inView
   if (!cuts.length || (!live && !patchOnly)) return out
-  if (live && !opts.renderer) throw new Error("recordLiveSections requires a SheetRenderer when format is webm")
   const span = obs ? obs.observer.startSpan({ phase: obs.viewport === "mobile" ? "mobile_live" : "desktop_live", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, parentId: obs.parentId ?? null }) : undefined
   let spanOutcome: SpanOutcome = "error"
   const { width: vw, height: vh } = page.viewportSize()!
@@ -1677,8 +1695,9 @@ export async function recordLiveSections(
         }
         continue
       }
+      if (!recMode) continue
       const sig = liveSignature(s)
-      if (sig && seen.has(sig)) {
+      if (sig && recMode.seen.has(sig)) {
         moving[i] = true // recorded on an earlier page
         continue
       }
@@ -1731,17 +1750,17 @@ export async function recordLiveSections(
     let made = 0
     let pageBytes = 0
     try {
-    for (let i = 0; live && i < cuts.length && made < MAX_LIVE; i++) {
+    for (let i = 0; recMode && i < cuts.length && made < MAX_LIVE; i++) {
       if (!moving[i]) continue
       let j = i
       while (j + 1 < cuts.length && moving[j + 1] && cuts[j + 1]!.y === cuts[j]!.y + cuts[j]!.height && cuts[j + 1]!.y + cuts[j + 1]!.height - cuts[i]!.y <= vh) j++
       const y = cuts[i]!.y
       const sig = i === j ? liveSignature(cuts[i]!) : null
       try {
-        const reuse = sig ? seen.get(sig) : undefined
+        const reuse = sig ? recMode.seen.get(sig) : undefined
         if (reuse) {
           const height = Math.min(reuse.height, cuts[i]!.height)
-          out[i] = { recording: null, reuse, y, height, durationMs: reuse.durationMs, sig, still: reuse.still }
+          out[i] = { kind: "reused", source: reuse, y, height }
           if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "reused" })
           if (inView && reuse.still) {
             // The viewer shows a reused clip from its top, cut to this section's height: cut the still the same way.
@@ -1811,7 +1830,7 @@ export async function recordLiveSections(
           for (let n = 2; n < frames.length; n += 2) if (score(n) > score(start)) start = n
           frames.push(...frames.splice(0, start).map((f) => ({ ...f, t: f.t + durationMs })))
           const encode = async (quantizer: number, step: number, targetCrop: { left: number; top: number; width: number; height: number }) => {
-            const writer = await recordingWriter(opts.renderer!, { format: "webm", quantizer })
+            const writer = await recordingWriter(recMode.renderer, { format: "webm", quantizer })
             if (writer.format !== "webm") {
               await writer.abort()
               return null // no VP9 here: a GIF of a whole section would be far too big
@@ -1870,7 +1889,7 @@ export async function recordLiveSections(
             reason: "ok",
             crop: `${crop.left},${crop.top},${crop.width}x${crop.height}`,
           })
-          const clip: LiveClip = { recording, y, height: clipHeight, durationMs, sig, still: stillBuf }
+          const clip: LiveClip = { kind: "new", recording, y, height: clipHeight, durationMs, sig, still: stillBuf }
           for (let n = i; n <= j; n++) out[n] = clip
           made++
           if (obs) obs.observer.onEvent?.({ type: "live_event", dispatchId: obs.dispatchId, ord: obs.ord, viewport: obs.viewport, sectionIndex: i, kind: "recorded", bytes: recording.bytes.length })
@@ -2168,7 +2187,7 @@ async function fullPageShot(page: PwPage, dpr: number, tick: Tick = noTick, loss
   })
 }
 
-type HoverSample = { png: Buffer; at: number; phase: Frame["phase"] }
+type HoverSample = { png: Buffer; at: number; phase: TimedFrame["phase"] }
 
 /**
  * Convert phase-grouped hover samples into playback frames, finalizing delays once at phase boundaries so the
@@ -2180,13 +2199,13 @@ export function finalizeHoverFrames(
   t0: number,
   enterHoldMs = 700,
   endHoldMs = 900,
-): Frame[] {
-  const out: Frame[] = []
+): ImageFrame[] {
+  const out: ImageFrame[] = []
   const pushPhase = (samples: HoverSample[], tailDelay: number) => {
     for (let i = 0; i < samples.length; i++) {
       const cur = samples[i]!
       const next = samples[i + 1]
-      out.push({ png: cur.png, delay: next ? next.at - cur.at : tailDelay, offsetMs: cur.at - t0, phase: cur.phase })
+      out.push({ image: cur.png, delay: next ? next.at - cur.at : tailDelay, offsetMs: cur.at - t0, phase: cur.phase })
     }
   }
   pushPhase(preLeave, enterHoldMs)
@@ -2200,7 +2219,7 @@ async function recordHovers(page: PwPage, renderer: SheetRenderer, seen: Set<str
   tick()
   // Shared chrome (nav links, footer buttons) repeats on every page: record each effect once per site.
   const targets = found.filter((t) => !seen.has(`${t.selector}|${t.label}`)).slice(0, MAX_HOVERS)
-  const out: { recording: Recording; label: string; selector: string; frames: Frame[]; observedStyles: Record<string, string> | null; motion: MotionEntry[] }[] = []
+  const out: { recording: Recording; label: string; selector: string; frames: ImageFrame[]; observedStyles: Record<string, string> | null; motion: MotionEntry[] }[] = []
   if (!targets.length) return out
   const cdp = await page.context().newCDPSession(page)
   try {
@@ -2254,7 +2273,7 @@ async function recordHovers(page: PwPage, renderer: SheetRenderer, seen: Set<str
       const t0 = Date.now()
       let last = t0
       let started = 0
-      const grab = async (target: HoverSample[], phase: Frame["phase"]) => {
+      const grab = async (target: HoverSample[], phase: TimedFrame["phase"]) => {
         // Hold the ~30 fps page.screenshot managed: faster shots would only add frames and CPU.
         const wait = started + HOVER_FRAME_MS - Date.now()
         if (wait > 0) await sleep(wait)
@@ -2275,7 +2294,7 @@ async function recordHovers(page: PwPage, renderer: SheetRenderer, seen: Set<str
         target: HoverSample[],
         { min, max }: { min: number; max: number },
         timing: Promise<number>,
-        phaseFor: (elapsed: number, least: number) => Frame["phase"],
+        phaseFor: (elapsed: number, least: number) => TimedFrame["phase"],
       ) => {
         const from = Date.now()
         let least = max
@@ -3230,7 +3249,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               mOutcome = "skipped"
               return { kind: "absent" }
             }
-            await recordScroll(mPage, false, "gif", tick, mObs, guardState?.diagnostics)
+            await recordScroll(mPage, { kind: "visit" }, tick, mObs, guardState?.diagnostics)
             const mShotSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_full_shot", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
             let mShotOutcome: SpanOutcome = "error"
             let currentShot: Shot
@@ -3254,7 +3273,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             }
             tick()
             const inView: InView = { shot: currentShot.buf, patches: [], dpr: MOBILE_DPR }
-            await recordLiveSections(mPage, cuts, "gif", undefined, inView, tick, mObs, { resizeRepair: false, diagnostics: guardState?.diagnostics })
+            await recordLiveSections(mPage, cuts, { kind: "patch" }, inView, tick, mObs, { resizeRepair: false, diagnostics: guardState?.diagnostics })
             if (inView.patches.length) {
               const mPatchSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_patches", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
               let patchedBuf: Buffer
@@ -3331,7 +3350,14 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (motSpan) motSpan.end("ok")
         }
         tick()
-        scroll = await recordScroll(dPage, true, recordingFormat, tick, dObs, guardState?.diagnostics, { resizeRepair: guardState?.resizeRepair ?? false, renderer: pageRenderer })
+        scroll = await recordScroll(
+          dPage,
+          { kind: "record", format: recordingFormat, renderer: pageRenderer, stillFormat: useWebp ? "png" : "jpeg" },
+          tick,
+          dObs,
+          guardState?.diagnostics,
+          { resizeRepair: guardState?.resizeRepair ?? false },
+        )
         guardState?.assertHealthy()
         scrollMotion = await takeMotion(dPage)
         tick()
@@ -3418,7 +3444,10 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           // In a crawl, only the first pages get clips: later pages mostly repeat the same chrome, at the same cost.
           const liveOn = features.has("live") && (job.mode !== "crawl" || captured < liveCrawlPages)
           const inView: InView = { shot: currentDesktopShot.buf, patches: [] }
-          const liveClips = await recordLiveSections(dPage, sectionCuts, liveOn ? recordingFormat : "gif", liveSeen, inView, tick, dObs, { resizeRepair: guardState?.resizeRepair ?? false, diagnostics: guardState?.diagnostics, renderer: pageRenderer })
+          const liveMode: LiveMode = liveOn && recordingFormat === "webm"
+            ? { kind: "record", renderer: pageRenderer, seen: liveSeen }
+            : { kind: "patch" }
+          const liveClips = await recordLiveSections(dPage, sectionCuts, liveMode, inView, tick, dObs, { resizeRepair: guardState?.resizeRepair ?? false, diagnostics: guardState?.diagnostics })
           guardState?.assertHealthy()
           // Sections that look different scrolled into view replace their band in the full-page shot, before it is cut.
           if (inView.patches.length) {
@@ -3573,14 +3602,14 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (input.data.hovers) for (const selector of seenHovers) hoverSeen.add(selector)
           // ---- Upload ----
           const animations: PageUpload["animations"] = []
-          const stills = async (key: string, frames: Frame[], timing: "synthetic" | "measured", observed: Record<string, string> | null, motion: MotionEntry[]) => {
+          const stills = async (key: string, frames: readonly ImageFrame[] | readonly ScrollFrame[], timing: "synthetic" | "measured", observed: Record<string, string> | null, motion: MotionEntry[]) => {
             const stPhase: CapturePhase = timing === "synthetic" ? "postprocess_scroll_stills" : "postprocess_hover_stills"
             const stSpan = desktopObs ? desktopObs.observer.startSpan({ phase: stPhase, dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
             let stOutcome: SpanOutcome = "error"
             try {
               const s = uploadCtx && stSpan
-                ? await uploadCtx.run({ dispatchId, ord, parentId: stSpan.id }, () => buildStills(uploadOwner, api, key, frames, timing, observed))
-                : await buildStills(uploadOwner, api, key, frames, timing, observed)
+                ? await uploadCtx.run({ dispatchId, ord, parentId: stSpan.id }, () => buildStills(uploadOwner, api, key, frames, timing, observed, { webp: useWebp }))
+                : await buildStills(uploadOwner, api, key, frames, timing, observed, { webp: useWebp })
               stOutcome = "ok"
               return { ...s, meta: s.meta && { ...s.meta, motion } }
             } catch (e) {
@@ -3697,9 +3726,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               // Sections recorded together share one clip, uploaded once; a clip from an earlier page is reused as is.
               const clipKeys = new Map<LiveClip, Promise<string | null>>()
               const clipKey = (clip: LiveClip, i: number) => {
-                if (clip.reuse) return Promise.resolve(clip.reuse.key)
+                if (clip.kind === "reused") return Promise.resolve(clip.source.key)
                 if (!clipKeys.has(clip)) {
-                  const rec = clip.recording!
+                  const rec = clip.recording
                   clipKeys.set(clip, optional(`live clip of "${sectionCuts[i]!.label}"`, () => retryOnce(() => api.upload(`${p}/section-${i}-live.webm`, rec.bytes, rec.contentType)), desktopObs).then((key) => {
                     if (key && clip.sig) newClips.set(clip.sig, { key, height: clip.height, durationMs: clip.durationMs, still: clip.still })
                     return key
@@ -3710,7 +3739,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               const uploadSectionPool = () => pool(sectionCuts, 4, async (s, i) => {
                 const clip = liveClips[i]
                 const key = clip ? await clipKey(clip, i) : null
-                const live = clip && key ? { key, y: clip.y, height: clip.height, durationMs: clip.durationMs } : null
+                const live = clip && key
+                  ? { key, y: clip.y, height: clip.height, durationMs: clip.kind === "reused" ? clip.source.durationMs : clip.durationMs }
+                  : null
                 const entry = sections[i]!
                 const thumbKey = entry.thumb
                   ? await optional(`thumbnail of "${s.label}"`, () => retryOnce(() => uploadTerminalImage(api, `${p}/section-${i}-thumb`, entry.thumb!)), desktopObs)
@@ -3875,7 +3906,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             const uniqueLive = new Set(liveClips.filter(Boolean))
             const reusedKeys = new Set<string>()
             for (const clip of uniqueLive) {
-              if (clip?.reuse?.key) reusedKeys.add(clip.reuse.key)
+              if (clip?.kind === "reused") reusedKeys.add(clip.source.key)
             }
             pageObs.upload = upload
             pageObs.liveClipsAttempted = uniqueLive.size
