@@ -56,7 +56,7 @@ test("section thumbnails are made for a Worker that says it reads them, and neve
           control: async () => null,
           progress: async () => {},
           upload: async (key: string, body: Buffer | string) => {
-            if (/section-\d+-thumb\.jpg$/.test(key)) {
+            if (/section-\d+-thumb\.(jpg|webp)$/.test(key)) {
               if (goneOnThumbs) throw new JobGoneError()
               if (failThumbs) throw new Error("storage said no")
             }
@@ -115,6 +115,50 @@ test("section thumbnails are made for a Worker that says it reads them, and neve
 
       await t.test("a job that is gone still ends the capture from under a thumbnail upload", async () => {
         await assert.rejects(capture(["sections", "sectionThumbs"], { goneOnThumbs: true }), JobGoneError)
+      })
+
+      await t.test("a Worker that negotiates webp gets WebP crops, WebP thumbnails for non-strips, and WebP alt-scheme outputs", async () => {
+        const { uploads, page } = await capture(["sections", "schemes", "sectionThumbs", "webp"])
+        const sections = page.sections!
+        assert.deepEqual(sections.map((s) => s.kind), ["header", "hero", "section", "section", "footer"])
+        for (const [i, s] of sections.entries()) {
+          assert.match(s.key, /\.webp$/, `section ${i} full crop is WebP`)
+          const fullBytes = uploads.get(s.key)!
+          const fullMeta = await sharp(fullBytes).metadata()
+          assert.equal(fullMeta.format, "webp")
+          assert.equal(fullMeta.width, 1440, "the crop is as wide as the page")
+          const tall = s.height >= 160
+          assert.equal(s.thumbKey, tall ? s.key.replace(/\.webp$/, "-thumb.webp") : undefined, `section ${i} (${s.height} px tall)`)
+          if (!s.thumbKey) {
+            assert.ok(!uploads.has(s.key.replace(/\.webp$/, "-thumb.webp")), `a ${s.height} px strip has no thumbnail to upload`)
+            continue
+          }
+          const thumb = uploads.get(s.thumbKey)!
+          const thumbMeta = await sharp(thumb).metadata()
+          assert.equal(thumbMeta.format, "webp")
+          assert.deepEqual({ width: thumbMeta.width, height: thumbMeta.height }, { width: 640, height: Math.round((640 * fullMeta.height!) / 1440) }, `section ${i} keeps its proportions at 640 px wide`)
+          assert.ok(thumb.length < fullBytes.length, `section ${i}'s thumbnail is smaller than its crop`)
+        }
+        assert.ok(sections.filter((s) => s.thumbKey).length >= 3, "the three blocks have WebP thumbnails")
+        assert.equal(page.altScheme?.scheme, "dark", "the page has a dark theme")
+        assert.match(page.altScheme!.desktopKey, /desktop-dark\.webp$/)
+        assert.match(page.altScheme!.desktopThumbKey, /desktop-dark-thumb\.webp$/)
+        assert.ok(page.altScheme!.sectionKeys.every((key) => key && /\.webp$/.test(key) && uploads.has(key)))
+        assert.deepEqual([...uploads.keys()].filter((key) => /section-\d+-dark-thumb/.test(key)), [])
+      })
+
+      await t.test("negotiated webp thumbnail upload failure leaves section whole without thumbKey", async () => {
+        const { uploads, page } = await capture(["sections", "sectionThumbs", "webp"], { failThumbs: true })
+        assert.equal(page.sections!.length, 5)
+        for (const s of page.sections!) {
+          assert.match(s.key, /\.webp$/)
+          assert.ok(uploads.has(s.key))
+          assert.ok(!("thumbKey" in s))
+        }
+      })
+
+      await t.test("a job that is gone still ends the capture from under a WebP thumbnail upload", async () => {
+        await assert.rejects(capture(["sections", "sectionThumbs", "webp"], { goneOnThumbs: true }), JobGoneError)
       })
     } finally {
       await browser.close()

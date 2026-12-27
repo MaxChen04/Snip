@@ -4,6 +4,7 @@ import { EventEmitter } from "node:events"
 import type { Page as PwPage, Response as PwResponse } from "playwright"
 import sharp from "sharp"
 import { ASSET_LIMITS, UNSAFE_SVG, buildPageAssets, parseDataUrl, roleOf, sanitizeSvg, sniffAsset, uploadPageAssets, watchAssets, type DomAssets, type DomUse } from "../src/assets"
+import { createShotPixelSource } from "../src/pixel-source"
 import { JobGoneError } from "../src/api"
 import { validAssets } from "../../web/worker/assets"
 
@@ -114,8 +115,9 @@ test("one asset per file: srcset siblings, posters and duplicates fold, caps hol
     scanned: 100,
     shadowRoots: 0,
   }
-  const shot = { buf: await sharp({ create: { width: 1440, height: 4000, channels: 3, background: "#eee" } }).jpeg().toBuffer(), width: 1440, height: 4000 }
-  const assets = await buildPageAssets({ log }, { dom, blobs: new Map() }, shot)
+  const shotBuf = await sharp({ create: { width: 1440, height: 4000, channels: 3, background: "#eee" } }).jpeg().toBuffer()
+  const shot = createShotPixelSource(shotBuf)
+  const assets = await buildPageAssets({ log }, { dom, blobs: new Map() }, shot).finally(() => shot.release())
   assert.deepEqual(assets.map((a) => [a.role, a.source, a.section]), [
     ["logo", "svg", 0],
     ["icon", "css", 0],
@@ -143,8 +145,9 @@ test("a JPEG XL the page showed is kept as it is, previewed from the screenshot 
   const jxl = Buffer.concat([Buffer.from([0xff, 0x0a]), Buffer.alloc(3000, 7)])
   const log = new Map([["https://cdn.test/a.jxl", { url: "https://cdn.test/a.jxl", status: 200, type: "image/jxl", video: false, body: jxl }]])
   const dom: DomAssets = { items: [use({ url: "https://cdn.test/a.jxl", natural: [640, 400], rect: [100, 100, 320, 200] })], links: [], viewport: [1440, 900], scanned: 1, shadowRoots: 0 }
-  const shot = { buf: await sharp({ create: { width: 1440, height: 900, channels: 3, background: "#c33" } }).jpeg().toBuffer(), width: 1440, height: 900 }
-  const [a] = await buildPageAssets({ log }, { dom, blobs: new Map() }, shot)
+  const shotBuf = await sharp({ create: { width: 1440, height: 900, channels: 3, background: "#c33" } }).jpeg().toBuffer()
+  const shot = createShotPixelSource(shotBuf)
+  const [a] = await buildPageAssets({ log }, { dom, blobs: new Map() }, shot).finally(() => shot.release())
   assert.deepEqual([a!.mime, a!.width, a!.height, a!.file?.equals(jxl)], ["image/jxl", 640, 400, true])
   const thumb = await sharp(a!.thumb!.bytes).metadata()
   assert.deepEqual([thumb.format, thumb.width, thumb.height], ["webp", 320, 200], "the rendered element, cropped")

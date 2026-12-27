@@ -31,7 +31,7 @@ import { buildMotionProfile, mergeMotionProfiles, type MotionTech } from "./moti
 import { buildStills, createSheetRenderer, cropBandsWithCanvas, sampleIndexes, type SheetRenderer } from "./sheet"
 import { createShotPixelSource, type ShotDecodeDiagnostics } from "./pixel-source"
 import { isPngBuffer } from "./frame-geometry"
-import { encodeTerminalImage, uploadTerminalImage, type EncodedTerminalImage } from "./image-output"
+import { encodeSectionImage, encodeTerminalImage, uploadTerminalImage, type EncodedTerminalImage } from "./image-output"
 import { redirectChain } from "./redirects"
 import { landingOf, type Landing } from "./landing"
 import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
@@ -90,7 +90,6 @@ const MAX_SHOT_PX = 16000 // Chromium texture limit for full-page screenshots
 // Gallery thumbnails render 230-600 css px wide (950 device px at 2x on the large grid); the mobile one is a ~210 css px tall inset.
 // The home gallery's copy of a 1440 px section crop is 640 wide, or 160 tall for a strip.
 const THUMB = { desktop: { width: 960 }, mobile: { width: 320 }, section: { width: 640, height: 160 } }
-const thumbnail = (jpeg: Buffer, size: { width: number; height?: number }) => sharp(jpeg).resize({ ...size, fit: "outside", withoutEnlargement: true }).jpeg({ quality: 75 }).toBuffer()
 const viewportThumb = async (page: PwPage, size: { width: number }, webp = false): Promise<EncodedTerminalImage> => {
   const shot = webp ? await screenshot(page, { type: "png" }) : await screenshot(page, { type: "jpeg", quality: 75 })
   return encodeTerminalImage(shot, { webp, kind: "thumb", resize: { ...size, fit: "outside", withoutEnlargement: true } })
@@ -830,12 +829,6 @@ async function optional<T>(what: string, work: () => Promise<T>, obs?: ObsScope)
   }
 }
 
-/** Stores the home gallery's copy of a section crop. Null for a crop that would not get smaller (a strip under 160 px tall). */
-async function uploadSectionThumb(api: SnipApi, key: string, crop: Buffer) {
-  const thumb = await thumbnail(crop, THUMB.section)
-  return imageSize(thumb).width < imageSize(crop).width ? retryOnce(() => api.upload(key, thumb, "image/jpeg")) : null
-}
-
 const ICON_MAX_BYTES = 256 * 1024
 
 // An SVG file opens with <svg>, after an XML declaration, comments and an svg DOCTYPE (with or without an internal subset, as
@@ -956,8 +949,8 @@ function pixelShare(x: Buffer, y: Buffer) {
   return changed / (x.length / 3)
 }
 
-/** Part of the page as it looked scrolled into view: `jpeg` covers `height` CSS px from document y `y`, at page width (or `width` CSS px from `x`). */
-export type InViewPatch = { y: number; height: number; jpeg: Buffer; x?: number; width?: number }
+/** Part of the page as it looked scrolled into view: `image` holds working PNG or JPEG bytes covering `height` CSS px from document y `y`, at page width (or `width` CSS px from `x`). */
+export type InViewPatch = { y: number; height: number; image: Buffer; x?: number; width?: number }
 /** The full-page shot to compare sections against, taken at `dpr` image px per CSS px (1 if left out), and the patches found. */
 export type InView = { shot: Buffer; patches: InViewPatch[]; dpr?: number }
 
@@ -975,7 +968,7 @@ export async function patchInView(shot: Buffer, patches: InViewPatch[], dpr = 1)
   const shotCssHeight = shotSize.height / dpr
   const inputs: { input: Buffer; left: number; top: number }[] = []
   for (const p of patches) {
-    const parsedPatch = parseImageSize(p.jpeg)
+    const parsedPatch = parseImageSize(p.image)
     if (!parsedPatch.ok) throw new GeometryError(parsedPatch.reason, `Invalid patch image in patchInView (${parsedPatch.reason})`)
     const patchRect = { x: p.x ?? 0, y: p.y, width: p.width ?? shotCssWidth, height: p.height }
     const clipped = clipCssRectToShot(patchRect, shotCssWidth, shotCssHeight)
@@ -990,7 +983,7 @@ export async function patchInView(shot: Buffer, patches: InViewPatch[], dpr = 1)
       { width: clipped.dest.width, height: clipped.dest.height },
     )
     if (!src) throw new GeometryError("out-of-bounds", "Patch source crop falls outside patch image")
-    let pipeline = sharp(p.jpeg)
+    let pipeline = sharp(p.image)
     if (src.left !== 0 || src.top !== 0 || src.width !== parsedPatch.size.width || src.height !== parsedPatch.size.height) {
       pipeline = pipeline.extract(src)
     }
@@ -1638,7 +1631,7 @@ export async function recordLiveSections(
     const piece = async (img: Buffer, imgSize: Size, imgK: number, at: number, viewTop: number, h: number) => {
       const box = cssRectToPixelBox({ x: 0, y: viewTop, width: imgSize.width / imgK, height: h }, imgK, imgSize)
       if (!box) throw new GeometryError("out-of-bounds", `collectInView piece crop exceeds ${imgSize.width}x${imgSize.height}`)
-      addPatch({ y: at, height: h, jpeg: await sharp(img).extract(box).jpeg({ quality: 90 }).toBuffer() }, at - viewTop)
+      addPatch({ y: at, height: h, image: await sharp(img).extract(box).jpeg({ quality: 90 }).toBuffer() }, at - viewTop)
     }
     await piece(frame, parsedFrame.size, k, s.y, top, height)
     // The rest of a tall section, a viewport at a time, up to the shot's bottom.
@@ -1754,10 +1747,10 @@ export async function recordLiveSections(
             // The viewer shows a reused clip from its top, cut to this section's height: cut the still the same way.
             const parsedReuse = parseImageSize(reuse.still)
             if (!parsedReuse.ok) throw new GeometryError(parsedReuse.reason, `Invalid reused still (${parsedReuse.reason})`)
-            const jpeg = height < reuse.height
+            const image = height < reuse.height
               ? await sharp(reuse.still).extract({ left: 0, top: 0, width: parsedReuse.size.width, height: Math.max(1, Math.round((parsedReuse.size.height * height) / reuse.height)) }).jpeg({ quality: 90 }).toBuffer()
               : reuse.still
-            addPatch({ y, height, jpeg }, y)
+            addPatch({ y, height, image }, y)
           }
           continue
         }
@@ -1869,7 +1862,7 @@ export async function recordLiveSections(
           const stillCheck = validateFrameBuffer(stillBuf, { width: crop.width, height: crop.height })
           if (!stillCheck.ok) throw new GeometryError(stillCheck.reason, `Invalid live clip still (${stillCheck.reason})`)
           pageBytes += recording.bytes.length
-          if (inView) addPatch({ y, height: clipHeight, jpeg: stillBuf }, y - top)
+          if (inView) addPatch({ y, height: clipHeight, image: stillBuf }, y - top)
           recordGeometryEvent(diag, {
             phase: fallback ? "live-accepted-fallback" : "live-accepted",
             expected: `${vw}x${view}`,
@@ -1916,7 +1909,7 @@ export async function recordLiveSections(
           if (!box) continue
           const barPipe = sharp(inView.shot).extract(box)
           const barPatch = isPngBuffer(inView.shot) ? await barPipe.png({ compressionLevel: 1 }).toBuffer() : await barPipe.jpeg({ quality: 90 }).toBuffer()
-          inView.patches.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, jpeg: barPatch })
+          inView.patches.push({ x: x0, y: y0, width: x1 - x0, height: y1 - y0, image: barPatch })
         }
       }
     }
@@ -1940,10 +1933,10 @@ export async function recordLiveSections(
  * change (their own motion only). If it does, returns that scheme's full-page shot and thumbnail. Always leaves
  * the page back in its own scheme, scrolled where it was (the top).
  */
-export async function captureOtherScheme(page: PwPage, base: "light" | "dark", tick: Tick = noTick) {
+export async function captureOtherScheme(page: PwPage, base: "light" | "dark", tick: Tick = noTick, webp = false) {
   const scheme = base === "dark" ? ("light" as const) : ("dark" as const)
   let mutated = false
-  let result: { scheme: "light" | "dark"; shot: Awaited<ReturnType<typeof fullPageShot>>; thumb: Buffer } | null = null
+  let result: { scheme: "light" | "dark"; shot: Awaited<ReturnType<typeof fullPageShot>>; thumb: EncodedTerminalImage } | null = null
   try {
     const before = await screenshot(page, { type: "jpeg", quality: 70 })
     tick()
@@ -1954,8 +1947,8 @@ export async function captureOtherScheme(page: PwPage, base: "light" | "dark", t
     const after = await screenshot(page, { type: "jpeg", quality: 70 })
     tick()
     if ((await changedShare(before, after, { top: 0, height: imageSize(before).height })) >= OTHER_SCHEME_CHANGED) {
-      const shot = await fullPageShot(page, 1, tick)
-      const thumb = (await viewportThumb(page, THUMB.desktop)).bytes
+      const shot = await fullPageShot(page, 1, tick, webp)
+      const thumb = await viewportThumb(page, THUMB.desktop, webp)
       tick()
       result = { scheme, shot, thumb }
     }
@@ -3473,7 +3466,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           const schemeSpan = dObs && features.has("schemes") ? dObs.observer.startSpan({ phase: "desktop_other_scheme", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let other: Awaited<ReturnType<typeof captureOtherScheme>> = null
           try {
-            other = features.has("schemes") ? await captureOtherScheme(dPage, job.options?.colorScheme === "dark" ? "dark" : "light", tick) : null
+            other = features.has("schemes") ? await captureOtherScheme(dPage, job.options?.colorScheme === "dark" ? "dark" : "light", tick, useWebp) : null
           } finally {
             if (schemeSpan) schemeSpan.end("ok", { found: !!other })
           }
@@ -3629,8 +3622,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           // Derive base-scheme asset previews and section crops from one lazy, explicitly released final-shot
           // pixel source, then drop the raw buffer before any network waits or alternate-scheme decoding.
           const decodeDiagnostics = guardState?.decodeDiagnostics
+          type EncodedSection = { full: EncodedTerminalImage; thumb: EncodedTerminalImage | null }
           let builtAssets: BuiltAsset[] | null = null
-          let desktopCrops: Buffer[] | null = null
+          let desktopSections: EncodedSection[] | null = null
           const frozenAssets = assetWatch ? await assetWatch.finish(0) : null
           const needsBaseAssets = features.has("assets") && !!frozenAssets && !!domAssets
           const needsBaseSections = features.has("sections")
@@ -3662,7 +3656,16 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
                 const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_sections", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
                 let cropOutcome: SpanOutcome = "error"
                 try {
-                  desktopCrops = await desktopPixels.cropBands(sectionCuts)
+                  const thumbRule = features.has("sectionThumbs") ? THUMB.section : undefined
+                  desktopSections = await desktopPixels.encodeBands(
+                    sectionCuts,
+                    (slice) => encodeSectionImage(slice, { webp: useWebp, thumb: thumbRule }),
+                    async (buffers) => {
+                      const out: EncodedSection[] = []
+                      for (const buf of buffers) out.push(await encodeSectionImage(buf, { webp: useWebp, thumb: thumbRule }))
+                      return out
+                    },
+                  )
                   cropOutcome = "ok"
                 } catch (e) {
                   cropOutcome = outcomeOf(e)
@@ -3670,7 +3673,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
                   const reason = (e as Error).message.split("\n")[0] ?? String(e)
                   log("  sections skipped:", reason)
                   if (desktopObs) desktopObs.observer.onEvent?.({ type: "optional_loss", dispatchId, ord, what: "sections", reason })
-                  desktopCrops = null
+                  desktopSections = null
                 } finally {
                   if (cropSpan) cropSpan.end(cropOutcome, { sections: sectionCuts.length })
                 }
@@ -3685,9 +3688,9 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           const newClips = new Map<string, LiveReuse>() // offered to later pages only once this page is stored
           const uploadSections = async (): Promise<PageSection[] | undefined> => {
             if (!features.has("sections")) return undefined
-            const crops = desktopCrops
-            desktopCrops = null
-            if (!crops) return []
+            const sections = desktopSections
+            desktopSections = null
+            if (!sections) return []
             const upSecSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_sections", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
             let upSecOutcome: SpanOutcome = "error"
             try {
@@ -3708,9 +3711,12 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
                 const clip = liveClips[i]
                 const key = clip ? await clipKey(clip, i) : null
                 const live = clip && key ? { key, y: clip.y, height: clip.height, durationMs: clip.durationMs } : null
-                const thumbKey = features.has("sectionThumbs") ? await optional(`thumbnail of "${s.label}"`, () => uploadSectionThumb(api, `${p}/section-${i}-thumb.jpg`, crops[i]!), desktopObs) : null
+                const entry = sections[i]!
+                const thumbKey = entry.thumb
+                  ? await optional(`thumbnail of "${s.label}"`, () => retryOnce(() => uploadTerminalImage(api, `${p}/section-${i}-thumb`, entry.thumb!)), desktopObs)
+                  : null
                 const { fp: _fp, ...section } = s as SectionCut
-                return { ...section, key: await retryOnce(() => api.upload(`${p}/section-${i}.jpg`, crops[i]!, "image/jpeg")), ...(thumbKey ? { thumbKey } : {}), ...(live ? { live } : {}) }
+                return { ...section, key: await retryOnce(() => uploadTerminalImage(api, `${p}/section-${i}`, entry.full)), ...(thumbKey ? { thumbKey } : {}), ...(live ? { live } : {}) }
               })
               const uploaded = uploadCtx && upSecSpan
                 ? await uploadCtx.run({ dispatchId, ord, parentId: upSecSpan.id }, uploadSectionPool)
@@ -3736,20 +3742,33 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               const inside = sectionCuts.filter((s) => s.y < other.shot.height)
               const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_other_scheme", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
               let cropOutcome: SpanOutcome = "error"
-              let cropped: Buffer[]
+              let cropped: EncodedTerminalImage[]
+              let altOut: EncodedTerminalImage
               const altPixels = createShotPixelSource(other.shot.buf, {
                 scheme: "alt",
                 diagnostics: decodeDiagnostics,
                 fallbackCropBands: (buf, bands) => cropBandsWithCanvas(uploadOwner, buf, bands),
               })
               try {
-                cropped = await altPixels.cropBands(inside)
+                try {
+                  cropped = await altPixels.encodeBands(
+                    inside,
+                    (slice) => encodeTerminalImage(slice, { webp: useWebp, kind: "full" }),
+                    async (buffers) => {
+                      const out: EncodedTerminalImage[] = []
+                      for (const buf of buffers) out.push(await encodeTerminalImage(buf, { webp: useWebp, kind: "full" }))
+                      return out
+                    },
+                  )
+                } finally {
+                  altPixels.release()
+                }
+                altOut = await encodeTerminalImage(other.shot.buf, { webp: useWebp, kind: "full" })
                 cropOutcome = "ok"
               } catch (e) {
                 cropOutcome = outcomeOf(e)
                 throw e
               } finally {
-                altPixels.release()
                 if (cropSpan) cropSpan.end(cropOutcome, { sections: inside.length })
               }
               const crop = new Map(inside.map((s, n) => [s, cropped[n]!]))
@@ -3757,13 +3776,13 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               let upAltOutcome: SpanOutcome = "error"
               const uploadAlt = async () => ({
                 scheme: other.scheme,
-                desktopKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}.jpg`, other.shot.buf, "image/jpeg")),
-                desktopThumbKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}-thumb.jpg`, other.thumb, "image/jpeg")),
-                desktopWidth: other.shot.width,
-                desktopHeight: other.shot.height,
+                desktopKey: await retryOnce(() => uploadTerminalImage(api, `${p}/desktop-${other.scheme}`, altOut)),
+                desktopThumbKey: await retryOnce(() => uploadTerminalImage(api, `${p}/desktop-${other.scheme}-thumb`, other.thumb)),
+                desktopWidth: altOut.width,
+                desktopHeight: altOut.height,
                 sectionKeys: await pool(sectionCuts, 4, async (s, i) => {
                   const img = crop.get(s)
-                  return img ? retryOnce(() => api.upload(`${p}/section-${i}-${other.scheme}.jpg`, img, "image/jpeg")) : null
+                  return img ? retryOnce(() => uploadTerminalImage(api, `${p}/section-${i}-${other.scheme}`, img)) : null
                 }),
               })
               try {

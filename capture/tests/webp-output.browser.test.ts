@@ -163,7 +163,7 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
   await withServer(async (base) => {
     const browser = await chromium.launch({ headless: true })
     try {
-      await t.test("negotiated webp writes Family 1 as WebP with exact decoded dims and keeps Family 2/3 JPEG", async () => {
+      await t.test("negotiated webp writes Family 1 and Family 2 as WebP with exact decoded dims and keeps Family 3 JPEG", async () => {
         const { uploads, page, diag } = await runJob(browser, `${base}/`, ["sections", "schemes", "sectionThumbs", "webp"])
         assert.match(page.desktopKey!, /\/desktop\.webp$/)
         assert.match(page.desktopThumbKey!, /\/desktop-thumb\.webp$/)
@@ -185,33 +185,54 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
         assert.equal(mMeta.height, page.mobileHeight)
         assert.equal(page.mobileWidth, 585, "mobile DPR 1.5 width")
 
-        // Base working buffer decoded by pixel-source is lossless PNG, not WebP, and fully released.
+        // Base and alt working buffers decoded by pixel-source are lossless PNG, not WebP, and fully released.
         const baseEvent = diag.events.find((e) => e.scheme === "base")
-        assert.ok(baseEvent && isPngBuffer(baseEvent.bytes), "pixel-source decoded lossless PNG working buffer")
+        assert.ok(baseEvent && isPngBuffer(baseEvent.bytes), "base pixel-source decoded lossless PNG working buffer")
+        const altEvent = diag.events.find((e) => e.scheme === "alt")
+        assert.ok(altEvent && isPngBuffer(altEvent.bytes), "alt pixel-source decoded lossless PNG working buffer")
         assert.equal(diag.activeRawOwners, 0)
         assert.equal(diag.maxActiveRawOwners, 1)
+        const baseReleaseIdx = diag.releaseOrder.indexOf("release:base")
+        const altDecodeIdx = diag.releaseOrder.indexOf("decode:alt")
+        assert.ok(baseReleaseIdx >= 0 && baseReleaseIdx < altDecodeIdx, `base released before alt decode: ${diag.releaseOrder}`)
 
-        // Family 2 (sections, section thumbs, alt-scheme) and Family 3 (stills, sheets) remain JPEG in PR 3c-1.
+        // Family 2 (sections, section thumbs, alt-scheme full/thumb/section crops) are WebP when negotiated.
         assert.ok(page.sections!.length > 0)
         for (const s of page.sections!) {
-          assert.match(s.key, /\.jpg$/)
-          assert.equal(uploads.get(s.key)!.contentType, "image/jpeg")
+          assert.match(s.key, /\.webp$/, s.key)
+          assert.equal(uploads.get(s.key)!.contentType, "image/webp", s.key)
+          const sMeta = await sharp(uploads.get(s.key)!.bytes).metadata()
+          assert.equal(sMeta.format, "webp", s.key)
           if (s.thumbKey) {
-            assert.match(s.thumbKey, /\.jpg$/)
-            assert.equal(uploads.get(s.thumbKey)!.contentType, "image/jpeg")
+            assert.match(s.thumbKey, /\.webp$/, s.thumbKey)
+            assert.equal(uploads.get(s.thumbKey)!.contentType, "image/webp", s.thumbKey)
+            const tMeta = await sharp(uploads.get(s.thumbKey)!.bytes).metadata()
+            assert.equal(tMeta.format, "webp", s.thumbKey)
+            assert.ok(tMeta.width! < sMeta.width!)
+            assert.ok(uploads.get(s.thumbKey)!.bytes.length < uploads.get(s.key)!.bytes.length)
           }
         }
         assert.ok(page.altScheme)
-        assert.match(page.altScheme.desktopKey, /\.jpg$/)
-        assert.match(page.altScheme.desktopThumbKey, /\.jpg$/)
-        assert.equal(uploads.get(page.altScheme.desktopKey)!.contentType, "image/jpeg")
-        assert.equal(uploads.get(page.altScheme.desktopThumbKey)!.contentType, "image/jpeg")
+        assert.match(page.altScheme.desktopKey, /\.webp$/)
+        assert.match(page.altScheme.desktopThumbKey, /\.webp$/)
+        assert.equal(uploads.get(page.altScheme.desktopKey)!.contentType, "image/webp")
+        assert.equal(uploads.get(page.altScheme.desktopThumbKey)!.contentType, "image/webp")
+        const altMeta = await sharp(uploads.get(page.altScheme.desktopKey)!.bytes).metadata()
+        assert.equal(altMeta.format, "webp")
+        assert.equal(altMeta.width, page.altScheme.desktopWidth)
+        assert.equal(altMeta.height, page.altScheme.desktopHeight)
+        const altThumbMeta = await sharp(uploads.get(page.altScheme.desktopThumbKey)!.bytes).metadata()
+        assert.equal(altThumbMeta.format, "webp")
+        assert.equal(page.altScheme.sectionKeys.length, page.sections!.length)
         for (const k of page.altScheme.sectionKeys) {
           if (k) {
-            assert.match(k, /\.jpg$/)
-            assert.equal(uploads.get(k)!.contentType, "image/jpeg")
+            assert.match(k, /\.webp$/, k)
+            assert.equal(uploads.get(k)!.contentType, "image/webp", k)
+            assert.equal((await sharp(uploads.get(k)!.bytes).metadata()).format, "webp", k)
           }
         }
+
+        // Family 3 (stills, sheets) remain JPEG in PR 3c-2.
         for (const a of page.animations) {
           if (a.sheetKey) {
             assert.match(a.sheetKey, /\.jpg$/)
@@ -222,14 +243,45 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
             assert.equal(uploads.get(f.key)!.contentType, "image/jpeg")
           }
         }
+
+        // Compare matched Family 2 bytes against legacy JPEG capture of the same page.
+        const legacy = await runJob(browser, `${base}/`, ["sections", "schemes", "sectionThumbs"])
+        const family2Bytes = (res: Awaited<ReturnType<typeof runJob>>) => {
+          const p = res.page
+          const keys = [
+            ...(p.sections ?? []).flatMap((s) => (s.thumbKey ? [s.key, s.thumbKey] : [s.key])),
+            ...(p.altScheme ? [p.altScheme.desktopKey, p.altScheme.desktopThumbKey, ...p.altScheme.sectionKeys.filter((k): k is string => !!k)] : []),
+          ]
+          return keys.reduce((sum, k) => sum + res.uploads.get(k)!.bytes.length, 0)
+        }
+        assert.ok(family2Bytes({ uploads, page, diag, spans: [] }) < family2Bytes(legacy), "WebP Family 2 total bytes should be smaller than matched JPEG")
       })
 
-      await t.test("unnegotiated legacy job keeps all Family 1 outputs as JPEG", async () => {
-        const { uploads, page } = await runJob(browser, `${base}/`, ["sections", "schemes"])
+      await t.test("unnegotiated legacy job keeps all Family 1 and Family 2 outputs as JPEG", async () => {
+        const { uploads, page } = await runJob(browser, `${base}/`, ["sections", "schemes", "sectionThumbs"])
         for (const key of [page.desktopKey!, page.desktopThumbKey!, page.mobileKey!, page.mobileThumbKey!]) {
           assert.match(key, /\.jpg$/, key)
           assert.equal(uploads.get(key)!.contentType, "image/jpeg", key)
           assert.equal((await sharp(uploads.get(key)!.bytes).metadata()).format, "jpeg", key)
+        }
+        for (const s of page.sections!) {
+          assert.match(s.key, /\.jpg$/, s.key)
+          assert.equal(uploads.get(s.key)!.contentType, "image/jpeg", s.key)
+          if (s.thumbKey) {
+            assert.match(s.thumbKey, /\.jpg$/, s.thumbKey)
+            assert.equal(uploads.get(s.thumbKey)!.contentType, "image/jpeg", s.thumbKey)
+          }
+        }
+        assert.ok(page.altScheme)
+        assert.match(page.altScheme.desktopKey, /\.jpg$/)
+        assert.match(page.altScheme.desktopThumbKey, /\.jpg$/)
+        assert.equal(uploads.get(page.altScheme.desktopKey)!.contentType, "image/jpeg")
+        assert.equal(uploads.get(page.altScheme.desktopThumbKey)!.contentType, "image/jpeg")
+        for (const k of page.altScheme.sectionKeys) {
+          if (k) {
+            assert.match(k, /\.jpg$/, k)
+            assert.equal(uploads.get(k)!.contentType, "image/jpeg", k)
+          }
         }
       })
 
@@ -276,7 +328,7 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
         assert.equal(state.cvAttr, false, "data-snip-cv attribute removed")
 
         const greenPatch = await sharp({ create: { width: 1440, height: 200, channels: 3, background: { r: 22, g: 163, b: 74 } } }).png().toBuffer()
-        const patched = await patchInView(shot.buf, [{ y: 1000, height: 200, jpeg: greenPatch }], 1)
+        const patched = await patchInView(shot.buf, [{ y: 1000, height: 200, image: greenPatch }], 1)
         assert.equal(isPngBuffer(patched), true, "patchInView preserves lossless PNG working buffer")
         await ctx.close()
 
@@ -342,6 +394,64 @@ test("Family 1 negotiated WebP vs legacy JPEG, exclusions, widths 1280/1440/1920
         assert.equal(meta.height, Math.round(320 * (844 / 390)))
         assert.match(page.mobileKey!, /\/mobile\.webp$/)
         assert.equal(uploads.get(page.mobileKey!)!.contentType, "image/webp")
+      })
+
+      await t.test("dense text section crop keeps high fidelity against lossless PNG and shorter alt scheme emits aligned nullable WebP sectionKeys", async () => {
+        const textHtml = `<!doctype html><title>Text</title>
+          <style>
+            :root { --bg: #fff; --fg: #111; }
+            @media (prefers-color-scheme: dark) { :root { --bg: #10151c; --fg: #f1f5f9; } .extra { display: none; } }
+            body { margin: 0; background: var(--bg); color: var(--fg); font: 14px/1.45 system-ui, sans-serif; }
+            header, section, footer { display: block; padding: 32px 48px; }
+          </style>
+          <header style="height: 80px"><strong>Snip</strong> Navigation</header>
+          <main>
+            <section style="height: 460px" aria-label="Typography">
+              <h1 style="margin:0 0 12px;font-size:28px">Crisp section typography</h1>
+              <p style="max-width:720px">${"The quick brown fox jumps over the lazy dog 0123456789. ".repeat(14)}</p>
+            </section>
+            <section class="extra" style="height: 500px" aria-label="Light only"><h2>Only in light</h2><p>Absent in shorter dark theme.</p></section>
+          </main>
+          <footer style="height: 120px">Footer</footer>`
+        const textServer = http.createServer((_req, res) => {
+          res.writeHead(200, { "content-type": "text/html; charset=utf-8" })
+          res.end(textHtml)
+        })
+        await new Promise<void>((resolve) => textServer.listen(0, "127.0.0.1", resolve))
+        try {
+          const textUrl = `http://127.0.0.1:${(textServer.address() as { port: number }).port}/`
+          const webpRun = await runJob(browser, textUrl, ["sections", "schemes", "sectionThumbs", "webp"])
+          const jpegRun = await runJob(browser, textUrl, ["sections", "schemes", "sectionThumbs"])
+
+          const alt = webpRun.page.altScheme!
+          assert.ok(alt && alt.desktopHeight < webpRun.page.desktopHeight)
+          assert.equal(alt.sectionKeys.length, webpRun.page.sections!.length)
+          assert.ok(alt.sectionKeys.some((k) => k !== null && /\.webp$/.test(k)))
+          assert.ok(alt.sectionKeys.some((k) => k === null), "shorter alt scheme keeps null slot for out-of-range section")
+
+          const idx = webpRun.page.sections!.findIndex((s) => s.label === "Crisp section typography" || s.label === "Typography")
+          assert.ok(idx >= 0)
+          const wSec = webpRun.uploads.get(webpRun.page.sections![idx]!.key)!.bytes
+          const jSec = jpegRun.uploads.get(jpegRun.page.sections![idx]!.key)!.bytes
+          assert.ok(wSec.length < jSec.length, `expected WebP text section (${wSec.length}B) < JPEG (${jSec.length}B)`)
+
+          // Compare WebP section against the lossless PNG base shot band (mean abs channel error and 3x crop decode).
+          const basePng = webpRun.diag.events.find((e) => e.scheme === "base")!.bytes
+          const cut = webpRun.page.sections![idx]!
+          const pngRaw = await sharp(basePng).extract({ left: 0, top: cut.y, width: 1440, height: cut.height }).toColorspace("srgb").removeAlpha().raw().toBuffer()
+          const webpRaw = await sharp(wSec).toColorspace("srgb").removeAlpha().raw().toBuffer()
+          const jpegRaw = await sharp(jSec).toColorspace("srgb").removeAlpha().raw().toBuffer()
+          const mae = (a: Buffer, b: Buffer) => {
+            let sum = 0
+            for (let i = 0; i < a.length; i++) sum += Math.abs(a[i]! - b[i]!)
+            return sum / a.length
+          }
+          const webpMae = mae(pngRaw, webpRaw)
+          const jpegMae = mae(pngRaw, jpegRaw)
+          assert.ok(webpMae <= jpegMae + 1.5 && webpMae < 3.0, `WebP text section MAE ${webpMae.toFixed(2)} vs JPEG ${jpegMae.toFixed(2)}`)
+        } finally {
+          await new Promise<void>((resolve) => { textServer.closeAllConnections(); textServer.close(() => resolve()) })
+        }
       })
     } finally {
       await browser.close()

@@ -230,3 +230,60 @@ test("asset-preview boxes share one decode at both 1440 and 1920 widths", async 
     assert.equal(diag.activeRawOwners, 0)
   }
 })
+
+test("SM-17: release() during in-flight encode keeps activeRawOwners accurate until operation exits", async () => {
+  const w = 800
+  const h = 400
+  const shot = await sharp({ create: { width: w, height: h, channels: 3, background: { r: 20, g: 120, b: 220 } } }).png().toBuffer()
+  const diag = createShotDecodeDiagnostics()
+  const source = createShotPixelSource(shot, { scheme: "base", diagnostics: diag })
+
+  let releaseInEncode!: () => void
+  const enteredEncode = new Promise<void>((resolve) => { releaseInEncode = resolve })
+  let continueEncode!: () => void
+  const gate = new Promise<void>((resolve) => { continueEncode = resolve })
+
+  const op = source.encodeBands(
+    [{ y: 0, height: 200 }, { y: 200, height: 200 }],
+    async (slice, index) => {
+      if (index === 0) {
+        releaseInEncode()
+        await gate
+      }
+      return sharp(slice.data, { raw: { width: slice.width, height: slice.height, channels: 3 } }).webp({ quality: 75 }).toBuffer()
+    },
+  )
+
+  await enteredEncode
+  assert.equal(diag.activeRawOwners, 1)
+  // Calling release() while encode holds the raw subarray defers teardown until the op exits.
+  source.release()
+  source.release()
+  assert.equal(source.released, true, "released is immediately true so no new ops are accepted")
+  assert.equal(diag.activeRawOwners, 1, "activeRawOwners stays 1 while native encode holds subarray")
+  assert.equal(diag.releases, 0, "final release waits for exclusive op exit")
+  await assert.rejects(() => source.cropBands([{ y: 0, height: 50 }]), /released/)
+
+  continueEncode()
+  const results = await op
+  assert.equal(results.length, 2)
+  assert.equal(diag.activeRawOwners, 0, "activeRawOwners drops to 0 once op finishes")
+  assert.equal(diag.releases, 1)
+  assert.equal(source.stats().releaseCount, 1)
+  assert.deepEqual(diag.releaseOrder, ["decode:base", "release:base"])
+})
+
+test("SM-17: release() during async decode rejects with final release fence and never leaks activeRawOwners", async () => {
+  const shot = await sharp({ create: { width: 640, height: 480, channels: 3, background: { r: 200, g: 50, b: 50 } } }).png().toBuffer()
+  const diag = createShotDecodeDiagnostics()
+  const source = createShotPixelSource(shot, { scheme: "base", diagnostics: diag })
+
+  const op = source.cropBands([{ y: 0, height: 240 }])
+  source.release()
+  await assert.rejects(() => op, /released during decode|has been released/)
+  assert.equal(source.released, true)
+  assert.equal(diag.decodes, 0)
+  assert.equal(diag.activeRawOwners, 0)
+  assert.equal(diag.releases, 1)
+  assert.equal(source.stats().releaseCount, 1)
+})

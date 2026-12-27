@@ -117,12 +117,17 @@ test("mixed legacy JPEG and new WebP pages round-trip through upload, /files, MC
     await putFile(job.lease, `${p1}/mobile.jpg`, JPEG_MIN, "image/jpeg")
     await putFile(job.lease, `${p1}/mobile-thumb.jpg`, JPEG_MIN, "image/jpeg")
 
-    // Page 2: WebP thumbnail stored without httpMetadata.contentType + oversized WebP above MCP inline cap.
+    // Page 2: WebP thumbnail stored without httpMetadata.contentType + oversized WebP above MCP inline cap + WebP Family 2.
     const oversizedWebp = Buffer.alloc(900_001)
     WEBP_1X1.copy(oversizedWebp)
     await files.put(`${p2}/desktop-thumb.webp`, WEBP_1X1)
     await files.put(`${p2}/mobile-thumb.webp`, oversizedWebp, { httpMetadata: { contentType: "image/webp" } })
     await files.put(`${p2}/desktop.webp`, WEBP_1X1, { httpMetadata: { contentType: "image/webp" } })
+    await putFile(job.lease, `${p2}/section-0.webp`, WEBP_1X1, "image/webp")
+    await putFile(job.lease, `${p2}/section-0-thumb.webp`, WEBP_1X1, "image/webp")
+    await putFile(job.lease, `${p2}/desktop-dark.webp`, WEBP_1X1, "image/webp")
+    await putFile(job.lease, `${p2}/desktop-dark-thumb.webp`, WEBP_1X1, "image/webp")
+    await putFile(job.lease, `${p2}/section-0-dark.webp`, WEBP_1X1, "image/webp")
 
     const meta: AnimationMeta = {
       version: 1,
@@ -220,6 +225,17 @@ test("mixed legacy JPEG and new WebP pages round-trip through upload, /files, MC
         snapshotKey: null,
         stylesKey: null,
         tokens: null,
+        sections: [
+          { kind: "hero", label: "Hero", y: 0, height: 900, key: `${p2}/section-0.webp`, thumbKey: `${p2}/section-0-thumb.webp` },
+        ],
+        altScheme: {
+          scheme: "dark",
+          desktopKey: `${p2}/desktop-dark.webp`,
+          desktopThumbKey: `${p2}/desktop-dark-thumb.webp`,
+          desktopWidth: 1440,
+          desktopHeight: 900,
+          sectionKeys: [`${p2}/section-0-dark.webp`],
+        },
         animations: [],
       })).status,
       200,
@@ -291,6 +307,20 @@ test("mixed legacy JPEG and new WebP pages round-trip through upload, /files, MC
     assert.equal(p2TooLarge.content.length, 1)
     assert.equal(p2TooLarge.structuredContent.image.included, false)
     assert.match(p2TooLarge.structuredContent.image.reason, /900001 bytes.*900000-byte inline limit/)
+
+    const p2Section = await rpc("get_page", { page_id: edgePage!.id, section: 0 })
+    assert.equal(p2Section.content[1]?.mimeType, "image/webp")
+    assert.match(p2Section.structuredContent.section.url, /section-0\.webp\?/)
+    const p2Dark = await rpc("get_page", { page_id: edgePage!.id, scheme: "dark" })
+    assert.equal(p2Dark.content[1]?.mimeType, "image/webp")
+    assert.match(p2Dark.structuredContent.otherScheme.fullPageUrl, /desktop-dark\.webp\?/)
+    assert.match(p2Dark.structuredContent.otherScheme.thumbUrl, /desktop-dark-thumb\.webp\?/)
+    const p2DarkSection = await rpc("get_page", { page_id: edgePage!.id, section: 0, scheme: "dark" })
+    assert.equal(p2DarkSection.content[1]?.mimeType, "image/webp")
+    assert.match(p2DarkSection.structuredContent.section.url, /section-0-dark\.webp\?/)
+    const signedAltRes = await call(new URL(p2Dark.structuredContent.otherScheme.fullPageUrl).pathname + new URL(p2Dark.structuredContent.otherScheme.fullPageUrl).search)
+    assert.equal(signedAltRes.status, 200)
+    assert.equal(signedAltRes.headers.get("content-type"), "image/webp")
 
     const animFrame = await rpc("get_animation", { animation_id: animId, representation: "frame", frame: 0 })
     assert.equal(animFrame.content[1]?.mimeType, "image/jpeg")

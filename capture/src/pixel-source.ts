@@ -81,19 +81,24 @@ export interface ShotPixelSourceOptions {
   fallbackCropBands?: (bytes: Buffer, bands: Band[]) => Promise<Buffer[]>
 }
 
-const PIXEL_SOURCE_BRAND = Symbol("ShotPixelSource")
+export type RawBandSlice = {
+  data: Buffer
+  width: number
+  height: number
+  channels: 3
+}
 
 export interface ShotPixelSource {
-  readonly [PIXEL_SOURCE_BRAND]: true
   readonly released: boolean
   stats(): ShotDecodeStats
   cropBands(bands: Band[], quality?: number): Promise<Buffer[]>
+  encodeBands<T>(
+    bands: Band[],
+    encode: (slice: RawBandSlice, index: number) => Promise<T>,
+    onFallback?: (buffers: Buffer[], bands: Band[]) => Promise<T[]>,
+  ): Promise<T[]>
   extractBox(rect: PixelRect, format: "png" | "webp", maxDim?: number): Promise<Buffer | null>
   release(): void
-}
-
-export function isShotPixelSource(value: unknown): value is ShotPixelSource {
-  return typeof value === "object" && value !== null && PIXEL_SOURCE_BRAND in value
 }
 
 /**
@@ -144,10 +149,24 @@ type DecodedPixels = {
   flattened: boolean
 }
 
+type PixelsState =
+  | { kind: "encoded"; bytes: Buffer }
+  | { kind: "decoded"; raw: DecodedPixels }
+  | { kind: "released" }
+
+type DecodeMeta = {
+  width: number
+  height: number
+  channels: 3
+  rawBytes: number
+  flattened: boolean
+}
+
 /**
  * Lazy, single-decode sRGB 8-bit RGB pixel source bound to an immutable final screenshot Buffer.
  * Encodes sequentially, shares one normalized decode across asset boxes and section bands,
- * and drops all owned references when release() is called.
+ * and drops all owned references when release() is called (deferring teardown while an exclusive
+ * operation holds a raw subarray so active-owner accounting stays accurate).
  */
 export function createShotPixelSource(bytes: Buffer, options: ShotPixelSourceOptions = {}): ShotPixelSource {
   const background = options.background ?? DEFAULT_FLATTEN_BACKGROUND
@@ -156,187 +175,196 @@ export function createShotPixelSource(bytes: Buffer, options: ShotPixelSourceOpt
   const diagnostics = options.diagnostics
   const scheme = options.scheme
 
-  let sourceBytes: Buffer | null = bytes
-  let cached: DecodedPixels | null = null
-  let inFlight: Promise<DecodedPixels> | null = null
-  let released = false
+  let state: PixelsState = { kind: "encoded", bytes }
+  let releasePending = false
+  let inOperation = false
   let decodeCount = 0
   let releaseCount = 0
   let fallbackCount = 0
-  let countedActive = false
-  let lastWidth: number | null = null
-  let lastHeight: number | null = null
-  let lastChannels: 3 | null = null
-  let lastRawBytes = 0
-  let lastFlattened: boolean | null = null
+  let lastDecoded: DecodeMeta | null = null
   let tail: Promise<void> = Promise.resolve()
+
+  const finalizeRelease = () => {
+    if (state.kind === "released") return
+    if (state.kind === "decoded" && diagnostics) {
+      diagnostics.activeRawOwners = Math.max(0, diagnostics.activeRawOwners - 1)
+    }
+    state = { kind: "released" }
+    releasePending = false
+    releaseCount++
+    if (diagnostics) {
+      diagnostics.releases++
+      if (scheme) diagnostics.releaseOrder.push(`release:${scheme}`)
+    }
+  }
 
   const runExclusive = async <T>(fn: () => Promise<T>): Promise<T> => {
     const prev = tail
     let done!: () => void
     tail = new Promise<void>((resolve) => { done = resolve })
     await prev
+    inOperation = true
     try {
       return await fn()
     } finally {
+      inOperation = false
+      if (releasePending) finalizeRelease()
       done()
     }
   }
 
-  const getBytes = (): Buffer => {
-    if (released || !sourceBytes) throw new Error("ShotPixelSource has been released")
-    return sourceBytes
-  }
-
   const decode = async (): Promise<DecodedPixels> => {
-    if (released) throw new Error("ShotPixelSource has been released")
-    if (cached) return cached
-    if (inFlight) return inFlight
-    const targetBytes = getBytes()
-    inFlight = (async () => {
-      if (options.forceFallback) {
-        throw new RawDecodeLimitError("Raw decode disabled by low-memory fallback option")
+    if (state.kind === "released" || releasePending) throw new Error("ShotPixelSource has been released")
+    if (state.kind === "decoded") return state.raw
+    const targetBytes = state.bytes
+    if (options.forceFallback) {
+      throw new RawDecodeLimitError("Raw decode disabled by low-memory fallback option")
+    }
+    if (!Buffer.isBuffer(targetBytes) || targetBytes.length === 0) {
+      throw new Error("Invalid screenshot buffer")
+    }
+    // Read header dimensions without enforcing the decode pixel limit so oversized inputs raise RawDecodeLimitError
+    // and route cleanly through fallbackCropBands instead of rejecting inside metadata().
+    const meta = await sharp(targetBytes, { limitInputPixels: false }).metadata()
+    const rawW = meta.width
+    const rawH = meta.height
+    if (!rawW || !rawH || !Number.isInteger(rawW) || !Number.isInteger(rawH) || rawW <= 0 || rawH <= 0) {
+      throw new Error("Invalid screenshot dimensions")
+    }
+    const rotated = (meta.orientation ?? 1) >= 5
+    const expectedW = rotated ? rawH : rawW
+    const expectedH = rotated ? rawW : rawH
+    if (expectedW * expectedH > maxPixels) {
+      throw new RawDecodeLimitError(`Screenshot ${expectedW}x${expectedH} exceeds pixel limit ${maxPixels}`)
+    }
+    const expectedBytes = expectedW * expectedH * 3
+    if (expectedBytes > maxRawBytes) {
+      throw new RawDecodeLimitError(`Screenshot ${expectedW}x${expectedH} RGB8 buffer (${expectedBytes} bytes) exceeds raw limit ${maxRawBytes}`)
+    }
+    // flatten() blends pixels with alpha < 255 onto `background` and leaves opaque alpha = 255 pixels intact in one decode.
+    const flattened = Boolean(meta.hasAlpha)
+    let pipeline = sharp(targetBytes, { limitInputPixels: maxPixels })
+    if (meta.orientation && meta.orientation !== 1) pipeline = pipeline.rotate()
+    pipeline = pipeline.toColorspace("srgb")
+    if (flattened) pipeline = pipeline.flatten({ background })
+    let result: { data: Buffer; info: OutputInfo }
+    try {
+      result = await pipeline.raw({ depth: "uchar" }).toBuffer({ resolveWithObject: true })
+    } catch (error) {
+      if (isMemoryError(error)) {
+        throw new RawDecodeLimitError(`Screenshot ${expectedW}x${expectedH} raw decode ran out of memory: ${(error as Error).message}`)
       }
-      if (!Buffer.isBuffer(targetBytes) || targetBytes.length === 0) {
-        throw new Error("Invalid screenshot buffer")
+      throw error
+    }
+    const { data, info } = result
+    if (info.width !== expectedW || info.height !== expectedH || info.channels !== 3 || data.byteLength !== expectedBytes) {
+      throw new Error(
+        `Unexpected decoded screenshot layout: got ${info.width}x${info.height}x${info.channels} (${data.byteLength} bytes), expected ${expectedW}x${expectedH}x3 (${expectedBytes} bytes)`,
+      )
+    }
+    if (releasePending) {
+      throw new Error("ShotPixelSource was released during decode")
+    }
+    const decoded: DecodedPixels = { data, width: info.width, height: info.height, channels: 3, flattened }
+    state = { kind: "decoded", raw: decoded }
+    decodeCount++
+    lastDecoded = { width: info.width, height: info.height, channels: 3, rawBytes: data.byteLength, flattened }
+    if (diagnostics) {
+      diagnostics.decodes++
+      diagnostics.activeRawOwners++
+      if (diagnostics.activeRawOwners > diagnostics.maxActiveRawOwners) {
+        diagnostics.maxActiveRawOwners = diagnostics.activeRawOwners
       }
-      // Read header dimensions without enforcing the decode pixel limit so oversized inputs raise RawDecodeLimitError
-      // and route cleanly through fallbackCropBands instead of rejecting inside metadata().
-      const meta = await sharp(targetBytes, { limitInputPixels: false }).metadata()
-      const rawW = meta.width
-      const rawH = meta.height
-      if (!rawW || !rawH || !Number.isInteger(rawW) || !Number.isInteger(rawH) || rawW <= 0 || rawH <= 0) {
-        throw new Error("Invalid screenshot dimensions")
-      }
-      const rotated = (meta.orientation ?? 1) >= 5
-      const expectedW = rotated ? rawH : rawW
-      const expectedH = rotated ? rawW : rawH
-      if (expectedW * expectedH > maxPixels) {
-        throw new RawDecodeLimitError(`Screenshot ${expectedW}x${expectedH} exceeds pixel limit ${maxPixels}`)
-      }
-      const expectedBytes = expectedW * expectedH * 3
-      if (expectedBytes > maxRawBytes) {
-        throw new RawDecodeLimitError(`Screenshot ${expectedW}x${expectedH} RGB8 buffer (${expectedBytes} bytes) exceeds raw limit ${maxRawBytes}`)
-      }
-      // flatten() blends pixels with alpha < 255 onto `background` and leaves opaque alpha = 255 pixels intact in one decode.
-      const flattened = Boolean(meta.hasAlpha)
-      let pipeline = sharp(targetBytes, { limitInputPixels: maxPixels })
-      if (meta.orientation && meta.orientation !== 1) pipeline = pipeline.rotate()
-      pipeline = pipeline.toColorspace("srgb")
-      if (flattened) pipeline = pipeline.flatten({ background })
-      let result: { data: Buffer; info: OutputInfo }
-      try {
-        result = await pipeline.raw({ depth: "uchar" }).toBuffer({ resolveWithObject: true })
-      } catch (error) {
-        if (isMemoryError(error)) {
-          throw new RawDecodeLimitError(`Screenshot ${expectedW}x${expectedH} raw decode ran out of memory: ${(error as Error).message}`)
-        }
-        throw error
-      }
-      const { data, info } = result
-      if (info.width !== expectedW || info.height !== expectedH || info.channels !== 3 || data.byteLength !== expectedBytes) {
-        throw new Error(
-          `Unexpected decoded screenshot layout: got ${info.width}x${info.height}x${info.channels} (${data.byteLength} bytes), expected ${expectedW}x${expectedH}x3 (${expectedBytes} bytes)`,
-        )
-      }
-      if (released) {
-        throw new Error("ShotPixelSource was released during decode")
-      }
-      decodeCount++
-      lastWidth = info.width
-      lastHeight = info.height
-      lastChannels = 3
-      lastRawBytes = data.byteLength
-      lastFlattened = flattened
-      const decoded: DecodedPixels = { data, width: info.width, height: info.height, channels: 3, flattened }
-      cached = decoded
-      if (diagnostics) {
-        diagnostics.decodes++
-        countedActive = true
-        diagnostics.activeRawOwners++
-        if (diagnostics.activeRawOwners > diagnostics.maxActiveRawOwners) {
-          diagnostics.maxActiveRawOwners = diagnostics.activeRawOwners
-        }
-        diagnostics.events.push({
-          ...(scheme ? { scheme } : {}),
-          width: info.width,
-          height: info.height,
-          channels: 3,
-          byteLength: data.byteLength,
-          flattened,
-          bytes: targetBytes,
-        })
-        if (scheme) diagnostics.releaseOrder.push(`decode:${scheme}`)
-      }
-      return decoded
-    })().finally(() => {
-      inFlight = null
-    })
-    return inFlight
+      diagnostics.events.push({
+        ...(scheme ? { scheme } : {}),
+        width: info.width,
+        height: info.height,
+        channels: 3,
+        byteLength: data.byteLength,
+        flattened,
+        bytes: targetBytes,
+      })
+      if (scheme) diagnostics.releaseOrder.push(`decode:${scheme}`)
+    }
+    return decoded
   }
 
-  return {
-    [PIXEL_SOURCE_BRAND]: true,
-    get released() { return released },
+  const source: ShotPixelSource = {
+    get released() { return state.kind === "released" || releasePending },
 
     stats: () => ({
       decodeCount,
       releaseCount,
       fallbackCount,
-      released,
-      width: lastWidth,
-      height: lastHeight,
-      channels: lastChannels,
-      rawBytes: lastRawBytes,
-      flattened: lastFlattened,
+      released: state.kind === "released" || releasePending,
+      width: lastDecoded?.width ?? null,
+      height: lastDecoded?.height ?? null,
+      channels: lastDecoded?.channels ?? null,
+      rawBytes: lastDecoded?.rawBytes ?? 0,
+      flattened: lastDecoded?.flattened ?? null,
     }),
 
-    async cropBands(bands: Band[], quality = 80): Promise<Buffer[]> {
+    async encodeBands<T>(
+      bands: Band[],
+      encode: (slice: RawBandSlice, index: number) => Promise<T>,
+      onFallback?: (buffers: Buffer[], bands: Band[]) => Promise<T[]>,
+    ): Promise<T[]> {
       if (!bands.length) return []
-      if (released) throw new Error("ShotPixelSource has been released")
+      if (state.kind === "released" || releasePending) throw new Error("ShotPixelSource has been released")
       return runExclusive(async () => {
+        if (state.kind === "released" || releasePending) throw new Error("ShotPixelSource has been released")
         let raw: DecodedPixels
         try {
           raw = await decode()
         } catch (error) {
-          if (error instanceof RawDecodeLimitError && options.fallbackCropBands) {
+          if (error instanceof RawDecodeLimitError && options.fallbackCropBands && onFallback) {
+            if (state.kind !== "encoded") throw error
             fallbackCount++
             if (diagnostics) {
               diagnostics.fallbacks++
               if (scheme) diagnostics.releaseOrder.push(`fallback:${scheme}`)
             }
-            return await options.fallbackCropBands(getBytes(), bands)
+            const buffers = await options.fallbackCropBands(state.bytes, bands)
+            return await onFallback(buffers, bands)
           }
           throw error
         }
         const rowStride = raw.width * 3
-        const out: Buffer[] = []
-        for (const band of bands) {
-          const { top, height } = bandPixelRows(band, raw.height)
+        const out: T[] = []
+        for (let i = 0; i < bands.length; i++) {
+          const { top, height } = bandPixelRows(bands[i]!, raw.height)
           const start = top * rowStride
           const end = (top + height) * rowStride
-          // Row-stride view pins the parent buffer until this sequential JPEG encode completes.
+          // Row-stride view pins the parent buffer until this sequential encode completes.
           const view = raw.data.subarray(start, end)
           if (view.byteLength !== raw.width * height * 3) {
             throw new Error(`Band ${top}+${height} view size ${view.byteLength} did not match ${raw.width * height * 3}`)
           }
-          out.push(await sharp(view, { raw: { width: raw.width, height, channels: 3 } }).jpeg({ quality }).toBuffer())
+          out.push(await encode({ data: view, width: raw.width, height, channels: 3 }, i))
         }
         return out
       })
     },
 
+    cropBands(bands: Band[], quality = 80): Promise<Buffer[]> {
+      return source.encodeBands(
+        bands,
+        (slice) => sharp(slice.data, { raw: { width: slice.width, height: slice.height, channels: 3 } }).jpeg({ quality }).toBuffer(),
+        async (buffers) => buffers,
+      )
+    },
+
     async extractBox(rect: PixelRect, format: "png" | "webp", maxDim = 320): Promise<Buffer | null> {
-      if (released) throw new Error("ShotPixelSource has been released")
+      if (state.kind === "released" || releasePending) throw new Error("ShotPixelSource has been released")
       if (!rect.every(Number.isFinite) || rect[2] <= 0 || rect[3] <= 0) return null
       // Skip decode lazily when the rectangle cannot possibly produce a >= 4x4 box.
       const minLeft = Math.max(0, Math.round(rect[0]))
       const minTop = Math.max(0, Math.round(rect[1]))
       if (Math.round(rect[0] + rect[2]) - minLeft < 4 || Math.round(rect[1] + rect[3]) - minTop < 4) return null
-      if (cached) {
-        if (!rectPixelBox(rect, cached.width, cached.height)) return null
-      } else if (sourceBytes) {
-        const parsed = parseImageSize(sourceBytes)
+      if (state.kind === "decoded") {
+        if (!rectPixelBox(rect, state.raw.width, state.raw.height)) return null
+      } else if (state.kind === "encoded") {
+        const parsed = parseImageSize(state.bytes)
         if (parsed.ok && !rectPixelBox(rect, parsed.size.width, parsed.size.height)) return null
       }
       return runExclusive(async () => {
@@ -362,20 +390,13 @@ export function createShotPixelSource(bytes: Buffer, options: ShotPixelSourceOpt
     },
 
     release() {
-      if (released) return
-      released = true
-      releaseCount++
-      if (countedActive) {
-        countedActive = false
-        if (diagnostics) diagnostics.activeRawOwners = Math.max(0, diagnostics.activeRawOwners - 1)
+      if (state.kind === "released" || releasePending) return
+      if (inOperation) {
+        releasePending = true
+        return
       }
-      if (diagnostics) {
-        diagnostics.releases++
-        if (scheme) diagnostics.releaseOrder.push(`release:${scheme}`)
-      }
-      cached = null
-      inFlight = null
-      sourceBytes = null
+      finalizeRelease()
     },
   }
+  return source
 }
