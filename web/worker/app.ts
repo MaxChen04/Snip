@@ -669,7 +669,8 @@ function validKeyFrames(k: unknown): k is KeyFrames {
 agent.get("/key-frames/pending", async (c) => {
   const version = Math.max(1, Math.floor(Number(c.req.query("version")) || 1))
   const limit = Math.min(20, Math.max(1, Math.floor(Number(c.req.query("limit")) || 5)))
-  return c.json({ items: await db.keyFramesPending(c.env.DB, version, limit) })
+  const cursor = c.req.query("cursor") || null
+  return c.json(await db.keyFramesPending(c.env.DB, version, limit, cursor))
 })
 
 agent.get("/animations/:id/recording", async (c) => {

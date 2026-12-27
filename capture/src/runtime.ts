@@ -67,6 +67,7 @@ export class CaptureRuntime<B extends Browser> {
     idleMs: number
     once: boolean
     heartbeatMs?: number
+    stallMs?: number
     random?: () => number
     logError?: (message: string) => void
   }) {}
@@ -167,16 +168,24 @@ export class CaptureRuntime<B extends Browser> {
           if (!this.stopping) this.emit({ state: "busy", jobId: job.id, site: siteOf(job.url) })
           const abort = this.abort = new AbortController()
           if (this.stopping) abort.abort()
-          let timer: ReturnType<typeof setTimeout> | undefined
           const stall = new Error("Capture stopped making progress")
           let hung!: (error: Error) => void
           const stalled = new Promise<never>((_, reject) => { hung = reject })
+          let watchdog: { timer: ReturnType<typeof setTimeout> | undefined } | null = { timer: undefined }
+          const disposeWatchdog = () => {
+            const active = watchdog
+            watchdog = null
+            if (active) clearTimeout(active.timer)
+          }
           const progress = () => {
-            clearTimeout(timer)
-            timer = setTimeout(() => {
+            if (!watchdog) return
+            clearTimeout(watchdog.timer)
+            watchdog.timer = setTimeout(() => {
+              if (!watchdog) return
+              disposeWatchdog()
               abort.abort()
               hung(stall)
-            }, STALL_MS)
+            }, this.options.stallMs ?? STALL_MS)
           }
           const beat = setInterval(() => {
             this.options.api.heartbeat(job.id).catch((e: unknown) => {
@@ -197,8 +206,8 @@ export class CaptureRuntime<B extends Browser> {
             // so the capture's wind-down cannot hand it back to the queue.
             if (e === stall) void this.closeBrowser()
           } finally {
+            disposeWatchdog()
             clearInterval(beat)
-            clearTimeout(timer)
             this.abort = undefined
           }
           if (!this.stopping && this.browser) {

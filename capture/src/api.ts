@@ -15,6 +15,11 @@ export interface PendingKeyFrames {
   motion: MotionEntry[]
 }
 
+export interface PendingKeyFramesPage {
+  items: PendingKeyFrames[]
+  nextCursor: string | null
+}
+
 export class QueuePollError extends Error {}
 
 export class CaptureAuthenticationError extends Error {
@@ -156,13 +161,17 @@ export class SnipApi {
   }
 
   /** Recordings still to be given key frames, newest first. Null from a Worker that predates key frames. */
-  async keyFramesPending(version: number, limit: number): Promise<PendingKeyFrames[] | null> {
-    const res = await this.call(`/agent/key-frames/pending?version=${version}&limit=${limit}`, {}, { read: true, missing: true })
-    return res ? ((await res.json()) as { items: PendingKeyFrames[] }).items : null
+  async keyFramesPending(version: number, limit: number, cursor?: string | null): Promise<PendingKeyFramesPage | null> {
+    const params = new URLSearchParams({ version: String(version), limit: String(limit) })
+    if (cursor) params.set("cursor", cursor)
+    const res = await this.call(`/agent/key-frames/pending?${params}`, {}, { read: true, missing: true })
+    if (!res) return null
+    const body = (await res.json()) as { items: PendingKeyFrames[]; nextCursor?: unknown }
+    return { items: body.items, nextCursor: typeof body.nextCursor === "string" ? body.nextCursor : null }
   }
   /** A recording's bytes, or null once it is gone. */
-  async recording(animationId: string): Promise<Buffer | null> {
-    const res = await this.call(`/agent/animations/${animationId}/recording`, {}, { read: true, missing: true })
+  async recording(animationId: string, signal?: AbortSignal): Promise<Buffer | null> {
+    const res = await this.call(`/agent/animations/${animationId}/recording`, { signal }, { read: true, missing: true })
     return res ? Buffer.from(await res.arrayBuffer()) : null
   }
   /** Store key frames, and their sheet as a JPEG. False when the recording was deleted or recaptured meanwhile. */

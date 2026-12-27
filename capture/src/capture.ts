@@ -38,7 +38,7 @@ import { pageText, TEXT_LIMITS, type TextBlock } from "./text"
 import { encodeRecording, recordingWriter, resolveScrollQuantizer, type Recording } from "./video"
 import { buildPageAssets, readDomAssets, uploadPageAssets, watchAssets, type AssetBudget, type AssetWatch, type BuiltAsset } from "./assets"
 import { providerFor, readAccount, signedIn, type Provider, type StorageState } from "./accounts"
-import { classifyUploadKey, type CaptureObserver, type CapturePhase, type ScreencastStats, type SnapshotStats, type SpanOutcome } from "./observer"
+import { buildPageCoverage, classifyUploadKey, viewportForUploadFamily, type CaptureObserver, type CapturePhase, type ScreencastStats, type SnapshotStats, type SpanOutcome } from "./observer"
 
 // Playwright's page.screenshot waits for document.fonts.ready bounded only by its 30 s timeout, so one unanswered web font fails
 // the page. That wait is off here and done, capped, by screenshot() below. Playwright reads the variable at every screenshot, so
@@ -2675,8 +2675,8 @@ export async function captureJob(browser: Browser, api: SnipApi, job: Job, signa
               const attemptedBytes = Buffer.byteLength(body)
               const attempt = (keyAttempts!.get(key) ?? 0) + 1
               keyAttempts!.set(key, attempt)
-              const phase = `upload_${family}` as CapturePhase
-              const span = observer.startSpan({ phase: family === "other" ? "upload" : phase, dispatchId, ord, viewport: family === "icon" ? "job" : "desktop", parentId })
+              const phase: CapturePhase = family === "other" ? "upload" : `upload_${family}`
+              const span = observer.startSpan({ phase, dispatchId, ord, viewport: viewportForUploadFamily(family), parentId })
               let status: "ok" | "error" | "gone" = "error"
               let returnedKey: string | null = null
               let errText: string | undefined
@@ -2907,36 +2907,24 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
     const dispatchId = nextDispatchId++
     const desktopObs: ObsScope | undefined = observer ? { observer, dispatchId, ord, viewport: "desktop" } : undefined
     const mobileObs: ObsScope | undefined = observer ? { observer, dispatchId, ord, viewport: "mobile" } : undefined
-    const snapStats: SnapshotStats | undefined = observer ? createSnapshotStats() : undefined
     const pageSpan = observer ? observer.startSpan({ phase: "page", dispatchId, ord, viewport: "job", parentId: null }) : undefined
     let pageOutcome: SpanOutcome = "error"
     let pageStatus: "saved" | "kept" | "skipped" | "failed" | "interrupted" = "failed"
-    let keptPage = false
-    let pageSkipReason: string | null = null
-    let coverageWarnings: string[] = []
-    let coverageFinalUrl: string | null = null
-    let coverageRedirectCount = 0
-    let coverageLanding: string | null = null
-    let coverageDesktopSize: [number, number] | null = null
-    let coverageMobileSize: [number, number] | null = null
-    let coverageSections = 0
-    let coverageSectionThumbs = 0
-    let coverageLiveClips = 0
-    let coverageLiveReused = 0
-    let coverageStills = 0
-    let coverageScrollFrames = 0
-    let coverageHoverCount = 0
-    let coverageAssetsCount = 0
-    let coverageAssetsStatus: string | null = null
-    let coverageHasAltScheme = false
-    let coverageAltScheme: string | null = null
-    let coverageHasStyles = false
-    let coverageHasStyleParts = false
-    let coverageHasSnapshot = false
-    let coverageHasText = false
-    let coverageInViewPatches = 0
-    let coverageMobileInViewPatches = 0
-    let coveragePartial = false
+    const isKeptPage = () => pageStatus === "kept"
+    const pageObs = observer
+      ? {
+          stats: createSnapshotStats(),
+          skipReason: null as string | null,
+          finalUrl: null as string | null,
+          redirectCount: 0,
+          landing: null as string | null,
+          upload: null as PageUpload | null,
+          liveClipsAttempted: 0,
+          reusedLiveKeys: null as Set<string> | null,
+          inViewPatches: 0,
+          mobileInViewPatches: 0,
+        }
+      : null
     // A crawl's total is its queue. A site with no sitemap has none until the first page's links are read, so that page is
     // reported without one rather than as "1 of 1".
     const total = job.mode !== "crawl" ? 1 : !navLinksQueued && !queue.length && job.maxPages > 1 ? null : Math.min(job.maxPages, captured + 1 + queue.length)
@@ -3140,7 +3128,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         if (skip) {
           pageOutcome = "skipped"
           pageStatus = "skipped"
-          pageSkipReason = skip
+          if (pageObs) pageObs.skipReason = skip
           desktopOutcome = "skipped"
           desktopSpan?.end(desktopOutcome)
           log(`  - ${path} ${skip}, skipped`)
@@ -3148,13 +3136,13 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         }
         // Where the page ended up (and how), as the load settled: later steps scroll and click, and a page can navigate itself again.
         chain = await redirectChain(response, settledUrl).catch(() => null)
-        if (chain) {
-          coverageFinalUrl = chain.finalUrl
-          coverageRedirectCount = chain.redirects.length
+        if (chain && pageObs) {
+          pageObs.finalUrl = chain.finalUrl
+          pageObs.redirectCount = chain.redirects.length
         }
         // What it landed on, when that isn't the page asked for: a sign-in page, a bot check, another site...
         landing = chain ? await landingFor(dPage, url, chain.finalUrl).catch(() => null) : null
-        coverageLanding = landing
+        if (pageObs) pageObs.landing = landing
         // A robot check where the page asked for should be has nothing of it to save. Snip doesn't try to pass it; a later try may not meet it.
         if (landing === "bot-wall" && (job.mode === "single" || url === start)) throw new BotCheckError()
         if (account) {
@@ -3168,7 +3156,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             if (job.mode === "single" || url === start || first) throw new SignInAgainError()
             pageOutcome = "skipped"
             pageStatus = "skipped"
-            pageSkipReason = "asked to sign in"
+            if (pageObs) pageObs.skipReason = "asked to sign in"
             desktopOutcome = "skipped"
             desktopSpan?.end(desktopOutcome)
             log(`  - ${path} asked to sign in, skipped`)
@@ -3179,7 +3167,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             if (job.mode === "single" || url === start) throw new Error(NOT_A_GOOGLE_PAGE)
             pageOutcome = "skipped"
             pageStatus = "skipped"
-            pageSkipReason = `left ${account.name}`
+            if (pageObs) pageObs.skipReason = `left ${account.name}`
             desktopOutcome = "skipped"
             desktopSpan?.end(desktopOutcome)
             log(`  - ${path} left ${account.name}, skipped`)
@@ -3197,7 +3185,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         if (duplicate) {
           pageOutcome = "skipped"
           pageStatus = "skipped"
-          pageSkipReason = duplicate === url ? "duplicate landing" : `duplicates ${duplicate}`
+          if (pageObs) pageObs.skipReason = duplicate === url ? "duplicate landing" : `duplicates ${duplicate}`
           desktopOutcome = "skipped"
           desktopSpan?.end(desktopOutcome)
           log(duplicate === url ? `  - ${path} is where an earlier page landed, skipped` : `  - ${path} duplicates ${duplicate}, skipped`)
@@ -3251,11 +3239,16 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             }
             await recordScroll(mPage, false, "gif", tick, mObs, guardState?.diagnostics)
             const mShotSpan = mObs ? mObs.observer.startSpan({ phase: "mobile_full_shot", dispatchId, ord, viewport: "mobile", parentId: mObs.parentId }) : undefined
+            let mShotOutcome: SpanOutcome = "error"
             let currentShot: Shot
             try {
               currentShot = Object.freeze({ ...(await fullPageShot(mPage, MOBILE_DPR, tick, useWebp)) })
+              mShotOutcome = "ok"
+            } catch (error) {
+              mShotOutcome = outcomeOf(error)
+              throw error
             } finally {
-              if (mShotSpan) mShotSpan.end("ok")
+              if (mShotSpan) mShotSpan.end(mShotOutcome)
             }
             publishMobile(Object.freeze({ kind: "shot", shot: currentShot }))
             // Sections that look different in view are patched into the shot; mobile sections are not stored.
@@ -3356,10 +3349,15 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           if (postDismissSpan) postDismissSpan.end("ok")
         }
         const shotSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_full_shot", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
+        let shotOutcome: SpanOutcome = "error"
         try {
           initialDesktopShot = Object.freeze({ ...(await fullPageShot(dPage, 1, tick, useWebp)) })
+          shotOutcome = "ok"
+        } catch (error) {
+          shotOutcome = outcomeOf(error)
+          throw error
         } finally {
-          if (shotSpan) shotSpan.end("ok")
+          if (shotSpan) shotSpan.end(shotOutcome)
         }
         guardState?.assertHealthy()
         const panelSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_panel_check", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
@@ -3490,7 +3488,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
           }
           tick()
           publishStages({ styles: baseStyles })
-          const html = await buildSnapshot(dPage, desktop, sidecar, tick, dObs, snapStats)
+          const html = await buildSnapshot(dPage, desktop, sidecar, tick, dObs, pageObs?.stats)
           publishStages({ html })
           const hoverSpan = dObs ? dObs.observer.startSpan({ phase: "desktop_hovers", dispatchId, ord, viewport: "desktop", parentId: dObs.parentId }) : undefined
           let hovers: Awaited<ReturnType<typeof recordHovers>>
@@ -3645,30 +3643,36 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             try {
               if (needsBaseAssets) {
                 const ppAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_assets", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
+                let ppAssetOutcome: SpanOutcome = "error"
                 try {
                   builtAssets = await buildPageAssets(frozenAssets!, domAssets!, desktopPixels, tick)
+                  ppAssetOutcome = "ok"
                 } catch (e) {
+                  ppAssetOutcome = outcomeOf(e)
                   if (e instanceof JobGoneError) throw e
                   const reason = (e as Error).message.split("\n")[0] ?? String(e)
                   log("  assets not saved:", reason)
                   if (desktopObs) desktopObs.observer.onEvent?.({ type: "optional_loss", dispatchId, ord, what: "assets", reason })
                   builtAssets = null
                 } finally {
-                  if (ppAssetSpan) ppAssetSpan.end("ok")
+                  if (ppAssetSpan) ppAssetSpan.end(ppAssetOutcome)
                 }
               }
               if (needsBaseSections) {
                 const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_sections", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
+                let cropOutcome: SpanOutcome = "error"
                 try {
                   desktopCrops = await desktopPixels.cropBands(sectionCuts)
+                  cropOutcome = "ok"
                 } catch (e) {
+                  cropOutcome = outcomeOf(e)
                   if (e instanceof JobGoneError) throw e
                   const reason = (e as Error).message.split("\n")[0] ?? String(e)
                   log("  sections skipped:", reason)
                   if (desktopObs) desktopObs.observer.onEvent?.({ type: "optional_loss", dispatchId, ord, what: "sections", reason })
                   desktopCrops = null
                 } finally {
-                  if (cropSpan) cropSpan.end("ok", { sections: sectionCuts.length })
+                  if (cropSpan) cropSpan.end(cropOutcome, { sections: sectionCuts.length })
                 }
               }
             } finally {
@@ -3684,6 +3688,8 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             const crops = desktopCrops
             desktopCrops = null
             if (!crops) return []
+            const upSecSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_sections", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
+            let upSecOutcome: SpanOutcome = "error"
             try {
               // Sections recorded together share one clip, uploaded once; a clip from an earlier page is reused as is.
               const clipKeys = new Map<LiveClip, Promise<string | null>>()
@@ -3698,7 +3704,6 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
                 }
                 return clipKeys.get(clip)!
               }
-              const upSecSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_sections", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
               const uploadSectionPool = () => pool(sectionCuts, 4, async (s, i) => {
                 const clip = liveClips[i]
                 const key = clip ? await clipKey(clip, i) : null
@@ -3707,19 +3712,20 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
                 const { fp: _fp, ...section } = s as SectionCut
                 return { ...section, key: await retryOnce(() => api.upload(`${p}/section-${i}.jpg`, crops[i]!, "image/jpeg")), ...(thumbKey ? { thumbKey } : {}), ...(live ? { live } : {}) }
               })
-              try {
-                return uploadCtx && upSecSpan
-                  ? await uploadCtx.run({ dispatchId, ord, parentId: upSecSpan.id }, uploadSectionPool)
-                  : await uploadSectionPool()
-              } finally {
-                if (upSecSpan) upSecSpan.end("ok", { sections: sectionCuts.length })
-              }
+              const uploaded = uploadCtx && upSecSpan
+                ? await uploadCtx.run({ dispatchId, ord, parentId: upSecSpan.id }, uploadSectionPool)
+                : await uploadSectionPool()
+              upSecOutcome = "ok"
+              return uploaded
             } catch (e) {
+              upSecOutcome = outcomeOf(e)
               if (e instanceof JobGoneError) throw e
               const reason = (e as Error).message.split("\n")[0] ?? String(e)
               log("  sections skipped:", reason)
               if (desktopObs) desktopObs.observer.onEvent?.({ type: "optional_loss", dispatchId, ord, what: "sections", reason })
               return []
+            } finally {
+              if (upSecSpan) upSecSpan.end(upSecOutcome, { sections: sectionCuts.length })
             }
           }
           // The other color scheme: its full-page shot, thumbnail and section crops cut at the same lines.
@@ -3729,6 +3735,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               // Sections that start below this scheme's (possibly shorter) page have no crop.
               const inside = sectionCuts.filter((s) => s.y < other.shot.height)
               const cropSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "postprocess_other_scheme", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
+              let cropOutcome: SpanOutcome = "error"
               let cropped: Buffer[]
               const altPixels = createShotPixelSource(other.shot.buf, {
                 scheme: "alt",
@@ -3737,12 +3744,17 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
               })
               try {
                 cropped = await altPixels.cropBands(inside)
+                cropOutcome = "ok"
+              } catch (e) {
+                cropOutcome = outcomeOf(e)
+                throw e
               } finally {
                 altPixels.release()
-                if (cropSpan) cropSpan.end("ok", { sections: inside.length })
+                if (cropSpan) cropSpan.end(cropOutcome, { sections: inside.length })
               }
               const crop = new Map(inside.map((s, n) => [s, cropped[n]!]))
               const upAltSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_other_scheme", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
+              let upAltOutcome: SpanOutcome = "error"
               const uploadAlt = async () => ({
                 scheme: other.scheme,
                 desktopKey: await retryOnce(() => api.upload(`${p}/desktop-${other.scheme}.jpg`, other.shot.buf, "image/jpeg")),
@@ -3755,11 +3767,16 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
                 }),
               })
               try {
-                return uploadCtx && upAltSpan
+                const uploaded = uploadCtx && upAltSpan
                   ? await uploadCtx.run({ dispatchId, ord, parentId: upAltSpan.id }, uploadAlt)
                   : await uploadAlt()
+                upAltOutcome = "ok"
+                return uploaded
+              } catch (e) {
+                upAltOutcome = outcomeOf(e)
+                throw e
               } finally {
-                if (upAltSpan) upAltSpan.end("ok")
+                if (upAltSpan) upAltSpan.end(upAltOutcome)
               }
             } catch (e) {
               if (e instanceof JobGoneError) throw e
@@ -3782,24 +3799,25 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             if (!features.has("assets")) return {}
             if (assetBudget.remaining <= 0 && !assetWatch) return { assets: [], assetsStatus: "limit" }
             if (!builtAssets) return {}
+            const upAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_assets", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
+            let upAssetOutcome: SpanOutcome = "error"
             try {
               const built = builtAssets
               builtAssets = null
-              const upAssetSpan = desktopObs ? desktopObs.observer.startSpan({ phase: "upload_assets", dispatchId, ord, viewport: "desktop", parentId: upSpan!.id }) : undefined
-              try {
-                const { assets, status } = uploadCtx && upAssetSpan
-                  ? await uploadCtx.run({ dispatchId, ord, parentId: upAssetSpan.id }, () => uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal))
-                  : await uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal)
-                return { assets, assetsStatus: status }
-              } finally {
-                if (upAssetSpan) upAssetSpan.end("ok")
-              }
+              const { assets, status } = uploadCtx && upAssetSpan
+                ? await uploadCtx.run({ dispatchId, ord, parentId: upAssetSpan.id }, () => uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal))
+                : await uploadPageAssets(api, `${prefix}/`, built, assetBudget, tick, signal)
+              upAssetOutcome = "ok"
+              return { assets, assetsStatus: status }
             } catch (e) {
+              upAssetOutcome = outcomeOf(e)
               if (e instanceof JobGoneError) throw e
               const reason = (e as Error).message.split("\n")[0] ?? String(e)
               log("  assets not saved:", reason)
               if (desktopObs) desktopObs.observer.onEvent?.({ type: "optional_loss", dispatchId, ord, what: "assets", reason })
               return {}
+            } finally {
+              if (upAssetSpan) upAssetSpan.end(upAssetOutcome)
             }
           }
           const pageAssets = await collectPageAssets()
@@ -3834,35 +3852,22 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             // Saved with the page, so a crawl whose agent dies is resumed from its last saved page.
             state: { ...checkpoint(), captured: captured + 1, tokens: styles ? mergeTokens([...allTokens, styles.tokens]) : mergeTokens(allTokens) },
           }
-          if (observer) {
+          if (pageObs) {
             const uniqueLive = new Set(liveClips.filter(Boolean))
-            coverageWarnings = [...warnings]
-            coverageDesktopSize = [desktopOut.width, desktopOut.height]
-            coverageMobileSize = mobileOut ? [mobileOut.width, mobileOut.height] : null
-            coverageSections = upload.sections?.length ?? 0
-            coverageSectionThumbs = upload.sections?.filter((s) => !!s.thumbKey).length ?? 0
-            coverageLiveClips = uniqueLive.size
-            coverageLiveReused = [...uniqueLive].filter((c) => !!c?.reuse).length
-            coverageStills = animations.reduce((n, a) => n + (a.meta?.frames.length ?? 0), 0)
-            coverageScrollFrames = animations.filter((a) => a.kind === "scroll").reduce((n, a) => n + (a.meta?.frameCount ?? 0), 0)
-            coverageHoverCount = animations.filter((a) => a.kind === "hover").length
-            coverageAssetsCount = pageAssets.assets?.length ?? 0
-            coverageAssetsStatus = pageAssets.assetsStatus ?? null
-            coverageHasAltScheme = !!upload.altScheme
-            coverageAltScheme = upload.altScheme?.scheme ?? null
-            coverageHasStyles = !!upload.stylesKey
-            coverageHasStyleParts = !!upload.stylesSummary
-            coverageHasSnapshot = !!upload.snapshotKey
-            coverageHasText = !!upload.text
-            coverageInViewPatches = inView?.patches.length ?? 0
-            coverageMobileInViewPatches = mobilePatches
-            coveragePartial = !isComplete
+            const reusedKeys = new Set<string>()
+            for (const clip of uniqueLive) {
+              if (clip?.reuse?.key) reusedKeys.add(clip.reuse.key)
+            }
+            pageObs.upload = upload
+            pageObs.liveClipsAttempted = uniqueLive.size
+            pageObs.reusedLiveKeys = reusedKeys.size ? reusedKeys : null
+            pageObs.inViewPatches = inView?.patches.length ?? 0
+            pageObs.mobileInViewPatches = mobilePatches
           }
           network?.assertAllowed()
           guardState?.assertHealthy()
           if (!isComplete) signal.throwIfAborted()
           if ((await api.addPage(job.id, upload))?.kept) {
-            keptPage = true
             pageStatus = "kept"
             pageOutcome = "partial"
             throw new Error(PARTIAL_KEPT)
@@ -3887,7 +3892,7 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
             await runUpload()
           }
         } catch (error) {
-          upOutcome = keptPage ? "partial" : outcomeOf(error)
+          upOutcome = pageStatus === "kept" ? "partial" : outcomeOf(error)
           throw error
         } finally {
           if (upSpan) upSpan.end(upOutcome)
@@ -3966,11 +3971,11 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
         queue.unshift(url)
         continue
       }
-      if (!keptPage) {
+      if (!isKeptPage()) {
         pageOutcome = outcomeOf(e)
         pageStatus = "failed"
       }
-      if (observer && !keptPage) {
+      if (observer && !isKeptPage()) {
         observer.onEvent?.({ type: "page_error", dispatchId, ord, stage: "page", outcome: pageOutcome, reason: (e as Error).message.split("\n")[0] ?? String(e) })
       }
       if (e instanceof InitialPageHttpError || e instanceof SignInAgainError || e instanceof BotCheckError || (e instanceof NotAPageError && url === start) || (account && (e as Error).message === NOT_A_GOOGLE_PAGE)) throw e
@@ -3992,47 +3997,24 @@ async function capturePages(browser: Browser, api: SnipApi, job: Job, desktop: B
       } finally {
         if (tdSpan) tdSpan.end("ok")
       }
-      if (observer) {
-        observer.onEvent?.({
-          type: "page_coverage",
+      if (observer && pageObs) {
+        observer.onEvent?.(buildPageCoverage({
           dispatchId,
           ord,
           url,
           path,
           status: pageStatus,
-          skipReason: pageSkipReason,
-          warnings: coverageWarnings,
-          finalUrl: coverageFinalUrl,
-          redirectCount: coverageRedirectCount,
-          landing: coverageLanding,
-          desktopSize: coverageDesktopSize,
-          mobileSize: coverageMobileSize,
-          sections: coverageSections,
-          sectionThumbs: coverageSectionThumbs,
-          liveClips: coverageLiveClips,
-          liveReused: coverageLiveReused,
-          stills: coverageStills,
-          scrollFrames: coverageScrollFrames,
-          hoverCount: coverageHoverCount,
-          assetsCount: coverageAssetsCount,
-          assetsStatus: coverageAssetsStatus,
-          hasAltScheme: coverageHasAltScheme,
-          altScheme: coverageAltScheme,
-          fontRequests: snapStats!.fontRequests,
-          fontInlined: snapStats!.fontInlined,
-          fontFailed: snapStats!.fontFailed,
-          fontBytes: snapStats!.fontBytes,
-          fontBudgetSkipped: snapStats!.fontBudgetSkipped,
-          cssRequests: snapStats!.cssRequests,
-          cssFailed: snapStats!.cssFailed,
-          hasStyles: coverageHasStyles,
-          hasStyleParts: coverageHasStyleParts,
-          hasSnapshot: coverageHasSnapshot,
-          hasText: coverageHasText,
-          inViewPatches: coverageInViewPatches,
-          mobileInViewPatches: coverageMobileInViewPatches,
-          partial: coveragePartial,
-        })
+          skipReason: pageObs.skipReason,
+          finalUrl: pageObs.finalUrl,
+          redirectCount: pageObs.redirectCount,
+          landing: pageObs.landing,
+          upload: pageObs.upload,
+          liveClipsAttempted: pageObs.liveClipsAttempted,
+          reusedLiveKeys: pageObs.reusedLiveKeys,
+          stats: pageObs.stats,
+          inViewPatches: pageObs.inViewPatches,
+          mobileInViewPatches: pageObs.mobileInViewPatches,
+        }))
       }
       if (pageSpan) pageSpan.end(pageOutcome)
     }

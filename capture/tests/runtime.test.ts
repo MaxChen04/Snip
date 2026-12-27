@@ -168,7 +168,7 @@ test("a capture queued during idle key-frame work starts once the recording in h
   let queued = 0, capturedAt = 0, fetchedBeforeCapture = 0
   const saved: string[] = []
   const worker = keyFramesWorker({
-    keyFramesPending: async () => ["k1", "k2", "k3", "k4"].filter((id) => !saved.includes(id)).map(pendingRecording),
+    keyFramesPending: async () => ({ items: ["k1", "k2", "k3", "k4"].filter((id) => !saved.includes(id)).map(pendingRecording), nextCursor: null }),
     recording: async (id) => { fetched.push(id); if (!queued) queued = Date.now(); await delay(ITEM_MS); return null },
     saveKeyFrames: async (id) => { saved.push(id); return true },
   }, () => {})
@@ -194,7 +194,7 @@ test("an idle key-frame analysis that hangs is given up at its time limit, unsav
   const logged: string[] = []
   const webm = muxWebm({ width: 64, height: 48, frames: [0, 33_000].map((timestamp, i) => ({ data: Buffer.from([i]), timestamp, key: i === 0 })), durationMs: 66 })
   const worker = keyFramesWorker({
-    keyFramesPending: async () => ["stuck", "next"].filter((id) => !saved.includes(id)).map(pendingRecording),
+    keyFramesPending: async () => ({ items: ["stuck", "next"].filter((id) => !saved.includes(id)).map(pendingRecording), nextCursor: null }),
     recording: async (id) => (id === "stuck" ? webm : null),
     saveKeyFrames: async (id) => { saved.push(id); return true },
   }, (m) => logged.push(m))
@@ -213,4 +213,83 @@ test("an idle key-frame analysis that hangs is given up at its time limit, unsav
   assert.ok(capturedAt - queued < 400, `the capture waited ${capturedAt - queued} ms`)
   assert.ok(!saved.includes("stuck"), "a timeout is not a verdict on the recording")
   assert.ok(logged.some((m) => /not saved for stuck: it took longer than/.test(m)), logged.join("\n"))
+})
+
+test("stall watchdog disposal is terminal so late progress calls never re-arm timers, while slow launch stays excluded", async () => {
+  const realSetTimeout = globalThis.setTimeout
+  const realClearTimeout = globalThis.clearTimeout
+  const armed = new Set<ReturnType<typeof setTimeout>>()
+  const stallArmedCounts: number[] = []
+  let tracking = false
+  let stallTimeoutCount = 0
+  const STALL_MS = 40
+  globalThis.setTimeout = ((fn: (...args: unknown[]) => void, ms?: number, ...args: unknown[]) => {
+    const id = realSetTimeout(() => { armed.delete(id); fn(...args) }, ms)
+    if (tracking && ms === STALL_MS) {
+      stallTimeoutCount++
+      armed.add(id)
+    }
+    return id
+  }) as typeof setTimeout
+  globalThis.clearTimeout = ((id?: ReturnType<typeof setTimeout>) => {
+    if (id !== undefined) armed.delete(id)
+    return realClearTimeout(id)
+  }) as typeof clearTimeout
+
+  try {
+    let lateProgress: (() => void) | undefined
+    let failedWith = ""
+    let claims = 0
+    let failEntered!: () => void
+    const enteredFail = new Promise<void>((resolve) => { failEntered = resolve })
+    let releaseFail!: () => void
+    const allowFailFinish = new Promise<void>((resolve) => { releaseFail = resolve })
+    tracking = true
+    const runtime = new CaptureRuntime({
+      api: {
+        claim: async () => (claims++ === 0 ? job : null),
+        heartbeat: async () => {},
+        fail: async (_id, error) => {
+          failedWith = error
+          failEntered()
+          await allowFailFinish
+        },
+      },
+      launch: async () => {
+        // Longer than stallMs: launch must remain excluded from the stall watchdog.
+        await delay(STALL_MS * 2)
+        return browser()
+      },
+      capture: async (_b, _j, _signal, progress) => {
+        lateProgress = progress
+        // Wait past stallMs without reporting progress.
+        await new Promise<void>(() => {})
+      },
+      status: () => {},
+      pollMs: 5,
+      idleMs: 10,
+      stallMs: STALL_MS,
+      once: true,
+    })
+
+    const done = runtime.run()
+    await enteredFail
+    assert.equal(failedWith, "Capture stopped making progress")
+    assert.equal(stallTimeoutCount, 1, "watchdog armed once after launch finished")
+    assert.equal(armed.size, 0, "watchdog timer cleared upon firing")
+    // Calling progress() during api.fail must be a no-op.
+    lateProgress!()
+    stallArmedCounts.push(stallTimeoutCount)
+    assert.equal(armed.size, 0, "late progress during api.fail must not re-arm timer")
+    releaseFail()
+    await done
+    // Calling progress() after finally must also be a no-op.
+    lateProgress!()
+    stallArmedCounts.push(stallTimeoutCount)
+    assert.deepEqual(stallArmedCounts, [1, 1])
+    assert.equal(armed.size, 0, "late progress after settlement must not re-arm timer")
+  } finally {
+    globalThis.setTimeout = realSetTimeout
+    globalThis.clearTimeout = realClearTimeout
+  }
 })

@@ -179,6 +179,7 @@ export const decodeCursor = (c?: string | null): [string, string] | null => {
   try {
     const s = new TextDecoder().decode(Uint8Array.from(atob(c), (ch) => ch.charCodeAt(0)))
     const i = s.lastIndexOf("|")
+    if (i < 0) return null
     return [s.slice(0, i), s.slice(i + 1)]
   } catch {
     return null
@@ -335,23 +336,40 @@ export async function getAnimation(db: D1Database, id: string) {
 }
 
 /** Recordings whose key frames are missing or older than `version`, newest first, with what the capture agent needs to work them out. */
-export async function keyFramesPending(db: D1Database, version: number, limit: number) {
-  const { results } = await db
-    .prepare(
-      `SELECT id, kind, gif_key, width, height, json_extract(meta_json, '$.frames') AS frames, json_extract(meta_json, '$.motion') AS motion FROM animations
-       WHERE meta_json IS NOT NULL AND coalesce(json_extract(meta_json, '$.keyFrames.version'), 0) < ? ORDER BY created_at DESC, id DESC LIMIT ?`,
-    )
-    .bind(version, limit)
-    .all<Row>()
-  return results.map((r) => ({
-    id: r.id as string,
-    kind: r.kind as Animation["kind"],
-    recordingKey: r.gif_key as string,
-    width: r.width as number,
-    height: r.height as number,
-    frames: parse<AnimationMeta["frames"]>(r.frames) ?? [],
-    motion: parse<MotionEntry[]>(r.motion) ?? [],
-  }))
+export async function keyFramesPending(db: D1Database, version: number, limit: number, cursor?: string | null): Promise<Paged<{
+  id: string
+  kind: Animation["kind"]
+  recordingKey: string
+  width: number
+  height: number
+  frames: AnimationMeta["frames"]
+  motion: MotionEntry[]
+}>> {
+  const filter: Where = {
+    where: [`meta_json IS NOT NULL`, `coalesce(json_extract(meta_json, '$.keyFrames.version'), 0) < ?`],
+    args: [version],
+  }
+  const decoded = decodeCursor(cursor)
+  addFeedSeek(filter, "created_at", "id", "DESC", decoded && decoded[0] && decoded[1] ? decoded : null)
+  const statement = db.prepare(
+    `SELECT id, kind, gif_key, width, height, created_at, json_extract(meta_json, '$.frames') AS frames, json_extract(meta_json, '$.motion') AS motion
+     FROM animations ${whereSql(filter.where)} ORDER BY created_at DESC, id DESC LIMIT ?`,
+  )
+  return readFeedPage(
+    statement,
+    filter.args,
+    limit,
+    (r) => ({
+      id: r.id as string,
+      kind: r.kind as Animation["kind"],
+      recordingKey: r.gif_key as string,
+      width: r.width as number,
+      height: r.height as number,
+      frames: parse<AnimationMeta["frames"]>(r.frames) ?? [],
+      motion: parse<MotionEntry[]>(r.motion) ?? [],
+    }),
+    (r) => [r.created_at as string, r.id as string],
+  )
 }
 
 /** Stores key frames on a recording, unless it was deleted or recaptured since (its recording key changed) or holds newer ones. */

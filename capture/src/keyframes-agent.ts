@@ -18,8 +18,18 @@ const SCROLL_CELL = 364 // a quarter of the 1440 CSS px viewport: three frames s
 /** Longest a recording's download, or its analysis, may take; past it the recording is left for the next session. */
 const ITEM_MS = 60_000
 const TEARDOWN_MS = 10_000
+const PENDING_PAGE_LIMIT = 20
+const MAX_SUPPRESSED = 200
+const MAX_SCAN_PAGES = 16
+const QUIET_MS = 5 * 60_000
+const RETRY_MS = 5 * 60_000
+const UNSUPPORTED_MS = 60 * 60_000
 
 export type KeyFrameResult = { keyFrames: KeyFrames; sheet: Buffer | null }
+
+export type DecodeRequest =
+  | { kind: "analysis" }
+  | { kind: "images"; indexes: number[] }
 
 /** The recording itself can't be read, so working it out again would fail the same way. */
 export class UnreadableRecordingError extends Error {}
@@ -34,7 +44,7 @@ const smallSize = (kind: PendingKeyFrames["kind"], width: number, height: number
   return { width: Math.max(8, Math.round(width / k)), height: Math.max(8, Math.round(height / k)) }
 }
 
-async function decodeWebm(owner: SheetRenderer, bytes: Buffer, kind: PendingKeyFrames["kind"], keep: number[], wantGray: boolean, signal?: AbortSignal): Promise<Decoded> {
+async function decodeWebm(owner: SheetRenderer, bytes: Buffer, kind: PendingKeyFrames["kind"], request: DecodeRequest, signal?: AbortSignal): Promise<Decoded> {
   let demuxed: ReturnType<typeof demuxWebm>
   try {
     demuxed = demuxWebm(bytes)
@@ -52,7 +62,8 @@ async function decodeWebm(owner: SheetRenderer, bytes: Buffer, kind: PendingKeyF
     installed = true
     let offset = 0
     const chunks = demuxed.frames.map((f) => { const c = { offset, size: f.data.length, ms: f.ms, key: f.key }; offset += f.data.length; return c })
-    const small = wantGray ? smallSize(kind, demuxed.width, demuxed.height) : null
+    const small = request.kind === "analysis" ? smallSize(kind, demuxed.width, demuxed.height) : null
+    const keep = request.kind === "images" ? request.indexes : []
     const result = await page.evaluate((o) => (window as unknown as { snipDecode: { decode(o: unknown): Promise<{ frames: number; kept: Record<string, string> }> } }).snipDecode.decode(o)
       .catch((e: unknown) => ({ failure: String((e as Error)?.message ?? e), name: String((e as Error)?.name) })), {
       data: Buffer.concat(demuxed.frames.map((f) => f.data)).toString("base64"), chunks, codec, width: demuxed.width, height: demuxed.height, small, keep,
@@ -85,12 +96,23 @@ async function decodeWebm(owner: SheetRenderer, bytes: Buffer, kind: PendingKeyF
 }
 
 /** Older captures are GIFs: sharp reads every frame and its delay. */
-async function decodeGif(bytes: Buffer, kind: PendingKeyFrames["kind"], keep: number[]): Promise<Decoded> {
+async function decodeGif(bytes: Buffer, kind: PendingKeyFrames["kind"], request: DecodeRequest): Promise<Decoded> {
   const read = <T>(p: Promise<T>) => p.catch((error: Error) => { throw new UnreadableRecordingError(error.message) })
   const meta = await read(sharp(bytes, { animated: true }).metadata())
   const pages = meta.pages ?? 1
   const width = meta.width!
   const height = meta.pageHeight ?? meta.height!
+  if (request.kind === "images") {
+    const indexes = request.indexes.filter((i) => i >= 0 && i < pages)
+    const images = new Map<number, Buffer>()
+    if (indexes.length) {
+      const raw = await read(sharp(bytes, { animated: true }).removeAlpha().raw().toBuffer())
+      for (const i of indexes) {
+        images.set(i, await sharp(raw.subarray(i * width * height * 3, (i + 1) * width * height * 3), { raw: { width, height, channels: 3 } }).jpeg({ quality: 85 }).toBuffer())
+      }
+    }
+    return { gray: { width: 0, height: 0, frames: [], ms: [] }, recWidth: width, recHeight: height, frames: pages, durationMs: 0, images }
+  }
   const small = smallSize(kind, width, height)
   const raw = await read(sharp(bytes, { animated: true }).removeAlpha().raw().toBuffer())
   const frames: Uint8Array[] = []
@@ -112,12 +134,7 @@ async function decodeGif(bytes: Buffer, kind: PendingKeyFrames["kind"], keep: nu
     ms.push(t)
     t += Math.max(20, meta.delay?.[i] ?? 100)
   }
-  const images = new Map<number, Buffer>()
-  for (const i of keep) {
-    if (i >= pages) continue
-    images.set(i, await sharp(raw.subarray(i * width * height * 3, (i + 1) * width * height * 3), { raw: { width, height, channels: 3 } }).jpeg({ quality: 85 }).toBuffer())
-  }
-  return { gray: { width: small.width, height: small.height, frames, ms }, recWidth: width, recHeight: height, frames: pages, durationMs: t, images }
+  return { gray: { width: small.width, height: small.height, frames, ms }, recWidth: width, recHeight: height, frames: pages, durationMs: t, images: new Map() }
 }
 
 /** Tile the key frames with what moves outlined. Hovers stay at their own size; scroll frames take a third of the sheet. */
@@ -146,11 +163,11 @@ export async function keyFrameSheet(owner: SheetRenderer, kind: PendingKeyFrames
 /** Key frames for one recording: decode, analyse, then decode again keeping just the chosen frames for the sheet. */
 export async function keyFramesFor(owner: SheetRenderer, item: PendingKeyFrames, bytes: Buffer, signal?: AbortSignal): Promise<KeyFrameResult> {
   const gif = bytes.subarray(0, 3).toString("latin1") === "GIF"
-  const decode = (keep: number[], gray: boolean) => {
+  const decode = (request: DecodeRequest) => {
     signal?.throwIfAborted()
-    return gif ? decodeGif(bytes, item.kind, keep) : decodeWebm(owner, bytes, item.kind, keep, gray, signal)
+    return gif ? decodeGif(bytes, item.kind, request) : decodeWebm(owner, bytes, item.kind, request, signal)
   }
-  const first = await decode([], true)
+  const first = await decode({ kind: "analysis" })
   const { gray } = first
   if (gray.frames.length < 2) throw new UnreadableRecordingError("the recording has fewer than two frames")
   const recPerPx = first.recWidth / gray.width
@@ -158,7 +175,7 @@ export async function keyFramesFor(owner: SheetRenderer, item: PendingKeyFrames,
   const options = { cssPerPx: cssPerRec * recPerPx, recPerPx, stills: item.frames, motion: item.motion.length ? item.motion : null }
   const { keyFrames } = item.kind === "scroll" ? analyzeScroll(gray, options) : analyzeHover(gray, options)
   const chosen = keyFrames.frames.map((f) => f.index)
-  const { images } = await decode(chosen, false)
+  const { images } = await decode({ kind: "images", indexes: chosen })
   const tiles = keyFrames.frames.flatMap((f) => {
     const image = images.get(f.index)
     const where = f.scrollY != null ? ` y=${f.scrollY}` : ""
@@ -184,46 +201,141 @@ export async function keyFramesFor(owner: SheetRenderer, item: PendingKeyFrames,
  */
 export type KeyFramesWorker = ReturnType<typeof keyFramesWorker>
 
-export function keyFramesWorker(api: Pick<SnipApi, "keyFramesPending" | "recording" | "saveKeyFrames">, log: (message: string) => void = console.log) {
+export interface KeyFramesWorkerOptions {
+  retryMs?: number
+  quietMs?: number
+  maxSuppressed?: number
+  pageLimit?: number
+  maxScanPages?: number
+  now?: () => number
+}
+
+export function keyFramesWorker(
+  api: Pick<SnipApi, "keyFramesPending" | "recording" | "saveKeyFrames">,
+  log: (message: string) => void = console.log,
+  options: KeyFramesWorkerOptions = {},
+) {
+  const retryMs = options.retryMs ?? RETRY_MS
+  const quietMs = options.quietMs ?? QUIET_MS
+  const maxSuppressed = Math.max(1, options.maxSuppressed ?? MAX_SUPPRESSED)
+  const pageLimit = Math.min(PENDING_PAGE_LIMIT, Math.max(1, options.pageLimit ?? PENDING_PAGE_LIMIT))
+  const maxScanPages = Math.max(1, options.maxScanPages ?? MAX_SCAN_PAGES)
+  const now = options.now ?? Date.now
+  const keyOf = (item: Pick<PendingKeyFrames, "id" | "recordingKey">) => `${item.id}\0${item.recordingKey}`
+  const suppressed = new Map<string, number>() // recording identity -> timestamp when retry is allowed again
+  const failedThisSweep = new Set<string>() // identities failed in the current backlog sweep so expired slow failures cannot starve older items
+  let scanCursor: string | null = null
   let nextCheck = 0
-  const skipped = new Set<string>() // failed to save this session; the Worker would only list them again
-  const QUIET_MS = 5 * 60_000
-  const UNSUPPORTED_MS = 60 * 60_000
+  const pruneSuppressed = (at: number) => {
+    for (const [key, until] of suppressed) {
+      if (until <= at) suppressed.delete(key)
+    }
+  }
+  const earliestExpiry = () => {
+    let min = Infinity
+    for (const until of suppressed.values()) if (until < min) min = until
+    return min
+  }
+  const suppress = (item: PendingKeyFrames, at: number) => {
+    pruneSuppressed(at)
+    const key = keyOf(item)
+    suppressed.delete(key)
+    failedThisSweep.delete(key)
+    while (suppressed.size >= maxSuppressed) {
+      let dropKey: string | undefined
+      let dropUntil = Infinity
+      for (const [k, until] of suppressed) {
+        if (until < dropUntil) { dropKey = k; dropUntil = until }
+      }
+      if (!dropKey) break
+      suppressed.delete(dropKey)
+      failedThisSweep.delete(dropKey)
+    }
+    suppressed.set(key, at + retryMs)
+    failedThisSweep.add(key)
+    while (failedThisSweep.size > maxSuppressed) {
+      const oldest = failedThisSweep.values().next().value
+      if (oldest === undefined) break
+      failedThisSweep.delete(oldest)
+    }
+  }
+  const skipInSweep = (key: string) => suppressed.has(key) || failedThisSweep.has(key)
   return {
-    nudge() { nextCheck = 0 },
+    nudge() { nextCheck = 0; scanCursor = null },
     /** True when it did some work, so the caller can look for more without waiting. */
     async run(browser: () => Promise<Browser>, signal: AbortSignal, itemMs = ITEM_MS): Promise<boolean> {
-      if (Date.now() < nextCheck) return false
-      const pending = await api.keyFramesPending(KEY_FRAMES_VERSION, 1 + skipped.size).catch(() => undefined)
-      if (pending === undefined) { nextCheck = Date.now() + QUIET_MS; return false }
-      if (pending === null) { nextCheck = Date.now() + UNSUPPORTED_MS; return false }
-      const item = pending.find((p) => !skipped.has(p.id))
-      if (!item) { nextCheck = Date.now() + QUIET_MS; return false }
+      const startNow = now()
+      if (startNow < nextCheck || signal.aborted) return false
+      pruneSuppressed(startNow)
+      let item: PendingKeyFrames | undefined
+      let cursor = scanCursor
+      const seenCursors = new Set<string>(cursor ? [cursor] : [])
+      let hitScanLimit = false
+      let wrapped = false
+      for (let pages = 0; ; pages++) {
+        if (pages >= maxScanPages) { hitScanLimit = true; break }
+        const page = await api.keyFramesPending(KEY_FRAMES_VERSION, pageLimit, cursor).catch(() => undefined)
+        if (page === undefined) { nextCheck = now() + quietMs; return false }
+        if (page === null) { nextCheck = now() + UNSUPPORTED_MS; return false }
+        const found = page.items.find((p) => !skipInSweep(keyOf(p)))
+        if (found) {
+          item = found
+          scanCursor = cursor
+          break
+        }
+        if (!page.nextCursor || seenCursors.has(page.nextCursor)) {
+          let hasExpiredSweepFailure = false
+          for (const key of failedThisSweep) {
+            if (!suppressed.has(key)) { hasExpiredSweepFailure = true; break }
+          }
+          failedThisSweep.clear()
+          scanCursor = null
+          cursor = null
+          seenCursors.clear()
+          if (!wrapped && hasExpiredSweepFailure) {
+            wrapped = true
+            continue
+          }
+          break
+        }
+        seenCursors.add(page.nextCursor)
+        cursor = page.nextCursor
+      }
+      if (!item) {
+        if (hitScanLimit) scanCursor = cursor
+        const earliest = earliestExpiry()
+        const waitMs = earliest < Infinity ? Math.max(0, Math.min(quietMs, earliest - now())) : quietMs
+        nextCheck = now() + waitMs
+        return false
+      }
       if (signal.aborted) return false
-      const t0 = Date.now()
-      const limited = async <T>(work: (stop: AbortSignal, owner: SheetRenderer | null) => Promise<T>, createOwner?: (stop: AbortSignal) => SheetRenderer) => {
+      const t0 = now()
+      const raceAbort = async <T>(stop: AbortSignal, running: Promise<T>): Promise<T> => {
+        running.catch(() => {})
+        let onAbort: (() => void) | undefined
+        const aborted = new Promise<never>((_, reject) => {
+          if (stop.aborted) { reject(stop.reason); return }
+          onAbort = () => reject(stop.reason)
+          stop.addEventListener("abort", onAbort, { once: true })
+        })
+        try {
+          return await Promise.race([running, aborted])
+        } finally {
+          if (onAbort) stop.removeEventListener("abort", onAbort)
+        }
+      }
+      const limited = async <T>(work: (stop: AbortSignal) => Promise<T>) => {
         const limit = new AbortController()
         const timer = setTimeout(() => limit.abort(new Error(`it took longer than ${Math.round(itemMs / 1000)} s`)), itemMs)
         const stop = AbortSignal.any([signal, limit.signal])
-        const owner = createOwner ? createOwner(stop) : null
-        let onAbort: (() => void) | undefined
         try {
-          const running = work(stop, owner)
-          running.catch(() => {})
-          const aborted = new Promise<never>((_, reject) => {
-            if (stop.aborted) { reject(stop.reason); return }
-            onAbort = () => reject(stop.reason)
-            stop.addEventListener("abort", onAbort, { once: true })
-          })
-          return await Promise.race([running, aborted])
+          return await raceAbort(stop, work(stop))
         } finally {
           clearTimeout(timer)
-          if (onAbort) stop.removeEventListener("abort", onAbort)
-          if (owner) await within(TEARDOWN_MS, owner.dispose())
         }
       }
       try {
-        const bytes = await limited(() => api.recording(item.id))
+        const bytes = await limited((stop) => api.recording(item.id, stop))
         const unavailable = (reason: string): KeyFrameResult => ({
           keyFrames: { version: KEY_FRAMES_VERSION, summary: "", tags: [], frames: [], sheet: null, probe: { width: item.width, height: item.height, frames: 0, durationMs: 0, bytes: bytes?.length ?? 0 }, unavailable: reason },
           sheet: null,
@@ -236,28 +348,40 @@ export function keyFramesWorker(api: Pick<SnipApi, "keyFramesPending" | "recordi
             open = await browser()
           } catch (error) {
             log(`  key frames paused: the browser didn't start: ${(error as Error).message.split("\n")[0]}`)
-            nextCheck = Date.now() + QUIET_MS
+            nextCheck = now() + quietMs
             return false
           }
           signal.throwIfAborted()
           // Allocate an independent owner only after download and browser acquisition succeeded.
-          result = await limited(
-            (stop, owner) => keyFramesFor(owner!, item, bytes, stop).catch((error: unknown) => {
-              if (error instanceof UnreadableRecordingError) return unavailable(`Key frames couldn't be worked out: ${error.message.split("\n")[0]}`)
-              throw error
-            }),
-            (stop) => createSheetRenderer(open, { signal: stop, teardownMs: TEARDOWN_MS }),
-          )
+          const limit = new AbortController()
+          const timer = setTimeout(() => limit.abort(new Error(`it took longer than ${Math.round(itemMs / 1000)} s`)), itemMs)
+          const stop = AbortSignal.any([signal, limit.signal])
+          const owner = createSheetRenderer(open, { signal: stop, teardownMs: TEARDOWN_MS })
+          try {
+            result = await raceAbort(
+              stop,
+              keyFramesFor(owner, item, bytes, stop).catch((error: unknown) => {
+                if (error instanceof UnreadableRecordingError) return unavailable(`Key frames couldn't be worked out: ${error.message.split("\n")[0]}`)
+                throw error
+              }),
+            )
+          } finally {
+            clearTimeout(timer)
+            await within(TEARDOWN_MS, owner.dispose())
+          }
         }
         // False when the recording was deleted or recaptured meanwhile; the Worker no longer lists it then.
-        if (!(await api.saveKeyFrames(item.id, { recordingKey: item.recordingKey, ...result }))) skipped.add(item.id)
-        else log(`  key frames: ${item.kind} ${item.id} in ${Date.now() - t0} ms${result.keyFrames.unavailable ? ` (${result.keyFrames.unavailable})` : ""}`)
+        if (!(await api.saveKeyFrames(item.id, { recordingKey: item.recordingKey, ...result }))) suppress(item, now())
+        else log(`  key frames: ${item.kind} ${item.id} in ${now() - t0} ms${result.keyFrames.unavailable ? ` (${result.keyFrames.unavailable})` : ""}`)
       } catch (error) {
         if (signal.aborted || error instanceof JobGoneError) return true
-        skipped.add(item.id)
+        suppress(item, now())
         log(`  key frames not saved for ${item.id}: ${(error as Error).message.split("\n")[0]}`)
       }
       return true
     },
   }
 }
+
+/** For tests only. */
+export const decodeGifForTest = decodeGif
