@@ -31,7 +31,7 @@ test("the zip writer produces an archive standard tools can read", () => {
 
 test("export puts each page's files in its own folder", () => {
   const r = { id: "r1", title: "Linear", domain: "linear.app" } as Reference
-  const page = (id: string, ord: number, path: string): Page => ({ id, ord, path, url: `https://linear.app${path}`, desktopKey: `refs/r1/a/p${ord}/desktop.jpg`, mobileKey: null, snapshotKey: `refs/r1/a/p${ord}/snapshot.html`, stylesKey: null } as Page)
+  const page = (id: string, ord: number, path: string): Page => ({ id, ord, path, url: `https://linear.app${path}`, desktopKey: `refs/r1/a/p${ord}/desktop.jpg`, mobileKey: null, snapshotKey: `refs/r1/a/p${ord}/snapshot.html`, stylesKey: null, sections: [{ kind: "hero", label: "Hero", y: 0, height: 900, key: `refs/r1/a/p${ord}/section-0.webp`, thumbKey: `refs/r1/a/p${ord}/section-0-thumb.webp` }], altScheme: { scheme: "dark", desktopKey: `refs/r1/a/p${ord}/desktop-dark.webp`, desktopThumbKey: `refs/r1/a/p${ord}/desktop-dark-thumb.webp`, desktopWidth: 1440, desktopHeight: 900, sectionKeys: [`refs/r1/a/p${ord}/section-0-dark.webp`] } } as unknown as Page)
   const anim = { id: "a1", pageId: "p1", kind: "hover", label: "Get started", gifKey: "refs/r1/a/p1/hover-0.gif", sheetKey: "refs/r1/a/p1/hover-0-sheet.jpg" } as Animation
   const plan = exportPlan(r, [page("p0", 0, "/"), page("p1", 1, "/pricing")], [anim])
   assert.equal(plan.name, "snip-linear.zip")

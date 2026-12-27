@@ -147,6 +147,77 @@ test("page sections and logged motion are stored, checked and described over MCP
   }
 })
 
+test("Family 2 WebP sections, section thumbs, and alternate-scheme images round-trip alongside legacy JPEG", async () => {
+  const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', d1Databases: ["DB"], r2Buckets: ["FILES"] }))
+  const pending: Promise<unknown>[] = []
+  try {
+    const database = (await mf.getD1Database("DB")) as unknown as D1Database
+    const files = (await mf.getR2Bucket("FILES")) as unknown as R2Bucket
+    await applyMigrations(database)
+    const ctx = { waitUntil(p: Promise<unknown>) { pending.push(p) }, passThroughOnException() {}, props: { ownerId: "max" } } as unknown as ExecutionContext
+    const env = { DB: database, FILES: files, SESSION_SECRET: "test-secret", DEV_LOGIN: "max", CAPTURE_TOKEN: "test-token" } as unknown as Env
+    const agent = (path: string, init: RequestInit = {}) =>
+      app.request(`http://localhost/agent${path}`, { ...init, headers: { authorization: "Bearer test-token", "x-snip-capture-protocol": "4", "content-type": "application/json", ...init.headers } }, env, ctx)
+
+    const ref = await db.createReference(database, { url: "https://example.com", mode: "single" })
+    const job = await (await agent("/jobs/claim", { method: "POST" })).json() as Job
+    assert.ok(job.features?.includes("webp"))
+    assert.ok(job.features?.includes("sectionThumbs"))
+    const p = `refs/${ref.id}/${job.attempt}/p0`
+    const webp1x1 = Buffer.from("UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=", "base64")
+    const page = {
+      url: "https://example.com/", path: "/", title: "Home WebP", ord: 0,
+      desktopKey: `${p}/desktop.webp`, desktopThumbKey: `${p}/desktop-thumb.webp`, desktopWidth: 1440, desktopHeight: 1700,
+      mobileKey: null, mobileThumbKey: null, mobileWidth: null, mobileHeight: null, snapshotKey: null, stylesKey: null, tokens: null,
+      sections: [
+        { kind: "header", label: "Header", y: 0, height: 80, key: `${p}/section-0.webp` },
+        { kind: "hero", label: "Hero", y: 80, height: 1620, key: `${p}/section-1.webp`, thumbKey: `${p}/section-1-thumb.webp` },
+      ],
+      altScheme: { scheme: "dark", desktopKey: `${p}/desktop-dark.webp`, desktopThumbKey: `${p}/desktop-dark-thumb.webp`, desktopWidth: 1440, desktopHeight: 1200, sectionKeys: [`${p}/section-0-dark.webp`, null] },
+      animations: [],
+    }
+    const res = await agent(`/jobs/${ref.id}/pages`, { method: "POST", headers: { "x-snip-capture-lease": job.lease }, body: JSON.stringify(page) })
+    assert.equal(res.status, 200)
+    await files.put(`${p}/section-1.webp`, webp1x1, { httpMetadata: { contentType: "image/webp" } })
+    await files.put(`${p}/desktop-dark-thumb.webp`, webp1x1, { httpMetadata: { contentType: "image/webp" } })
+    await files.put(`${p}/section-0-dark.webp`, webp1x1) // intentionally missing contentType to exercise extension fallback
+
+    const rpc = async (name: string, args: unknown) => {
+      const request = new Request("http://localhost/mcp", {
+        method: "POST",
+        headers: { host: "localhost", "content-type": "application/json", accept: "application/json, text/event-stream" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+      })
+      const body = await (await mcpApiHandler.fetch(request, env, ctx)).text()
+      return JSON.parse(body.split("\n").find((line) => line.startsWith("data: "))!.slice(6)).result
+    }
+    const { pages } = (await db.getReference(database, ref.id))!
+    const pageId = pages[0]!.id
+    assert.deepEqual(pages[0]!.sections.map((s) => s.thumbKey), [undefined, `${p}/section-1-thumb.webp`])
+
+    const hero = await rpc("get_page", { page_id: pageId, section: 1 })
+    assert.ok(hero.structuredContent.section.url.includes("section-1.webp"))
+    assert.equal(hero.content[1].mimeType, "image/webp")
+
+    const dark = await rpc("get_page", { page_id: pageId, scheme: "dark" })
+    assert.ok(dark.structuredContent.otherScheme.fullPageUrl.includes("desktop-dark.webp"))
+    assert.ok(dark.structuredContent.otherScheme.thumbUrl.includes("desktop-dark-thumb.webp"))
+    assert.equal(dark.content[1].mimeType, "image/webp")
+
+    const darkSection = await rpc("get_page", { page_id: pageId, section: 0, scheme: "dark" })
+    assert.ok(darkSection.structuredContent.section.url.includes("section-0-dark.webp"))
+    assert.equal(darkSection.content[1].mimeType, "image/webp")
+
+    // Nullable alternate section key falls back to base section crop.
+    const darkMissing = await rpc("get_page", { page_id: pageId, section: 1, scheme: "dark" })
+    assert.ok(darkMissing.structuredContent.section.url.includes("section-1.webp"))
+    assert.equal(darkMissing.content[1].mimeType, "image/webp")
+  } finally {
+    await Promise.allSettled(pending)
+    await mf.dispose()
+  }
+})
+
 test("pages captured before sections and motion existed say so", async () => {
   const mf = new Miniflare(convertV4MiniflareOptions({ modules: true, script: 'export default {fetch(){return new Response("ok")}}', d1Databases: ["DB"], r2Buckets: ["FILES"] }))
   try {

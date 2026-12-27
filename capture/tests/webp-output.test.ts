@@ -1,7 +1,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import sharp from "sharp"
-import { encodeTerminalImage, uploadTerminalImage, WEBP_MAX_DIMENSION } from "../src/image-output"
+import { encodeSectionImage, encodeTerminalImage, uploadTerminalImage, WEBP_MAX_DIMENSION } from "../src/image-output"
 import { classifyUploadKey } from "../src/observer"
 
 async function makePng(width: number, height: number, channels: 3 | 4 = 3, alpha = 1) {
@@ -120,8 +120,90 @@ test("classifyUploadKey attributes Family 1 .webp and legacy .jpg keys accuratel
   assert.equal(classifyUploadKey("refs/j/a/p0/mobile-thumb.webp"), "mobile_thumb")
   assert.equal(classifyUploadKey("refs/j/a/p0/mobile-thumb.jpg"), "mobile_thumb")
   assert.equal(classifyUploadKey("refs/j/a/p0/section-0.jpg"), "sections")
+  assert.equal(classifyUploadKey("refs/j/a/p0/section-0.webp"), "sections")
+  assert.equal(classifyUploadKey("refs/j/a/p0/section-0-thumb.jpg"), "section_thumbs")
+  assert.equal(classifyUploadKey("refs/j/a/p0/section-0-thumb.webp"), "section_thumbs")
   assert.equal(classifyUploadKey("refs/j/a/p0/desktop-dark.jpg"), "other_scheme")
+  assert.equal(classifyUploadKey("refs/j/a/p0/desktop-dark.webp"), "other_scheme")
+  assert.equal(classifyUploadKey("refs/j/a/p0/desktop-light-thumb.webp"), "other_scheme")
+  assert.equal(classifyUploadKey("refs/j/a/p0/section-2-dark.jpg"), "other_scheme")
+  assert.equal(classifyUploadKey("refs/j/a/p0/section-2-dark.webp"), "other_scheme")
   assert.equal(classifyUploadKey("refs/j/a/p0/scroll-f0.jpg"), "scroll_stills")
   assert.equal(classifyUploadKey("refs/j/a/p0/scroll-sheet.jpg"), "scroll_stills")
   assert.equal(classifyUploadKey("refs/j/a/icon.webp"), "icon")
+})
+
+test("encodeSectionImage encodes raw RGB8 directly, enforces narrow-strip omission, and falls back to JPEG past 16,383 px", async () => {
+  const thumbRule = { width: 640, height: 160 }
+  const mkRaw = (width: number, height: number, seed = 40) => {
+    const data = Buffer.allocUnsafe(width * height * 3)
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const i = (y * width + x) * 3
+        data[i] = (x * 7 + y * 3 + seed) & 255
+        data[i + 1] = (x * 5 + y * 11 + seed) & 255
+        data[i + 2] = (x * 13 + y * 2 + seed) & 255
+      }
+    }
+    return { data, width, height, channels: 3 as const }
+  }
+
+  // Tall 1440x700 section: full is WebP 1440x700, thumb is smaller WebP 640x311.
+  const tall = await encodeSectionImage(mkRaw(1440, 700), { webp: true, thumb: thumbRule })
+  assert.equal(tall.full.ext, "webp")
+  assert.equal(tall.full.contentType, "image/webp")
+  assert.deepEqual([tall.full.width, tall.full.height], [1440, 700])
+  assert.ok(tall.thumb)
+  assert.equal(tall.thumb.ext, "webp")
+  assert.equal(tall.thumb.contentType, "image/webp")
+  assert.deepEqual([tall.thumb.width, tall.thumb.height], [640, Math.round((640 * 700) / 1440)])
+  assert.ok(tall.thumb.bytes.length < tall.full.bytes.length)
+
+  // Unnegotiated legacy JPEG mode emits JPEG full + JPEG thumb.
+  const legacy = await encodeSectionImage(mkRaw(1440, 700), { webp: false, thumb: thumbRule })
+  assert.equal(legacy.full.ext, "jpg")
+  assert.equal(legacy.full.contentType, "image/jpeg")
+  assert.ok(legacy.thumb)
+  assert.equal(legacy.thumb.ext, "jpg")
+  assert.equal(legacy.thumb.contentType, "image/jpeg")
+  assert.deepEqual([legacy.thumb.width, legacy.thumb.height], [640, Math.round((640 * 700) / 1440)])
+
+  // Narrow strips (height <= 160) and narrow sections (width <= 640) omit thumbs cleanly.
+  for (const [w, h] of [[1440, 80], [1440, 160], [640, 700], [390, 700]] as const) {
+    const res = await encodeSectionImage(mkRaw(w, h), { webp: true, thumb: thumbRule })
+    assert.equal(res.full.ext, "webp")
+    assert.deepEqual([res.full.width, res.full.height], [w, h])
+    assert.equal(res.thumb, null, `${w}x${h} should omit thumb`)
+  }
+
+  // Height just above 160 uses fit:"outside" without shrinking height below 160.
+  const justOver = await encodeSectionImage(mkRaw(1440, 161), { webp: true, thumb: thumbRule })
+  if (justOver.thumb) {
+    assert.ok(justOver.thumb.width < 1440)
+    assert.ok(justOver.thumb.height >= 160)
+    assert.ok(justOver.thumb.bytes.length < justOver.full.bytes.length)
+  }
+
+  // Oversize raw input (> 16,383 on either axis) falls back to JPEG without resizing while valid thumb stays WebP.
+  const oversize = { data: Buffer.alloc(16 * (WEBP_MAX_DIMENSION + 1) * 3, 180), width: 16, height: WEBP_MAX_DIMENSION + 1, channels: 3 as const }
+  const overFull = await encodeSectionImage(oversize, { webp: true })
+  assert.equal(overFull.full.ext, "jpg")
+  assert.equal(overFull.full.contentType, "image/jpeg")
+  assert.deepEqual([overFull.full.width, overFull.full.height], [16, WEBP_MAX_DIMENSION + 1])
+  assert.equal(overFull.thumb, null)
+
+  // Oversize width with height > 160: full falls back to JPEG at exact width, thumb fits inside 16,383 as WebP.
+  const overWide = { data: Buffer.alloc((WEBP_MAX_DIMENSION + 1) * 200 * 3, 160), width: WEBP_MAX_DIMENSION + 1, height: 200, channels: 3 as const }
+  const overWideRes = await encodeSectionImage(overWide, { webp: true, thumb: thumbRule })
+  assert.equal(overWideRes.full.ext, "jpg")
+  assert.equal(overWideRes.full.width, WEBP_MAX_DIMENSION + 1)
+  assert.equal(overWideRes.full.height, 200)
+  assert.ok(overWideRes.thumb)
+  assert.equal(overWideRes.thumb.ext, "webp")
+  assert.ok(overWideRes.thumb.width < overWideRes.full.width && overWideRes.thumb.height >= 160)
+
+  await assert.rejects(
+    () => encodeTerminalImage({ data: Buffer.alloc(10), width: 10, height: 10, channels: 3 }, { webp: true, kind: "full" }),
+    /Invalid terminal image dimensions/,
+  )
 })

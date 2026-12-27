@@ -268,12 +268,12 @@ test("live clips are recorded only for sections that move, cropped to the sectio
     const cuts = [0, 500, 1000].map((y, i) => ({ kind: "section" as const, label: `s${i}`, y, height: 500 }))
     const sharp = (await import("sharp")).default
     const blank = await sharp({ create: { width: 800, height: 1500, channels: 3, background: "white" } }).jpeg().toBuffer()
-    const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
+    const inView = { shot: blank, patches: [] as { y: number; height: number; image: Buffer }[] }
     const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     // The clip's first frame is the last patch of its band, so the screenshot shows the frame the clip starts on.
     const last = inView.patches.at(-1)!
-    assert.deepEqual([last.y, last.height, last.jpeg === clips[1]!.still], [500, 500, true], "the clip's first frame is patched into the shot, over any in-view patch")
-    const size = await sharp(last.jpeg).metadata()
+    assert.deepEqual([last.y, last.height, last.image === clips[1]!.still], [500, 500, true], "the clip's first frame is patched into the shot, over any in-view patch")
+    const size = await sharp(last.image).metadata()
     assert.deepEqual([size.width, size.height], [800, 500])
     assert.equal(clips[0], null, "a still section is not recorded")
     assert.equal(clips[2], null)
@@ -438,7 +438,7 @@ test("sections that look different scrolled into view are patched into the full-
     assert.deepEqual((await px(shot.buf, 400, 750)).slice(0, 3), [255, 255, 255], "the shot from the top misses the reveal")
 
     const cuts = [{ kind: "section" as const, label: "Top", y: 0, height: 600 }, { kind: "section" as const, label: "Tall", y: 600, height: 1500 }, { kind: "section" as const, label: "End", y: 2100, height: 600 }]
-    const inView = { shot: shot.buf, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
+    const inView = { shot: shot.buf, patches: [] as { y: number; height: number; image: Buffer }[] }
     await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     assert.ok(inView.patches.length >= 2, `the tall section is patched in several frames, got ${inView.patches.length}`)
     assert.ok(inView.patches.every((p) => p.y >= 600 && p.y < 2100), "only the section that differs")
@@ -473,11 +473,11 @@ test("only bars pinned to the viewport edges are hidden: fixed backgrounds and p
     const cuts = [0, 600, 1200].map((y, i) => ({ kind: "section" as const, label: `Part ${i}`, y, height: 600 }))
     // A blank shot, so every section differs and keeps its in-view frame: that frame shows what was hidden.
     const blank = await sharp({ create: { width: 800, height: 1800, channels: 3, background: "white" } }).jpeg().toBuffer()
-    const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
+    const inView = { shot: blank, patches: [] as { y: number; height: number; image: Buffer }[] }
     const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
     assert.ok(clips[1] && clips[2], "the fixed background is kept, so lower sections still move")
     const frame = inView.patches.find((p) => p.y === 600)!
-    const px = [...(await sharp(frame.jpeg).extract({ left: 100, top: 20, width: 1, height: 1 }).raw().toBuffer())]
+    const px = [...(await sharp(frame.image).extract({ left: 100, top: 20, width: 1, height: 1 }).raw().toBuffer())]
     assert.ok(px[1]! > 100 && px[0]! < 80 && px[2]! < 80, `the sticky column shows where the hidden header bar would be, got ${px}`)
     await page.evaluate(() => scrollTo(0, 600))
     assert.deepEqual(await page.evaluate(() => ["#bar", "#bg", ".col"].map((s) => getComputedStyle(document.querySelector(s)!).visibility)), ["visible", "visible", "visible"], "everything is restored afterwards")
@@ -514,7 +514,7 @@ test("a fixed header and a stuck sticky sub-nav do not repeat in the stitched sh
     await page.goto("http://snip.test/")
     const shot = await fullPageShotAtForTest(page, 1)
     const cuts = [{ y: 0, height: 600 }, { y: 600, height: 1200 }, { y: 1800, height: 600 }].map((c, i) => ({ kind: "section" as const, label: `Part ${i}`, ...c }))
-    const inView = { shot: shot.buf, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
+    const inView = { shot: shot.buf, patches: [] as { y: number; height: number; image: Buffer }[] }
     await recordLiveSections(page, cuts, "gif", new Map(), inView)
     assert.ok(inView.patches.some((p) => p.y >= 1200), `the tall middle section is patched below its first screen, got ${inView.patches.map((p) => p.y)}`)
     const stitched = await patchInView(shot.buf, inView.patches)
@@ -559,7 +559,7 @@ test("a floating widget stays in the first viewport when a header section is fol
     await page.goto("http://snip.test/")
     const shot = await fullPageShotAtForTest(page, 1)
     const cuts = [{ y: 0, height: 60 }, { y: 60, height: 600 }, { y: 660, height: 600 }].map((c, i) => ({ kind: "section" as const, label: `Part ${i}`, ...c }))
-    const inView = { shot: shot.buf, patches: [] as { y: number; height: number; jpeg: Buffer; x?: number; width?: number }[] }
+    const inView = { shot: shot.buf, patches: [] as { y: number; height: number; image: Buffer; x?: number; width?: number }[] }
     await recordLiveSections(page, cuts, "gif", new Map(), inView)
     assert.ok(inView.patches.some((p) => p.y === 60), `the hero is patched, got ${inView.patches.map((p) => p.y)}`)
     const { data, info } = await sharp(await patchInView(shot.buf, inView.patches)).extract({ left: 750, top: 0, width: 1, height: shot.height }).raw().toBuffer({ resolveWithObject: true })
@@ -602,7 +602,7 @@ test("without clips, in-view patches come from one still per section, on desktop
       assert.ok(!teal(await px(shot.buf, 100, 1150 * dpr)), `${name}: the shot from the top misses the reveal`)
 
       const cuts = [{ y: 0, height: 900 }, { y: 900, height: 700 }, { y: 1600, height: 900 }].map((c, i) => ({ kind: "section" as const, label: `Part ${i}`, ...c }))
-      const inView = { shot: shot.buf, patches: [] as { y: number; height: number; jpeg: Buffer }[], dpr }
+      const inView = { shot: shot.buf, patches: [] as { y: number; height: number; image: Buffer }[], dpr }
       // "gif": the Worker takes no clips, so nothing is recorded, but the patches are still collected.
       assert.deepEqual(await recordLiveSections(page, cuts, "gif", new Map(), inView, undefined, undefined, { resizeRepair: name === "desktop" && policy.guardRequired }), [null, null, null])
       assert.ok(inView.patches.length >= 1 && inView.patches.every((p) => p.y >= 900 && p.y < 1600), `${name}: only the revealing section, got ${inView.patches.map((p) => p.y)}`)
@@ -639,7 +639,7 @@ test("a section that ends at the bottom of a fractional-DPR viewport is patched,
     await page.goto("http://snip.test/")
     const shot = await fullPageShotAtForTest(page, 1.5)
     const cuts = [{ y: 0, height: 345 }, { y: 345, height: 244 }, { y: 589, height: 309 }].map((c, i) => ({ kind: "section" as const, label: `Part ${i}`, ...c }))
-    const inView = { shot: shot.buf, patches: [] as { y: number; height: number; jpeg: Buffer }[], dpr: 1.5 }
+    const inView = { shot: shot.buf, patches: [] as { y: number; height: number; image: Buffer }[], dpr: 1.5 }
     await recordLiveSections(page, cuts, "gif", new Map(), inView)
     assert.deepEqual(inView.patches.map((p) => [p.y, p.height]), [[589, 309]], "the last section's reveal is patched in")
     const patched = await patchInView(shot.buf, inView.patches, 1.5)
@@ -781,14 +781,14 @@ test("a tall section is recorded whole only if growing the viewport leaves the p
       assert.equal(await height(), 1800)
 
       const blank = await sharp({ create: { width: 800, height: 1800, channels: 3, background: "white" } }).jpeg().toBuffer()
-      const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[] }
+      const inView = { shot: blank, patches: [] as { y: number; height: number; image: Buffer }[] }
       const clips = await recordLiveSections(page, [{ kind: "section" as const, label: "b", y: 600, height: 800 }], "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
       assert.deepEqual([clips[0]?.height, clips[0]?.recording?.height], [want, want], name)
       assert.deepEqual(page.viewportSize(), { width: 800, height: 600 }, `${name}: the viewport is put back`)
       // The clip's first frame is pasted into the screenshot at the section's place: it must show the section, not the one above it.
       const last = inView.patches.at(-1)!
       assert.deepEqual([last.y, last.height], [600, want], name)
-      const [red, , blue] = await pixel(last.jpeg, 400, 100)
+      const [red, , blue] = await pixel(last.image, 400, 100)
       assert.ok(blue! > 200 && red! < 100, `${name}: the first frame shows section b (r ${red}, b ${blue})`)
       await page.close()
     })
@@ -806,7 +806,7 @@ test("patchInView crops overhanging patches in CSS space instead of squashing", 
   const patch = await sharp({
     create: { width: 1440, height: 300, channels: 3, background: { r: 255, g: 0, b: 0 } },
   }).composite([{ input: await sharp({ create: { width: 1440, height: 150, channels: 3, background: { r: 0, g: 0, b: 255 } } }).png().toBuffer(), left: 0, top: 150 }]).jpeg({ quality: 95 }).toBuffer()
-  const out = await patchInView(shot, [{ y: 800, height: 300, jpeg: patch }], 1)
+  const out = await patchInView(shot, [{ y: 800, height: 300, image: patch }], 1)
   const px = async (y: number) => [...(await sharp(out).extract({ left: 100, top: y, width: 1, height: 1 }).raw().toBuffer())]
   // If squashed into 200px, row 920 would already be blue; cropped properly, 800..949 stays red and 950..999 is blue.
   const [r1, , b1] = await px(920)
@@ -839,7 +839,7 @@ test("desktop tall animated section with landmarks records whole twice across gr
       <section class="bot-band"><div class="dot" style="top: 300px"></div></section>`)
       const diag = createGeometryDiagnostics()
       const blank = await sharp({ create: { width: Math.round(1440 * dpr), height: Math.round(2300 * dpr), channels: 3, background: "white" } }).jpeg().toBuffer()
-      const inView = { shot: blank, patches: [] as { y: number; height: number; jpeg: Buffer }[], dpr }
+      const inView = { shot: blank, patches: [] as { y: number; height: number; image: Buffer }[], dpr }
       const cuts = [
         { kind: "hero" as const, label: "top", y: 0, height: 1200 },
         { kind: "section" as const, label: "bottom", y: 1600, height: 700 },

@@ -80,6 +80,32 @@ test("home tiles and page-screens cache handle mixed WebP and legacy JPEG multi-
     reference: { id: "ref1", title: "Mixed", domain: "mixed.test", favicon: null },
   }
 
+  const sectionPage: PageWithRef = {
+    ...savedPage({
+      id: "p_sec_webp",
+      referenceId: "ref1",
+      path: "/sections-webp",
+      title: "WebP Sections",
+      desktopKey: "refs/ref1/a1/p2/desktop.webp",
+      desktopThumbKey: "refs/ref1/a1/p2/desktop-thumb.webp",
+      desktopWidth: 1440,
+      desktopHeight: 1800,
+      sections: [
+        { kind: "hero", label: "Hero", y: 0, height: 900, key: "refs/ref1/a1/p2/section-0.webp", thumbKey: "refs/ref1/a1/p2/section-0-thumb.webp" },
+        { kind: "section", label: "Details", y: 900, height: 900, key: "refs/ref1/a1/p2/section-1.webp" },
+      ],
+      altScheme: {
+        scheme: "dark",
+        desktopKey: "refs/ref1/a1/p2/desktop-dark.webp",
+        desktopThumbKey: "refs/ref1/a1/p2/desktop-dark-thumb.webp",
+        desktopWidth: 1440,
+        desktopHeight: 1200,
+        sectionKeys: ["refs/ref1/a1/p2/section-0-dark.webp", null],
+      },
+    }),
+    reference: { id: "ref1", title: "Mixed", domain: "mixed.test", favicon: null },
+  }
+
   const t = await app.session({ state: { references: { ref1: r } }, viewport: { width: 1440, height: 900 } })
   const imgs = await makeImages(t)
   const fileMap = new Map<string, { body: Buffer; contentType: string }>([
@@ -91,6 +117,14 @@ test("home tiles and page-screens cache handle mixed WebP and legacy JPEG multi-
     ["/files/refs/ref1/a1/p1/desktop-thumb.jpg", { body: imgs.jpgThumb, contentType: "image/jpeg" }],
     ["/files/refs/ref1/a1/p0/desktop-dark.jpg", { body: imgs.jpgDark, contentType: "image/jpeg" }],
     ["/files/refs/ref1/a1/p0/desktop-dark-thumb.jpg", { body: imgs.jpgDark, contentType: "image/jpeg" }],
+    ["/files/refs/ref1/a1/p2/desktop.webp", { body: imgs.webpFull, contentType: "image/webp" }],
+    ["/files/refs/ref1/a1/p2/desktop-thumb.webp", { body: imgs.webpThumb, contentType: "image/webp" }],
+    ["/files/refs/ref1/a1/p2/section-0.webp", { body: imgs.webpFull, contentType: "image/webp" }],
+    ["/files/refs/ref1/a1/p2/section-0-thumb.webp", { body: imgs.webpThumb, contentType: "image/webp" }],
+    ["/files/refs/ref1/a1/p2/section-1.webp", { body: imgs.webpFull, contentType: "image/webp" }],
+    ["/files/refs/ref1/a1/p2/desktop-dark.webp", { body: imgs.webpFull, contentType: "image/webp" }],
+    ["/files/refs/ref1/a1/p2/desktop-dark-thumb.webp", { body: imgs.webpThumb, contentType: "image/webp" }],
+    ["/files/refs/ref1/a1/p2/section-0-dark.webp", { body: imgs.webpFull, contentType: "image/webp" }],
   ])
   await t.page.route(/\/files\//, (route) => {
     const path = new URL(route.request().url()).pathname
@@ -99,8 +133,8 @@ test("home tiles and page-screens cache handle mixed WebP and legacy JPEG multi-
       ? route.fulfill({ status: 200, contentType: hit.contentType, body: hit.body })
       : route.fulfill({ status: 404, body: "missing" })
   })
-  t.on("GET", /^\/api\/pages$/, () => ({ json: { items: [webpPage, jpgPage], nextCursor: null } }))
-  t.on("GET", /^\/api\/references\/ref1$/, () => ({ json: { reference: r, pages: [webpPage, jpgPage], animations: [] } }))
+  t.on("GET", /^\/api\/pages$/, () => ({ json: { items: [webpPage, jpgPage, sectionPage], nextCursor: null } }))
+  t.on("GET", /^\/api\/references\/ref1$/, () => ({ json: { reference: r, pages: [webpPage, jpgPage, sectionPage], animations: [] } }))
 
   await t.goto("/?view=pages")
   await until("page-screens cache populated for both WebP and legacy JPEG", async () => {
@@ -139,6 +173,22 @@ test("home tiles and page-screens cache handle mixed WebP and legacy JPEG multi-
   const darkImg = dialog.locator('img[src="/files/refs/ref1/a1/p0/desktop-dark.jpg"]')
   await darkImg.waitFor()
   await until("legacy jpeg dark decoded", () => darkImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 640))
+
+  // WebP Family 2 page renders WebP full/thumb/alt-scheme/section crops cleanly.
+  await t.goto("/?site=ref1&open=page:p_sec_webp")
+  const secDialog = t.page.getByRole("dialog")
+  const secDark = secDialog.locator('img[src="/files/refs/ref1/a1/p2/desktop-dark.webp"]')
+  await secDark.waitFor()
+  await until("webp alt-scheme dark decoded", () => secDark.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 640))
+  await secDialog.getByRole("radio", { name: "Light" }).click()
+  const secDesktop = secDialog.locator('img[src="/files/refs/ref1/a1/p2/desktop.webp"]')
+  await secDesktop.waitFor()
+  await until("webp sections page decoded", () => secDesktop.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 640))
+  await secDialog.getByRole("radio", { name: "Dark" }).click()
+  await t.goto("/?site=ref1&open=section:p_sec_webp:0")
+  const sectionImg = t.page.getByRole("dialog").locator('img[src="/files/refs/ref1/a1/p2/section-0-dark.webp"], img[src="/files/refs/ref1/a1/p2/section-0.webp"]').first()
+  await sectionImg.waitFor()
+  await until("webp section crop decoded", () => sectionImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 640))
 })
 
 test("board export uses .webp extension for WebP pages and .jpg for legacy JPEG pages", async () => {
