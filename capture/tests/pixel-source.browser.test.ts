@@ -6,7 +6,7 @@ import sharp from "sharp"
 import type { Job, PageUpload } from "../../web/shared/types"
 import type { SnipApi } from "../src/api"
 import { captureJob } from "../src/capture"
-import type { Frame } from "../src/gif"
+import type { ImageFrame, ScrollFrame } from "../src/gif"
 import { createShotDecodeDiagnostics, createShotPixelSource, type Band } from "../src/pixel-source"
 import { buildStills, createSheetRenderer, cropBandsWithCanvas, sampleIndexes } from "../src/sheet"
 import { launchTestBrowser } from "./browser-launcher"
@@ -132,10 +132,10 @@ test("buildStills replaces toJpegs only for matching frames without a still and 
     const existingStill = await sharp({ create: { width: 120, height: 80, channels: 3, background: { r: 20, g: 40, b: 220 } } }).jpeg({ quality: 82 }).toBuffer()
     const mismatched = await sharp({ create: { width: 80, height: 80, channels: 3, background: { r: 200, g: 200, b: 20 } } }).png().toBuffer()
 
-    const frames: Frame[] = [
-      { png: solid, delay: 33, offsetMs: 0, phase: "rest" },
-      { png: semi, delay: 33, offsetMs: 33, phase: "enter" },
-      { png: mismatched, delay: 33, offsetMs: 66, phase: "enter" },
+    const frames: ImageFrame[] = [
+      { image: solid, delay: 33, offsetMs: 0, phase: "rest" },
+      { image: semi, delay: 33, offsetMs: 33, phase: "enter" },
+      { image: mismatched, delay: 33, offsetMs: 66, phase: "enter" },
     ]
     const uploads = new Map<string, Buffer>()
     const api = { upload: async (key: string, body: Buffer) => { uploads.set(key, body); return key } } as unknown as SnipApi
@@ -144,9 +144,9 @@ test("buildStills replaces toJpegs only for matching frames without a still and 
     assert.ok(sheetKey && uploads.get(sheetKey)?.[0] === 0xff && meta.sheet, "labelled HTML contact sheet still produced")
 
     // Frames carrying an existing still keep it untouched without re-encoding.
-    const stillFrames: Frame[] = [
-      { delay: 33, offsetMs: 0, phase: "rest", still: { jpeg: existingStill, width: 120, height: 80 } },
-      { delay: 33, offsetMs: 33, phase: "hold", still: { jpeg: existingStill, width: 120, height: 80 } },
+    const stillFrames: ScrollFrame[] = [
+      { delay: 33, offsetMs: 0, phase: "rest", still: { image: existingStill, width: 120, height: 80 } },
+      { delay: 33, offsetMs: 33, phase: "hold", still: { image: existingStill, width: 120, height: 80 } },
     ]
     const stillRes = await buildStills(owner, api, "s", stillFrames, "synthetic", null)
     assert.equal(uploads.get(stillRes.meta.frames[0]!.key), existingStill, "existing still kept untouched")

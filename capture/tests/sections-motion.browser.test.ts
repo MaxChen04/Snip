@@ -269,22 +269,22 @@ test("live clips are recorded only for sections that move, cropped to the sectio
     const sharp = (await import("sharp")).default
     const blank = await sharp({ create: { width: 800, height: 1500, channels: 3, background: "white" } }).jpeg().toBuffer()
     const inView = { shot: blank, patches: [] as { y: number; height: number; image: Buffer }[] }
-    const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
+    const clips = await recordLiveSections(page, cuts, { kind: "record", renderer: owner, seen: new Map() }, inView, undefined, undefined, { resizeRepair: policy.guardRequired })
     // The clip's first frame is the last patch of its band, so the screenshot shows the frame the clip starts on.
     const last = inView.patches.at(-1)!
-    assert.deepEqual([last.y, last.height, last.image === clips[1]!.still], [500, 500, true], "the clip's first frame is patched into the shot, over any in-view patch")
+    assert.ok(clips[1] && clips[1].kind === "new", "the moving section is recorded")
+    assert.deepEqual([last.y, last.height, last.image === clips[1].still], [500, 500, true], "the clip's first frame is patched into the shot, over any in-view patch")
     const size = await sharp(last.image).metadata()
     assert.deepEqual([size.width, size.height], [800, 500])
     assert.equal(clips[0], null, "a still section is not recorded")
     assert.equal(clips[2], null)
-    const clip = clips[1]!
-    assert.ok(clip, "the moving section is recorded")
+    const clip = clips[1]
     assert.equal(clip.recording.ext, "webm")
     assert.deepEqual([clip.recording.width, clip.height], [800, 500])
     assert.ok(clip.recording.bytes.length > 1000)
     assert.ok(clip.durationMs >= 1000 && clip.durationMs <= 3100, `duration ${clip.durationMs}`)
     assert.deepEqual(await page.evaluate(() => [getComputedStyle(document.getElementById("bar")!).visibility, scrollY]), ["visible", 0], "bars restored and back at the top")
-    assert.deepEqual(await recordLiveSections(page, cuts, "gif"), [null, null, null], "no clips when the Worker only shows GIFs")
+    assert.deepEqual(await recordLiveSections(page, cuts, { kind: "patch" }), [null, null, null], "no work when neither clips nor patches are requested")
 
     // A transparent header over a moving hero background: one clip for both, so their edges stay in step.
     await page.setContent(`<style>
@@ -294,7 +294,7 @@ test("live clips are recorded only for sections that move, cropped to the sectio
     </style><div class="bg"></div><header>nav</header><div class="hero">hero</div><div class="rest">still</div>`)
     const shared = await recordLiveSections(page, [
       { kind: "header", label: "h", y: 0, height: 100 }, { kind: "hero", label: "hero", y: 100, height: 400 }, { kind: "section", label: "rest", y: 500, height: 900 },
-    ], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
+    ], { kind: "record", renderer: owner, seen: new Map() }, undefined, undefined, undefined, { resizeRepair: policy.guardRequired })
     assert.ok(shared[0] && shared[0] === shared[1], "header and hero share one clip")
     assert.deepEqual([shared[0]!.y, shared[0]!.height], [0, 500])
     assert.equal(shared[2], null)
@@ -325,7 +325,7 @@ test("a section whose motion only starts a beat after it scrolls in is recorded,
       new IntersectionObserver((es, io) => { if (es[0].isIntersecting) { io.disconnect(); setTimeout(() => document.getElementById("box").classList.add("go"), 1000) } }).observe(document.getElementById("demo"))
     </script>`)
     const cuts = [0, 800, 1600].map((y, i) => ({ kind: "section" as const, label: `Part ${i}`, y, height: 800 }))
-    const clips = await recordLiveSections(page, cuts, "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
+    const clips = await recordLiveSections(page, cuts, { kind: "record", renderer: owner, seen: new Map() }, undefined, undefined, undefined, { resizeRepair: policy.guardRequired })
     assert.equal(clips[0], null)
     assert.ok(clips[1], "the demo is recorded although it was still for the first probe window")
     assert.equal(clips[2], null)
@@ -351,14 +351,14 @@ test("one-shot reveals and a focused caret don't make clips, and a section seen 
         document.getElementById("field").focus()
       </script>`)
     const cuts = [0, 500, 1000].map((y, i) => ({ kind: "section" as const, label: `Block ${i}`, y, height: 500 }))
-    assert.deepEqual(await recordLiveSections(page, cuts, "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner }), [null, null, null])
+    assert.deepEqual(await recordLiveSections(page, cuts, { kind: "record", renderer: owner, seen: new Map() }, undefined, undefined, undefined, { resizeRepair: policy.guardRequired }), [null, null, null])
 
     const earlier = { key: "refs/r/a/p0/section-2-live.webm", height: 500, durationMs: 3000 }
     const seenCut = { ...cuts[2]!, fp: "abc" }
-    const reused = await recordLiveSections(page, [cuts[0]!, cuts[1]!, seenCut], "webm", new Map([[liveSignature(seenCut)!, earlier]]), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
+    const reused = await recordLiveSections(page, [cuts[0]!, cuts[1]!, seenCut], { kind: "record", renderer: owner, seen: new Map([[liveSignature(seenCut)!, earlier]]) }, undefined, undefined, undefined, { resizeRepair: policy.guardRequired })
     assert.deepEqual([reused[0], reused[1]], [null, null])
-    assert.equal(reused[2]!.recording, null, "nothing recorded again")
-    assert.deepEqual(reused[2]!.reuse, earlier)
+    assert.equal(reused[2]!.kind, "reused", "nothing recorded again")
+    assert.deepEqual(reused[2]!.kind === "reused" ? reused[2]!.source : null, earlier)
     assert.equal(liveSignature({ kind: "section", label: "Section 4", y: 0, height: 500, fp: "abc" }), null, "generic labels are never reused")
     assert.equal(liveSignature({ kind: "section", label: "Overview", y: 0, height: 500 }), null, "nor sections without a content fingerprint")
     assert.notEqual(liveSignature({ kind: "hero", label: "Overview", y: 0, height: 500, fp: "a" }), liveSignature({ kind: "hero", label: "Overview", y: 0, height: 500, fp: "b" }), "same label and height, different content")
@@ -439,7 +439,7 @@ test("sections that look different scrolled into view are patched into the full-
 
     const cuts = [{ kind: "section" as const, label: "Top", y: 0, height: 600 }, { kind: "section" as const, label: "Tall", y: 600, height: 1500 }, { kind: "section" as const, label: "End", y: 2100, height: 600 }]
     const inView = { shot: shot.buf, patches: [] as { y: number; height: number; image: Buffer }[] }
-    await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
+    await recordLiveSections(page, cuts, { kind: "record", renderer: owner, seen: new Map() }, inView, undefined, undefined, { resizeRepair: policy.guardRequired })
     assert.ok(inView.patches.length >= 2, `the tall section is patched in several frames, got ${inView.patches.length}`)
     assert.ok(inView.patches.every((p) => p.y >= 600 && p.y < 2100), "only the section that differs")
     const patched = await patchInView(shot.buf, inView.patches)
@@ -474,7 +474,7 @@ test("only bars pinned to the viewport edges are hidden: fixed backgrounds and p
     // A blank shot, so every section differs and keeps its in-view frame: that frame shows what was hidden.
     const blank = await sharp({ create: { width: 800, height: 1800, channels: 3, background: "white" } }).jpeg().toBuffer()
     const inView = { shot: blank, patches: [] as { y: number; height: number; image: Buffer }[] }
-    const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
+    const clips = await recordLiveSections(page, cuts, { kind: "record", renderer: owner, seen: new Map() }, inView, undefined, undefined, { resizeRepair: policy.guardRequired })
     assert.ok(clips[1] && clips[2], "the fixed background is kept, so lower sections still move")
     const frame = inView.patches.find((p) => p.y === 600)!
     const px = [...(await sharp(frame.image).extract({ left: 100, top: 20, width: 1, height: 1 }).raw().toBuffer())]
@@ -515,7 +515,7 @@ test("a fixed header and a stuck sticky sub-nav do not repeat in the stitched sh
     const shot = await fullPageShotAtForTest(page, 1)
     const cuts = [{ y: 0, height: 600 }, { y: 600, height: 1200 }, { y: 1800, height: 600 }].map((c, i) => ({ kind: "section" as const, label: `Part ${i}`, ...c }))
     const inView = { shot: shot.buf, patches: [] as { y: number; height: number; image: Buffer }[] }
-    await recordLiveSections(page, cuts, "gif", new Map(), inView)
+    await recordLiveSections(page, cuts, { kind: "patch" }, inView)
     assert.ok(inView.patches.some((p) => p.y >= 1200), `the tall middle section is patched below its first screen, got ${inView.patches.map((p) => p.y)}`)
     const stitched = await patchInView(shot.buf, inView.patches)
     const column = async (left: number) => {
@@ -560,7 +560,7 @@ test("a floating widget stays in the first viewport when a header section is fol
     const shot = await fullPageShotAtForTest(page, 1)
     const cuts = [{ y: 0, height: 60 }, { y: 60, height: 600 }, { y: 660, height: 600 }].map((c, i) => ({ kind: "section" as const, label: `Part ${i}`, ...c }))
     const inView = { shot: shot.buf, patches: [] as { y: number; height: number; image: Buffer; x?: number; width?: number }[] }
-    await recordLiveSections(page, cuts, "gif", new Map(), inView)
+    await recordLiveSections(page, cuts, { kind: "patch" }, inView)
     assert.ok(inView.patches.some((p) => p.y === 60), `the hero is patched, got ${inView.patches.map((p) => p.y)}`)
     const { data, info } = await sharp(await patchInView(shot.buf, inView.patches)).extract({ left: 750, top: 0, width: 1, height: shot.height }).raw().toBuffer({ resolveWithObject: true })
     const orange = Array.from({ length: info.height }, (_, y) => y).filter((y) => data[y * info.channels]! > 200 && data[y * info.channels + 1]! > 120 && data[y * info.channels + 1]! < 200 && data[y * info.channels + 2]! < 60)
@@ -603,8 +603,8 @@ test("without clips, in-view patches come from one still per section, on desktop
 
       const cuts = [{ y: 0, height: 900 }, { y: 900, height: 700 }, { y: 1600, height: 900 }].map((c, i) => ({ kind: "section" as const, label: `Part ${i}`, ...c }))
       const inView = { shot: shot.buf, patches: [] as { y: number; height: number; image: Buffer }[], dpr }
-      // "gif": the Worker takes no clips, so nothing is recorded, but the patches are still collected.
-      assert.deepEqual(await recordLiveSections(page, cuts, "gif", new Map(), inView, undefined, undefined, { resizeRepair: name === "desktop" && policy.guardRequired }), [null, null, null])
+      // "patch": no clips recorded, but the patches are still collected.
+      assert.deepEqual(await recordLiveSections(page, cuts, { kind: "patch" }, inView, undefined, undefined, { resizeRepair: name === "desktop" && policy.guardRequired }), [null, null, null])
       assert.ok(inView.patches.length >= 1 && inView.patches.every((p) => p.y >= 900 && p.y < 1600), `${name}: only the revealing section, got ${inView.patches.map((p) => p.y)}`)
       const patched = await patchInView(shot.buf, inView.patches, dpr)
       assert.deepEqual(imageSizeOf(await sharp(patched).metadata()), [shot.width, shot.height], `${name}: same size`)
@@ -640,7 +640,7 @@ test("a section that ends at the bottom of a fractional-DPR viewport is patched,
     const shot = await fullPageShotAtForTest(page, 1.5)
     const cuts = [{ y: 0, height: 345 }, { y: 345, height: 244 }, { y: 589, height: 309 }].map((c, i) => ({ kind: "section" as const, label: `Part ${i}`, ...c }))
     const inView = { shot: shot.buf, patches: [] as { y: number; height: number; image: Buffer }[], dpr: 1.5 }
-    await recordLiveSections(page, cuts, "gif", new Map(), inView)
+    await recordLiveSections(page, cuts, { kind: "patch" }, inView)
     assert.deepEqual(inView.patches.map((p) => [p.y, p.height]), [[589, 309]], "the last section's reveal is patched in")
     const patched = await patchInView(shot.buf, inView.patches, 1.5)
     const [r, g, b] = [...(await sharp(patched).extract({ left: 100, top: Math.round(870 * 1.5), width: 1, height: 1 }).raw().toBuffer())]
@@ -731,8 +731,8 @@ test("a moving section taller than the viewport is recorded whole, unless growin
         body { margin: 0 } section { ${css} } .rest { height: 1200px }
         #spin { width: 80px; height: 80px; background: tomato; animation: move 1s linear infinite } @keyframes move { to { transform: translateX(600px) } }
       </style><section><div id="spin"></div></section><div class="rest"></div>`)
-      const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "hero", y: 0, height }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
-      assert.deepEqual([clips[0]?.height, clips[0]?.recording?.height], [want, want], name)
+      const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "hero", y: 0, height }], { kind: "record", renderer: owner, seen: new Map() }, undefined, undefined, undefined, { resizeRepair: policy.guardRequired })
+      assert.deepEqual([clips[0]?.height, clips[0]?.kind === "new" ? clips[0].recording.height : null], [want, want], name)
       assert.deepEqual(page.viewportSize(), { width: 800, height: 600 }, `${name}: the viewport is put back`)
       await page.close()
     }
@@ -782,8 +782,8 @@ test("a tall section is recorded whole only if growing the viewport leaves the p
 
       const blank = await sharp({ create: { width: 800, height: 1800, channels: 3, background: "white" } }).jpeg().toBuffer()
       const inView = { shot: blank, patches: [] as { y: number; height: number; image: Buffer }[] }
-      const clips = await recordLiveSections(page, [{ kind: "section" as const, label: "b", y: 600, height: 800 }], "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, renderer: owner })
-      assert.deepEqual([clips[0]?.height, clips[0]?.recording?.height], [want, want], name)
+      const clips = await recordLiveSections(page, [{ kind: "section" as const, label: "b", y: 600, height: 800 }], { kind: "record", renderer: owner, seen: new Map() }, inView, undefined, undefined, { resizeRepair: policy.guardRequired })
+      assert.deepEqual([clips[0]?.height, clips[0]?.kind === "new" ? clips[0].recording.height : null], [want, want], name)
       assert.deepEqual(page.viewportSize(), { width: 800, height: 600 }, `${name}: the viewport is put back`)
       // The clip's first frame is pasted into the screenshot at the section's place: it must show the section, not the one above it.
       const last = inView.patches.at(-1)!
@@ -845,9 +845,10 @@ test("desktop tall animated section with landmarks records whole twice across gr
         { kind: "section" as const, label: "bottom", y: 1600, height: 700 },
       ]
       for (let run = 0; run < 2; run++) {
-        const clips = await recordLiveSections(page, cuts, "webm", new Map(), inView, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag, renderer: owner })
-        assert.deepEqual([clips[0]?.height, clips[0]?.recording?.width, clips[0]?.recording?.height], [1200, 1440, 1200], `dpr=${dpr} run=${run} top`)
-        assert.deepEqual([clips[1]?.height, clips[1]?.recording?.width, clips[1]?.recording?.height], [700, 1440, 700], `dpr=${dpr} run=${run} bottom`)
+        const clips = await recordLiveSections(page, cuts, { kind: "record", renderer: owner, seen: new Map() }, inView, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag })
+        assert.ok(clips[0]?.kind === "new" && clips[1]?.kind === "new", `dpr=${dpr} run=${run} recorded new clips`)
+        assert.deepEqual([clips[0].height, clips[0].recording.width, clips[0].recording.height], [1200, 1440, 1200], `dpr=${dpr} run=${run} top`)
+        assert.deepEqual([clips[1].height, clips[1].recording.width, clips[1].recording.height], [700, 1440, 700], `dpr=${dpr} run=${run} bottom`)
         assert.deepEqual(page.viewportSize(), { width: 1440, height: 900 })
         // Decode the actual uploaded clip first frame and verify top/middle/bottom landmark colors.
         const player = await owner.open()
@@ -863,7 +864,7 @@ test("desktop tall animated section with landmarks records whole twice across gr
           const g = c.getContext("2d")
           g.drawImage(video, 0, 0)
           return { w: video.videoWidth, h: video.videoHeight, top: [...g.getImageData(1200, 60, 1, 1).data.slice(0, 3)], mid: [...g.getImageData(1200, 600, 1, 1).data.slice(0, 3)], bot: [...g.getImageData(1200, 1140, 1, 1).data.slice(0, 3)] }
-        })(${JSON.stringify(clips[0]!.recording!.bytes.toString("base64"))})`) as { w: number; h: number; top: number[]; mid: number[]; bot: number[] }
+        })(${JSON.stringify(clips[0].recording.bytes.toString("base64"))})`) as { w: number; h: number; top: number[]; mid: number[]; bot: number[] }
         assert.deepEqual([samples.w, samples.h], [1440, 1200])
         assert.ok(samples.top[1]! > 150 && samples.top[0]! < 100, `top green landmark: ${samples.top}`)
         assert.ok(samples.mid[2]! > 180 && samples.mid[0]! < 100, `mid blue landmark: ${samples.mid}`)
@@ -923,12 +924,12 @@ test("recordLiveSections rejects short injected screencast frames, retries once,
       } as unknown as typeof real
     }
     const diag = createGeometryDiagnostics()
-    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: true, diagnostics: diag, renderer: owner })
+    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], { kind: "record", renderer: owner, seen: new Map() }, undefined, undefined, undefined, { resizeRepair: true, diagnostics: diag })
     assert.ok(diag.invalidFrames > 0, "short frames counted as invalid")
     assert.ok(diag.windowFallbacks > 0, "persistent mismatch triggered whole-window fallback")
     assert.ok(diag.fallbackFrames > 0, "fallback captured valid viewport screenshots")
     assert.ok(acks > 0 && stops > 0, "every frame ACKed and cast stopped cleanly")
-    assert.deepEqual([clips[0]?.height, clips[0]?.recording?.height], [1200, 1200], "fallback clip kept full 1200px height")
+    assert.deepEqual([clips[0]?.height, clips[0]?.kind === "new" ? clips[0].recording.height : null], [1200, 1200], "fallback clip kept full 1200px height")
   } finally {
     await owner.dispose()
     await browser.close()
@@ -986,7 +987,7 @@ test("recordLiveSections propagates restore-failed even when a grown section exi
     }
     const diag = createGeometryDiagnostics()
     await assert.rejects(
-      recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag, renderer: owner }),
+      recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], { kind: "record", renderer: owner, seen: new Map() }, undefined, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag }),
       (e: unknown) => e instanceof GeometryError && e.reason === "restore-failed",
     )
   } finally {
@@ -1043,7 +1044,7 @@ test("recordLiveSections fallback rejects a clip whose motion stops before the q
       startSpan: () => ({ id: "s", end: () => {} }),
       onEvent: (e: { type: string; kind?: string }) => { if (e.type === "live_event" && e.kind) events.push(e.kind) },
     }
-    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 900 }], "webm", new Map(), undefined, undefined, { observer: observer as never, dispatchId: "t", ord: 0, viewport: "desktop" }, { resizeRepair: policy.guardRequired, diagnostics: diag, renderer: owner })
+    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 900 }], { kind: "record", renderer: owner, seen: new Map() }, undefined, undefined, { observer: observer as never, dispatchId: "t", ord: 0, viewport: "desktop" }, { resizeRepair: policy.guardRequired, diagnostics: diag })
     assert.ok(diag.windowFallbacks >= 2, `expected probe + live fallback windows, got ${diag.windowFallbacks}`)
     assert.ok(liveShots >= 3, `expected repeated fallback shots in live window, got ${liveShots}`)
     assert.ok(events.includes("dropped_quiet"), `expected dropped_quiet, got ${JSON.stringify(events)}`)
@@ -1101,7 +1102,7 @@ test("recordLiveSections restores the ordinary viewport before falling back afte
       } as unknown as typeof real
     }
     const diag = createGeometryDiagnostics()
-    await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag, renderer: owner })
+    await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], { kind: "record", renderer: owner, seen: new Map() }, undefined, undefined, undefined, { resizeRepair: policy.guardRequired, diagnostics: diag })
     const growIdx = trace.indexOf("viewport:1200")
     const restoreIdx = trace.indexOf("viewport:900", growIdx + 1)
     const ordinaryCastIdx = trace.indexOf("cast:900", growIdx + 1)
@@ -1165,7 +1166,7 @@ test("recordLiveSections blocks screenshot fallback when post-repair layout reva
       } as unknown as typeof real
     }
     const diag = createGeometryDiagnostics()
-    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], "webm", new Map(), undefined, undefined, undefined, { resizeRepair: true, diagnostics: diag, renderer: owner })
+    const clips = await recordLiveSections(page, [{ kind: "hero" as const, label: "s", y: 0, height: 1200 }], { kind: "record", renderer: owner, seen: new Map() }, undefined, undefined, undefined, { resizeRepair: true, diagnostics: diag })
     assert.equal(clips[0], null)
     assert.ok(diag.visibleSizeAttempts >= 1, "repair was attempted")
     assert.equal(diag.windowFallbacks, 0, "screenshot fallback must be blocked when layoutOk is false")

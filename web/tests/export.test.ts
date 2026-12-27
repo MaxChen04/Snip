@@ -33,7 +33,8 @@ test("export puts each page's files in its own folder", () => {
   const r = { id: "r1", title: "Linear", domain: "linear.app" } as Reference
   const page = (id: string, ord: number, path: string): Page => ({ id, ord, path, url: `https://linear.app${path}`, desktopKey: `refs/r1/a/p${ord}/desktop.jpg`, mobileKey: null, snapshotKey: `refs/r1/a/p${ord}/snapshot.html`, stylesKey: null, sections: [{ kind: "hero", label: "Hero", y: 0, height: 900, key: `refs/r1/a/p${ord}/section-0.webp`, thumbKey: `refs/r1/a/p${ord}/section-0-thumb.webp` }], altScheme: { scheme: "dark", desktopKey: `refs/r1/a/p${ord}/desktop-dark.webp`, desktopThumbKey: `refs/r1/a/p${ord}/desktop-dark-thumb.webp`, desktopWidth: 1440, desktopHeight: 900, sectionKeys: [`refs/r1/a/p${ord}/section-0-dark.webp`] } } as unknown as Page)
   const anim = { id: "a1", pageId: "p1", kind: "hover", label: "Get started", gifKey: "refs/r1/a/p1/hover-0.gif", sheetKey: "refs/r1/a/p1/hover-0-sheet.jpg" } as Animation
-  const plan = exportPlan(r, [page("p0", 0, "/"), page("p1", 1, "/pricing")], [anim])
+  const animWebp = { id: "a2", pageId: "p0", kind: "scroll", label: "Home", gifKey: "refs/r1/a/p0/scroll.webm", sheetKey: "refs/r1/a/p0/scroll-sheet.webp" } as Animation
+  const plan = exportPlan(r, [page("p0", 0, "/"), page("p1", 1, "/pricing")], [anim, animWebp])
   assert.equal(plan.name, "snip-linear.zip")
   assert.deepEqual(plan.files.map((f) => f.path), [
     "pages/01-home/desktop.jpg",
@@ -42,6 +43,8 @@ test("export puts each page's files in its own folder", () => {
     "pages/02-pricing/snapshot.html",
     "pages/02-pricing/animations/hover-1-get-started.gif",
     "pages/02-pricing/animations/hover-1-get-started-sheet.jpg",
+    "pages/01-home/animations/scroll-2-home.webm",
+    "pages/01-home/animations/scroll-2-home-sheet.webp",
   ])
 })
 

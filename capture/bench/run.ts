@@ -353,7 +353,7 @@ const result = {
     recordingKB: Math.round(bytesOf(/\.(gif|webm)$/) / 1024),
     gifKB: Math.round(bytesOf(/\.gif$/) / 1024),
     webmKB: Math.round(bytesOf(/\.webm$/) / 1024),
-    stillsKB: Math.round(bytesOf(/-(f\d+|sheet)\.jpg$/) / 1024),
+    stillsKB: Math.round(bytesOf(/-(f\d+|sheet)\.(jpg|webp)$/) / 1024),
   },
   scrollFrames: animations.filter((a) => a.kind === "scroll").reduce((s, a) => s + (a.meta?.frameCount ?? 0), 0),
   hoverRecordings: animations.filter((a) => a.kind === "hover").length,

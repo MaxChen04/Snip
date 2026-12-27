@@ -3,25 +3,31 @@ import type { Browser, BrowserContext, Page } from "playwright"
 import type { AnimationFrame, AnimationMeta } from "../../web/shared/types"
 import type { SnipApi } from "./api"
 import { within } from "./deadline"
-import { imageSize, type Frame } from "./gif"
+import { imageSize, type ImageFrame, type ScrollFrame } from "./gif"
+import { encodeTerminalImage, uploadTerminalImage, WEBP_MAX_DIMENSION, type EncodedTerminalImage } from "./image-output"
 import { MAX_SHOT_PIXELS, type Band } from "./pixel-source"
 
 // Still representations of an animation, for models that can't watch a GIF (many only read the first frame).
 // Frames are sampled uniformly; the count and sheet width are settings to evaluate, not a proven recipe.
-const SHEET_FRAMES = Math.min(16, Math.max(2, Number(process.env.SHEET_FRAMES ?? 9)))
-const SHEET_WIDTH = Math.max(600, Number(process.env.SHEET_WIDTH ?? 1536))
+const sheetFrames = () => Math.min(16, Math.max(2, Number(process.env.SHEET_FRAMES ?? 9)))
+const sheetWidth = () => Math.max(600, Number(process.env.SHEET_WIDTH ?? 1536))
 const SHEET_COLUMNS = 3
+const SHEET_JPEG_QUALITY = 80
 const DEFAULT_TEARDOWN_MS = 10_000
 
+export type StillSourceFrame = ImageFrame | ScrollFrame
+
+const frameStill = (f: StillSourceFrame) => ("still" in f ? f.still : undefined)
+
 /** Evenly spaced indexes that always include the first and last frame. */
-export function sampleIndexes(n: number, k = SHEET_FRAMES) {
+export function sampleIndexes(n: number, k = sheetFrames()) {
   if (n <= k) return [...Array(n).keys()]
   return [...new Set(Array.from({ length: k }, (_, i) => Math.round((i * (n - 1)) / (k - 1))))]
 }
 
 /** Frames to make stills from. Recordings with full-size stills only have them where a sample was planned: use the nearest. */
-export function pickStills(frames: Frame[]) {
-  const withStill = frames.flatMap((f, i) => (f.still ? [i] : []))
+export function pickStills(frames: readonly ImageFrame[] | readonly ScrollFrame[]) {
+  const withStill = frames.flatMap((f, i) => (frameStill(f) ? [i] : []))
   const nearest = (i: number) => (withStill.length ? withStill.reduce((a, b) => (Math.abs(b - i) < Math.abs(a - i) ? b : a)) : i)
   return [...new Set(sampleIndexes(frames.length).map(nearest))]
 }
@@ -337,19 +343,15 @@ export function createSheetRenderer(browser: Browser, options: SheetRendererOpti
 export const imageDataUrl = (image: Buffer) => `data:image/${image[0] === 0xff ? "jpeg" : "png"};base64,${image.toString("base64")}`
 export const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)
 
-export async function decodeImages(page: Page) {
-  await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode())))
-}
-
 const clearDom = async (lease: SheetLease, page: Page | null) => {
   if (!page || page.isClosed() || !lease.active()) return
   await page.setContent("").catch(() => {}) // drop the decoded frames until the next render
 }
 
-/** Render an HTML document into the owner's helper page, wait for images to decode, capture a JPEG, and clear the DOM. */
-export async function renderJpegDocument(
+async function renderDocument(
   owner: SheetRenderer,
-  { width, height, html, quality = 80 }: { width: number; height: number; html: string; quality?: number },
+  { width, height, html }: { width: number; height: number; html: string },
+  type: "jpeg" | "png",
 ): Promise<Buffer> {
   const lease = await owner.acquire()
   let page: Page | null = null
@@ -357,12 +359,37 @@ export async function renderJpegDocument(
     page = await lease.open()
     await page.setViewportSize({ width, height })
     await page.setContent(html)
-    await decodeImages(page)
-    return await page.screenshot({ type: "jpeg", quality })
+    await page.evaluate(() => Promise.all([...document.images].map((i) => i.decode())))
+    return type === "png"
+      ? await page.screenshot({ type: "png" })
+      : await page.screenshot({ type: "jpeg", quality: SHEET_JPEG_QUALITY })
   } finally {
     await clearDom(lease, page)
     lease.release()
   }
+}
+
+/** Render an HTML document into the owner's helper page, wait for images to decode, capture a JPEG, and clear the DOM. */
+export function renderJpegDocument(
+  owner: SheetRenderer,
+  doc: { width: number; height: number; html: string },
+): Promise<Buffer> {
+  return renderDocument(owner, doc, "jpeg")
+}
+
+async function validateMatchingFrame(frame: Buffer, width: number, height: number) {
+  if (!Buffer.isBuffer(frame) || frame.length === 0) throw new Error("Invalid frame buffer")
+  const meta = await sharp(frame, { limitInputPixels: MAX_SHOT_PIXELS }).metadata()
+  const rawW = meta.width
+  const rawH = meta.height
+  if (!rawW || !rawH || !Number.isInteger(rawW) || !Number.isInteger(rawH)) throw new Error("Invalid frame dimensions")
+  const rotated = (meta.orientation ?? 1) >= 5
+  const actualW = rotated ? rawH : rawW
+  const actualH = rotated ? rawW : rawH
+  if (actualW !== width || actualH !== height) {
+    throw new Error(`Frame size ${actualW}x${actualH} did not match expected ${width}x${height}`)
+  }
+  return meta
 }
 
 /**
@@ -372,17 +399,7 @@ export async function renderJpegDocument(
 async function encodeMatchingFrames(frames: Buffer[], width: number, height: number): Promise<Buffer[]> {
   const out: Buffer[] = []
   for (const frame of frames) {
-    if (!Buffer.isBuffer(frame) || frame.length === 0) throw new Error("Invalid frame buffer")
-    const meta = await sharp(frame, { limitInputPixels: MAX_SHOT_PIXELS }).metadata()
-    const rawW = meta.width
-    const rawH = meta.height
-    if (!rawW || !rawH || !Number.isInteger(rawW) || !Number.isInteger(rawH)) throw new Error("Invalid frame dimensions")
-    const rotated = (meta.orientation ?? 1) >= 5
-    const actualW = rotated ? rawH : rawW
-    const actualH = rotated ? rawW : rawH
-    if (actualW !== width || actualH !== height) {
-      throw new Error(`Frame size ${actualW}x${actualH} did not match expected ${width}x${height}`)
-    }
+    const meta = await validateMatchingFrame(frame, width, height)
     let pipeline = sharp(frame, { limitInputPixels: MAX_SHOT_PIXELS })
     if (meta.orientation && meta.orientation !== 1) pipeline = pipeline.rotate()
     pipeline = pipeline.toColorspace("srgb")
@@ -393,9 +410,15 @@ async function encodeMatchingFrames(frames: Buffer[], width: number, height: num
 }
 
 /** Tile frames into a labelled grid. Labels show order and playback time, plus measured offsets or scroll position when known. */
-async function contactSheet(owner: SheetRenderer, frames: { image: Buffer; label: string }[], frameW: number, frameH: number) {
+async function contactSheet(
+  owner: SheetRenderer,
+  frames: readonly { image: Buffer; label: string }[],
+  frameW: number,
+  frameH: number,
+  webp: boolean,
+): Promise<{ encoded: EncodedTerminalImage; columns: number }> {
   const columns = Math.min(SHEET_COLUMNS, frames.length)
-  const cellW = Math.min(frameW, Math.floor(SHEET_WIDTH / columns)) // never upscale small hover crops
+  const cellW = Math.min(frameW, Math.floor(sheetWidth() / columns)) // never upscale small hover crops
   const cellH = Math.round((cellW * frameH) / frameW)
   const labelH = 22
   const rows = Math.ceil(frames.length / columns)
@@ -410,22 +433,32 @@ async function contactSheet(owner: SheetRenderer, frames: { image: Buffer; label
   const html = `<style>*{margin:0;box-sizing:border-box}body{display:grid;grid-template-columns:repeat(${columns},${cellW}px);background:#fff}
     figure{border:1px solid #ddd}img{display:block;object-fit:contain;background:#f4f4f4}
     figcaption{height:${labelH}px;font:12px/${labelH}px ui-monospace,Menlo,monospace;padding:0 6px;color:#111;background:#fafafa;white-space:nowrap;overflow:hidden}</style>${cells}`
-  const buf = await renderJpegDocument(owner, { width, height, html, quality: 80 })
-  return { buf, width, height, columns }
+  if (webp && width <= WEBP_MAX_DIMENSION && height <= WEBP_MAX_DIMENSION) {
+    const png = await renderDocument(owner, { width, height, html }, "png")
+    const encoded = await encodeTerminalImage(png, { webp: true, kind: "full" })
+    return { encoded, columns }
+  }
+  const buf = await renderJpegDocument(owner, { width, height, html })
+  const actual = imageSize(buf)
+  return { encoded: { bytes: buf, ext: "jpg", contentType: "image/jpeg", width: actual.width, height: actual.height }, columns }
 }
 
 /**
  * Upload sampled frames and a contact sheet for one animation and return its metadata.
- * `frames` are the GIF's source frames; a frame's `still`, when present, is its full-size image.
+ * `frames` are either full `ImageFrame` inputs (hover) or streamed `ScrollFrame` records whose sampled frames carry `still`.
+ * When `opts.webp` is true, encodes stills and contact sheets via the terminal WebP encoder with JPEG fallback on oversize
+ * (> 16,383 px on either axis) or encode error, while keeping all working/contact-sheet inputs PNG/JPEG only.
  */
 export async function buildStills(
   owner: SheetRenderer,
   api: SnipApi,
   keyPrefix: string,
-  frames: Frame[],
+  frames: readonly ImageFrame[] | readonly ScrollFrame[],
   timing: AnimationMeta["timing"],
   observedStyles: Record<string, string> | null,
+  opts: { webp?: boolean } = {},
 ): Promise<{ sheetKey: string | null; meta: AnimationMeta }> {
+  const webp = !!opts.webp
   const starts: number[] = []
   let t = 0
   for (const f of frames) {
@@ -433,30 +466,52 @@ export async function buildStills(
     t += Math.max(20, Math.round(f.delay))
   }
   const picked = pickStills(frames)
-  const sizeOf = (f: Frame) => f.still ?? imageSize(f.png!) // frames without a png always carry a still
+  const frameImage = (f: StillSourceFrame) => ("image" in f ? f.image : undefined)
+  const sizeOf = (f: StillSourceFrame) => {
+    const still = frameStill(f)
+    if (still) return still
+    const image = frameImage(f)
+    if (!image) throw new Error("Frame has neither image nor still")
+    return imageSize(image)
+  }
   const size = sizeOf(frames[picked[0]!]!)
-  const fits = (f: Frame) => sizeOf(f).width === size.width && sizeOf(f).height === size.height
-  const convert = picked.filter((i) => fits(frames[i]!) && !frames[i]!.still)
-  const converted = convert.length ? await encodeMatchingFrames(convert.map((i) => frames[i]!.png!), size.width, size.height) : []
-  const jpegs = new Map(convert.map((i, k) => [i, converted[k]!]))
+  const fits = (f: StillSourceFrame) => sizeOf(f).width === size.width && sizeOf(f).height === size.height
+  const legacyConvert = webp ? [] : picked.filter((i) => fits(frames[i]!) && !frameStill(frames[i]!))
+  const converted = legacyConvert.length
+    ? await encodeMatchingFrames(legacyConvert.map((i) => frameImage(frames[i]!)!), size.width, size.height)
+    : []
+  const legacyJpegs = new Map(legacyConvert.map((i, k) => [i, converted[k]!]))
   const out: AnimationFrame[] = []
   const labelled: { image: Buffer; label: string }[] = []
   for (const [n, i] of picked.entries()) {
     const f = frames[i]!
     const fi = { captureOffsetMs: f.offsetMs ?? null, scrollY: f.scrollY ?? null, phase: f.phase ?? ("scroll" as const) }
     if (!fits(f)) continue
-    const jpeg = f.still?.jpeg ?? jpegs.get(i)!
-    const key = await api.upload(`${keyPrefix}-f${n}.jpg`, jpeg, "image/jpeg")
-    out.push({ key, width: size.width, height: size.height, sourceIndex: i, playbackMs: starts[i]!, ...fi })
+    const still = frameStill(f)
+    const workingImage = still?.image ?? frameImage(f)!
+    let key: string
+    let width = size.width
+    let height = size.height
+    if (webp) {
+      if (!still) await validateMatchingFrame(workingImage, size.width, size.height)
+      const encoded = await encodeTerminalImage(workingImage, { webp: true, kind: "full" })
+      key = await uploadTerminalImage(api, `${keyPrefix}-f${n}`, encoded)
+      width = encoded.width
+      height = encoded.height
+    } else {
+      const jpeg = still?.image ?? legacyJpegs.get(i)!
+      key = await api.upload(`${keyPrefix}-f${n}.jpg`, jpeg, "image/jpeg")
+    }
+    out.push({ key, width, height, sourceIndex: i, playbackMs: starts[i]!, ...fi })
     const where = fi.scrollY != null ? ` y=${fi.scrollY}` : fi.captureOffsetMs != null ? ` +${fi.captureOffsetMs}ms` : ""
-    labelled.push({ image: f.still?.jpeg ?? f.png!, label: `#${n} ${fi.phase} play ${(starts[i]! / 1000).toFixed(2)}s${where}` })
+    labelled.push({ image: workingImage, label: `#${n} ${fi.phase} play ${(starts[i]! / 1000).toFixed(2)}s${where}` })
   }
   let sheetKey: string | null = null
   let sheet: AnimationMeta["sheet"] = null
   if (labelled.length > 1) {
-    const s = await contactSheet(owner, labelled, size.width, size.height)
-    sheetKey = await api.upload(`${keyPrefix}-sheet.jpg`, s.buf, "image/jpeg")
-    sheet = { width: s.width, height: s.height, columns: s.columns }
+    const s = await contactSheet(owner, labelled, size.width, size.height, webp)
+    sheetKey = await uploadTerminalImage(api, `${keyPrefix}-sheet`, s.encoded)
+    sheet = { width: s.encoded.width, height: s.encoded.height, columns: s.columns }
   }
   return {
     sheetKey,

@@ -51,7 +51,7 @@ test("a scroll that isn't recording (mobile) leaves the encoder page of a record
     const helper = await owner.open()
     const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
     await page.setContent(`<div style="height:3000px"></div>`)
-    await recordScroll(page, false)
+    await recordScroll(page, { kind: "visit" })
     assert.equal(helper.isClosed(), false)
   } finally {
     await owner.dispose()

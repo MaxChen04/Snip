@@ -133,8 +133,50 @@ test("home tiles and page-screens cache handle mixed WebP and legacy JPEG multi-
       ? route.fulfill({ status: 200, contentType: hit.contentType, body: hit.body })
       : route.fulfill({ status: 404, body: "missing" })
   })
+  const animWebp = {
+    id: "anim_webp",
+    referenceId: "ref1",
+    pageId: "p_webp",
+    kind: "scroll" as const,
+    label: "WebP scroll",
+    selector: null,
+    viewport: "desktop" as const,
+    gifKey: "refs/ref1/a1/p0/scroll.webm",
+    width: 720,
+    height: 450,
+    sheetKey: "refs/ref1/a1/p0/scroll-sheet.webp",
+    meta: {
+      version: 1,
+      frameCount: 1,
+      playbackMs: 500,
+      timing: "synthetic" as const,
+      frames: [{ key: "refs/ref1/a1/p0/scroll-f0.webp", width: 640, height: 1280, sourceIndex: 0, playbackMs: 0, captureOffsetMs: null, scrollY: 0, phase: "scroll" as const }],
+      sheet: { width: 640, height: 1280, columns: 1 },
+      observedStyles: null,
+      motion: [],
+    },
+    createdAt: "2026-12-27T00:00:00.000Z",
+    collectionIds: [],
+    reference: { id: "ref1", title: "Mixed", domain: "mixed.test", favicon: null },
+  }
+  const animJpg = {
+    ...animWebp,
+    id: "anim_jpg",
+    pageId: "p_jpg",
+    label: "JPEG scroll",
+    gifKey: "refs/ref1/a1/p1/scroll.webm",
+    sheetKey: "refs/ref1/a1/p1/scroll-sheet.jpg",
+    meta: {
+      ...animWebp.meta,
+      frames: [{ ...animWebp.meta.frames[0]!, key: "refs/ref1/a1/p1/scroll-f0.jpg" }],
+    },
+  }
+  fileMap.set("/files/refs/ref1/a1/p0/scroll-f0.webp", { body: imgs.webpFull, contentType: "image/webp" })
+  fileMap.set("/files/refs/ref1/a1/p0/scroll-sheet.webp", { body: imgs.webpFull, contentType: "image/webp" })
+  fileMap.set("/files/refs/ref1/a1/p1/scroll-f0.jpg", { body: imgs.jpgFull, contentType: "image/jpeg" })
+  fileMap.set("/files/refs/ref1/a1/p1/scroll-sheet.jpg", { body: imgs.jpgFull, contentType: "image/jpeg" })
   t.on("GET", /^\/api\/pages$/, () => ({ json: { items: [webpPage, jpgPage, sectionPage], nextCursor: null } }))
-  t.on("GET", /^\/api\/references\/ref1$/, () => ({ json: { reference: r, pages: [webpPage, jpgPage, sectionPage], animations: [] } }))
+  t.on("GET", /^\/api\/references\/ref1$/, () => ({ json: { reference: r, pages: [webpPage, jpgPage, sectionPage], animations: [animWebp, animJpg] } }))
 
   await t.goto("/?view=pages")
   await until("page-screens cache populated for both WebP and legacy JPEG", async () => {
@@ -189,6 +231,14 @@ test("home tiles and page-screens cache handle mixed WebP and legacy JPEG multi-
   const sectionImg = t.page.getByRole("dialog").locator('img[src="/files/refs/ref1/a1/p2/section-0-dark.webp"], img[src="/files/refs/ref1/a1/p2/section-0.webp"]').first()
   await sectionImg.waitFor()
   await until("webp section crop decoded", () => sectionImg.evaluate((el: HTMLImageElement) => el.complete && el.naturalWidth === 640))
+
+  // Item inspector animation preview wires WebP and legacy JPEG posters accurately.
+  await t.goto("/?site=ref1&open=animation:anim_webp")
+  const webpVideo = t.page.getByRole("dialog").locator('video[poster="/files/refs/ref1/a1/p0/scroll-f0.webp"]')
+  await webpVideo.waitFor()
+  await t.goto("/?site=ref1&open=animation:anim_jpg")
+  const jpgVideo = t.page.getByRole("dialog").locator('video[poster="/files/refs/ref1/a1/p1/scroll-f0.jpg"]')
+  await jpgVideo.waitFor()
 })
 
 test("board export uses .webp extension for WebP pages and .jpg for legacy JPEG pages", async () => {

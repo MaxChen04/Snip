@@ -5,12 +5,15 @@ import sharp from "sharp"
 sharp.cache(false)
 sharp.concurrency(1)
 
-export interface Frame {
-  /**
-   * The frame image: PNG, or JPEG for scroll frames recorded as video. Absent once a scroll frame has been
-   * streamed into its recording; those frames keep a `still` where sampled.
-   */
-  png?: Buffer
+/** Full-size still image of a scroll frame (lossless PNG when WebP is negotiated, JPEG otherwise). */
+export interface Still {
+  image: Buffer
+  width: number
+  height: number
+}
+
+/** Timing metadata shared by recording inputs and retained scroll frame records. */
+export interface TimedFrame {
   /** ms this frame stays on screen */
   delay: number
   /** Measured ms since recording started, where known. */
@@ -18,8 +21,16 @@ export interface Frame {
   /** window.scrollY when the frame was taken (scroll recordings). */
   scrollY?: number
   phase?: "rest" | "enter" | "hold" | "leave" | "scroll"
-  /** Full-size JPEG of this moment, taken live for the scroll frames a contact sheet samples. */
-  still?: { jpeg: Buffer; width: number; height: number }
+}
+
+/** Recording input frame carrying live PNG (or JPEG video) bytes. */
+export interface ImageFrame extends TimedFrame {
+  image: Buffer
+}
+
+/** Retained scroll frame record after streaming its frame bytes into the recording writer. */
+export interface ScrollFrame extends TimedFrame {
+  still?: Still
 }
 
 /** Width and height from a PNG header. */
